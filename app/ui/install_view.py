@@ -620,11 +620,21 @@ class InstallView(QObject):
     # the memory reserve alone (the settings' audit, Н4): `changed` comes every second of a download, and the reserve's
     # fields, bound to it, took the stored number back over the one being typed
     reserveChanged = Signal()
+    # (Design.md, Д9.1) what the installs make - their rows in «Установки», the line on a model's card in «Подборка»
+    # and on a repository's variant, the counts and «Пробный запуск»'s line - has its own notify: a download's step,
+    # once a second, rang `changed` and re-read the whole sheet - the search and its filters, the repository, the
+    # drives -, open or not (the pages of the settings stay made). Every `changed` rings it as well; it rings the
+    # capsule's `statusChanged`
+    jobsChanged = Signal()
+    # (Д9.1) the search on the drives going on: its line alone - once a second, for minutes, it re-read the whole sheet
+    scanChanged = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
         self.app = app
-        self.changed.connect(self.statusChanged)
+        self.changed.connect(self.jobsChanged)
+        self.changed.connect(self.scanChanged)
+        self.jobsChanged.connect(self.statusChanged)
         self.partsChanged.connect(self.statusChanged)
         self._system: dict[str, Any] = {}
         self._kept: dict[str, Any] = {}  # computer.json, until the hub answers (35.2)
@@ -754,7 +764,7 @@ class InstallView(QObject):
         elif kind == "enhance":
             self.app.enhance_view.removePart(part)
 
-    @Property(list, notify=changed)
+    @Property(list, notify=jobsChanged)  # a card's install, its progress in the card (Д9.1)
     def catalog(self) -> list:
         if self._purpose == "image":
             return [{**r, "job": job_state(self._job_for_set(r["id"]))} for r in picture_rows(self._pictures)]
@@ -924,7 +934,7 @@ class InstallView(QObject):
                 "projector": bool(lens),
                 "projectorText": tr("Понимать картинки (+{size})", size=gb(lens["size"])) if lens else ""}  # fmt: skip
 
-    @Property(list, notify=changed)
+    @Property(list, notify=jobsChanged)  # as `catalog`
     def variants(self) -> list:
         return [{**v, "job": job_state(self._job_for(self._repo_name, v["variant"], v["family"]))}
                 for v in variant_rows(self._repo)]  # fmt: skip
@@ -973,20 +983,20 @@ class InstallView(QObject):
     def projector(self) -> bool:
         return self._projector
 
-    @Property(list, notify=changed)
+    @Property(list, notify=jobsChanged)
     def jobs(self) -> list:
         return job_rows(self._jobs)
 
-    @Property(int, notify=changed)
+    @Property(int, notify=jobsChanged)
     def activeCount(self) -> int:
         return sum(1 for j in self._jobs if j["status"] in LIVE)
 
-    @Property(int, notify=changed)
+    @Property(int, notify=jobsChanged)
     def untried(self) -> int:
         """Models added and not tried (34.5): «Пробный запуск (N)»."""
         return sum(1 for j in self._jobs if j["status"] == "added" and not j.get("lost"))
 
-    @Property(str, notify=changed)
+    @Property(str, notify=jobsChanged)
     def trialText(self) -> str:
         return trial_line(self._jobs)
 
@@ -1252,11 +1262,11 @@ class InstallView(QObject):
     def localModels(self) -> list:
         return local_rows(self._local)
 
-    @Property(str, notify=changed)
+    @Property(str, notify=scanChanged)
     def scanText(self) -> str:
         return scan_text(self._local)
 
-    @Property(bool, notify=changed)
+    @Property(bool, notify=scanChanged)
     def scanning(self) -> bool:
         return (self._local.get("job") or {}).get("status") == "scanning"
 
@@ -1717,9 +1727,9 @@ class InstallView(QObject):
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
         if kind == "install.found":  # the search on the drives
             job = payload.get("job") or {}
-            if job.get("status") == "scanning":
+            if job.get("status") == "scanning":  # its line alone (Д9.1): the models found come at its end
                 self._local = {**self._local, "job": job}
-                self.changed.emit()
+                self.scanChanged.emit()
             else:
                 self.loadLocal()
             return
@@ -1762,7 +1772,7 @@ class InstallView(QObject):
                         status="downloading",
                         percent=round(100 * done / max(total, 1), 1),
                     )
-            self.changed.emit()
+            self.jobsChanged.emit()  # the installs alone (Д9.1): not the search, the repository, the drives
         elif kind == "install.forgotten":
             self._jobs = [j for j in self._jobs if j["id"] != payload.get("id")]
             if self._jobs_loading and payload.get("id"):

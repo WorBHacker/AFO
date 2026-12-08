@@ -22073,3 +22073,114 @@ def test_the_window_says_the_hubs_refusals_in_plain_words(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def installs_read(run) -> Counter:
+    """What of «Установка моделей»'s view runs while `run` runs, by name: the getters of its properties
+    («Installer.catalog»), counted as `views_read` does (Design.md, Д9.1)."""
+    from PySide6.QtCore import Property
+
+    from app.ui.install_view import InstallView
+
+    names = {value.fget.__code__: f"Installer.{name}" for name, value in vars(InstallView).items()
+             if isinstance(value, Property) and value.fget is not None}  # fmt: skip
+    seen, before = Counter(), sys.getprofile()
+
+    def hook(frame, event, _arg):
+        if event == "call" and frame.f_code in names:
+            seen[names[frame.f_code]] += 1
+
+    sys.setprofile(hook)
+    try:
+        run()
+    finally:
+        sys.setprofile(before)
+    return seen
+
+
+def test_a_downloads_step_reads_again_only_the_installs(qapp):
+    """Design.md, Д9.1 (Installer): the install view had one notify for nearly all its properties, and each step of
+    a download - once a second, for as long as the model downloads - made QML read again every binding of the install
+    page: the search and its filters, the repository, the drives, the tabs - some 130 getters, the settings window
+    open or not (its pages stay made). The search on the drives did the same at each of its steps, for minutes. Now
+    a download's step re-reads what the installs make - the job's row in «Установки», the line on its model's card,
+    the counts, the capsule's line -, and the search on the drives its own line alone; and they still show: the card
+    and the row follow the percent, the tab counts the install, the capsule shows it, the line says how the search
+    goes and, the search done, the models found are listed. Real QML, no screen."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        local = [{"name": f"Local-{n}", "path": f"D:\\LLM\\Local-{n}.gguf", "size": 4_900_000_000, "quant": "Q4_K_M",
+                  "projector": "", "source": "file", "verdict": "gpu", "words": "поместится в видеопамять",
+                  "in_config": ""} for n in range(2)]  # fmt: skip
+        client.found = {"job": {"status": "done", "files": 2}, "at": "2026-12-08T10:00:00Z", "models": local}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.install_view
+        sheet = window.findChild(QObject, "installSheet")
+        window.resize(1400, 900)
+        window.show()
+        app.openUi("install-models")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and view.catalog)
+        view.setTab("local")  # what lies on the drives, a search on Hugging Face: on the page, as a person leaves them
+        wait_until(lambda: not app.bg.busy and len(view.localModels) == 2)
+        view.setTab("search")
+        view.search("tiny")
+        wait_until(lambda: not app.bg.busy and view.found)
+        view.setTab("catalog")
+        view.installRecommended("ggml-org/gemma-4-E4B-it-GGUF")
+        wait_until(lambda: not app.bg.busy and view.jobs)
+        window.grabWindow()
+        tabs = item_named(sheet, "installTabs")
+        assert item_saying(tabs, "Установки (1)") is not None
+        # what a download's step cannot change: on the old code each was read again at each step
+        heavy = {"Installer.repo", "Installer.repoName", "Installer.drives", "Installer.target", "Installer.found",
+                 "Installer.localModels", "Installer.tab", "Installer.purposes", "Installer.searchTasks",
+                 "Installer.searchSizes", "Installer.searchSorts", "Installer.systemText", "Installer.scanText",
+                 "Installer.catalogLoading", "Installer.moreFilters"}  # fmt: skip
+        step = {"id": "j1", "done_bytes": 4_295_000_000, "total_bytes": 8_590_000_000, "speed": 21_700_000}
+        read = installs_read(lambda: send(app, "install.progress", step))
+        assert {"Installer.catalog", "Installer.jobs", "Installer.activeCount"} <= set(read), read
+        assert heavy.isdisjoint(read), read
+        assert sum(read.values()) < 40, read  # on the old code: some 130; the cards made anew read the rest
+        window.grabWindow()
+        line = "50 % · 4,3 ГБ из 8,6 ГБ · 21,7 МБ/с · ещё ≈ 3 мин"
+        assert item_saying(sheet, f"Q8_0 · 8,0 ГБ — {line}") is not None  # the card follows its install
+        assert listed(app)["install"]["percent"] == 50.0  # and the capsule
+        view.setTab("jobs")
+        window.grabWindow()
+        step = {**step, "done_bytes": 6_442_500_000}
+        read = installs_read(lambda: send(app, "install.progress", step))
+        assert heavy.isdisjoint(read) and sum(read.values()) < 40, read
+        window.grabWindow()
+        assert view.jobs[0]["percent"] == 75.0 and item_saying(sheet, view.jobs[0]["progress"]) is not None
+        assert item_saying(tabs, "Установки (1)") is not None and listed(app)["install"]["percent"] == 75.0
+
+        # the search on the drives: each of its steps re-reads its line alone
+        view.setTab("local")
+        view.scanLocal()
+        wait_until(lambda: not app.bg.busy and view.scanning)
+        window.grabWindow()
+        assert not item_named(sheet, "scanDrives").property("visible")
+        going = {"status": "scanning", "folders": 5000, "files": 2, "drive": "D:\\"}
+        read = installs_read(lambda: send(app, "install.found", {"job": going}))
+        assert read and set(read) <= {"Installer.scanText", "Installer.scanning"}, read  # on the old code: 140
+        window.grabWindow()
+        said = "Ищу на дисках: D:\\ — просмотрено папок: 5000, найдено файлов: 2…"
+        assert item_saying(item_named(sheet, "installLocal"), said) is not None
+        client.found = {"job": {"status": "done", "files": 2}, "at": "2026-12-08T10:05:00Z", "models": local[:1]}
+        send(app, "install.found", {"job": client.found["job"]})
+        wait_until(lambda: not app.bg.busy and len(view.localModels) == 1)
+        window.grabWindow()
+        assert item_saying(item_named(sheet, "installLocal"), "Найдено моделей: 1. Список хранится до следующего "
+                                                              "поиска.") is not None  # fmt: skip
+        assert item_named(sheet, "scanDrives").property("visible") and item_named(sheet, "localRow_Local-0")
+        assert item_named(sheet, "localRow_Local-1") is None
+        assert quick.warnings == []
+    finally:
+        quick.close()
