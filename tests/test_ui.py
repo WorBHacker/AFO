@@ -14215,7 +14215,7 @@ def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
         assert capsule.property("text") == "Claude Code ждёт подтверждения — капсула наверху"  # its message first
         app.flash("")
         assert capsule.property("text") == "Ждут подтверждения: 1"  # then who waits for the person
-        assert item_named(capsule, "activityWaiting").isVisible() and item_saying(capsule, "1") is not None
+        assert not item_named(capsule, "activityWaiting").isVisible()  # one waits: its words say it (Д3.2б)
         assert item_saying(capsule, "ещё 1") is not None  # the answer being written
         assert [(r["section"], r["key"]) for r in app.activity.rows] == [
             ("Ждут вас", "approvals"), ("Идёт", "chat-c1"), ("Расходы", "session")]  # fmt: skip
@@ -14237,6 +14237,36 @@ def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
         wait_until(lambda: listed_.property("opened"))
         click(window, item_named(listed_.property("contentItem"), "activityFeed"))  # what the feed's mark did
         wait_until(lambda: window.findChild(QObject, "feedSheet").property("opened"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_capsules_words_and_its_number_say_one_thing(qapp):
+    """Design.md, Д3.2б (the shots of 2026-12-08, З35): the capsule said «Ждут подтверждения: 1» and beside it the
+    number «2» - the number counted all that waits (the approval and a new program), the words the first of them. One
+    waits: its words, no number; more wait: «Ждут вас» and how many, what each is - in the list under it."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        window.show()
+        capsule = item_named(window.contentItem(), "activityCapsule")
+        number = item_named(capsule, "activityWaiting")
+        app.on_event({"type": "approval.requested", "payload": {"approval": dict(APPROVAL)}})
+        app.flash("")
+        assert capsule.property("text") == "Ждут подтверждения: 1" and not number.isVisible()
+        client.program_list = [dict(p) for p in PROGRAMS]  # a new program found: two wait
+        app.programs.load()
+        wait_until(lambda: not app.bg.busy and app.programs.pending)
+        assert capsule.property("text") == "Ждут вас"
+        assert number.isVisible() and item_saying(number, "2") is not None
+        assert [r["key"] for r in app.activity.rows if r["section"] == "Ждут вас"] == ["approvals", "programs"]
         assert quick.warnings == []
     finally:
         quick.close()

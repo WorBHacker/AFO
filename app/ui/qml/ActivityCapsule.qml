@@ -60,7 +60,7 @@ AbstractButton {
         }
         Row {
             id: extra
-            visible: capsule.now.more > 0 || Activity.waiting > 0  // not by its children: they are seen only when it is
+            visible: capsule.now.more > 0 || Activity.waiting > 1  // not by its children: they are seen only when it is
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
@@ -78,7 +78,7 @@ AbstractButton {
             Rectangle {
                 id: count
                 objectName: "activityWaiting"
-                visible: Activity.waiting > 0
+                visible: Activity.waiting > 1  // one waits: its own words say it, «Ждут вас» and how many - more (Д3.2б)
                 width: Math.max(18, number.implicitWidth + 10)
                 height: 18
                 radius: height / 2

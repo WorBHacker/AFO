@@ -33,9 +33,10 @@ def row(key: str, section: str, icon: str, text: str, note: str = "", *, percent
 
 
 def headline(rows: list[dict[str, Any]], flash: str, flash_error: bool) -> dict[str, Any]:
-    """What the capsule says: a short message for its seconds; else the first that waits for the person; else the
-    first that goes on; else «AFO готов». `more` - how many others go on besides the one said: what waits is counted
-    by the capsule's own number (`Activity.waiting`), not twice. `scene` (Д5.2): a short message - a cookie, one that
+    """What the capsule says: a short message for its seconds; else what waits for the person - one: its own words,
+    more: «Ждут вас», their number beside it (`Activity.waiting`, Д3.2б: «Ждут подтверждения: 1» stood beside «2»);
+    else the first that goes on; else «AFO готов». `more` - how many others go on besides the one said: what waits is
+    counted by the capsule's own number, not twice. `scene` (Д5.2): a short message - a cookie, one that
     did not come out - the candle gone out; who waits - the cat watching; nothing - the cat asleep."""
     waiting = [r for r in rows if r["section"] == tr(WAITING)]
     going = [r for r in rows if r["section"] == tr(GOING)]
@@ -44,7 +45,8 @@ def headline(rows: list[dict[str, Any]], flash: str, flash_error: bool) -> dict[
                 "percent": -1, "more": len(going), "scene": "candle-out" if flash_error else "cookie"}  # fmt: skip
     if waiting:
         first = waiting[0]
-        return {"text": first["text"], "icon": first["icon"], "tone": first["tone"], "busy": False,
+        said = first["text"] if len(waiting) == 1 else tr(WAITING)
+        return {"text": said, "icon": first["icon"], "tone": first["tone"], "busy": False,
                 "percent": first["percent"], "more": len(going), "scene": first["scene"]}  # fmt: skip
     if going:
         first = going[0]
