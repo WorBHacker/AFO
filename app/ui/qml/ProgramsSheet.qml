@@ -4,7 +4,10 @@ import QtQuick.Dialogs
 
 // The programs of this computer and what the autonomous agent may control (D43): search, a filter by decision, and
 // per program "allowed" / "denied" (choosing the chosen one again takes the decision back). Not decided: the agent
-// asks before it opens one; in «Полный» (D56) it controls any program that is not denied.
+// asks before it opens one; in «Полный» (D56) it controls any program that is not denied. In rows and cards
+// (Design.md, Д2.8, З40): the introduction is a line with «Подробнее»; a program is a row - its name on the left, its
+// choice on the right, the line under the name what is known of it, its file under «Подробнее»; the settings' search
+// finds a program by its name.
 SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "programsSheet"
@@ -12,171 +15,155 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
     iconName: "shield"
     onAboutToShow: Programs.load()
 
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
+    FoldNote {
+        objectName: "programsIntro"
         text: qsTr("Разрешённой программой автономный агент управляет сам, запрещённую не трогает. Не решённую он откроет, только спросив вас, а в режиме «Полный» управляет любой, кроме запрещённых. Хаб сам находит программы из меню «Пуск» и Microsoft Store и спрашивает о каждой новой.")
-        color: Theme.p.text_soft
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.md
-        lineHeight: 1.3
+        color: Theme.p.muted
     }
 
-    Row {
-        width: parent.width
-        spacing: Theme.gap.md
-        Field {
-            id: search
-            objectName: "programSearch"
-            width: parent.width - scanButton.width - addButton.width - 16
-            height: 32
-            placeholderText: qsTr("Поиск программы")
-            onTextEdited: Programs.setQuery(text)
+    SettingCard {
+        SettingRow {
+            title: qsTr("Найти новые программы")
+            hint: qsTr("Хаб находит их сам и спрашивает о каждой новой")
+            PlainButton {
+                objectName: "programsScan"
+                kind: "primary"
+                iconName: "refresh"
+                text: Programs.scanning ? qsTr("Ищу…") : qsTr("Найти новые")
+                busy: Programs.scanning
+                busyKind: "wave"
+                enabled: !Programs.scanning
+                onClicked: Programs.scan()
+            }
         }
-        PlainButton {
-            id: scanButton
-            objectName: "programsScan"
-            iconName: "refresh"
-            text: Programs.scanning ? qsTr("Ищу…") : qsTr("Найти новые")
-            busy: Programs.scanning
-            busyKind: "wave"
-            enabled: !Programs.scanning
-            onClicked: Programs.scan()
-        }
-        PlainButton {
-            id: addButton
-            iconName: "plus"
-            text: qsTr("Добавить .exe…")
-            onClicked: exeDialog.open()
+        SettingRow {
+            title: qsTr("Добавить вручную")
+            hint: qsTr("Если поиск её не нашёл: укажите её файл .exe")
+            PlainButton {
+                iconName: "plus"
+                text: qsTr("Добавить .exe…")
+                onClicked: exeDialog.open()
+            }
         }
     }
 
+    // the filter by decision: a track over the list (Д1.8)
     Segmented {
+        objectName: "programFilter"
         width: parent.width
         options: Programs.filters
         value: Programs.view
         onPicked: (id) => Programs.setView(id)
     }
 
-    Text {
+    // what the hub's look said: a line, the rest under «Подробнее»; while it looks - its words with the dots (Д10.3)
+    Item {
         width: parent.width
-        wrapMode: Text.Wrap
-        text: Programs.status
-        leftPadding: statusDots.room
-        WaitDots { id: statusDots; objectName: "programsStatusDots"; kind: "wave" }
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.sm
+        height: Programs.scanning ? statusLine.height : statusNote.height
+        FoldNote {
+            id: statusNote
+            objectName: "programsStatus"
+            visible: !Programs.scanning
+            text: Programs.status
+        }
+        Text {
+            id: statusLine
+            visible: Programs.scanning
+            width: parent.width
+            elide: Text.ElideRight
+            text: Programs.status
+            leftPadding: statusDots.room
+            WaitDots { id: statusDots; objectName: "programsStatusDots"; kind: "wave" }
+            color: Theme.p.faint
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
+        }
     }
 
-    Text {
-        visible: Programs.empty
-        width: parent.width
-        topPadding: 16 + programsDots.room
-        horizontalAlignment: Text.AlignHCenter
-        text: Programs.scanning ? qsTr("Ищу программы…") : qsTr("Здесь ничего нет")
-        WaitDots { id: programsDots; kind: "wave"; size: "lg"; above: true; visible: Programs.scanning }
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.md
-    }
-
-    // a list of a few hundred programs: only the rows in view exist
-    ListView {
-        id: list
-        objectName: "programList"
-        width: parent.width
-        height: Math.max(160, sheet.height - 60 - y - 36)
-        clip: true
-        model: Programs.rowModel
-        boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ThinScrollBar {}
-        delegate: Item {
-            id: row
-            required property string id
-            required property string name
-            required property string detail
-            required property string path
-            required property string decision
-            required property bool fresh
-            required property bool removed
-            required property bool manual
-            width: list.width
-            height: 58
-            opacity: removed ? 0.6 : 1
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.bottomMargin: 2
-                radius: Theme.radius.md
-                color: hover.hovered ? Theme.p.item_hover : "transparent"
-                HoverHandler { id: hover }
+    SettingCard {
+        id: listCard
+        SettingRow {
+            id: searchRow
+            title: qsTr("Найти в списке")
+            Field {
+                objectName: "programSearch"
+                width: 220
+                placeholderText: qsTr("Поиск программы")
+                onTextEdited: Programs.setQuery(text)
             }
-            Column {
-                x: 10
-                width: parent.width - choice.width - (remove.visible ? remove.width + 6 : 0) - 30
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Theme.gap.hair
+        }
+        Rectangle {  // the hairline under the search: the list's first row has none of its own
+            x: 16
+            width: parent.width - 32
+            height: 1
+            color: Theme.p.hairline
+        }
+        // a list of a few hundred programs: only the rows in view exist. As tall as its rows, at most what the
+        // tallest settings window leaves it - not the window's height now, which follows the page (Д2.7)
+        ListView {
+            id: list
+            objectName: "programList"
+            width: parent.width
+            height: Math.min(contentHeight, Math.max(180, (sheet.window ? sheet.window.tallest : 720) - 92 - listCard.y
+                                                          - searchRow.height - 1))
+            clip: true
+            model: Programs.rowModel
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}
+            delegate: SettingRow {
+                id: program
+                required property string id
+                required property string name
+                required property string detail
+                required property string path
+                required property string decision
+                required property bool fresh
+                required property bool removed
+                required property bool manual
+                width: list.width
+                title: name
+                hint: detail
+                warn: removed  // «не найдена на компьютере» in its line
+                more: path
                 Row {
-                    width: parent.width
-                    spacing: Theme.gap.sm
+                    spacing: Theme.gap.md
                     Text {
-                        width: Math.min(implicitWidth, parent.width - (newMark.visible ? newMark.width + 6 : 0))
-                        text: row.name
-                        elide: Text.ElideRight
-                        color: Theme.p.text
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.md
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
-                        id: newMark
-                        visible: row.fresh
+                        visible: program.fresh
+                        anchors.verticalCenter: parent.verticalCenter
                         text: qsTr("новая")
                         color: Theme.p.accent
                         font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.xs
+                        font.pixelSize: Theme.font.sm
+                    }
+                    Segmented {
+                        objectName: "programChoice"
                         anchors.verticalCenter: parent.verticalCenter
+                        options: [{ id: "allow", name: qsTr("Разрешена") }, { id: "deny", name: qsTr("Запрещена") }]
+                        value: program.decision
+                        onPicked: (id) => Programs.decide(program.id, id === program.decision ? "" : id)
+                    }
+                    PlainButton {  // only a program added by hand leaves the list
+                        objectName: "programRemove"
+                        visible: program.manual
+                        anchors.verticalCenter: parent.verticalCenter
+                        kind: "quiet"
+                        text: qsTr("Убрать")
+                        onClicked: Programs.removeProgram(program.id)
                     }
                 }
-                Text {
-                    width: parent.width
-                    visible: text !== ""
-                    text: row.detail
-                    elide: Text.ElideRight
-                    color: Theme.p.muted
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                }
-                Text {
-                    width: parent.width
-                    text: row.path
-                    elide: Text.ElideMiddle
-                    color: Theme.p.faint
-                    font.family: Theme.monoFont
-                    font.pixelSize: Theme.font.xs
-                }
             }
-            Segmented {
-                id: choice
-                anchors.right: remove.visible ? remove.left : parent.right
-                anchors.rightMargin: remove.visible ? 6 : 8
-                anchors.verticalCenter: parent.verticalCenter
-                width: 220
-                options: [{ id: "allow", name: qsTr("Разрешена") }, { id: "deny", name: qsTr("Запрещена") }]
-                value: row.decision
-                onPicked: (id) => Programs.decide(row.id, id === row.decision ? "" : id)
-            }
-            IconButton {
-                id: remove
-                visible: row.manual
-                anchors.right: parent.right
-                anchors.rightMargin: 4
-                anchors.verticalCenter: parent.verticalCenter
-                iconName: "trash"
-                tip: qsTr("Убрать из списка (добавлена вручную)")
-                onClicked: Programs.removeProgram(row.id)
-            }
+        }
+        Text {  // nothing in the list: in the middle, the large dots over the words while the hub looks
+            visible: Programs.empty
+            width: parent.width
+            topPadding: Theme.gap.xl3 + programsDots.room
+            bottomPadding: Theme.gap.xl3
+            horizontalAlignment: Text.AlignHCenter
+            text: Programs.scanning ? qsTr("Ищу программы…") : qsTr("Здесь ничего нет")
+            WaitDots { id: programsDots; kind: "wave"; size: "lg"; above: true; visible: Programs.scanning }
+            color: Theme.p.faint
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.md
         }
     }
 

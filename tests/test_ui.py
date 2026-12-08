@@ -20511,3 +20511,95 @@ def test_the_windows_in_the_middle_are_rows_and_cards_with_one_main_button(qapp)
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_the_agents_programs_and_folders_are_rows_the_settings_search_finds(qapp):
+    """Design.md, Д2.8 (З40): «Программы для агента» and «Папки и сайты для агента» were of the old look - a grey
+    paragraph of three to five lines on top, a program a block of three lines with its choice beside it, a folder a
+    line with a mark and icons, the search field named only by its grey hint, no main button on «Программы»; the
+    settings' search found none of them. Now each program and each folder is a row: its name (a folder's path) on
+    the left, its choice on the right on the same line; an introduction is a line with «Подробнее»; a field has the
+    name of its row; one main button a page; and the search finds a program and a folder by their names and opens
+    the page at the row."""
+    from PySide6.QtCore import QEvent, QMetaObject, QObject, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the page
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.resize(1440, 900)
+        quick.window.show()
+        quick.window.requestActivate()
+        named = {"programsSheet": ("7-Zip", "Блокнот", "Telegram"), "agentAccessSheet": ("D:/Reports",)}
+        for name, titles in named.items():
+            page = quick.window.findChild(QObject, name)
+            QMetaObject.invokeMethod(page, "open")
+            wait_until(lambda p=page: p.property("opened") and not app.bg.busy)
+            quick.window.grabWindow()
+            everything = items_below(page)
+            rows = {i.property("title"): i for i in everything if i.property("settingRow") and i.isVisible()}
+            for title in titles:
+                assert title in rows, (name, title)  # the old code: no rows - blocks and lines of their own
+                row = rows[title]
+                words, control, box = item_saying(row, title), item_named(row, "rowControl"), scene_box(row)
+                place = scene_box(control)
+                assert not row.property("below") and control.width() > 0, (name, title)
+                assert abs(scene_box(words).left() - (box.left() + 16)) <= 1, (name, title)
+                assert abs(place.right() - (box.right() - 16)) <= 1, (name, title)
+                assert scene_box(words).right() <= place.left(), (name, title)
+                assert place.top() < scene_box(words).bottom() and scene_box(words).top() < place.bottom(), title
+            # an introduction is a line and «Подробнее»: more than one line only under a row's words
+            wide = [i for i in everything if i.isVisible() and i.metaObject().className().startswith("QQuickText")
+                    and (i.property("lineCount") or 0) > 1]  # fmt: skip
+            for text in wide:
+                owner = text.parentItem()
+                while owner is not None and not (owner.property("settingRow") and owner.property("below")):
+                    owner = owner.parentItem()
+                assert owner is not None, (name, text.property("text")[:60])
+            # a field is named by the row it stands in, not by its grey hint alone
+            for field in [i for i in everything if i.isVisible() and i.property("placeholderText") is not None]:
+                owner = field.parentItem()
+                while owner is not None and not (owner.property("settingRow") and owner.property("title")):
+                    owner = owner.parentItem()
+                assert owner is not None, (name, field.objectName())
+            primary = [i for i in everything if i.isVisible() and i.property("kind") == "primary"]
+            assert len(primary) == 1, (name, [i.property("text") for i in primary])
+
+        win = quick.window.findChild(QObject, "settingsWindow")
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        field = item_named(nav, "settingsSearch")
+        found = item_named(win.property("contentItem"), "settingsFound")
+
+        def search(text):
+            click(quick.window, field)
+            QTest.keyClick(quick.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            for char in text:  # typed over what was chosen
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QApplication.sendEvent(
+                        quick.window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, char)
+                    )
+            quick.window.grabWindow()
+            return [i for i in items_below(found) if i.objectName() == "settingsHit"]
+
+        def said(hits):
+            return [(h.property("text"), h.property("where")) for h in hits]
+
+        assert ("D:/Reports", "Папки и сайты для агента") in said(search("reports"))  # a folder by its path
+        hits = search("7-zip")
+        assert ("7-Zip", "Программы для агента") in said(hits)  # a program by its name
+        click(quick.window, next(h for h in hits if h.property("text") == "7-Zip"))
+        programs = quick.window.findChild(QObject, "programsSheet")
+        wait_until(lambda: programs.property("opened"))
+        row = next(i for i in items_below(programs) if i.property("settingRow") and i.property("title") == "7-Zip")
+        wait_until(lambda: row.property("lit"))  # the page at its row, lit for a moment
+        assert quick.warnings == []
+    finally:
+        quick.close()
