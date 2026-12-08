@@ -258,38 +258,13 @@ FocusScope {
                         delegate: Column {
                             id: part
                             required property var modelData
-                            Row {
-                                spacing: Theme.gap.sm
-                                AbstractButton {
-                                    objectName: "approvalHunk_" + part.modelData.index
-                                    width: 15
-                                    height: 15
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    focusPolicy: Qt.NoFocus  // the card keeps the keyboard
-                                    onClicked: Approvals.tickHunk(card.requestId, part.modelData.index)
-                                    background: Rectangle {
-                                        radius: Theme.radius.xs
-                                        color: part.modelData.ticked ? Theme.p.item_selected : "transparent"
-                                        border.color: part.modelData.ticked ? Theme.p.accent : Theme.p.hairline_strong
-                                    }
-                                    contentItem: Item {
-                                        Icon {
-                                            anchors.centerIn: parent
-                                            visible: part.modelData.ticked
-                                            name: "check"
-                                            size: 11
-                                            tint: Theme.p.accent
-                                        }
-                                    }
-                                }
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: part.modelData.number + "  " + part.modelData.header
-                                    textFormat: Text.PlainText
-                                    color: part.modelData.ticked ? Theme.p.accent : Theme.p.faint
-                                    font.family: Theme.monoFont
-                                    font.pixelSize: Theme.font.sm
-                                }
+                            Tick {  // its number and its place in the file: the number ticks it from the keyboard
+                                objectName: "approvalHunk_" + part.modelData.index
+                                focusPolicy: Qt.NoFocus  // the card keeps the keyboard
+                                code: true
+                                checked: part.modelData.ticked
+                                text: part.modelData.number + "  " + part.modelData.header
+                                onSwitched: Approvals.tickHunk(card.requestId, part.modelData.index)
                             }
                             Repeater {
                                 model: part.modelData.lines

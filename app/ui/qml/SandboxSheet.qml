@@ -18,58 +18,6 @@ WindowSheet {  // a window in the middle (Д3.4)
 
     readonly property bool oneApply: Sandbox.taskCount === 0 && Sandbox.projects.length === 1
 
-    // a tick: all (a check), part (a bar: some hunks of the file), none
-    component Tick: AbstractButton {
-        id: tick
-        property string mark: "all"
-        property string label: ""
-        implicitHeight: 24
-        implicitWidth: Math.min(tickLabel.implicitWidth + 30, parent && parent.width > 0 ? parent.width : Infinity)
-        hoverEnabled: true
-        enabled: !Sandbox.busy
-        background: Rectangle {
-            radius: Theme.radius.sm
-            color: tick.hovered ? Theme.p.item_hover : "transparent"
-        }
-        contentItem: Item {
-            Rectangle {
-                x: 4
-                width: 15
-                height: 15
-                radius: Theme.radius.xs
-                anchors.verticalCenter: parent.verticalCenter
-                color: tick.mark !== "none" ? Theme.p.item_selected : "transparent"
-                border.color: tick.mark !== "none" ? Theme.p.accent : Theme.p.hairline_strong
-                Icon {
-                    anchors.centerIn: parent
-                    visible: tick.mark === "all"
-                    name: "check"
-                    size: 11
-                    tint: Theme.p.accent
-                }
-                Rectangle {
-                    anchors.centerIn: parent
-                    visible: tick.mark === "part"
-                    width: 8
-                    height: 2
-                    radius: height / 2
-                    color: Theme.p.accent
-                }
-            }
-            Text {
-                id: tickLabel
-                x: 26
-                width: Math.max(0, Math.min(implicitWidth, tick.width - x))
-                elide: Text.ElideMiddle
-                anchors.verticalCenter: parent.verticalCenter
-                text: tick.label
-                color: tick.mark !== "none" ? Theme.p.text_soft : Theme.p.faint
-                font.family: Theme.monoFont
-                font.pixelSize: Theme.font.sm
-            }
-        }
-    }
-
     // one project's changes, a card: its name on the left (its acts on the right when it is the chat's own), the
     // files, the diff. `main`: its «Применить» is the window's one main button
     component Entry: Rectangle {
@@ -136,12 +84,15 @@ WindowSheet {  // a window in the middle (Д3.4)
             // a tick per file (17.1) over the whole diff - a hub that sends no hunks
             Repeater {
                 model: entry.modelData.hunked ? [] : entry.modelData.files
-                delegate: Tick {
+                delegate: Tick {  // the whole file
                     required property var modelData
-                    objectName: "sandboxFile_" + modelData.path
-                    mark: modelData.ticked ? "all" : "none"
-                    label: modelData.label
-                    onClicked: Sandbox.tick(modelData.key)
+                    objectName: "sandboxWhole_" + modelData.path
+                    maxWidth: parent ? parent.width : Infinity
+                    code: true
+                    enabled: !Sandbox.busy
+                    checked: modelData.ticked
+                    text: modelData.label
+                    onSwitched: Sandbox.tick(modelData.key)
                 }
             }
             Rectangle {
@@ -165,11 +116,13 @@ WindowSheet {  // a window in the middle (Д3.4)
                                 id: file
                                 required property var modelData
                                 spacing: Theme.gap.xxs
-                                Tick {
+                                Tick {  // all of the file, a part of it (some hunks) or none
                                     objectName: "sandboxFile_" + file.modelData.path
+                                    code: true
+                                    enabled: !Sandbox.busy
                                     mark: file.modelData.state
-                                    label: file.modelData.label
-                                    onClicked: Sandbox.tick(file.modelData.key)
+                                    text: file.modelData.label
+                                    onSwitched: Sandbox.tick(file.modelData.key)
                                 }
                                 Repeater {
                                     model: file.modelData.hunks
@@ -181,9 +134,11 @@ WindowSheet {  // a window in the middle (Д3.4)
                                             visible: file.modelData.choosable
                                             objectName: file.modelData.choosable
                                                         ? "sandboxHunk_" + file.modelData.path + "_" + hunk.modelData.index : ""
-                                            mark: hunk.modelData.ticked ? "all" : "none"
-                                            label: hunk.modelData.number + "  " + hunk.modelData.header
-                                            onClicked: Sandbox.tickHunk(file.modelData.key, hunk.modelData.index)
+                                            code: true
+                                            enabled: !Sandbox.busy
+                                            checked: hunk.modelData.ticked
+                                            text: hunk.modelData.number + "  " + hunk.modelData.header
+                                            onSwitched: Sandbox.tickHunk(file.modelData.key, hunk.modelData.index)
                                         }
                                         Repeater {
                                             model: hunk.modelData.lines
@@ -259,9 +214,12 @@ WindowSheet {  // a window in the middle (Д3.4)
                 delegate: Tick {
                     required property var modelData
                     objectName: "sandboxHidden_" + modelData.path
-                    mark: modelData.ticked ? "all" : "none"
-                    label: modelData.label
-                    onClicked: Sandbox.tick(modelData.key)
+                    maxWidth: parent ? parent.width : Infinity
+                    code: true
+                    enabled: !Sandbox.busy
+                    checked: modelData.ticked
+                    text: modelData.label
+                    onSwitched: Sandbox.tick(modelData.key)
                 }
             }
         }

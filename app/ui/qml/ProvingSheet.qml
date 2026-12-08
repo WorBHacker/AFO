@@ -37,36 +37,6 @@ WindowSheet {  // a window in the middle (Д3.4)
         height: 1
         color: Theme.p.hairline
     }
-    component Tick: AbstractButton {
-        id: tick
-        property bool on: false
-        implicitHeight: 28
-        readonly property real room: parent && parent.width > 0 ? parent.width : Infinity
-        implicitWidth: tickRow.implicitWidth + 8
-        hoverEnabled: true
-        contentItem: Row {
-            id: tickRow
-            spacing: Theme.gap.md
-            Rectangle {
-                width: 16
-                height: 16
-                radius: Theme.radius.sm
-                anchors.verticalCenter: parent.verticalCenter
-                color: tick.on ? Theme.p.accent : "transparent"
-                border.color: tick.on ? Theme.p.accent : Theme.p.hairline_strong
-                Icon { anchors.centerIn: parent; visible: tick.on; name: "check"; size: 12; tint: Theme.p.on_accent }
-            }
-            Text {
-                width: Math.max(0, Math.min(implicitWidth, tick.room - 32))
-                elide: Text.ElideRight
-                text: tick.text
-                color: Theme.p.text
-                font.family: Theme.uiFont
-                font.pixelSize: Theme.font.md
-                anchors.verticalCenter: parent.verticalCenter
-            }
-        }
-    }
 
     FoldNote {
         objectName: "provingAbout"
@@ -198,9 +168,10 @@ WindowSheet {  // a window in the middle (Д3.4)
                             required property var modelData
                             objectName: "examModel_" + index
                             required property int index
-                            on: modelData.chosen
+                            maxWidth: parent ? parent.width : Infinity
+                            checked: modelData.chosen
                             text: modelData.name
-                            onClicked: Proving.toggleModel(modelData.id)
+                            onSwitched: Proving.toggleModel(modelData.id)
                             ToolTip.visible: hovered
                             ToolTip.delay: 600
                             ToolTip.text: modelData.note
@@ -209,9 +180,10 @@ WindowSheet {  // a window in the middle (Д3.4)
                 }
                 Tick {
                     objectName: "examJudge"
-                    on: Proving.judge
+                    maxWidth: parent.width
+                    checked: Proving.judge
                     text: qsTr("Проверяющая модель тоже (роль «Проверка цели»)")
-                    onClicked: Proving.setJudge(!Proving.judge)
+                    onSwitched: (on) => Proving.setJudge(on)
                 }
             }
         }
@@ -226,9 +198,11 @@ WindowSheet {  // a window in the middle (Д3.4)
                     model: Proving.tasks
                     delegate: Tick {
                         required property var modelData
-                        on: modelData.chosen
+                        objectName: "examTask_" + modelData.id
+                        maxWidth: parent ? parent.width : Infinity
+                        checked: modelData.chosen
                         text: modelData.title
-                        onClicked: Proving.toggleTask(modelData.id)
+                        onSwitched: Proving.toggleTask(modelData.id)
                     }
                 }
             }

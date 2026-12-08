@@ -233,7 +233,7 @@ WindowSheet {  // a window in the middle (Д3.4)
                 spacing: Theme.gap.xxs
                 Repeater {
                     model: Agents.projectChoices
-                    delegate: OnOff {
+                    delegate: Tick {  // some of the projects: a tick, as the projects on a chat's map (Д0.3в)
                         required property var modelData
                         objectName: "agentProject_" + modelData.id
                         maxWidth: parent ? parent.width : Infinity

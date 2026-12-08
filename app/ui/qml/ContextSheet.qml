@@ -28,50 +28,6 @@ Sheet {
         font.weight: Font.DemiBold
     }
 
-    // a project on or off the map: a tick, its name, what it is to the chat
-    component MapTick: AbstractButton {
-        id: tick
-        property bool on: false
-        property string note: ""
-        width: parent ? parent.width : implicitWidth
-        implicitHeight: 28
-        hoverEnabled: true
-        background: Rectangle { radius: Theme.radius.sm; color: tick.hovered ? Theme.p.item_hover : "transparent" }
-        contentItem: Item {
-            Rectangle {
-                id: box
-                x: 4
-                width: 16
-                height: 16
-                radius: Theme.radius.sm
-                anchors.verticalCenter: parent.verticalCenter
-                color: tick.on ? Theme.p.accent : "transparent"
-                border.color: tick.on ? Theme.p.accent : Theme.p.hairline_strong
-                Icon { anchors.centerIn: parent; visible: tick.on; name: "check"; size: 12; tint: Theme.p.on_accent }
-            }
-            Text {
-                id: tickName
-                x: 30
-                width: Math.max(0, Math.min(implicitWidth, parent.width - x - tickNote.implicitWidth - 12))
-                anchors.verticalCenter: parent.verticalCenter
-                elide: Text.ElideRight
-                text: tick.text
-                color: Theme.p.text
-                font.family: Theme.uiFont
-                font.pixelSize: Theme.font.md
-            }
-            Text {
-                id: tickNote
-                x: tickName.x + tickName.width + 8
-                anchors.verticalCenter: parent.verticalCenter
-                text: tick.note
-                color: Theme.p.faint
-                font.family: Theme.uiFont
-                font.pixelSize: Theme.font.sm
-            }
-        }
-    }
-
     SectionTitle { text: qsTr("Что идёт со следующими сообщениями") }
     Row {
         spacing: Theme.gap.md
@@ -106,13 +62,14 @@ Sheet {
         }
         Repeater {
             model: App.contextMapRows
-            delegate: MapTick {
+            delegate: Tick {  // a project on or off the map: its name, what it is to the chat
                 required property var modelData
                 objectName: "mapProject_" + modelData.name
-                on: modelData.on
+                width: parent ? parent.width : implicitWidth
+                checked: modelData.on
                 text: modelData.name
                 note: modelData.note
-                onClicked: App.toggleMapProject(modelData.id)
+                onSwitched: App.toggleMapProject(modelData.id)
             }
         }
         PlainButton {

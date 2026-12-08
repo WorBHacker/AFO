@@ -17872,8 +17872,9 @@ def test_a_main_button_that_waits_for_words_stays_bright_and_puts_the_cursor_the
 
 
 def declared_switches():
-    """How many switches (Segmented, FilterRow, OnOff) each QML file declares - not the one inside an inline component
-    that is itself the switch (FilterRow's own Segmented)."""
+    """How many switches (Segmented, FilterRow, OnOff, Tick) each QML file declares - not the one inside an inline
+    component that is itself the switch (FilterRow's own Segmented); those inside another inline component (the
+    sandbox's Entry with its ticks) are the file's own."""
     import re
     from pathlib import Path
 
@@ -17881,9 +17882,9 @@ def declared_switches():
     for qml in sorted((Path(__file__).parent.parent / "app" / "ui" / "qml").glob("*.qml")):
         depth, inside = 0, None
         for line in qml.read_text(encoding="utf-8").splitlines():
-            if inside is None and re.match(r"\s*component\s+\w+\s*:", line):
+            if inside is None and re.match(r"\s*component\s+(Segmented|FilterRow|OnOff|Tick)\s*:", line):
                 inside = depth
-            elif re.search(r"\b(Segmented|FilterRow|OnOff)\s*\{", line) and inside is None:
+            elif re.search(r"\b(Segmented|FilterRow|OnOff|Tick)\s*\{", line) and inside is None:
                 out[qml.name] = out.get(qml.name, 0) + 1
             depth += line.count("{") - line.count("}")
             if inside is not None and depth <= inside:
@@ -17892,11 +17893,14 @@ def declared_switches():
 
 
 def on_off(switch):
-    """The window's one on/off (Design.md, Д0.3а): its options are "on" and "off", its choice is `checked`."""
-    return switch.metaObject().className().startswith("OnOff_QML")
+    """The window's one on/off (Design.md, Д0.3а) and its one tick (Д0.3в): their options are "on" and "off", the
+    on/off's choice is `checked`, the tick's - its `mark` ("all"; "part" and "none" are off)."""
+    return switch.metaObject().className().startswith(("OnOff_QML", "Tick_QML"))
 
 
 def switch_value(switch):
+    if switch.metaObject().className().startswith("Tick_QML"):
+        return "on" if switch.property("mark") == "all" else "off"
     if on_off(switch):
         return "on" if switch.property("checked") else "off"
     return switch.property("value")
@@ -17929,7 +17933,7 @@ def switches_in(root):
         for child in item.childItems():
             if not child.isVisible():
                 continue
-            if child.metaObject().className().startswith(("Segmented_QML", "OnOff_QML")):
+            if child.metaObject().className().startswith(("Segmented_QML", "OnOff_QML", "Tick_QML")):
                 found.append(child)
             walk(child)
 
@@ -17998,7 +18002,8 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
     options bring up too: the clicked option lights, and its owner's choice is it (a form that keeps the choice
     itself - budgets, a project's cloud - sets it; the others' owners change what `value` is bound to). Every switch
     the QML declares is reached, but those the window never shows (UNSHOWN_SWITCHES). Design.md, Д0.3а: the one
-    on/off (OnOff) too - its knob follows a click only through its owner, as Segmented's choice does."""
+    on/off (OnOff) too - its knob follows a click only through its owner, as Segmented's choice does; Д0.3в: and the
+    one tick (Tick) - a write's hunks on its card, an exam's models and tasks, a sandbox's files and hunks."""
     from PySide6.QtCore import QMetaObject, QObject, QUrl
 
     from app.ui.main import QuickApp
@@ -18041,6 +18046,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                     for n, text in ((2, FILES["src/app.py"]), (1, "old\n"))]  # fmt: skip
         client.history = lambda project_id, path="": [dict(v) for v in versions] if path else []
         client.version = lambda version_id, against="previous": {"diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"}
+        client.pending = [{**APPROVAL, "preview": PARTED}]  # a write of three hunks: a tick each, on its card (Д0.3в)
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         window.resize(1280, 900)
@@ -18075,6 +18081,8 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
             sweep(window, root, seen, broken, expect)
 
         app.openChat("c1")
+        wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
+        window.findChild(QObject, "chatApprovalCard").setProperty("details", True)  # its hunks are on «Подробнее»
         go(window.contentItem())
         app.setMode("projects")
         app.projects.openProject("p1")
@@ -18157,6 +18165,24 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                 sample.write_bytes(json.dumps(client.export_settings()).encode("utf-8"))
                 assert app.transfer_view.openFile(sample.as_uri())
                 wait_until(lambda: app.transfer_view.parts)
+            elif kind == "ProvingSheet":  # the exam's tasks: a tick each (Д0.3в)
+                exam_task = {"id": "fizzbuzz", "title": "FizzBuzz с тестами", "level": "лёгкое", "about": "Тесты.",
+                             "objective": "…", "limits": {"max_turns": 12, "max_minutes": 20},
+                             "criteria": 1, "hidden": 2}  # fmt: skip
+                client.proving_tasks = lambda t=exam_task: [dict(t)]
+                client.proving_runs = client.proving_exams = list
+                app.proving_view.load()  # what «Полигон» in the menu does before it opens the sheet
+                wait_until(lambda: app.proving_view.tasks)
+            elif kind == "SandboxSheet":  # the chat writes to a copy: its files and hunks wait for the ticks (Д0.3в)
+                client.sandboxed = [{"project_id": "p1", "name": "LocalChat", "exists": True, "diff": "",
+                                     "files": [{"path": "conf.py", "status": "changed", "hunks": PARTED_HUNKS}],
+                                     "hidden": [{"path": ".env"}]},
+                                    {"project_id": "p2", "name": "Сайт", "exists": True,  # a hub that sends no hunks
+                                     "diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n",
+                                     "files": [{"path": "x", "status": "changed"}]}]  # fmt: skip
+                mode = app.contextSettings.get("mode") or "ask"
+                app.setChatMode("sandbox")
+                wait_until(lambda: not app.bg.busy and len(app.sandbox_view.projects) == 2)
             QMetaObject.invokeMethod(sheet, "open")
             wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
             body = sheet.property("contentItem")
@@ -18182,6 +18208,10 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                 app.install_view.closeRepo()
             QMetaObject.invokeMethod(sheet, "close")
             wait_until(lambda s=sheet: not s.property("visible"))
+            if kind == "SandboxSheet":
+                client.sandboxed = []
+                app.setChatMode(mode)
+                wait_until(lambda: not app.bg.busy)
 
         assert broken == []
         declared = declared_switches()
@@ -18191,7 +18221,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         for file, _ in UNSHOWN_SWITCHES:
             reached[file] = reached.get(file, 0) + 1
         assert reached == declared
-        assert sum(declared.values()) >= 93  # Д0.3а: the on/offs too
+        assert sum(declared.values()) >= 106  # Д0.3а: the on/offs too; Д0.3в: the ticks
     finally:
         quick.close()
 
@@ -20922,6 +20952,134 @@ def test_the_models_settings_are_rows_and_cards_the_search_finds(qapp):
         flick = item_named(sheet, "sheetFlick")
         top = scene_box(row).y() - scene_box(flick).y()
         assert top >= 0 and top + row.height() <= flick.height()  # scrolled to it
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def tick_ink_offset(window, tick):
+    """How far the middle of what a tick's box shows (its check, its bar) stands from the box's own middle, in points
+    (x, y): the span of the columns and of the rows it covers, each end to a part of a point - by how much of its last
+    column or row the drawing covers."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor
+
+    box = next(i for i in _items(tick) if i.inherits("QQuickRectangle") and 14 <= i.width() <= 18
+               and i.width() == i.height())  # fmt: skip
+    image = window.grabWindow()
+    corner = box.mapToScene(QPointF(0, 0))
+    x0, y0, side = round(corner.x()), round(corner.y()), round(box.width())
+    inner = range(2, side - 2)  # inside the edge and its round corners
+
+    def rgb(x, y):
+        c = QColor(image.pixelColor(x0 + x, y0 + y))
+        return c.redF(), c.greenF(), c.blueF()
+
+    ground = rgb(side // 2, 1 if side < 16 else 2)  # the box's top middle: no check, no bar there
+    pixels = {(x, y): rgb(x, y) for x in inner for y in inner}
+    ink = max(pixels.values(), key=lambda c: sum((a - b) ** 2 for a, b in zip(c, ground, strict=True)))
+    span = [a - b for a, b in zip(ink, ground, strict=True)]
+    norm = sum(s * s for s in span)
+
+    def cover(c):
+        return max(0.0, min(1.0, sum((a - b) * s for a, b, s in zip(c, ground, span, strict=True)) / norm))
+
+    def middle(along):
+        profile = {}
+        for (x, y), c in pixels.items():
+            key = x if along == "x" else y
+            profile[key] = max(profile.get(key, 0.0), cover(c))
+        lit = [k for k in sorted(profile) if profile[k] > 0.05]
+        first, last = lit[0], lit[-1]
+        return ((first + 1 - profile[first]) + (last + profile[last])) / 2 - side / 2
+
+    return round(middle("x"), 2), round(middle("y"), 2)
+
+
+def test_some_of_a_list_is_chosen_by_one_tick_its_check_in_the_middle(qapp):
+    """Design.md, Д0.3в (З36, the shots of 2026-12-08): a tick was drawn four times, by copies of its own - the
+    projects on a chat's map, an exam's models, a sandbox's files and hunks, a write's hunks on its card - and an
+    agent's projects were switches: one thing, «which of these», in two looks. Now one Tick everywhere, filled lavender
+    when ticked (the user's choice of the three). And its check stands in the box's middle (the user: «у жеста
+    одобрительного центр чуть смешно»): what the check covers is as far from the box's left as from its right, from
+    its top as from its bottom - within a third of a point; a part's bar too."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    qml = Path(__file__).parent.parent / "app" / "ui" / "qml"
+    own = sorted(f.name for f in qml.glob("*.qml")
+                 if re.search(r"component\s+\w*Tick\s*:", f.read_text(encoding="utf-8")))  # fmt: skip
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = [{**APPROVAL, "preview": PARTED}]  # a write of three hunks on its card
+        client.sandboxed = [{"project_id": "p1", "name": "LocalChat", "exists": True, "diff": "",
+                             "files": [{"path": "conf.py", "status": "changed", "hunks": PARTED_HUNKS}],
+                             "hidden": [{"path": ".env"}]}]  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
+        window.resize(1280, 900)
+        opened(app)
+        card = window.findChild(QObject, "chatApprovalCard")
+        card.setProperty("details", True)
+        wait_until(lambda: item_named(card, "approvalHunk_0") is not None)
+        found = {}
+
+        def find(root, name):  # its kind at once: a list's rows are made anew when the list changes
+            item = item_named(root, name)
+            found[name] = item.metaObject().className().split("_QML")[0]
+            return item
+
+        offsets = {"approvalHunk_0": tick_ink_offset(window, find(card, "approvalHunk_0"))}
+
+        app.proving_view.setJudge(True)  # the exam's «Проверяющая модель тоже», ticked
+        sheet = window.findChild(QObject, "provingSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        body = sheet.property("contentItem")
+        offsets["examJudge"] = tick_ink_offset(window, find(body, "examJudge"))
+        find(body, "examModel_0")
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: not sheet.property("visible"))
+
+        view = app.sandbox_view
+        app.setChatMode("sandbox")  # the chat writes to a copy: its files and hunks wait for the ticks
+        wait_until(lambda: not app.bg.busy and view.projects)
+        view.tickHunk(view.projects[0]["files"][0]["key"], 1)  # two hunks of three: the file's tick says «a part»
+        sheet = window.findChild(QObject, "sandboxSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        body = sheet.property("contentItem")
+        wait_until(lambda: item_named(body, "sandboxHunk_conf.py_2") is not None)
+        part = find(body, "sandboxFile_conf.py")
+        assert part.property("mark") == "part"
+        offsets["sandboxFile_conf.py"] = tick_ink_offset(window, part)  # the part's bar
+        offsets["sandboxHunk_conf.py_0"] = tick_ink_offset(window, find(body, "sandboxHunk_conf.py_0"))
+        find(body, "sandboxHidden_.env")
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: not sheet.property("visible"))
+
+        sheet = window.findChild(QObject, "agentsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and app.agents.runs)
+        find(sheet.property("contentItem"), "agentProject_p1")
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: not sheet.property("visible"))
+
+        app.setContextLayer("map", True)  # the projects on the chat's map, each with its tick
+        wait_until(lambda: not app.bg.busy and app.contextSettings.get("map") and app.contextMapRows)
+        sheet = window.findChild(QObject, "contextSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        find(sheet.property("contentItem"), "mapProject_LocalChat")
+
+        far = {name: xy for name, xy in offsets.items() if max(abs(xy[0]), abs(xy[1])) > 0.33}
+        assert (own, far, found) == ([], {}, dict.fromkeys(found, "Tick")), offsets  # the old code: four copies,
+        # their checks off the middle; the agent's projects switches
         assert quick.warnings == []
     finally:
         quick.close()
