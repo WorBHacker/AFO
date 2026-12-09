@@ -96,6 +96,7 @@ class Change(Photo):
     fade: float | None = Field(default=None, ge=d.FADE_S[0], le=d.FADE_S[1])
     checks: bool | None = None
     retakes: bool | None = None  # (63.1г)
+    after: dict | None = None  # (63.1к) {size, motion}: «Улучшить ролик» by itself once the film is joined; {} - not
     sound: bool | None = None
     reshoot: bool | None = None  # (63.1ж) with `sound` changed: the scenes filmed are to be filmed anew
     photo: Literal[""] | None = None

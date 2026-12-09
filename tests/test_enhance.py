@@ -720,6 +720,64 @@ def test_joining_a_film_anew_leaves_its_improved_videos_and_deleting_it_takes_th
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_a_film_is_improved_by_itself_once_it_is_joined(stand, monkeypatch):
+    """63.1к (DirectorIssues, recommendation Я): a film was joined, and then each improvement was asked for by hand.
+    Now the film keeps what is to be done with its joined video (`after`: twice as large, smoother, or both), and
+    the join begins that improvement by itself - a job of the Studio's queue, the film's own, as «Улучшить…» by hand
+    makes one. What cannot be done is refused when it is chosen - a part that is not here, no such improvement; one
+    that does not begin after a join (its part deleted since) is the film's word, and the film is joined all the
+    same. Nothing chosen - nothing begins."""
+    from hub import director
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    media, db = hub.app.state.visual.media, hub.app.state.db
+    scene_job = a_video_job(hub)
+    film_id = db.call(lambda conn: director.new_film(conn, idea="Ролик о лампе", seconds=3, checks=False))["id"]
+
+    def filmed(conn):
+        conn.execute("UPDATE visual_jobs SET file = ? WHERE id = ?", (f"2026-11/{scene_job}.mp4", scene_job))
+        conn.execute("INSERT INTO film_scenes (film_id, n, mode, words, prompt, frames, job_id, status) VALUES "
+                     "(?, 1, 'picture', 'Лампа', 'a lamp', 72, ?, 'done')", (film_id, scene_job))  # fmt: skip
+        director.update_film(conn, film_id, status="ready", sound=0)
+
+    db.call(filmed)
+
+    def film():
+        return hub.get(f"/v1/films/{film_id}").json()["film"]
+
+    def joined():
+        before = film()["file"]
+        assert hub.post(f"/v1/films/{film_id}/join").status_code == 200
+        deadline = time.monotonic() + 30
+        while (now := film())["status"] != "ready" or now["file"] == before:
+            assert time.monotonic() < deadline, now
+            time.sleep(0.05)
+        return now
+
+    assert film()["after"] == {} and joined()["improved"] == []  # nothing chosen: nothing begins
+    refused = hub.patch(f"/v1/films/{film_id}", json={"after": {"motion": "fps60"}})
+    assert refused.status_code == 422 and "Скачать" in refused.json()["detail"]  # the part is not here
+    assert hub.patch(f"/v1/films/{film_id}", json={"after": {"size": "huge"}}).status_code == 422
+    install(hub, "smooth")
+    chosen = hub.patch(f"/v1/films/{film_id}", json={"after": {"motion": "fps60"}})
+    assert chosen.status_code == 200 and chosen.json()["film"]["after"] == {"motion": "fps60"}
+
+    made = joined()
+    assert made["error"] == "" and len(made["improved"]) == 1  # the old code: the film joined, and nothing more
+    job = wait_job(hub, made["improved"][0]["id"], "done", "failed", "cancelled")
+    assert job["status"] == "done" and job["enhance"]["motion"] == "fps60" and (media / job["file"]).is_file()
+    assert job["enhance"]["source"] == made["file"]  # made from the film as it was joined just now
+
+    # the part deleted since: the film is joined all the same, and says what did not begin
+    assert hub.delete("/v1/enhance/parts/smooth").status_code == 200
+    late = joined()
+    assert (media / late["file"]).is_file() and "не начато" in late["error"] and len(late["improved"]) == 1
+
+    cleared = hub.patch(f"/v1/films/{film_id}", json={"after": {}}).json()["film"]
+    assert cleared["after"] == {} and joined()["error"] == ""
+
+
 def test_an_improved_video_is_a_job_of_the_studios_queue_beside_its_source(stand, tmp_path, monkeypatch):
     """54.5: «Улучшить ролик» - a job of the Studio's queue, in turn with the rest: the models llama-swap holds leave
     the card, how far it is goes to the window as a video's steps do, its result a new MP4 with a poster beside, the

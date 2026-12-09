@@ -715,6 +715,22 @@ Item {
                     value: Films.joint
                     onPicked: (id) => Films.setJoint(id)
                 }
+                Label { text: qsTr("После сборки"); visible: filmAfter.visible }
+                Segmented {  // 63.1к: the joined film improved by itself - twice as large, smoother, or both
+                    id: filmAfter
+                    objectName: "filmAfter"
+                    visible: Films.hasScenes && Films.hasFilm
+                    enabled: !Films.busy
+                    width: parent.width
+                    options: Films.afterChoices
+                    value: Films.after
+                    onPicked: (id) => Films.setAfter(id)
+                }
+                Note {
+                    visible: filmAfter.visible && Films.after !== ""
+                    text: qsTr("Собранный ролик сам уйдёт в «Улучшить…» и встанет в очередь «Студии». Нужны части «Улучшить ролик».")
+                    color: Theme.p.faint
+                }
                 PlainButton {
                     objectName: "filmDelete"
                     visible: Films.hasFilm

@@ -863,7 +863,7 @@ class FakeClient:
         self.film_calls.append(("update", film_id, fields))
         kept = {k: v for k, v in fields.items() if k in ("idea", "seconds", "shape", "fade", "checks", "sound",
                                                          "voice", "music", "music_words", "director",
-                                                         "retakes")}  # fmt: skip
+                                                         "retakes", "after")}  # fmt: skip
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
@@ -19512,6 +19512,21 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
         assert (card["take"], card["prompt"], card["statusText"]) == ("j2", "the second",
                                                                       "не прошла проверку: Лампа двоится")  # fmt: skip
         assert card["thumb"].endswith("j2.webp") or "j2" in card["thumb"]
+
+        # 63.1к (recommendation Я): «После сборки» - the joined film is improved by itself: the choice goes to the
+        # hub at once, as it takes an improvement
+        after = item_named(director, "filmAfter")
+        assert after.property("visible") and after.property("value") == "" and films.after == ""
+        assert [c["name"] for c in films.afterChoices] == ["Как есть", "Больше ×2", "60 к/с", "×2 и 60 к/с"]
+        click(window, item_saying(after, "60 к/с"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [
+            ("update", "f1", {"after": {"motion": "fps60"}})])  # fmt: skip
+        window.grabWindow()
+        assert films.after == "fps60" and after.property("value") == "fps60"
+        click(window, item_saying(after, "×2 и 60 к/с"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [
+            ("update", "f1", {"after": {"size": "sharp", "motion": "fps60"}})])  # fmt: skip
+        assert films.after == "both"
 
         # 63.1в (recommendation Д): «Проверить сцену» in the card of a scene that is filmed - the hub is asked for
         # the look alone, the status names the scene looked at; a scene not filmed has no such button

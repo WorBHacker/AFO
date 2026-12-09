@@ -51,6 +51,10 @@ SCENE_MODES = {"picture": N_("по фото"), "continue": N_("продолже�
 SCENE_LENGTHS = [("2", N_("2 с")), ("3", N_("3 с")), ("4", N_("4 с")), ("5", N_("5 с"))]
 JOINTS = [("cut", N_("Встык")), ("fade", N_("Плавно"))]
 RETAKES = [("yes", N_("Переснимать брак")), ("no", N_("Только отмечать"))]  # (63.1г) what the look does with a bad take
+# (63.1к) what is done with the joined film by itself: «Улучшить ролик» with these - the hub's `after`
+AFTERS = [("", N_("Как есть")), ("sharp", N_("Больше ×2")), ("fps60", N_("60 к/с")), ("both", N_("×2 и 60 к/с"))]
+AFTER = {"": {}, "sharp": {"size": "sharp"}, "fps60": {"motion": "fps60"},
+         "both": {"size": "sharp", "motion": "fps60"}}  # fmt: skip
 MUSICS = [("", N_("Нет")), ("made", N_("По описанию")), ("file", N_("Свой файл"))]  # (53.6) the film's music
 FADE_S = 0.5  # «Плавно»: a cross-fade at each joint
 BUSY = ("writing", "filming", "joining")
@@ -313,6 +317,17 @@ class FilmView(QObject):
     @Property(str, notify=changed)
     def joint(self) -> str:
         return self._joint
+
+    @Property(list, notify=changed)
+    def afterChoices(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in AFTERS]
+
+    @Property(str, notify=changed)
+    def after(self) -> str:
+        """(63.1к) What the film's joined video is improved by, by itself: "" - nothing, "sharp" - twice as large,
+        "fps60" - smoother, "both". An improvement chosen past this window (another size) reads as nothing."""
+        kept = {k: v for k, v in (self._film.get("after") or {}).items() if v}
+        return next((choice for choice, spec in AFTER.items() if spec == kept), "")
 
     @Property(bool, notify=changed)
     def checks(self) -> bool:
@@ -881,6 +896,16 @@ class FilmView(QObject):
     def setJoint(self, joint: str) -> None:
         self._joint = joint if joint in {k for k, _n in JOINTS} else "cut"
         self.changed.emit()
+
+    @Slot(str)
+    def setAfter(self, choice: str) -> None:
+        """(63.1к) «После сборки»: what the joined film is improved by, by itself - told to the hub at once; it
+        refuses what its parts are not here for, in words."""
+        if choice == self.after or choice not in AFTER or self.busy or not self.hasFilm:
+            return
+        film_id = self._film["id"]
+        self._request(lambda: self.app.client.update_film(film_id, {"after": AFTER[choice]}),
+                      N_("Улучшение после сборки не выбрать: {error}"))  # fmt: skip
 
     @Slot(bool)
     def setChecks(self, on: bool) -> None:

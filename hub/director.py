@@ -141,7 +141,7 @@ HEAR_TIMEOUT_S = 60.0  # one answer of it
 SHAPES = ("wide", "tall", "square")
 MODES = ("text", "picture", "continue", "frames")  # how a scene begins: film_scenes.mode
 FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "status", "error", "file", "fade",
-               "retakes",
+               "retakes", "after",
                "tokens", "cost_usd", "checks", "checking", "sound", "voice", "music", "music_words",
                "music_file")  # fmt: skip
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
@@ -216,6 +216,7 @@ def _film(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "ORDER BY created_at DESC", (row["id"],)).fetchall()]  # fmt: skip
     return {**dict(row), "checks": bool(row["checks"]), "sound": bool(row["sound"]), "scenes": listed,
             "retakes": bool(row["retakes"]),  # (63.1г) the look films a bad take anew, or only marks it
+            "after": heard_of(row["after"]),  # (63.1к) {size, motion}: improved so by itself once it is joined
             "improved": improved}  # fmt: skip
 
 
@@ -794,6 +795,21 @@ class Director:
             await self._db.acall(lambda conn: update_film(conn, film_id, retakes=0))
         return await self._changed(made["id"])
 
+    async def _after(self, asked: Any) -> str:
+        """(63.1к) What a film's joined video is improved by, by itself, as its row keeps it - JSON {size, motion},
+        '' - nothing: `size` and `motion` as «Улучшить ролик» takes them (`Visual.improve`). Not such an
+        improvement, or its part is not here - refused when it is chosen, not when the film is joined."""
+        asked = asked if isinstance(asked, dict) else {}
+        size, motion = asked.get("size") or None, asked.get("motion") or None
+        if size not in (None, *enhance.SIZES) or motion not in (None, *enhance.MOTIONS):
+            raise DirectorError(tr("нет такого улучшения"), 422)
+        for part in (size, "smooth" if motion else None):
+            if part and (self._studio.enhance is None or not await self._studio.enhance.ready(part)):
+                raise DirectorError(tr("«{part}» не установлено: «Улучшить ролик» → «Скачать»",
+                                       part=tr(enhance.PARTS[part]["name"])), 422)  # fmt: skip
+        kept = {k: v for k, v in (("size", size), ("motion", motion)) if v}
+        return json.dumps(kept) if kept else ""
+
     @staticmethod
     def _added(spec: dict[str, Any]) -> dict[str, Any]:
         """The added sound a request names (53.3, 53.4): the narrator's voice ('' - none), the music's kind and
@@ -865,6 +881,8 @@ class Director:
             fields["checks"] = int(bool(spec["checks"]))
         if spec.get("retakes") is not None:  # (63.1г) the scenes filmed stay: the next look does so
             fields["retakes"] = int(bool(spec["retakes"]))
+        if spec.get("after") is not None:  # (63.1к) the film joined already stays: the next join does so
+            fields["after"] = await self._after(spec["after"])
         if spec.get("sound") is not None:  # (52.6) the scenes filmed stay as they are: the next ones are filmed so
             fields["sound"] = int(bool(spec["sound"]))
         # (63.1ж; DirectorIssues, problem 13) unless the person says with the switch that they are to be filmed anew
@@ -1991,6 +2009,20 @@ class Director:
         # from: the mask is theirs too (the Studio's audit, А3)
         spare = await self._db.acall(lambda conn: improved(conn, film_id))
         await asyncio.to_thread(self._unlink, film_id, "*.mp4", target, spare)
+        # (63.1к) what the film is to be improved by, by itself: a job of the Studio's begun once the joined video is
+        # the film's - before the film is told ready, so that it is ready with that job among its own. One that does
+        # not begin - its part deleted since it was chosen - is the film's word: the film is joined all the same
+
+        def kept(conn: sqlite3.Connection) -> dict[str, Any]:
+            update_film(conn, film_id, file=name, fade=fade)
+            return heard_of(conn.execute("SELECT after FROM films WHERE id = ?", (film_id,)).fetchone()[0])
+
+        if after := await self._db.acall(kept):
+            try:
+                await self._studio.improve({"film": film_id, **after}, "film")
+            except visual.VisualError as exc:
+                said = tr("улучшение после сборки не начато: {error}", error=exc)
+                note = f"{note}; {said}" if note else said
         await self._changed(film_id, status="ready", file=name, fade=fade, error=note)
 
     async def _made(self, target: Path, stop: asyncio.Event | None,
