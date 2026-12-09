@@ -13095,7 +13095,10 @@ def test_a_films_photo_and_music_come_by_a_link(qapp, tmp_path):
         wait_until(lambda: item_named(root, "filmPhotoShown").property("visible"))
         assert ("drop", key) not in client.fetch_calls  # the photo shown is that file, until the film keeps its own
 
-        films.byLink("music", "https://disk.yandex.ru/d/AbCdEf123456/song.mp3")  # the film's own music
+        # the film's own music: «Музыка по ссылке…» in «Звук фильма» (the button the sheet lacked at first)
+        click(window, item_named(root, "filmAdded"))
+        wait_until(lambda: window.findChild(QObject, "soundSheet").property("opened"))
+        by_link(quick, "filmMusicLink", "https://disk.yandex.ru/d/AbCdEf123456/song.mp3")
         wait_until(lambda: not app.bg.busy and len(asked()) == 2)
         _call, link, kind, key = asked()[1]
         assert kind == "music" and films.linkComing == "Скачиваю музыку"  # music's limit: 200 MB, not a picture's

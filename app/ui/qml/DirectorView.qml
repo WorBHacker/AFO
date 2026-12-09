@@ -320,6 +320,22 @@ Item {
                         onClicked: musicDialog.open()
                     }
                 }
+                PlainButton {  // (63.5) the film's own music from a cloud by its share link, or by any address of one
+                    objectName: "filmMusicLinkButton"
+                    kind: "quiet"
+                    iconName: "link"
+                    maxWidth: soundSheet.availableWidth
+                    busy: Films.linkComing !== ""
+                    enabled: !busy && !Films.busy
+                    text: busy ? Films.linkComing : qsTr("Музыка по ссылке…")
+                    onClicked: filmMusicLink.openUp()
+                    LinkDialog {
+                        id: filmMusicLink
+                        objectName: "filmMusicLink"
+                        heading: qsTr("Своя музыка по ссылке")
+                        onTaken: (link) => Films.byLink("music", link)
+                    }
+                }
                 Note {
                     width: soundSheet.availableWidth
                     text: qsTr("Музыка идёт под всем роликом и становится тише, пока говорит диктор. Свой файл короче ролика повторяется.")
