@@ -621,9 +621,23 @@ Item {
                     checked: Films.checks
                     onSwitched: (on) => Films.setChecks(on)
                 }
+                Segmented {  // 63.1г: a bad take is filmed anew - or only marked, and nothing is filmed twice
+                    objectName: "filmRetakes"
+                    visible: Films.checks
+                    enabled: !Films.busy
+                    options: Films.retakeChoices
+                    value: Films.retakes
+                    onPicked: (id) => Films.setRetakes(id)
+                }
+                Note {  // what the retakes cost: how many there were and how long they took
+                    objectName: "filmChecksTime"
+                    visible: Films.checks && text !== ""
+                    text: Films.checksTime
+                    color: Theme.p.faint
+                }
                 FoldNote {
                     objectName: "filmChecksNote"
-                    text: qsTr("Режиссёр смотрит шесть кадров каждой снятой сцены и фото товара. Брак — товар не тот, нет движения, искажения, ушёл цвет — переснимается с исправленным описанием, не больше двух раз. Облачной модели кадры уходят в облако.")
+                    text: qsTr("Режиссёр смотрит шесть кадров каждой снятой сцены и фото товара. Брак — товар не тот, нет движения, искажения, ушёл цвет — переснимается с исправленным описанием, не больше двух раз. «Только отмечать» — режиссёр говорит, что не так, и ничего не переснимает. Облачной модели кадры уходят в облако.")
                 }
                 OnOff {  // 52.6: a video model that films with sound
                     id: filmSound

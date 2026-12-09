@@ -134,6 +134,7 @@ HEAR_TIMEOUT_S = 60.0  # one answer of it
 SHAPES = ("wide", "tall", "square")
 MODES = ("text", "picture", "continue", "frames")  # how a scene begins: film_scenes.mode
 FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "status", "error", "file", "fade",
+               "retakes",
                "tokens", "cost_usd", "checks", "checking", "sound", "voice", "music", "music_words",
                "music_file")  # fmt: skip
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
@@ -176,12 +177,13 @@ def _takes(conn: sqlite3.Connection, scenes: list[sqlite3.Row]) -> dict[int, lis
     kept = {s["n"]: takes_of(s["takes"]) for s in scenes}
     jobs = sorted({t["job"] for takes in kept.values() for t in takes})
     marks = ", ".join("?" * len(jobs))
-    here = dict(conn.execute(f"SELECT id, file FROM visual_jobs WHERE status = 'done' AND id IN ({marks})",
-                             jobs).fetchall()) if jobs else {}  # fmt: skip
+    found = f"SELECT id, file, seconds FROM visual_jobs WHERE status = 'done' AND id IN ({marks})"
+    here = {row["id"]: row for row in conn.execute(found, jobs)} if jobs else {}
     shown, before = {}, None
     for scene in scenes:
         goes_on = scene["mode"] in ("continue", "frames")
-        shown[scene["n"]] = [t | {"now": t["job"] == scene["job_id"], "clip": here[t["job"]] or ""}
+        shown[scene["n"]] = [t | {"now": t["job"] == scene["job_id"], "clip": here[t["job"]]["file"] or "",
+                                  "took": here[t["job"]]["seconds"]}
                              for t in kept[scene["n"]]
                              if t["job"] in here and (not goes_on or t.get("from") == before)]  # fmt: skip
         before = scene["job_id"]
@@ -206,6 +208,7 @@ def _film(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "SELECT id, status, error, file, width, height, fps, enhance FROM visual_jobs WHERE film_id = ? "
         "ORDER BY created_at DESC", (row["id"],)).fetchall()]  # fmt: skip
     return {**dict(row), "checks": bool(row["checks"]), "sound": bool(row["sound"]), "scenes": listed,
+            "retakes": bool(row["retakes"]),  # (63.1г) the look films a bad take anew, or only marks it
             "improved": improved}  # fmt: skip
 
 
@@ -734,6 +737,8 @@ class Director:
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread((self.media / kept).unlink, True)
             raise
+        if spec.get("retakes") is False:  # (63.1г) its look only marks the scenes
+            await self._db.acall(lambda conn: update_film(conn, film_id, retakes=0))
         return await self._changed(made["id"])
 
     @staticmethod
@@ -805,6 +810,8 @@ class Director:
             fields["model_id"] = str(spec["model"])
         if spec.get("checks") is not None:
             fields["checks"] = int(bool(spec["checks"]))
+        if spec.get("retakes") is not None:  # (63.1г) the scenes filmed stay: the next look does so
+            fields["retakes"] = int(bool(spec["retakes"]))
         if spec.get("sound") is not None:  # (52.6) the scenes filmed stay as they are: the next ones are filmed so
             fields["sound"] = int(bool(spec["sound"]))
         photo = await self._picture(spec)
@@ -1084,7 +1091,7 @@ class Director:
         """(63.1в) One look at a filmed scene, and the film at rest again: what did not come out is its `error`."""
         film_id, error = found["id"], ""
         looks = {"left": 0, "all": 0, "spent": 0.0, "off": "", "on": True, "missing": 0, "missed": [], "why": "",
-                 "only": True}  # fmt: skip
+                 "only": True, "kept": False}  # fmt: skip
         try:
             await self._look(found, model, n, job, looks, stop)
             error = "" if stop.is_set() else looks["off"] or unlooked(looks["missed"], looks["why"])
@@ -1258,7 +1265,9 @@ class Director:
         nothing of in time, or not in the form asked (an answer that length cut off too), leaves this one scene not
         looked at - `missed`, `why` - and the next one is looked at; LOOK_MISSES such in a row (`missing`) - none
         after them."""
-        film_id, only = found["id"], bool(looks.get("only"))  # (63.1в) «Проверить сцену»: a look, no take after it
+        # (63.1в, 63.1г) `only` - a look that films nothing anew: «Проверить сцену», a film whose look only marks;
+        # `kept` - the film keeps the card meanwhile: it is being shot
+        film_id, only, kept = found["id"], bool(looks.get("only")), bool(looks.get("kept", True))
         if looks["off"] or stop.is_set():
             return False
         chosen = found["director"] or await self._db.acall(role_model)
@@ -1276,11 +1285,11 @@ class Director:
             photo = await self._photo(found)
             images = [{"media_type": "image/jpeg", "data": base64.b64encode(f).decode("ascii")} for f in frames]
             system, prompt, form = look_question(scene, photo=bool(photo), cfg=room, frames=len(frames))
-            if local and not only:  # its answer comes from the card: the film lets it go for the question
+            if local and kept:  # its answer comes from the card: the film lets it go for the question
                 self._studio.lend(stop.set)
             # (63.1в) a look alone keeps no card: «Выгрузить» while its director here answers stops it, as a film
             # being joined (`_fits`, С3)
-            asking = self._studio.asking(stop.set) if local and only else contextlib.nullcontext()
+            asking = self._studio.asking(stop.set) if local and not kept else contextlib.nullcontext()
             shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}  # (М4) a cloud's: as was
             try:
                 with asking:
@@ -1290,7 +1299,7 @@ class Director:
                                                       form=form, images=images + photo, timeout_s=LOOK_TIMEOUT_S,
                                                       cancel=stop, **shorter)  # fmt: skip
             finally:
-                if local and not only:
+                if local and kept:
                     self._keep_card(stop)
         except (JudgeError, DirectorError, visual.VisualError) as exc:
             # (М4) the answers not in the form asked were paid for (ВО13): the film's, and within the looks' LOOK_USD
@@ -1396,7 +1405,8 @@ class Director:
         # scene alone has its own RETAKES)
         retakes = max(RETAKES, len(numbers))
         looks = {"left": retakes, "all": retakes, "spent": 0.0, "off": "", "on": bool(found["checks"]),
-                 "missing": 0, "missed": [], "why": ""}  # fmt: skip
+                 "missing": 0, "missed": [], "why": "",
+                 "only": not found["retakes"]}  # (63.1г) the film's look only marks its scenes  # fmt: skip
         hears = {"spent": 0.0, "off": "", "kept": True}  # (53.14) the words on the scenes' own sound
         try:
             for n in numbers:

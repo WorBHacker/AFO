@@ -861,7 +861,8 @@ class FakeClient:
     def update_film(self, film_id, fields):
         self.film_calls.append(("update", film_id, fields))
         kept = {k: v for k, v in fields.items() if k in ("idea", "seconds", "shape", "fade", "checks", "sound",
-                                                         "voice", "music", "music_words", "director")}  # fmt: skip
+                                                         "voice", "music", "music_words", "director",
+                                                         "retakes")}  # fmt: skip
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
@@ -19217,11 +19218,11 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
             (media / f"{job}.webp").write_bytes(animated_clip(COLOURS))
             (media / f"{job}.mp4").write_bytes(mjpeg_mp4(COLOURS))
         takes = [{"job": "j1", "score": 6.5, "verdict": "reject", "reason": "Лампа стоит", "prompt": "the first",
-                  "cfg": None, "from": None, "now": True, "clip": "2026-11/j1.webp"},
+                  "cfg": None, "from": None, "now": True, "clip": "2026-11/j1.webp", "took": 80.0},
                  {"job": "j2", "score": 3, "verdict": "reject", "reason": "Лампа двоится", "prompt": "the second",
-                  "cfg": None, "from": None, "now": False, "clip": "2026-11/j2.webp"},
+                  "cfg": None, "from": None, "now": False, "clip": "2026-11/j2.webp", "took": 70.0},
                  {"job": "j3", "score": None, "verdict": "", "reason": "", "prompt": "the third", "cfg": None,
-                  "from": None, "now": False, "clip": "2026-11/j3.webp"}]  # fmt: skip
+                  "from": None, "now": False, "clip": "2026-11/j3.webp", "took": 50.0}]  # fmt: skip
         one = {"job_id": "j1", "clip": "2026-11/j1.webp", "took": 80.0, "tries": 2, "verdict": "reject",
                "reason": "Лампа стоит", "prompt": "the first", "takes": takes}  # fmt: skip
         # (63.1б) the second scene's description is the person's own: the look proposed another and did not film by it
@@ -19250,6 +19251,22 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
         window.grabWindow()
         assert [(t["name"], t["id"]) for t in films.scenes[0]["takes"]] == [
             ("Дубль 1 · 6,5 из 10", "j1"), ("Дубль 2 · 3 из 10", "j2"), ("Дубль 3", "j3")]  # fmt: skip
+
+        # 63.1г (problem 3): under «Проверять сцены» - what the retakes cost (the first scene was filmed anew twice:
+        # its last two takes took 70 and 50 s), and the choice: a bad take is filmed anew, or only marked
+        note, choice = item_named(director, "filmChecksTime"), item_named(director, "filmRetakes")
+        assert note.property("visible") and note.property("text") == "Пересъёмок: 2 · они добавили ≈ 2 мин"
+        assert choice.property("visible") and choice.property("value") == "yes" and films.retakes == "yes"
+        click(window, item_saying(choice, "Только отмечать"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("update", "f1", {"retakes": False})])
+        window.grabWindow()
+        assert films.retakes == "no" and choice.property("value") == "no"
+        click(window, item_named(director, "filmChecks"))  # the look off: neither the choice nor the cost
+        wait_until(lambda: not app.bg.busy and not films.checks)
+        window.grabWindow()
+        assert not choice.property("visible") and not note.property("visible")
+        click(window, item_named(director, "filmChecks"))
+        wait_until(lambda: not app.bg.busy and films.checks)
         assert films.scenes[0]["take"] == "j1" and films.scenes[1]["takes"] == []  # one take: nothing to choose from
 
         sheet = window.findChild(QObject, "sceneSheet")

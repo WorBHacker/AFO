@@ -40,6 +40,7 @@ SCENE_MODES = {"picture": N_("по фото"), "continue": N_("продолже�
                "text": N_("по описанию")}  # fmt: skip
 SCENE_LENGTHS = [("2", N_("2 с")), ("3", N_("3 с")), ("4", N_("4 с")), ("5", N_("5 с"))]
 JOINTS = [("cut", N_("Встык")), ("fade", N_("Плавно"))]
+RETAKES = [("yes", N_("Переснимать брак")), ("no", N_("Только отмечать"))]  # (63.1г) what the look does with a bad take
 MUSICS = [("", N_("Нет")), ("made", N_("По описанию")), ("file", N_("Свой файл"))]  # (53.6) the film's music
 FADE_S = 0.5  # «Плавно»: a cross-fade at each joint
 BUSY = ("writing", "filming", "joining")
@@ -104,6 +105,7 @@ class FilmView(QObject):
         self._no_photo = False  # the film's photo taken away, not sent yet
         self._joint = "cut"
         self._checks = True  # «Проверять сцены» of a film not begun yet; one begun has its own
+        self._retakes = True  # (63.1г) «Переснимать брак», the same way
         self._director = ""  # «Сценарий пишет» of a film not begun yet: a model, "" - the role's
         self._sound = True  # «Со звуком» (52.6), the same way
         # (53.6) the added sound of a film not begun yet: the narrator's voice, the music - its kind, its
@@ -306,6 +308,41 @@ class FilmView(QObject):
     def checks(self) -> bool:
         """«Проверять сцены» (51.4): the director's model looks at each scene filmed; one not good is filmed anew."""
         return bool(self._film.get("checks", self._checks)) if self.hasFilm else self._checks
+
+    @Property(list, notify=changed)
+    def retakeChoices(self) -> list:
+        return [{"id": k, "name": tr(name)} for k, name in RETAKES]
+
+    @Property(str, notify=changed)
+    def retakes(self) -> str:
+        """(63.1г) What the look does with a take that is not good: «Переснимать брак» ("yes") or «Только отмечать»
+        ("no") - then nothing is filmed twice."""
+        on = bool(self._film.get("retakes", self._retakes)) if self.hasFilm else self._retakes
+        return "yes" if on else "no"
+
+    @Property(str, notify=progressChanged)
+    def checksTime(self) -> str:
+        """(63.1г; DirectorIssues, problem 3) What the look's retakes cost, said under its switch: how many there
+        were and how long they took - or, before any, how long one more take of a scene is. "" - nothing is known,
+        or the look films nothing anew."""
+        if not self.checks:
+            return ""
+        scenes = self._scenes()
+        again = [(s["tries"], s.get("takes") or []) for s in scenes if s.get("tries")]
+        if again:  # a scene's retakes are the last of its takes, as many as it was filmed anew
+            took = sum(float(t.get("took") or 0) for tries, takes in again for t in takes[-tries:])
+            count = sum(tries for tries, _takes in again)
+            if took >= 1:
+                return tr("Пересъёмок: {count} · они добавили ≈ {time}", count=count, time=left_text(took))
+            return tr("Пересъёмок: {count}", count=count)
+        if self.retakes == "no" or not scenes:
+            return ""
+        took = [(float(s["took"]), int(s["frames"])) for s in scenes if s.get("took") and s["status"] == "done"]
+        took = took or self.studio.video_times()
+        if not took:
+            return ""
+        one = sum(t for t, _f in took) / sum(f for _t, f in took) * sum(s["frames"] for s in scenes) / len(scenes)
+        return tr("Каждая пересъёмка сцены — ещё ≈ {time}", time=seconds_text(one) if one < 60 else left_text(one))
 
     def _films_sound(self) -> bool:
         return bool((self._model() or {}).get("sound"))
@@ -748,6 +785,7 @@ class FilmView(QObject):
         self._shape = film.get("shape", "wide")
         self._joint = "fade" if film.get("fade") else "cut"
         self._checks = bool(film.get("checks", True))
+        self._retakes = bool(film.get("retakes", True))
         self._director = str(film.get("director") or "")
         self._sound = bool(film.get("sound", True))
         self._voice, self._music = film.get("voice") or "", film.get("music") or ""
@@ -842,6 +880,20 @@ class FilmView(QObject):
         if self.hasFilm:
             film_id = self._film["id"]
             self._request(lambda: self.app.client.update_film(film_id, {"checks": on}),
+                          N_("Проверку сцен не переключить: {error}"))  # fmt: skip
+        else:
+            self.changed.emit()
+
+    @Slot(str)
+    def setRetakes(self, choice: str) -> None:
+        """(63.1г) «Переснимать брак» or «Только отмечать»: told to a film begun at once, as «Проверять сцены»."""
+        on = choice == "yes"
+        if choice == self.retakes or self.busy:
+            return
+        self._retakes = on
+        if self.hasFilm:
+            film_id = self._film["id"]
+            self._request(lambda: self.app.client.update_film(film_id, {"retakes": on}),
                           N_("Проверку сцен не переключить: {error}"))  # fmt: skip
         else:
             self.changed.emit()
@@ -988,6 +1040,8 @@ class FilmView(QObject):
         client, film = self.app.client, self._film
         fields: dict[str, Any] = {"idea": self._idea.strip(), "seconds": int(self._length), "shape": self._shape,
                                   "checks": self.checks, "sound": self.sound, "director": self.director}  # fmt: skip
+        if not film and not self.retakes:  # (63.1г) a film begun so: its look only marks the scenes
+            fields["retakes"] = False
         if self._photo:
             fields["photo_png"] = self._photo["png"]
         elif self._no_photo:

@@ -1171,6 +1171,61 @@ def test_a_filmed_scene_is_looked_at_without_being_filmed_anew(hub, monkeypatch)
         cloud.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_look_may_only_mark_the_scenes_and_a_take_says_how_long_it_took(hub, monkeypatch):  # noqa: F811
+    """63.1г (DirectorIssues, problem 3): a strict look made a film three times as long to shoot, and the window
+    could say neither how long the retakes had taken nor leave them out. Now the film has a choice beside its
+    switch: the look films a bad take anew (as before) or only marks it - then nothing is filmed twice, the scene
+    says why its take is not good and what the look proposes, and the card stays the film's while a cloud director
+    looks. Each take says how long it took to film: the window adds up what the retakes cost."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    held, complete = [], state.judge.complete
+
+    async def watched(*args, **kwargs):
+        held.append(state.card.holder)
+        return await complete(*args, **kwargs)
+
+    monkeypatch.setattr(state.judge, "complete", watched)
+    no = json.dumps({**NO, "score": 4}, ensure_ascii=False)
+    cloud = SeeingCloud([no, '{"ok": true}', no, '{"ok": true}', '{"ok": true}'])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        film_id = _film_of(hub, PAIR, checks=True)
+        window.update_film(film_id, {"retakes": False})
+        window.shoot_film(film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert [v["prompt"] for v in FakeDrawSwap.video] == [s["prompt"] for s in PAIR]  # the old code: three takes
+        one = found["scenes"][0]
+        assert (one["status"], one["tries"], one["verdict"], one["reason"]) == ("done", 0, "reject", NO["reason"])
+        assert (one["prompt"], one["proposed"]) == (PAIR[0]["prompt"], NO["prompt"]) and found["error"] == ""
+        assert found["retakes"] is False and found["scenes"][1]["verdict"] == "ok"
+        assert held == ["studio", "studio"]  # a cloud's answer: the card stays the film's, as with retakes
+        assert all(t["took"] > 0 for s in found["scenes"] for t in s["takes"])
+
+        # the choice put back: a bad take is filmed anew, and both takes say how long they took
+        assert window.update_film(film_id, {"retakes": True})["film"]["retakes"] is True
+        window.shoot_film(film_id, 1)
+        again = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]
+        assert (again["tries"], again["verdict"], again["prompt"]) == (1, "ok", NO["prompt"])
+        assert len(again["takes"]) == 3 and all(t["took"] > 0 for t in again["takes"])
+
+        # a film begun says the choice at once; said nothing of it - the look films anew
+        made = window.new_film({"idea": "Ролик о лампе", "seconds": 15, "retakes": False})["film"]
+        assert made["retakes"] is False and window.new_film({"idea": "Ещё", "seconds": 15})["film"]["retakes"] is True
+    finally:
+        cloud.close()
+
+
 TRIO = [*PAIR, {"mode": "continue", "words": "Лампа гаснет", "prompt": "the lamp dims slowly", "frames": 25}]
 
 

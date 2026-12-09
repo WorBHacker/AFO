@@ -22,6 +22,8 @@ what the look said of it (`verdict`, `reason`, `tries`).
 (63.1б) A scene's `edited` - its description is the person's own, and the look does not rewrite it: what the look
 would film by is the scene's `proposed`; POST /<id>/shoot {scene, proposed: true} films the scene by it.
 (63.1в) POST /<id>/scenes/<n>/look - «Проверить сцену»: the look at a scene already filmed, nothing filmed anew.
+(63.1г) `retakes` - beside `checks`: the look films a bad take anew, or (false) only marks it; a take's `took` - how
+long it took to film.
 """
 
 from __future__ import annotations
@@ -74,6 +76,7 @@ class New(Photo):
     director: str = Field(default="", max_length=200)  # '' - the model of the role «Режиссёр»
     model: str = Field(default="", max_length=120)  # '' - the first video model that can film it
     checks: bool = True  # (51.1) each scene filmed is looked at by the director's model
+    retakes: bool = True  # (63.1г) the look films a bad take anew; false - it only marks it
     sound: bool = True  # (52.6) the scenes are filmed with sound, when the video model films it
     voice: str = Field(default="", max_length=40)  # (53.3) the narrator's voice; '' - no narrator
     music: Literal["", "made"] = ""  # (53.4) music made by its description
@@ -90,6 +93,7 @@ class Change(Photo):
     model: str | None = Field(default=None, max_length=120)
     fade: float | None = Field(default=None, ge=d.FADE_S[0], le=d.FADE_S[1])
     checks: bool | None = None
+    retakes: bool | None = None  # (63.1г)
     sound: bool | None = None
     photo: Literal[""] | None = None
     voice: str | None = Field(default=None, max_length=40)  # (53.3)
