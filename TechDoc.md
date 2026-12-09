@@ -373,7 +373,8 @@
 - `app/events.py` — живые события хаба на фоновом потоке → сигналы Qt
 - `app/hub_client.py` — клиент API хаба
 - `app/palette.py` — цвета тёмной темы «Ночь» и светлой «День» (Д1.1), в том числе затемнение под диалогами;
-  фиолетовые — только из набора Pantone пользователя (`PANTONE`, Д12); размеры окна по именам — скругления, шрифт, отступы, движение (Д0.2)
+  фиолетовые — только из набора Pantone пользователя (`PANTONE`, Д12); `nav_glass` — подкраска левой панели над
+  стеклом Windows (Д7.4); размеры окна по именам — скругления, шрифт, отступы, движение (Д0.2)
 - `app/presenter.py` — что показывает окно, простым текстом, без Qt
 - `app/render.py` — Markdown → то, что показывает чат
 - `app/tasks.py` — блокирующие вызовы вне потока окна
@@ -418,7 +419,8 @@
 - `app/ui/live.py` — «живые элементы» (Д10): рисунки кадрами для QML и их общие часы `Live`
 - `app/ui/logo.png` — логотип AFO
 - `app/ui/mail_view.py` — почта агента
-- `app/ui/main.py` — запуск QML-окна
+- `app/ui/main.py` — запуск QML-окна; касания DWM (`native_frame_touches`: углы, тень, стекло Windows Acrylic под
+  левой панелью — Д7.4), прозрачная поверхность окна для него (`see_through_surface`)
 - `app/ui/mcp_view.py` — внешние MCP-серверы
 - `app/ui/memory_view.py` — память агента
 - `app/ui/mentions.py` — фокус по упоминанию
@@ -437,12 +439,14 @@
 - `app/ui/scenes.py` — «уютные сценки» (Д5): рисунки линией по кадрам, их поставщик для QML и общие часы
 - `app/ui/schedule_view.py` — расписания
 - `app/ui/setup_view.py` — мастер первого запуска
-- `app/ui/snap.py` — поведение окна без рамки в Windows
+- `app/ui/snap.py` — поведение окна без рамки в Windows; со стеклом Windows (Д7.4) `WM_NCACTIVATE` отдаётся самой
+  Windows, иначе она рисует серый цвет неактивного окна
 - `app/ui/tasks_view.py` — доска координатора
 - `app/ui/term_screen.py` — экран терминала
 - `app/ui/terminals.py` — панель терминалов
 - `app/ui/theme.py` — тема для QML: цвета, шрифты, размеры по именам (`Theme.radius.md`, `Theme.font.sm`…),
-  движение — `Theme.move`, при «меньше движения» (Windows или `ui/motion`) все 0 и `Theme.still` (Д1.5)
+  движение — `Theme.move`, при «меньше движения» (Windows или `ui/motion`) все 0 и `Theme.still` (Д1.5);
+  `Theme.windowsGlass` — стекло Windows под левой панелью (графика, Windows 11 22H2+; тогда `faint` = `muted`, Д7.4)
 - `app/ui/transfer_view.py` — перенос настроек
 - `app/ui/translator.py` — перевод QML
 - `app/ui/units.py` — позиции Qt (UTF-16) и индексы Python: одна пара на всё окно (ВО49)
@@ -714,7 +718,8 @@
 - `tests/test_tools.py` — инструменты чата
 - `tests/test_tuning.py` — подбор настроек замерами
 - `tests/test_ui.py` — окно: контроллер и настоящий QML
-- `tests/test_ui_bounds.py` — длинные имена в окне, контраст
+- `tests/test_ui_bounds.py` — длинные имена в окне, контраст; Acrylic Windows, подогнанный по настоящим снимкам
+  пробы Д7.4 (`ACRYLIC`), — для слов левой панели над ним
 - `tests/test_vertex.py` — Vertex AI
 - `tests/test_visual.py` — картинки и видео
 - `tests/test_watch.py` — слежение за проектами

@@ -313,13 +313,14 @@ def darker(colour, factor):
     return found.name()
 
 
-def over(top, under):
-    """A colour with its alpha («rgba(r, g, b, a)» or #rrggbb) laid over an opaque one: the colour that is seen."""
+def over(top, under, opacity=1.0):
+    """A colour with its alpha («rgba(r, g, b, a)» or #rrggbb) laid over an opaque one: the colour that is seen.
+    `opacity`: the item's own, on top of the colour's alpha."""
     match = re.fullmatch(r"rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)", top)
     if match:
-        rgb, alpha = [int(v) for v in match.groups()[:3]], float(match.group(4))
+        rgb, alpha = [int(v) for v in match.groups()[:3]], float(match.group(4)) * opacity
     else:
-        rgb, alpha = QColor(top).getRgb()[:3], 1.0
+        rgb, alpha = QColor(top).getRgb()[:3], opacity
     below = QColor(under).getRgb()[:3]
     return "#" + "".join(f"{round(a * alpha + b * (1 - alpha)):02x}" for a, b in zip(rgb, below, strict=True))
 
@@ -396,6 +397,45 @@ def test_every_colour_of_small_text_reads_on_the_surfaces_it_is_drawn_on(palette
             assert found >= 4.5, f"{ink} on {surface}: {found:.1f}"
     for ground in (palette.accent_fill, palette.accent_hover, darker(palette.accent_hover, 1.15)):
         assert contrast(palette.on_accent, ground) >= 4.5, ground
+
+
+# Windows 11's Acrylic as measured on the probe's real screen shots over stripes of six colours (Design.md, Д7.4; the
+# fit is 0.6-2.6 of 255 off): under the side panel's tint shows offset + gain * (saturation * behind + (1 -
+# saturation) * behind's luminance), per channel, cut to 0-255. Its own tint follows the theme, dark or light
+ACRYLIC = {True: ((59.3, 53.1, 50.6), 0.360, 2.35), False: ((140.1, 137.7, 131.8), 0.346, 2.45)}
+
+
+def acrylic(behind, dark):
+    offset, gain, saturation = ACRYLIC[dark]
+    luminance = 0.2126 * behind[0] + 0.7152 * behind[1] + 0.0722 * behind[2]
+    channels = (min(255, max(0, round(o + gain * (saturation * v + (1 - saturation) * luminance))))
+                for o, v in zip(offset, behind, strict=True))  # fmt: skip
+    return "#" + "".join(f"{v:02x}" for v in channels)
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_the_side_panel_over_windows_glass_whatever_lies_behind_the_window(palette):
+    """Design.md, Д7.4 «заметнее» (the user's choice, 2026-12-09): drawn by graphics on Windows 11, the side panel is
+    its tint (nav_glass) over Windows' own glass - whatever lies behind the window, blurred. Over any colour behind it
+    (a 9×9×9 cube) every colour of words reads at 4.5:1 - on the panel, on a row under the mouse, under the light
+    that follows the mouse, on the Studio's row of choices standing there. Faint words are not among them: over
+    Windows' glass the window draws them as muted (Theme). And the desktop shows: white and black behind the window
+    differ on the panel by 15 steps of 255 at least."""
+    steps = (0, 32, 64, 96, 128, 160, 192, 224, 255)
+    panels = {behind: over(palette.nav_glass, acrylic(behind, palette.dark))
+              for behind in ((r, g, b) for r in steps for g in steps for b in steps)}  # fmt: skip
+    for behind, panel in panels.items():
+        grounds = {"panel": panel, "a row under the mouse": over(palette.item_hover, panel),
+                   "the light": over(palette.glass_edge, panel, 0.5)}  # fmt: skip
+        for ink in ("text", "text_soft", "muted", "link", "accent", "warn", "error", "ok"):
+            for name, ground in grounds.items():
+                found = contrast(getattr(palette, ink), ground)
+                assert found >= 4.5, f"{ink} on {name} over {behind}: {found:.2f}"
+        for ink in ("text", "text_soft", "muted"):  # a row of choices: the chosen, the others, one with a tip
+            found = contrast(getattr(palette, ink), over(palette.segment_track, panel))
+            assert found >= 4.5, f"{ink} on a row of choices over {behind}: {found:.2f}"
+    white, black = (QColor(panels[behind]).lightness() for behind in ((255, 255, 255), (0, 0, 0)))
+    assert abs(white - black) >= 15, (white, black)
 
 
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])

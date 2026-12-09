@@ -13,6 +13,7 @@ Glass {
     signal projectMenuRequested(Item anchor)
     signal addProjectRequested()
     framed: false
+    color: Theme.windowsGlass ? Theme.p.nav_glass : Theme.p.glass  // over Windows' own glass (Д7.4): tinted more
     // the room between the mode tabs and the machine at the bottom: the Studio's form stands there (Д4.1)
     readonly property real roomTop: tabs.y + tabs.height + 10
     readonly property real roomBottom: footer.y - 8

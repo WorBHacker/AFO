@@ -23,6 +23,7 @@ MODES = ["system", "light", "dark"]
 # start and changed from «Настройки → Вид» (Д2.3) - at once, the window is not opened again
 MOTIONS = ["system", "on", "off"]
 SPI_GETCLIENTAREAANIMATION = 0x1042
+WINDOWS_GLASS_BUILD = 22621  # Windows 11 22H2: the first that gives a window its system backdrop (DWM attribute 38)
 
 
 def system_animates() -> bool:
@@ -96,6 +97,10 @@ class Theme(QObject):
         self._set_motion(motion)
         # what draws the window, chosen before it (app/ui/graphics.py): not the processor - graphics
         self._effects = QQuickWindow.sceneGraphBackend() != "software"
+        # Windows 11's own glass under the side panel (Design.md, Д7.4 «заметнее»): drawn by graphics only - the
+        # processor's window is a layered one, and a layered window gets no system backdrop
+        self._windows_glass = (self._effects and sys.platform == "win32"
+                               and sys.getwindowsversion().build >= WINDOWS_GLASS_BUILD)  # fmt: skip
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -109,6 +114,8 @@ class Theme(QObject):
             chosen = palette.LIGHT if hints.colorScheme() == Qt.ColorScheme.Light else palette.DARK
         palette.use(chosen)
         self._colours = qml_palette(chosen)
+        if self._windows_glass:  # over Windows' glass faint words would not read at 4.5:1 with a white desktop behind
+            self._colours["faint"] = self._colours["muted"]  # it - and the Studio's form stands there too (Д7.4)
         self.changed.emit()
 
     def _set_motion(self, motion: str) -> None:
@@ -200,6 +207,12 @@ class Theme(QObject):
         Qt's VideoOutput (Д6.8), the live glass, liquid (Д7.2, Д11). One for the run: the drawing is chosen before the
         window."""
         return self._effects
+
+    @Property(bool, constant=True)
+    def windowsGlass(self) -> bool:
+        """Windows 11's own glass under the side panel (Design.md, Д7.4): the window is see-through there, Windows
+        draws what lies behind it blurred, the panel's tint (nav_glass) over it. One for the run."""
+        return self._windows_glass
 
     @Property(str, notify=motionChanged)
     def motion(self) -> str:

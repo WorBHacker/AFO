@@ -409,6 +409,26 @@ edge = held.findChild(QObject, "glassEdge") if held is not None else None
 said["menu_edge"] = edge is not None and edge.isVisible()  # seen only when its owner asks for a hairline
 QMetaObject.invokeMethod(menu, "close")
 settle(2, lambda: not menu.property("visible"))
+# Windows' glass under the side panel (Д7.4): the window keeps its alpha, Windows was asked for Acrylic (read back),
+# the panel lets it through, the title bar and the work area do not; Windows itself hears the window is active; the
+# glass's own tint follows the theme
+import ctypes
+from ctypes import wintypes
+hwnd = int(window.winId())
+def dwm(attribute):
+    value = ctypes.c_int(-1)
+    refused = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
+    return -1 if refused else value.value
+shot = window.grabWindow()
+said["windows_glass"] = {"on": quick.theme.windowsGlass, "alpha": window.format().alphaBufferSize(),
+                         "backdrop": dwm(38), "dark": dwm(20), "panel": shot.pixelColor(100, 420).alpha(),
+                         "work": shot.pixelColor(900, 560).alpha(), "title": shot.pixelColor(900, 20).alpha(),
+                         "faint": quick.theme.p["faint"] == quick.theme.p["muted"]}
+send = ctypes.windll.user32.SendMessageW
+send.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
+before = quick.snap.activations
+send(hwnd, 0x0086, 1, 0)  # WM_NCACTIVATE
+said["windows_glass"]["activations"] = quick.snap.activations - before
 win = named("settingsWindow")
 scales = []
 quick.controller.openUi("settings-look")
@@ -430,6 +450,9 @@ chat = card.property("under") if card else None
 said["input"] = [chat is not None and chat.inherits("QQuickListView"),
                  round(chat.mapToScene(QPointF(0, chat.height())).y()) if chat else 0,
                  round(card.mapToScene(QPointF(0, card.height())).y()) if card else 0]
+quick.theme.setMode("light")
+app.processEvents()
+said["windows_glass"]["light"] = dwm(20)
 said["warnings"] = quick.warnings
 print(json.dumps(said))
 sys.stdout.flush()
@@ -448,7 +471,10 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     Д11, Т15 (the user's path 1, 2026-12-09): the glass is liquid - bent at its edge, its rim catching the light: the
     input's card's top edge well brighter than the glass inside (the plain glass's hairline: +49). Its shaders load (no
     QML warning), the settings window's glass stays live under it, and a menu's keeps its hairline (the probe lost
-    it)."""
+    it). Д7.4 «заметнее» (the user's choice, 2026-12-09): on Windows 11 the window is see-through under the side panel
+    alone (its tint, nav_glass, 0.81 of 255 in the dark theme), Windows' Acrylic is asked for and read back, its tint
+    goes dark and light with the theme, WM_NCACTIVATE reaches Windows (else it draws an inactive window's grey), faint
+    words are drawn as muted. On the old code: an opaque window, no backdrop."""
     done = subprocess.run([sys.executable, "-c", LIVE], cwd=PROJECT_ROOT, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
@@ -461,6 +487,11 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     assert over_chat and chat_bottom >= card_bottom, said
     assert said["rims"] >= 1 and said["rim_lit"] >= 90, said  # the rim's light: +234 of 765 at its brightest
     assert said["menu_edge"], said
+    if sys.getwindowsversion().build >= 22621:  # Windows 11 22H2: the first with a window's system backdrop
+        glass = said["windows_glass"]
+        assert glass["on"] and glass["alpha"] == 8 and glass["backdrop"] == 3, said
+        assert abs(glass["panel"] - round(0.81 * 255)) <= 2 and glass["work"] == glass["title"] == 255, said
+        assert glass["dark"] == 1 and glass["light"] == 0 and glass["activations"] == 1 and glass["faint"], said
     assert said["warnings"] == []
 
 
@@ -495,6 +526,9 @@ def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
         opened(app)
         window.grabWindow()
         assert effects() == []
+        # nor Windows' glass under the side panel (Д7.4): the processor's window is a layered one, it gets none
+        assert quick.theme.windowsGlass is False and quick.theme.p["faint"] != quick.theme.p["muted"]
+        assert window.format().alphaBufferSize() <= 0 and (quick.snap is None or not quick.snap.activation)
         for name in ("settingsWindow", "budgetsSheet", "palette", "modelMenu", "activityList", "chatParamsPanel",
                      "contextSheet"):  # fmt: skip
             popup = window.findChild(QObject, name)

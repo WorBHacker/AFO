@@ -5,6 +5,9 @@ Windows does these only for a window with a sizing frame and a caption, and a fr
 window gets those styles back, and the frame they would draw is taken away again: on WM_NCCALCSIZE the whole window is
 client area, and it looks as before - the title bar and the edges are still the window's own (QML). Maximized, the
 client area is kept inside the screen: Windows places a maximized window's frame past the screen's edges.
+
+With Windows' glass under the side panel (Design.md, Д7.4) WM_NCACTIVATE goes to Windows itself: Qt answers it for a
+frameless window, Windows never hears the window is active, and draws an inactive window's flat grey for the glass.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from PySide6.QtGui import QGuiApplication, QWindow
 log = logging.getLogger("app.ui.snap")
 
 WM_NCCALCSIZE = 0x0083
+WM_NCACTIVATE = 0x0086
 GWL_STYLE = -16
 WS_THICKFRAME = 0x00040000
 WS_CAPTION = 0x00C00000
@@ -44,18 +48,28 @@ def maximized_inset(rect: wintypes.RECT, frame_x: int, frame_y: int) -> None:
 
 
 class SnapFrame(QAbstractNativeEventFilter):
-    """Answers WM_NCCALCSIZE for one window: all of it is client area (inset when maximized)."""
+    """Answers WM_NCCALCSIZE for one window: all of it is client area (inset when maximized). `activation`: its
+    WM_NCACTIVATE goes to Windows (DefWindowProc), not to Qt - Windows' glass then knows the window is active."""
 
-    def __init__(self, hwnd: int):
+    def __init__(self, hwnd: int, activation: bool = False):
         super().__init__()
         self.hwnd = hwnd
+        self.activation = activation
+        self.activations = 0  # how many went to Windows: the tests read it
         self._user32 = ctypes.windll.user32
+        self._user32.DefWindowProcW.restype = ctypes.c_ssize_t
+        self._user32.DefWindowProcW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
 
     def nativeEventFilter(self, event_type, message):
         if bytes(event_type) != b"windows_generic_MSG":
             return False, 0
         msg = wintypes.MSG.from_address(int(message))
-        if (msg.hWnd or 0) != self.hwnd or msg.message != WM_NCCALCSIZE or not msg.wParam:
+        if (msg.hWnd or 0) != self.hwnd:
+            return False, 0
+        if msg.message == WM_NCACTIVATE and self.activation:
+            self.activations += 1
+            return True, self._user32.DefWindowProcW(self.hwnd, msg.message, msg.wParam, msg.lParam)
+        if msg.message != WM_NCCALCSIZE or not msg.wParam:
             return False, 0
         if self._user32.IsZoomed(self.hwnd):
             dpi = self._user32.GetDpiForWindow(self.hwnd)
@@ -66,8 +80,9 @@ class SnapFrame(QAbstractNativeEventFilter):
         return True, 0  # no frame: the client area is the window
 
 
-def install(app: QGuiApplication, window: QWindow) -> SnapFrame | None:
-    """Gives the window Windows' snapping; None elsewhere or when the system refuses."""
+def install(app: QGuiApplication, window: QWindow, *, activation: bool = False) -> SnapFrame | None:
+    """Gives the window Windows' snapping; None elsewhere or when the system refuses. `activation`: Windows' glass is
+    under it (Д7.4) - Windows itself hears when it is active."""
     if sys.platform != "win32":
         return None
     try:
@@ -75,7 +90,7 @@ def install(app: QGuiApplication, window: QWindow) -> SnapFrame | None:
         user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
         user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
         hwnd = int(window.winId())
-        frame = SnapFrame(hwnd)
+        frame = SnapFrame(hwnd, activation)
         app.installNativeEventFilter(frame)  # first, so the frame never shows
         style = user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
         user32.SetWindowLongPtrW(hwnd, GWL_STYLE, style | SNAP_STYLES)
