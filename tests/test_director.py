@@ -1107,6 +1107,70 @@ def test_a_description_written_by_hand_is_not_rewritten_by_the_look_without_the_
         cloud.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_filmed_scene_is_looked_at_without_being_filmed_anew(hub, monkeypatch):  # noqa: F811
+    """63.1в (DirectorIssues, recommendation Д): «Проверить сцену» - the director's model looks at a scene already
+    filmed and says whether the take stays, its mark and why not. Nothing is filmed anew: what the look would film
+    by is the scene's `proposed`, the person's to film by. The film is at work meanwhile, the scene being looked at
+    named; «Стоп» ends the look and leaves the scene as it was. A scene not filmed, no such scene, no director's
+    model - refused in words. The look's cost is the film's; the film's own switch «Проверять сцены» may be off."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    cloud = SeeingCloud([json.dumps({**NO, "score": 4}, ensure_ascii=False), '{"ok": true, "score": 8}'])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        film_id = _film_of(hub, PAIR)  # «Проверять сцены» is off: nobody looks while it is filmed
+        window.shoot_film(film_id)
+        filmed = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert [s["verdict"] for s in filmed["scenes"]] == ["", ""] and cloud.asked == []
+
+        refused = hub.post(f"/v1/films/{film_id}/scenes/1/look")
+        assert refused.status_code == 422 and "Режиссёр" in refused.json()["detail"]  # the old code: 404, no such way
+        roles(hub, director="studio-cloud/eye")
+        began = hub.post(f"/v1/films/{film_id}/scenes/1/look")
+        assert began.status_code == 200, began.text
+        assert (began.json()["film"]["status"], began.json()["film"]["checking"]) == ("filming", 1)
+        with pytest.raises(HubError, match="фильм занят"):
+            window.look_scene(film_id, 2)
+        looked = _until(hub, film_id, lambda f: f["status"] == "ready")
+        one = looked["scenes"][0]
+        assert (one["status"], one["verdict"], one["reason"], one["tries"]) == ("done", "reject", NO["reason"], 0)
+        assert (one["prompt"], one["proposed"]) == (PAIR[0]["prompt"], NO["prompt"])  # proposed, not filmed by
+        assert [t["score"] for t in one["takes"]] == [4] and one["job_id"] == filmed["scenes"][0]["job_id"]
+        assert len(FakeDrawSwap.video) == 2 and looked["tokens"] == 920 and looked["error"] == ""
+        assert (looked["checking"], looked["scenes"][1]["status"]) == (0, "done")  # nothing else has changed
+        assert state.card.holder == ""
+        shown = [part["image_url"]["url"] for part in cloud.asked[0]["messages"][1]["content"][1:]]
+        assert len(shown) == 4 and "Лампа на столе" in cloud.asked[0]["messages"][1]["content"][0]["text"]
+
+        good = _until(hub, window.look_scene(film_id, 2)["film"]["id"], lambda f: f["status"] == "ready")
+        assert [(s["verdict"], s["proposed"]) for s in good["scenes"]] == [("reject", NO["prompt"]), ("ok", "")]
+        assert good["scenes"][1]["takes"][0]["score"] == 8
+
+        # «Стоп» while the director looks: at once, and the scene is as it was
+        window.look_scene(film_id, 1)
+        _until(hub, film_id, lambda f: f["checking"] == 1)
+        stopped = window.stop_film(film_id)["film"]
+        assert (stopped["status"], stopped["error"], stopped["checking"]) == ("ready", "", 0)
+        assert (stopped["scenes"][0]["verdict"], stopped["scenes"][0]["proposed"]) == ("reject", NO["prompt"])
+
+        # what cannot be looked at is said
+        assert hub.post(f"/v1/films/{film_id}/scenes/7/look").status_code == 404
+        window.update_scene(film_id, 2, {"prompt": "another scene"})  # stale: its clip is of the scene as it was
+        with pytest.raises(HubError, match="не снята"):
+            window.look_scene(film_id, 2)
+    finally:
+        cloud.close()
+
+
 TRIO = [*PAIR, {"mode": "continue", "words": "Лампа гаснет", "prompt": "the lamp dims slowly", "frames": 25}]
 
 

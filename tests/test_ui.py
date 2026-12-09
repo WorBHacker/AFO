@@ -941,6 +941,10 @@ class FakeClient:
         self.film_calls.append(("proposed", film_id, scene))
         return self._film(film_id, status="filming", error="")
 
+    def look_scene(self, film_id, n):  # (63.1в) «Проверить сцену»: the film at work, the scene looked at named
+        self.film_calls.append(("look", film_id, n))
+        return self._film(film_id, status="filming", error="", checking=n)
+
     def stop_film(self, film_id):
         self.film_calls.append(("stop", film_id))
         film = next(f for f in self.films_list if f["id"] == film_id)
@@ -19269,6 +19273,23 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
         assert (card["take"], card["prompt"], card["statusText"]) == ("j2", "the second",
                                                                       "не прошла проверку: Лампа двоится")  # fmt: skip
         assert card["thumb"].endswith("j2.webp") or "j2" in card["thumb"]
+
+        # 63.1в (recommendation Д): «Проверить сцену» in the card of a scene that is filmed - the hub is asked for
+        # the look alone, the status names the scene looked at; a scene not filmed has no such button
+        def look(n):  # the cards are made anew when the film changes
+            return item_named(director, f"filmLook_{n}")
+
+        assert look(1).property("visible") and look(1).property("enabled")
+        assert not look(3).property("visible")
+        click(window, look(1))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("look", "f1", 1)])
+        window.grabWindow()
+        assert films.statusText == "режиссёр смотрит сцену 1 из 4…" and not look(1).property("enabled")
+        assert films.scenes[0]["statusText"] == "режиссёр смотрит…"
+        client.films_list[0] = {**client.films_list[0], "status": "ready", "checking": 0}
+        app.on_event({"type": "film.changed", "payload": {"film": client.films_list[0]}})
+        window.grabWindow()
+        assert look(1).property("enabled")
 
         # 63.1б (problem 8): a description written by hand was not rewritten - the sheet says what the look proposes,
         # and one click films the scene by it; a scene with no proposal has neither the words nor the button

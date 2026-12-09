@@ -357,6 +357,11 @@ class HubClient:
         """«Снять всё» and «Продолжить»; `scene` - «Переснять» that one."""
         return self._call("POST", f"/v1/films/{film_id}/shoot", {"scene": scene})
 
+    def look_scene(self, film_id: str, n: int) -> dict:
+        """(63.1в) «Проверить сцену»: the film as the director's look at the scene's take begins - what it said
+        comes with film.changed; nothing is filmed anew."""
+        return self._call("POST", f"/v1/films/{film_id}/scenes/{n}/look")
+
     def shoot_proposed(self, film_id: str, scene: int) -> dict:
         """(63.1б) «Переснять по описанию режиссёра»: the scene filmed by what the look proposed for it."""
         return self._call("POST", f"/v1/films/{film_id}/shoot", {"scene": scene, "proposed": True})

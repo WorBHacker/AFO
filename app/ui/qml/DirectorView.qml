@@ -843,6 +843,14 @@ Item {
                         enabled: !Films.busy
                         onClicked: Films.shootScene(card.modelData.n)
                     }
+                    IconButton {  // 63.1в: the director looks at the take as it lies - nothing is filmed anew
+                        objectName: "filmLook_" + card.modelData.n
+                        iconName: "shield"
+                        tip: qsTr("Проверить сцену: режиссёр посмотрит дубль и скажет, годится ли он. Пересъёмки не будет")
+                        visible: card.modelData.filmed && card.modelData.status === "done"
+                        enabled: !Films.busy
+                        onClicked: Films.lookScene(card.modelData.n)
+                    }
                 }
             }
         }

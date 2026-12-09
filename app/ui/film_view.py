@@ -1043,6 +1043,14 @@ class FilmView(QObject):
         self._request(lambda: self.app.client.shoot_film(film_id, n), N_("Не снять: {error}"))
 
     @Slot(int)
+    def lookScene(self, n: int) -> None:
+        """(63.1в) «Проверить сцену»: the director's model looks at scene `n`'s take as it lies; nothing is filmed."""
+        if self.busy or not self.hasFilm:
+            return
+        film_id, self._run = self._film["id"], set()
+        self._request(lambda: self.app.client.look_scene(film_id, n), N_("Сцену не проверить: {error}"))
+
+    @Slot(int)
     def shootProposed(self, n: int) -> None:
         """(63.1б) «Переснять по описанию режиссёра»: scene `n` filmed by what the look proposed for it."""
         if self.busy or not self.hasFilm:

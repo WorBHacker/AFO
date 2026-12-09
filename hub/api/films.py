@@ -21,6 +21,7 @@ what the look said of it (`verdict`, `reason`, `tries`).
 `now`; POST /<id>/scenes/<n>/take {job} - another of them is the scene's clip.
 (63.1б) A scene's `edited` - its description is the person's own, and the look does not rewrite it: what the look
 would film by is the scene's `proposed`; POST /<id>/shoot {scene, proposed: true} films the scene by it.
+(63.1в) POST /<id>/scenes/<n>/look - «Проверить сцену»: the look at a scene already filmed, nothing filmed anew.
 """
 
 from __future__ import annotations
@@ -185,6 +186,17 @@ async def take(request: Request, film_id: str, n: int, body: Take,
     """(63.1а) Another of the scene's takes is its clip from now on - the person's choice."""
     try:
         return {"film": await _director(request).choose_take(film_id, n, body.job)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/scenes/{n}/look")
+async def look(request: Request, film_id: str, n: int, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(63.1в) «Проверить сцену»: the film as the look at the scene's take begins; what the look said comes with
+    film.changed. Nothing is filmed anew."""
+    ask_as(STUDIO)  # the person's: a director on this computer answers from the card given away
+    try:
+        return {"film": await _director(request).look_at(film_id, n)}
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
 

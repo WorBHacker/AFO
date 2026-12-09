@@ -1058,6 +1058,45 @@ class Director:
         return await self._changed(film_id)
 
     @one_at_a_time
+    async def look_at(self, film_id: str, n: int) -> dict[str, Any]:
+        """(63.1в) «Проверить сцену»: the director's model looks at the scene's take as it lies - whether it stays,
+        its mark, why not - and nothing is filmed anew: what the look would film by is the scene's `proposed`. The
+        film as it begins («режиссёр смотрит сцену N»); the look goes on in the background, «Стоп» ends it. A scene
+        not filmed, no model for the role - refused. It is asked for by the person: the film's own switch may be
+        off."""
+        found = await self._film(film_id)
+        scene = next((s for s in found["scenes"] if s["n"] == n), None)
+        if scene is None:
+            raise DirectorError(tr("нет такой сцены"), 404)
+        job = await self._db.acall(lambda conn: visual.job(conn, scene["job_id"])) if scene["job_id"] else None
+        if scene["status"] != "done" or job is None or self._studio.file(job) is None:
+            raise DirectorError(tr("сцена {n} не снята — смотреть нечего", n=n), 422)
+        if not (found["director"] or await self._db.acall(role_model)):
+            raise DirectorError(tr("выберите модель для роли «Режиссёр»: «Модели» → «Роли»"), 422)
+        model = await self.video_model(found)
+        stop = self._stops[film_id] = asyncio.Event()
+        began = await self._changed(film_id, status="filming", error="", checking=n)
+        self._tasks[film_id] = asyncio.create_task(self._looked(found, model, n, job, stop))
+        return began
+
+    async def _looked(self, found: dict[str, Any], model: dict[str, Any], n: int, job: dict[str, Any],
+                      stop: asyncio.Event) -> None:  # fmt: skip
+        """(63.1в) One look at a filmed scene, and the film at rest again: what did not come out is its `error`."""
+        film_id, error = found["id"], ""
+        looks = {"left": 0, "all": 0, "spent": 0.0, "off": "", "on": True, "missing": 0, "missed": [], "why": "",
+                 "only": True}  # fmt: skip
+        try:
+            await self._look(found, model, n, job, looks, stop)
+            error = "" if stop.is_set() else looks["off"] or unlooked(looks["missed"], looks["why"])
+        except Exception:
+            log.exception("film %s", film_id)
+            error = tr("внутренняя ошибка хаба — подробности в журнале")
+        finally:
+            self._stops.pop(film_id, None)
+            self._tasks.pop(film_id, None)
+            await self._changed(film_id, status="ready", error=error, checking=0)
+
+    @one_at_a_time
     async def shoot(self, film_id: str, *, only: int | None = None, proposed: bool = False) -> dict[str, Any]:
         """«Снять всё» and «Продолжить» (50.7): the scenes not filmed - new, failed, stale - go one after another, in
         order; `only` - «Переснять»: that scene alone. The film as it begins; it goes on in the background.
@@ -1219,7 +1258,7 @@ class Director:
         nothing of in time, or not in the form asked (an answer that length cut off too), leaves this one scene not
         looked at - `missed`, `why` - and the next one is looked at; LOOK_MISSES such in a row (`missing`) - none
         after them."""
-        film_id = found["id"]
+        film_id, only = found["id"], bool(looks.get("only"))  # (63.1в) «Проверить сцену»: a look, no take after it
         if looks["off"] or stop.is_set():
             return False
         chosen = found["director"] or await self._db.acall(role_model)
@@ -1237,23 +1276,29 @@ class Director:
             photo = await self._photo(found)
             images = [{"media_type": "image/jpeg", "data": base64.b64encode(f).decode("ascii")} for f in frames]
             system, prompt, form = look_question(scene, photo=bool(photo), cfg=room, frames=len(frames))
-            if local:  # its answer comes from the card: the film lets it go for the question
+            if local and not only:  # its answer comes from the card: the film lets it go for the question
                 self._studio.lend(stop.set)
+            # (63.1в) a look alone keeps no card: «Выгрузить» while its director here answers stops it, as a film
+            # being joined (`_fits`, С3)
+            asking = self._studio.asking(stop.set) if local and only else contextlib.nullcontext()
             shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}  # (М4) a cloud's: as was
             try:
-                said = await self._judge.complete(chosen, system, prompt, look_reader(room), conversation_id=None,
-                                                  meta={"purpose": "director", "film_id": film_id, "scene": n},
-                                                  form=form, images=images + photo, timeout_s=LOOK_TIMEOUT_S,
-                                                  cancel=stop, **shorter)  # fmt: skip
+                with asking:
+                    said = await self._judge.complete(chosen, system, prompt, look_reader(room),
+                                                      conversation_id=None,
+                                                      meta={"purpose": "director", "film_id": film_id, "scene": n},
+                                                      form=form, images=images + photo, timeout_s=LOOK_TIMEOUT_S,
+                                                      cancel=stop, **shorter)  # fmt: skip
             finally:
-                if local:
+                if local and not only:
                     self._keep_card(stop)
         except (JudgeError, DirectorError, visual.VisualError) as exc:
             # (М4) the answers not in the form asked were paid for (ВО13): the film's, and within the looks' LOOK_USD
             await self._paid(film_id, looks, getattr(exc, "tokens", 0), getattr(exc, "cost_usd", 0.0))
             if stop.is_set():
                 return False
-            if scene["verdict"]:  # a take filmed anew after a look: what that look said was of the take before
+            # a take filmed anew after a look: what that look said was of the take before
+            if scene["verdict"] and not only:
                 await self._scene(film_id, n, verdict="", reason="")
             looks["missing"] += 1
             if getattr(exc, "kind", "") in ("timeout", "form") and looks["missing"] < LOOK_MISSES:
@@ -1270,15 +1315,18 @@ class Director:
         marked = {"score": said["score"], "verdict": "ok" if said["ok"] else "reject", "reason": said["reason"]}
         await self._db.acall(lambda conn: self._mark(conn, film_id, n, job["id"], marked))
         if said["ok"]:
-            await self._scene(film_id, n, verdict="ok", reason="")
+            await self._scene(film_id, n, verdict="ok", reason="", proposed="")
             return False
         fields: dict[str, Any] = {"verdict": "reject", "reason": said["reason"]}
         # (63.1б; DirectorIssues, problem 8) a description the person wrote by hand is theirs: the look's own is kept
         # beside it (`proposed`), and the scene is filmed by it only when the person says so (`shoot`)
-        held = scene["edited"] and bool(said["prompt"])
-        again = not held and scene["tries"] < RETAKES and looks["left"] > 0
+        # (63.1в) nor is anything filmed anew after «Проверить сцену»: what the look would film by is proposed
+        held = (only or scene["edited"]) and bool(said["prompt"])
+        again = not only and not held and scene["tries"] < RETAKES and looks["left"] > 0
         if held:
             fields["proposed"] = said["prompt"]
+        elif only:
+            fields["proposed"] = ""
         elif again:
             looks["left"] -= 1
             fields["tries"] = scene["tries"] + 1
