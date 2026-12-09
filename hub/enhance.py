@@ -124,6 +124,9 @@ STEPS = {True: 20, False: 25}  # «Быстрее», «Тщательнее» (5
 VACE_FPS = 16  # «Быстрее» draws a video of 24 a second at 16; RIFE makes the frames between
 GUIDANCE, SEED = 5.0, 42  # without guidance - a blur (58.1)
 GROW, FEATHER = 9, 4  # the object's mask grown at VACE's size; the drawn area's soft edge at the video's
+# (63.3д) the edges drawn for a frame larger than VACE's are enlarged by Real-ESRGAN, so many frames at a time: its
+# frames of four times (480 × 832 → 1920 × 3328, ~10 MB each) are brought to the frame's size at once and not kept
+EDGE_PIECE = 24
 # Wan's own negative words, as its examples give them (58.6: with a short one a background drawn anew was all a net of
 # dots - the same with the full umT5 and English words; with these - clean)
 NEGATIVE = ("Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, "
@@ -567,6 +570,13 @@ def _picked(frames: Path, chosen: list[int], piece: Path) -> None:
         _link(frames / (FRAMES % (k + 1)), piece / (FRAMES % n))
 
 
+def _linked(pictures: list[str], piece: Path) -> None:
+    """(63.3д) These pictures - wherever each lies - into `piece`, numbered from 1 in their order - linked."""
+    piece.mkdir(parents=True)
+    for n, picture in enumerate(pictures, start=1):
+        _link(Path(picture), piece / (FRAMES % n))
+
+
 def _progress(path: Path) -> float | None:
     """What replace.py wrote of its steps: a share; None - not yet, or caught while it writes."""
     try:
@@ -875,7 +885,7 @@ class Enhance:
                     raise EnhanceError(tr("в ролике есть склейки — «Камера» снимает одну сцену без склеек"), 422)
                 frames = await self._camera(frames, work, count, camera, cancel, await stage(0))
             if draw is not None:
-                frames = await self._draw(frames, work, count, fps, cut, draw, cancel, await stage(0))
+                frames = await self._draw(frames, work, count, fps, cut, draw, cancel, await stage(0), ffmpeg)
             if select is not None:
                 frames = await self._select(frames, work, count, select, cancel, await stage(0))
             sound: Path | None = source
@@ -900,14 +910,17 @@ class Enhance:
         return made
 
     async def _draw(self, frames: Path, work: Path, count: int, fps: int, cut: list[int], draw: dict[str, Any],
-                    cancel: asyncio.Event, told: Callable[[float], Awaitable[None]] | None) -> Path:  # fmt: skip
+                    cancel: asyncio.Event, told: Callable[[float], Awaitable[None]] | None,
+                    ffmpeg: Path | None = None) -> Path:  # fmt: skip
         """(58) VACE draws anew: SAM 2.1's masks of the object clicked first (an object, the background); then
         shot by shot - nothing drawn across a cut - the moments it draws: each frame, or at «Быстрее» 16 a second
         (RIFE's half-frames for those between two), in windows of 81 that keep the last moments of the one before;
         the frames between drawn ones by RIFE back at the video's rate; then each frame the source with only the
         drawn area put in, its edge soft (edges: the source in the middle of the new frame). (59) motion: no object
         - each moment's depth by «Глубина кадра», VACE draws all of the frame by it; the frames are what it drew. The
-        frames come back numbered as they were."""
+        frames come back numbered as they were. (63.3д) Edges for a frame larger than VACE's: what it drew is
+        enlarged by «Быстрое увеличение», when that part is here (`_sharpened`; `ffmpeg` brings it to the frame's
+        size), and not stretched - else the edges are softer than the video in their middle."""
         kind, step = draw["kind"], stride(fps, draw["fast"])
         width, height = await asyncio.to_thread(png_size, frames / (FRAMES % 1))
         masks = None
@@ -1000,6 +1013,11 @@ class Enhance:
             for j, picture in enumerate(pictures, start=first):
                 made.append({"source": str(frames / (FRAMES % (j + 1))), "drawn": str(picture),
                              "mask": str(masks / (FRAMES % (j + 1))) if masks else None})  # fmt: skip
+        if canvas is not None and canvas[0] > vw and ffmpeg is not None and await self.ready("sharp"):
+            sharp = await self._sharpened([each["drawn"] for each in made], work, (canvas[0], canvas[1]), ffmpeg,
+                                          cancel)  # fmt: skip
+            for each, picture in zip(made, sharp, strict=True):
+                each["drawn"] = str(picture)
         out = work / "drawn-in"
         compose = {"mode": kind, "grow": round(GROW * width / vw), "feather": FEATHER, "frames": made,
                    "canvas": canvas, "out": str(out)}  # fmt: skip
@@ -1009,12 +1027,40 @@ class Enhance:
         if came != count:
             raise EngineError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=came,
                                  wanted=count))  # fmt: skip
-        for done in (frames, masks, drawn, work / "half", work / "back", work / "depth"):
+        for done in (frames, masks, drawn, work / "half", work / "back", work / "depth", work / "edges"):
             if done is not None:
                 await asyncio.to_thread(engines.remove_tree, done)
         if told is not None:
             await told(1.0)
         return out
+
+    async def _sharpened(self, pictures: list[str], work: Path, size: tuple[int, int], ffmpeg: Path,
+                         cancel: asyncio.Event) -> list[Path]:  # fmt: skip
+        """(63.3д) The pictures - what VACE drew for a new format, at its own smaller size - brought to the new
+        frame's `size` by «Быстрое увеличение» and not stretched: Real-ESRGAN makes each four times larger, ffmpeg
+        brings a piece to the size at once (`EDGE_PIECE` frames: those of four times are not kept). Into
+        <work>/edges, numbered from 1 in their order - where each lies now."""
+        whole = work / "edges"
+        await asyncio.to_thread(whole.mkdir)
+        for first in range(0, len(pictures), EDGE_PIECE):
+            if cancel.is_set():
+                raise EnhanceError(tr("остановлено"))
+            chosen = pictures[first : first + EDGE_PIECE]
+            piece, out = work / "piece", work / "piece-out"
+            try:
+                await asyncio.to_thread(_linked, chosen, piece)
+                await asyncio.to_thread(out.mkdir)
+                await self.run("sharp", sharp_args(piece, out), cancel)
+                came = len(await asyncio.to_thread(os.listdir, out))
+                if came != len(chosen):
+                    raise EngineError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=came,
+                                         wanted=len(chosen)))  # fmt: skip
+                await self._stage(cancel, lambda halt, out=out, at=first + 1: video.scaled_frames(
+                    ffmpeg, out, whole, width=size[0], height=size[1], start=at, cancel=halt))  # fmt: skip
+            finally:
+                await asyncio.to_thread(engines.remove_tree, piece)
+                await asyncio.to_thread(engines.remove_tree, out)
+        return [whole / (FRAMES % (n + 1)) for n in range(len(pictures))]
 
     async def _camera(self, frames: Path, work: Path, count: int, camera: dict[str, Any], cancel: asyncio.Event,
                       told: Callable[[float], Awaitable[None]] | None) -> Path:  # fmt: skip

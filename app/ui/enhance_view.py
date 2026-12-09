@@ -72,6 +72,20 @@ def improvement(how: dict[str, Any] | None) -> str:
     return " · ".join(words + ([tr("звук растянут")] if how.get("stretch") else []))  # (63.3а)
 
 
+VACE_FRAMES = {"9:16": (480, 832), "1:1": (624, 624), "16:9": (832, 480)}  # as the hub's `enhance.CANVASES`
+
+
+def stretched(side: tuple[int, int], canvas: str) -> bool:
+    """(63.3д) Whether the edges drawn for this format are smaller than the new frame: VACE draws them at its own
+    size, and the new frame keeps the video's width (a video wider than the format) or its height - as the hub's
+    `enhance.canvas_of`. A size not known (a film's) - the usual ones are larger."""
+    width, height = side
+    vw, vh = VACE_FRAMES[canvas]
+    if not width or not height:
+        return True
+    return (width if width / height > vw / vh else height * vw / vh) > vw
+
+
 def subsampled(fps: int) -> bool:
     """(58) «Быстрее» draws this video at 16 frames a second, RIFE the rest - as the hub's `enhance.stride`: 24, 32."""
     return fps > 16 and (fps * 2) % 16 == 0
@@ -398,6 +412,13 @@ class EnhanceView(QObject):
         if self._canvas:
             notes.append(tr("Ролик останется в середине кадра {canvas}, края вокруг дорисуются.",
                             canvas=self._canvas))  # fmt: skip
+            if stretched(self._side, self._canvas):  # (63.3д; DirectorIssues, problem 35)
+                if self._part("sharp").get("state") == "ready":
+                    notes.append(tr("Дорисованные края увеличатся «Быстрым увеличением», чтобы не быть мягче "
+                                    "середины."))  # fmt: skip
+                else:
+                    notes.append(tr("Края рисуются в малом размере и будут мягче середины; чтобы этого не было, "
+                                    "скачайте «Быстрое увеличение» — ниже."))  # fmt: skip
         if self._size == "detail":
             notes.append(tr("С дорисовкой — дольше быстрого и только для роликов обычного размера, до 832 × 480."))
         if self._motion in SLOWED:

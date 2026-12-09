@@ -20306,6 +20306,50 @@ def test_a_larger_video_filmed_by_a_camera_is_enlarged_back_by_the_same_job_by_c
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_sheet_says_whether_the_edges_drawn_come_out_as_sharp_as_the_video(qapp):
+    """63.3д (DirectorIssues Е2, problem 35): «Формат» of a video larger than VACE's own frame - the edges are drawn
+    smaller than the new frame: the note says they come out softer and what to fetch against it; with «Быстрое
+    увеличение» here - that they are enlarged by it. A video whose new frame is no larger than VACE's - neither.
+    Real QML, mouse clicks, no screen."""
+    from app.ui import enhance_view
+
+    assert enhance_view.stretched((1280, 704), "9:16") and enhance_view.stretched((768, 512), "9:16")
+    assert enhance_view.stretched((832, 480), "1:1") and enhance_view.stretched((480, 832), "16:9")
+    assert not enhance_view.stretched((96, 64), "9:16") and not enhance_view.stretched((400, 400), "16:9")
+    assert enhance_view.stretched((0, 0), "9:16")  # a film's size is not known here: the usual ones are larger
+    quick, client, named, opened = camera_stand(qapp, [("large", 1280, 704, 81), ("small", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        opened("large")
+        note = named("improveNote")
+        click(window, item_saying(named("improveFormat"), "9:16"))
+        wait_until(lambda: improve.format == "9:16")
+        window.grabWindow()
+        assert "будут мягче середины" in note.property("text")
+        assert "скачайте «Быстрое увеличение»" in note.property("text")
+        hub_state = client.enhance()
+        next(p for p in hub_state["parts"] if p["id"] == "sharp")["state"] = "ready"
+        app.on_event({"type": "enhance.changed", "payload": hub_state})
+        window.grabWindow()
+        assert "увеличатся «Быстрым увеличением»" in note.property("text")
+        assert "мягче середины; чтобы" not in note.property("text")
+        assert not next(p for p in improve.parts if p["id"] == "sharp")["needed"]  # it helps; the job goes without
+
+        opened("small")
+        click(window, item_saying(named("improveFormat"), "9:16"))
+        wait_until(lambda: improve.format == "9:16")
+        window.grabWindow()
+        assert "кадра 9:16" in note.property("text") and "мягче" not in note.property("text")
+        assert "Быстрым увеличением" not in note.property("text")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_how_far_a_cameras_move_goes_is_chosen_by_a_click(qapp):
     """63.3з (DirectorIssues М2, problem 43): «Камера» - a move chosen, «Насколько» asks how far of its way it goes:
     «Полностью» (as it was), three quarters, a half, a quarter - the less the camera moves, the less is made up, and

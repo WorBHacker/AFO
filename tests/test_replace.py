@@ -3,6 +3,7 @@ plan of hub/enhance.py, the engine on PyTorch run in its folder in a Windows job
 stand-ins of uv, of the engines' scripts (tests/fake_torch_engine.py) and of RIFE (tests/fake_enhance.py) - real
 processes."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -462,6 +463,62 @@ def test_a_video_filmed_anew_by_a_camera_comes_back_twice_as_large_in_the_same_j
     shown = described(hub.app.state.visual.media / done["file"])
     assert shown["size"] == (1664, 960) and shown["sound"] and abs(shown["seconds"] - 30 / 24) < 0.1
     assert not [p for p in hub.app.state.visual.media.rglob("*") if p.name.startswith(".")]
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_edges_drawn_smaller_than_the_new_frame_are_enlarged_and_not_stretched(drawn, tmp_path, monkeypatch):
+    """63.3д (DirectorIssues Е2, problem 35): VACE draws the edges at its own size (480 × 832 for 9:16), and for a
+    larger frame they were stretched to it - softer than the video in the middle. With «Быстрое увеличение» here the
+    drawn frames go through it first - four times larger, a piece at a time, then down to the new frame's size - and
+    are pasted at that size; without it, or when the new frame is no larger than VACE's - as before, nothing asked."""
+    hub = drawn  # noqa: F811
+    monkeypatch.setattr(enhance, "EDGE_PIECE", 10, raising=False)
+    wide_id, small_id = a_wide_job(hub, 24, width=512, height=288), a_video_job(hub)
+    tall = {"kind": "edges", "canvas": "9:16", "fast": False}
+
+    def asked_of(program):
+        log = tmp_path / "programs.jsonl"
+        lines = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+        return [a["args"] for a in map(json.loads, lines) if a["program"] == program]
+
+    def drawn_edges(source_id):
+        job = hub.post("/v1/visual/improve", json={"from_job": source_id, "draw": tall}).json()["job"]
+        done = wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=120)
+        assert done["status"] == "done", done
+        return done, hub.plans()[-1]
+
+    done, composed = drawn_edges(wide_id)  # the part not here: stretched, as before
+    assert composed["canvas"] == [512, 888, 0, 300] and asked_of("realesrgan-ncnn-vulkan.exe") == []
+    assert {Path(f["drawn"]).parent.name for f in composed["frames"]} == {"drawn"}
+
+    sharp_here(hub, monkeypatch)
+    done, composed = drawn_edges(wide_id)
+    enlarged = asked_of("realesrgan-ncnn-vulkan.exe")
+    assert [a[a.index("-s") + 1] for a in enlarged] == ["4", "4", "4"]  # 24 frames, ten a piece
+    assert {Path(f["drawn"]).parent.name for f in composed["frames"]} == {"edges"}  # pasted at the frame's size
+    assert [Path(f["drawn"]).name for f in composed["frames"]] == [f"{n:06d}.png" for n in range(1, 25)]
+    shown = described(hub.app.state.visual.media / done["file"])
+    assert shown["size"] == (512, 888) and abs(shown["seconds"] - 1.0) < 0.1 and shown["sound"]
+    assert not [p for p in hub.app.state.visual.media.rglob("*") if p.name.startswith(".")]
+
+    done, composed = drawn_edges(small_id)  # 64 × 110: smaller than VACE's own frame - nothing to enlarge
+    assert len(asked_of("realesrgan-ncnn-vulkan.exe")) == 3
+    assert {Path(f["drawn"]).parent.name for f in composed["frames"]} == {"drawn"}
+
+    # the pieces themselves: each picture at the new frame's size, numbered as the frames are
+    pictures = tmp_path / "pictures"
+    frames_of(hub.app.state.visual.media / f"2026-11/{small_id}.mp4", pictures)
+    given = [str(p) for p in sorted(pictures.iterdir(), key=lambda p: int(p.stem))[:23]]
+    work = tmp_path / "work"
+    work.mkdir()
+
+    async def sharpened():
+        return await hub.app.state.enhance._sharpened(given, work, (96, 160), Path(FFMPEG), asyncio.Event())
+
+    made = hub.portal.call(sharpened)
+    assert [p.name for p in made] == [f"{n:06d}.png" for n in range(1, 24)] and all(p.is_file() for p in made)
+    assert {enhance.png_size(p) for p in made} == {(96, 160)}
+    assert sorted(p.name for p in work.iterdir()) == ["edges"]  # the frames of four times are not kept
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
