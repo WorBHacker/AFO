@@ -759,7 +759,11 @@ def picker_items(
 def status_parts(status: dict[str, Any] | None) -> dict[str, Any]:
     vram = presenter.vram_meter(status)
     commit = presenter.commit_meter(status)
+    power = (status or {}).get("power") or {}
     return {
+        # (63.4е) a laptop on its battery, and its charge: the capsule's hint «подключите зарядку»
+        "onBattery": bool(power.get("on_battery")),
+        "battery": int(power.get("percent") or 0),
         "local": presenter.local_model(status) if status else "",
         "vram": vram[0] if vram else 0.0,
         "vramText": vram[1] if vram else "—",

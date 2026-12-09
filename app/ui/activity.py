@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .controller import Controller
 
 WAITING, GOING, SPENT = N_("Ждут вас"), N_("Идёт"), N_("Расходы")
+COMPUTER = N_("Компьютер")  # (63.4е) what the machine itself has to say: a laptop on its battery
 IDLE = N_("AFO готов")
 # the fields of a row the list under the capsule reads (Д9.5); `head` - the first of its section: its name over it
 LIST_ROLES = ["key", "section", "head", "icon", "text", "note", "percent", "tone", "action"]
@@ -165,6 +166,17 @@ class Activity(QObject):
                            action="setup", scene="jar"))  # fmt: skip
         return out
 
+    def _computer(self) -> list[dict[str, Any]]:
+        """(63.4е; TechDoc, «Потом») A laptop on its battery with a local model in memory: a quiet line of its own -
+        the model works slower and the battery goes fast. Not one that waits for the person, not one that goes on:
+        the capsule's words and its number stay as they are; the capsule says it once when it begins (`App`)."""
+        status = self.app.status
+        if not status.get("onBattery") or not status.get("loaded"):
+            return []
+        note = tr("локальная модель работает медленнее и быстро разряжает батарею — подключите зарядку")
+        return [row("battery", COMPUTER, "power", tr("От батареи · {percent} %", percent=status.get("battery", 0)),
+                    note)]  # fmt: skip
+
     def _spent(self) -> list[dict[str, Any]]:
         app = self.app
         out = [row("session", SPENT, "wallet", app.sessionText, tone="warn" if app.sessionWarn else "",
@@ -175,7 +187,7 @@ class Activity(QObject):
         return out
 
     def _update(self) -> None:
-        rows = self._waiting() + self._going() + self._spent()
+        rows = self._waiting() + self._going() + self._computer() + self._spent()
         now = headline(rows, self.app.flashText, self.app.flashError)
         if rows != self._rows:
             self._rows = rows

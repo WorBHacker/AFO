@@ -83,6 +83,7 @@ RENDER_SHARE = 4  # ...and a render takes at most a quarter of the GUI thread: a
 RENDER_INTERVAL_MAX_MS = 1000
 THINK_TICK_MS = 100
 FLASH_MS = 6000
+BATTERY_HINT_MS = 9000  # (63.4е) «подключите зарядку» in the capsule: a sentence longer than the usual word
 MOVED_FLASH_MS = 20000  # the hub on another port (43.9): long enough to read and note the address
 FELL_FLASH_MS = 15000  # the window fell back to the processor (Design.md, Д6.3)
 # «Настройки → Вид → Отрисовка» (Design.md, Д6.4): what draws the window, and why the window says it does
@@ -284,6 +285,7 @@ class Controller(QObject):
         self._retention: dict[str, Any] = {}
         self._doing: set[str] = set()  # "prune", "restart": asked of the hub, not answered (Н51, Н10)
         self._status = rows.status_parts(None)
+        self._battery_said = False  # (63.4е) the hint of a laptop on its battery: once each time it is unplugged
         self._limits: list[dict[str, Any]] = []  # Claude Code's subscription limits, as it last told them (20.3)
         self._hub_state = "connecting"
         self._title = tr("Новый чат")
@@ -1429,9 +1431,21 @@ class Controller(QObject):
     def refresh_status(self) -> None:
         self._call(lambda: self.client.status(), self._show_status)
 
+    def _battery_hint(self) -> None:
+        """(63.4е; TechDoc, «Потом») A laptop that runs on its battery with a local model in memory: said once in the
+        capsule, for a few seconds - no window over the work; plugged in and out again - said again. The capsule's
+        list keeps its quiet line meanwhile (`Activity._computer`)."""
+        if not self._status.get("onBattery"):
+            self._battery_said = False
+        elif self._status.get("loaded") and not self._battery_said:
+            self._battery_said = True
+            self.flash(tr("Ноутбук работает от батареи: локальная модель будет медленнее — подключите зарядку"),
+                       ms=BATTERY_HINT_MS)  # fmt: skip
+
     def _show_status(self, status: dict[str, Any]) -> None:
         loaded_before = self._status["loaded"]
         self._status = rows.status_parts(status)
+        self._battery_hint()
         if "local" in status:  # llama-swap, as the hub looks at it every 2 s
             self.llama_reachable = (status.get("local") or {}).get("reachable")
             self.model_setup.llama_seen(self.llama_reachable)

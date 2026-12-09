@@ -14353,6 +14353,62 @@ def test_the_card_given_shows_in_the_capsule_and_continue_gives_it_back(qapp):
         quick.close()
 
 
+def test_a_laptop_on_its_battery_with_a_local_model_in_memory_is_told_to_plug_in(qapp):
+    """63.4е (TechDoc, «Потом»: «подсказка „подключите зарядку“ на ноутбуке от батареи»): a laptop unplugged runs a
+    local model slower and empties its battery fast, and nothing said so. With a local model in memory the capsule
+    says it once for a few seconds when the laptop goes on its battery - no window over the work -, and its list
+    keeps a quiet line while it is so: not one of those that wait for the person, no colour of a warning. Without a
+    local model in memory, plugged in, or on a computer with no battery - nothing. Plugged in and out again - said
+    again. Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits for an approval, no new program
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("loaded") == ["coder"])
+        capsule = quick.window.findChild(QObject, "activityCapsule")
+
+        def status(power=None, running=STATUS["local"]["running"]):
+            said = {**STATUS, "local": {"reachable": True, "running": running}}
+            app.on_event({"type": "system.status", "payload": said | ({"power": power} if power else {})})
+            for _ in range(10):
+                QApplication.processEvents()
+
+        status()  # no battery here: nothing of it
+        assert "battery" not in listed(app) and capsule.property("text") == "AFO готов"
+        status({"on_battery": True, "percent": 72})
+        hint = "Ноутбук работает от батареи: локальная модель будет медленнее — подключите зарядку"
+        assert capsule.property("text") == hint and not app.flashError
+        row = listed(app)["battery"]
+        assert (row["section"], row["text"], row["tone"], row["action"]) == ("Компьютер", "От батареи · 72 %", "", "")
+        assert row["note"] == "локальная модель работает медленнее и быстро разряжает батарею — подключите зарядку"
+        assert app.activity.waiting == 0  # nothing that waits for the person: the capsule's number stays
+        shown = quick.window.findChild(QObject, "activityList")
+        QMetaObject.invokeMethod(shown, "open")
+        wait_until(lambda: shown.property("opened"))
+        line = item_named(shown.property("contentItem"), "activity-battery")
+        assert line is not None and line.isVisible() and item_saying(line, "От батареи · 72 %") is not None
+        QMetaObject.invokeMethod(shown, "close")
+        app._set_flash("")  # the hint's seconds are over
+        status({"on_battery": True, "percent": 70})  # still unplugged: not said again, the line follows the charge
+        assert capsule.property("text") == "AFO готов" and listed(app)["battery"]["text"] == "От батареи · 70 %"
+        status({"on_battery": True, "percent": 70}, running=[])  # no local model in memory: nothing to be slow
+        assert "battery" not in listed(app)
+        status({"on_battery": False, "percent": 70})  # plugged in
+        assert "battery" not in listed(app) and capsule.property("text") == "AFO готов"
+        status({"on_battery": True, "percent": 69})  # and out again: said again
+        assert capsule.property("text") == hint
+        assert "от батареи, заряд 69 %" in app.status["details"]  # the model card's tooltip says it too
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_status_bar_is_gone_and_its_readings_are_said_once_each(qapp):
     """Design.md, Д3.1: no status bar at the bottom - the navigator and the work area go down to the window's edge; the
     machine is the card at the bottom of the navigator (the local model, VRAM and Windows' memory under it, the hub's
