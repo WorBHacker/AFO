@@ -2630,10 +2630,11 @@ def test_the_apps_own_fonts_and_icons(qapp):
 
 def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
     """Design.md, Д0.2: every radius, font size, gap and move of the window is a name of app/palette.py that QML reads
-    through Theme - the look changes in one place. The moves as they are, whatever the computer asks (CI's ask for
-    less motion: every move 0 ms)."""
+    through Theme - the look changes in one place."""
     from PySide6.QtQml import QQmlComponent, QQmlEngine
 
+    # moving: with «как в системе» a Windows with its animation off (GitHub's windows-2025) asks for less motion, and
+    # every move is 0 - that is the next test's
     theme = Theme("dark", "on")
     engine = QQmlEngine()
     engine.rootContext().setContextProperty("Theme", theme)
@@ -15660,11 +15661,16 @@ def test_what_is_asked_of_the_person_stands_under_the_capsule(qapp):
         question = window.findChild(QObject, "newProgramPopup")
         wait_until(lambda: question.property("opened"))
 
-        def under_the_capsule(popup):
+        def middle():
             window.grabWindow()
-            middle = capsule.mapToScene(QPointF(capsule.width() / 2, capsule.height()))
-            assert abs(popup.property("x") + popup.property("width") / 2 - middle.x()) <= 1, popup.objectName()
-            assert middle.y() + 8 <= popup.property("y") <= 60, popup.objectName()  # below the title bar (52)
+            return capsule.mapToScene(QPointF(capsule.width() / 2, capsule.height()))
+
+        def under_the_capsule(popup):
+            # a popup takes its place once the window's layout has settled (Qt.callLater): with less motion (Windows'
+            # animation off, as on GitHub's windows-2025) it is open at once, a moment before that
+            wait_until(lambda: abs(popup.property("x") + popup.property("width") / 2 - middle().x()) <= 1,
+                       message=popup.objectName())  # fmt: skip
+            assert middle().y() + 8 <= popup.property("y") <= 60, popup.objectName()  # below the title bar (52)
 
         under_the_capsule(question)
         app.setSidebarWidth(420)  # the capsule moves: the question that stays open goes with it
@@ -16043,6 +16049,7 @@ def test_the_open_files_head_has_words_or_marks_all_know(qapp):
         assert {"history", "pin", "code", "folder"} <= set(ids) and "copy" not in ids, ids  # copy has its mark
         assert "outline" in ids  # the structure of a Python file: under «⋯», its right edge in line
         outline = window.findChild(QObject, "outlinePopup")
+        window.grabWindow()  # the menu's rows are made as it is drawn: with less motion it opens before its first frame
         click(window, item_named(menu.property("contentItem"), "menuItem_outline"))
         wait_until(lambda: outline.property("opened"))
         right = more.mapToItem(root, QPointF(more.width(), 0)).x()
@@ -19203,6 +19210,9 @@ def test_the_director_in_the_studio_makes_a_film_by_clicks(qapp, tmp_path):
         menu = window.findChild(QObject, "filmDirectorMenu")
         wait_until(lambda: menu.property("opened"))
         assert [i["name"] for i in films.directorItems] == ["Как в «Ролях»: не выбрана", "Claude Opus 5.5", "Coder"]
+        # the menu's rows are made as it is drawn: with less motion (Windows' animation off, as on GitHub's
+        # windows-2025) it is open before its first frame, with one row of three
+        window.grabWindow()
         click(window, item_saying(menu.property("contentItem"), "Coder"))
         wait_until(lambda: not menu.property("visible"))
         assert chip.property("text") == "Coder" and write.property("enabled")
