@@ -1541,6 +1541,18 @@ class VisualView(QObject):
 
         self.app._ask(title, tr("Файл удалится с диска — вернуть его будет нельзя."), tr("Удалить"), decide)
 
+    def hide(self, job_ids: set[str]) -> None:
+        """(63.1и; DirectorIssues, problem 38) A film's own clips - a scene's takes beside the one it has, a clip
+        with its lips made - are no videos of the Studio's list: out of the latest, as the hub's list leaves
+        them out. Their files and what the window keeps of them stay: «Режиссёр» shows and plays them."""
+        if not any(j["id"] in job_ids for j in self._recent):
+            return
+        self._recent = [j for j in self._recent if j["id"] not in job_ids]
+        if self._job.get("id") in job_ids:
+            self._show({})
+        self.changed.emit()
+        self.jobsChanged.emit()
+
     def _forget(self, job_id: str) -> None:
         """A job deleted (2026-11-25: here, or `visual.deleted` from the hub): out of the latest, the frame and what
         the window kept of it - and, the sample of «По картинке», no sample any more (the Studio's audit, Б15: it

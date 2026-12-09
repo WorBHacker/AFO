@@ -1525,6 +1525,14 @@ def test_a_scene_that_speaks_has_its_narrators_line_said_by_the_person_in_its_fr
         client.join_film(film_id)
         other = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"], timeout=60)
         assert len(lipped()) == 2 and other["scenes"][2]["lips"]["job"] != lips["job"] and other["error"] == ""
+        # (63.1и; DirectorIssues, problem 38, recommendation И2) the clip with the lips made before is nobody's
+        # now: gone at once - it stood in the Studio's list till the cleanup of old pictures; and the film's clip
+        # with its lips made is the film's own, no video of the Studio's list - a scene's own clip is one still
+        assert hub.get(f"/v1/visual/jobs/{lips['job']}").status_code == 404  # the old code: 200
+        assert not (media / made["file"]).exists()
+        assert lips["job"] in {p["id"] for kind, p in hub.seen if kind == "visual.deleted"}
+        listed = {j["id"] for j in hub.get("/v1/visual/jobs").json()["jobs"]}
+        assert other["scenes"][2]["lips"]["job"] not in listed and other["scenes"][2]["job_id"] in listed
 
         # (63.2г; DirectorIssues: problem 37, recommendation З2) a speaking scene whose line is longer than the scene:
         # the voice goes on into the next scene, where no mouth moves to it. The film was joined with not a word

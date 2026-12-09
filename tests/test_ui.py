@@ -20004,6 +20004,11 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
                               "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
                               "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0,
                               "scenes": film_scenes("done", "done", "new", "new", s1=one, s2=lone)}]  # fmt: skip
+        # (63.1и) the Studio's list as an older hub would give it: with the takes that are not a scene's own
+        client.visual_jobs_list = [
+            {"id": job, "kind": "video", "prompt": "a lamp", "model_id": "ltx", "status": "done", "width": 768,
+             "height": 512, "frames": 97, "fps": 24, "seed": 7, "error": "", "seconds": 80.0,
+             "file": f"2026-11/{job}.webp"} for job in ("j9", "j3", "j2", "j1")]  # fmt: skip
         for program in client.program_list:
             program["fresh"] = False  # the question about a new program would cover the Studio's top
         app.attach(client, start_events=False)
@@ -20038,6 +20043,9 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
         click(window, item_named(director, "filmChecks"))
         wait_until(lambda: not app.bg.busy and films.checks)
         assert films.scenes[0]["take"] == "j1" and films.scenes[1]["takes"] == []  # one take: nothing to choose from
+        # 63.1и (problem 38): a scene's takes beside the one it has are the film's - not videos of the Studio's
+        # list; the scenes' own clips are there, as before
+        assert [j["id"] for j in app.visual_view.latest()] == ["j9", "j1"]
 
         sheet = window.findChild(QObject, "sceneSheet")
         click(window, item_named(director, "filmEdit_2"))
@@ -20059,6 +20067,7 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
         card = films.scenes[0]
         assert (card["take"], card["prompt"], card["statusText"]) == ("j2", "the second",
                                                                       "не прошла проверку: Лампа двоится")  # fmt: skip
+        assert "j1" not in [j["id"] for j in app.visual_view.latest()]  # the take before is the film's own now
         assert card["thumb"].endswith("j2.webp") or "j2" in card["thumb"]
 
         # 63.1к (recommendation Я): «После сборки» - the joined film is improved by itself: the choice goes to the

@@ -613,6 +613,19 @@ def kept(conn: sqlite3.Connection) -> set[str]:
     return names | lipped | before | clips | takes
 
 
+def service_jobs(conn: sqlite3.Connection) -> set[str]:
+    """(63.1и; DirectorIssues, problem 38) The films' clips that are no videos of the Studio's list: a scene's
+    takes beside the one it has, its take before while a new one is filmed, its clip with the lips made - they
+    are the film's own, shown in «Режиссёр». A scene's own clip is a video of the Studio's, as it was."""
+    hidden: set[str] = set()
+    rows = conn.execute("SELECT job_id, takes, lips, before FROM film_scenes WHERE takes != '' OR lips != '' OR "
+                        "before != ''").fetchall()  # fmt: skip
+    for job_id, takes, lips, before in rows:
+        hidden |= {t["job"] for t in takes_of(takes) if t["job"] != job_id}
+        hidden |= {str(heard_of(lips).get("job") or ""), str(heard_of(before).get("job_id") or "")}
+    return hidden - {""}
+
+
 def _stale_or_back(conn: sqlite3.Connection, film_id: str, n: int) -> None:
     """(63.1а) Scene `n` has another of its takes now. The filmed scenes that go on from it - the chain of
     «продолжение» and «к фото» right after it - are stale, as after a take filmed anew (`_stale_after`); but one
@@ -1830,6 +1843,11 @@ class Director:
                 path = self._studio.file(made)
                 await self._db.acall(lambda conn, n=scene["n"], made=made, key=key: update_scene(
                     conn, film_id, n, lips=json.dumps({"job": made["id"], "key": key})))  # fmt: skip
+                # (63.1и; DirectorIssues, problem 38) the clip with the lips made before is nobody's now: gone at
+                # once - it stood in the Studio's list until the cleanup of old pictures came to it
+                if kept.get("job") and kept["job"] != made["id"]:
+                    with contextlib.suppress(visual.VisualError):  # held by a player, deleted already: the cleanup's
+                        await self._studio.remove(kept["job"])
             if path is None:
                 raise visual.VisualError(tr("губы сцены {n} не сделаны: {error}", n=scene["n"],
                                             error=tr("видео не собрано")))  # fmt: skip

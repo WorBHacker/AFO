@@ -1020,6 +1020,9 @@ def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkey
             "ok", [(next_one, 9, True)])  # fmt: skip
         kept = state.db.call(director.kept)
         assert {first, second, third, next_one} <= kept  # the cleanup of old pictures leaves the takes
+        # (63.1и) the takes beside the scene's own are the film's, no videos of the Studio's list
+        listed = {j["id"] for j in hub.get("/v1/visual/jobs").json()["jobs"]}
+        assert {first, next_one} <= listed and not {second, third} & listed
 
         # another take chosen by the person: the scene is that take, what goes on from it is stale
         state.db.call(lambda conn: director.update_film(conn, film_id, file="2026-11/film-x.mp4"))

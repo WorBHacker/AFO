@@ -1004,6 +1004,7 @@ class FilmView(QObject):
             return  # an answer that came after the event of a later change
         else:
             self._films[at] = film
+        self.studio.hide(self._service(film))  # (63.1и) its own clips are not the Studio's to list
         if film["id"] != self._film.get("id"):
             return
         before = {s["n"]: s["status"] for s in self._scenes()}
@@ -1015,6 +1016,16 @@ class FilmView(QObject):
             self._shown = 0
         if film["status"] != "filming":
             self._run = set()
+
+    @staticmethod
+    def _service(film: dict[str, Any]) -> set[str]:
+        """(63.1и; DirectorIssues, problem 38) The film's clips that are no videos of the Studio's list: a scene's
+        takes beside the one it has, its clip with the lips made - as the hub leaves them out of its list."""
+        hidden: set[str] = set()
+        for scene in film.get("scenes") or []:
+            hidden |= {t["job"] for t in scene.get("takes") or [] if not t.get("now")}
+            hidden.add(str((scene.get("lips") or {}).get("job") or ""))
+        return hidden - {""}
 
     def _request(self, call, failed: str, then=None) -> None:
         """A request about the film open: its answer - the film - is taken; what the hub refuses is said."""

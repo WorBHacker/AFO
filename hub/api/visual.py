@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from common.i18n import tr
 from common.picture_sizes import GUIDANCE, SECONDS, STEPS
 
+from .. import director
 from .. import visual as v
 from ..auth import Client
 from ..gpu_card import STUDIO, ask_as
@@ -215,7 +216,14 @@ async def improve_frame(request: Request, client: Annotated[Client, Depends(requ
 
 @router.get("/jobs")
 async def jobs(request: Request, client: Annotated[Client, Depends(require_app)], limit: int = 50) -> dict:
-    found = await request.app.state.db.acall(lambda conn: v.jobs(conn, max(1, min(limit, 500))))
+    limit = max(1, min(limit, 500))
+
+    def listed(conn) -> list[dict]:
+        # (63.1и) not the films' own clips - a scene's other takes, a clip with its lips made: «Режиссёр» shows them
+        hidden = director.service_jobs(conn)
+        return [j for j in v.jobs(conn, min(limit + len(hidden), 1000)) if j["id"] not in hidden][:limit]
+
+    found = await request.app.state.db.acall(listed)
     return {"jobs": [_visual(request).shown(j) for j in found]}  # («доделки» П11) with what one waits for
 
 
