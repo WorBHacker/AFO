@@ -16,6 +16,9 @@ the user's own file. They are made and mixed in when the film is joined; POST /<
 (Stage 51) `checks` - the film's switch, at its beginning and in PATCH: each scene filmed is looked at by the
 director's model, one that is not good is filmed anew. The film says the scene looked at now (`checking`), a scene -
 what the look said of it (`verdict`, `reason`, `tries`).
+
+(63.1а) A scene's `takes` - the clips filmed for it, with the look's mark of each (`score`), the one it has marked
+`now`; POST /<id>/scenes/<n>/take {job} - another of them is the scene's clip.
 """
 
 from __future__ import annotations
@@ -106,6 +109,10 @@ class Scene(BaseModel):
     speaks: bool | None = None  # (57.4) the person in the frame says it: «Губы под голос» when the film is joined
 
 
+class Take(BaseModel):
+    job: str = Field(min_length=1, max_length=64)  # (63.1а) the take's clip: a job of the Studio's
+
+
 class Shoot(BaseModel):
     scene: int | None = Field(default=None, ge=1)  # «Переснять» this one; none - all that are not filmed
 
@@ -165,6 +172,16 @@ async def scene(request: Request, film_id: str, n: int, body: Scene,
                 client: Annotated[Client, Depends(require_app)]) -> dict:  # fmt: skip
     try:
         return {"film": await _director(request).edit_scene(film_id, n, body.model_dump(exclude_unset=True))}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/scenes/{n}/take")
+async def take(request: Request, film_id: str, n: int, body: Take,
+               client: Annotated[Client, Depends(require_app)]) -> dict:  # fmt: skip
+    """(63.1а) Another of the scene's takes is its clip from now on - the person's choice."""
+    try:
+        return {"film": await _director(request).choose_take(film_id, n, body.job)}
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
 

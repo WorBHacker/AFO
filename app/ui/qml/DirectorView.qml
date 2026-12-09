@@ -295,11 +295,15 @@ Item {
         property string mode: ""
         property string length: ""
         property var modes: []
+        property var takes: []  // 63.1а: the scene's takes, and which of them it has
+        property string take: ""
 
         function openFor(card) {
             n = card.n
             mode = card.mode
             length = card.length
+            takes = card.takes
+            take = card.take
             modes = Films.sceneModes(card.n)
             sceneWords.text = card.words
             scenePrompt.text = card.prompt
@@ -331,6 +335,27 @@ Item {
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
+            }
+            Label { text: qsTr("Дубли"); visible: sceneTakes.visible }
+            Segmented {  // 63.1а: another take chosen is the scene's clip, with the description it was filmed from
+                id: sceneTakes
+                objectName: "sceneTakes"
+                visible: sceneSheet.takes.length > 1
+                width: sceneSheet.availableWidth
+                options: sceneSheet.takes
+                value: sceneSheet.take
+                onPicked: (id) => {
+                    if (id === sceneSheet.take)
+                        return
+                    Films.chooseTake(sceneSheet.n, id)
+                    sceneSheet.close()
+                }
+            }
+            Note {
+                visible: sceneTakes.visible
+                width: sceneSheet.availableWidth
+                text: qsTr("Сцена останется с выбранным дублем и его описанием. Сцены, которые её продолжают, нужно будет переснять.")
+                color: Theme.p.faint
             }
             Label { text: qsTr("Что происходит") }
             Area {

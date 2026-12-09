@@ -923,6 +923,16 @@ class FakeClient:
             next(s for s in film["scenes"] if s["n"] == n)["speaks"] = fields["speaks"]
         return self._film(film_id)
 
+    def choose_take(self, film_id, n, job_id):  # (63.1а) as the hub answers: that take is the scene's now
+        self.film_calls.append(("take", film_id, n, job_id))
+        film = copy.deepcopy(next(f for f in self.films_list if f["id"] == film_id))
+        scene = next(s for s in film["scenes"] if s["n"] == n)
+        for take in scene["takes"]:
+            take["now"] = take["job"] == job_id
+        chosen = next(t for t in scene["takes"] if t["now"])
+        scene |= {"job_id": job_id, "clip": chosen["clip"], "prompt": chosen["prompt"], "reason": chosen["reason"]}
+        return self._film(film_id, scenes=film["scenes"])
+
     def shoot_film(self, film_id, scene=None):
         self.film_calls.append(("shoot", film_id, scene))
         return self._film(film_id, status="filming", error="")
@@ -19170,6 +19180,89 @@ def test_the_directors_look_at_the_scenes_is_switched_by_a_click_and_said_in_the
         films.pick("f1")  # the film before: its own again
         window.grabWindow()
         assert films.checks and switch.property("checked")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp):
+    """63.1а (DirectorIssues, problem 2): a scene filmed more than once has its takes in its sheet - «Дубль N» with
+    the look's mark, the one the scene has chosen; a click on another tells the hub, the sheet closes (the take has
+    its own description), and the card shows that take's clip and the look's words on it. A scene with one take has
+    no such row. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        media = app.paths.media / "2026-11"
+        media.mkdir(parents=True, exist_ok=True)
+        for job in ("j1", "j2", "j3", "j9"):
+            (media / f"{job}.webp").write_bytes(animated_clip(COLOURS))
+            (media / f"{job}.mp4").write_bytes(mjpeg_mp4(COLOURS))
+        takes = [{"job": "j1", "score": 6.5, "verdict": "reject", "reason": "Лампа стоит", "prompt": "the first",
+                  "cfg": None, "from": None, "now": True, "clip": "2026-11/j1.webp"},
+                 {"job": "j2", "score": 3, "verdict": "reject", "reason": "Лампа двоится", "prompt": "the second",
+                  "cfg": None, "from": None, "now": False, "clip": "2026-11/j2.webp"},
+                 {"job": "j3", "score": None, "verdict": "", "reason": "", "prompt": "the third", "cfg": None,
+                  "from": None, "now": False, "clip": "2026-11/j3.webp"}]  # fmt: skip
+        one = {"job_id": "j1", "clip": "2026-11/j1.webp", "took": 80.0, "tries": 2, "verdict": "reject",
+               "reason": "Лампа стоит", "prompt": "the first", "takes": takes}  # fmt: skip
+        lone = {"job_id": "j9", "clip": "2026-11/j9.webp", "took": 80.0, "takes": [
+            {"job": "j9", "score": 9, "verdict": "ok", "reason": "", "prompt": "it lights", "cfg": None,
+             "from": "j1", "now": True, "clip": "2026-11/j9.webp"}]}  # fmt: skip
+        client.films_list = [{"id": "f1", "idea": "Ролик о лампе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0,
+                              "scenes": film_scenes("done", "done", "new", "new", s1=one, s2=lone)}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available)
+        window = quick.window
+        studio = window.findChild(QObject, "studioView")
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        director = item_named(studio, "directorView")
+        window.grabWindow()
+        assert [(t["name"], t["id"]) for t in films.scenes[0]["takes"]] == [
+            ("Дубль 1 · 6,5 из 10", "j1"), ("Дубль 2 · 3 из 10", "j2"), ("Дубль 3", "j3")]  # fmt: skip
+        assert films.scenes[0]["take"] == "j1" and films.scenes[1]["takes"] == []  # one take: nothing to choose from
+
+        sheet = window.findChild(QObject, "sceneSheet")
+        click(window, item_named(director, "filmEdit_2"))
+        wait_until(lambda: sheet.property("opened"))
+        assert not window.findChild(QObject, "sceneTakes").property("visible")
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+
+        click(window, item_named(director, "filmEdit_1"))
+        wait_until(lambda: sheet.property("opened"))
+        row = window.findChild(QObject, "sceneTakes")
+        window.grabWindow()
+        assert row.property("visible") and row.property("value") == "j1"
+        assert item_saying(row, "Дубль 1 · 6,5 из 10") is not None and item_saying(row, "Дубль 3") is not None
+        click(window, item_saying(row, "Дубль 2 · 3 из 10"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("take", "f1", 1, "j2")])
+        wait_until(lambda: not sheet.property("opened"))
+        window.grabWindow()
+        card = films.scenes[0]
+        assert (card["take"], card["prompt"], card["statusText"]) == ("j2", "the second",
+                                                                      "не прошла проверку: Лампа двоится")  # fmt: skip
+        assert card["thumb"].endswith("j2.webp") or "j2" in card["thumb"]
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

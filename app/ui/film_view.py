@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 from common.picture_sizes import clip_of, scene_modes
 from common.plain_errors import plain
 
@@ -543,6 +543,21 @@ class FilmView(QObject):
                       heard=own["heard"], bad=own["bad"])  # fmt: skip
         return line, hint, bool(made.get("bad"))
 
+    @staticmethod
+    def _takes(scene: dict[str, Any]) -> list[dict[str, Any]]:
+        """(63.1а) The scene's takes for its sheet, the oldest first: «Дубль N» with the look's mark, when it gave
+        one. Fewer than two - an empty list: there is nothing to choose from."""
+        takes = scene.get("takes") or []
+        if len(takes) < 2:
+            return []
+        shown = []
+        for k, take in enumerate(takes, start=1):
+            score = take.get("score")
+            name = tr("Дубль {n}", n=k) if score is None else tr("Дубль {n} · {score} из 10", n=k,
+                                                                 score=decimal(f"{score:g}"))  # fmt: skip
+            shown.append({"id": take["job"], "name": name})
+        return shown
+
     def _card(self, scene: dict[str, Any], fps: int) -> dict[str, Any]:
         status, clip = scene["status"], self._clip(scene)
         heard, hint, amiss = self._heard(scene)
@@ -582,6 +597,8 @@ class FilmView(QObject):
                 "failed": status == "failed" or rejected or lost, "filmed": clip is not None,
                 "sound": scene.get("sound_words") or "", "say": scene.get("say") or "",
                 "heard": heard, "heardHint": hint, "heardBad": amiss,
+                # (63.1а) its takes, and which of them it has
+                "takes": self._takes(scene), "take": scene.get("job_id") or "",
                 "thumb": QUrl.fromLocalFile(str(still_of(clip))).toString() if clip is not None else "",
                 "shootText": tr("Переснять") if clip is not None else tr("Снять")}  # fmt: skip
 
@@ -1023,6 +1040,17 @@ class FilmView(QObject):
             return
         film_id, self._run = self._film["id"], {n}
         self._request(lambda: self.app.client.shoot_film(film_id, n), N_("Не снять: {error}"))
+
+    @Slot(int, str)
+    def chooseTake(self, n: int, job_id: str) -> None:
+        """(63.1а) Another of scene `n`'s takes is its clip from now on - the hub says which scenes that leaves to be
+        filmed anew."""
+        if self.busy or not self.hasFilm:
+            return
+        film_id = self._film["id"]
+        # the take chosen goes into the player
+        self._request(lambda: self.app.client.choose_take(film_id, n, job_id), N_("Дубль не выбрать: {error}"),
+                      lambda _answer: self.show(n))  # fmt: skip
 
     @Slot()
     def stop(self) -> None:

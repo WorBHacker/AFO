@@ -794,11 +794,17 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert '"cfg": <number>' in guided[2] and "2 to 6 (it was 5)" in guided[0]
 
     read = director.look_reader(None)
-    assert read('Fine.\n{"ok": true}') == {"ok": True, "why": "", "reason": "", "prompt": "", "cfg": None}
+    assert read('Fine.\n{"ok": true}') == {"ok": True, "why": "", "reason": "", "prompt": "", "cfg": None,
+                                           "score": None}  # fmt: skip
     no = read(json.dumps({"ok": False, "why": "motion", "reason": "  Лампа  не загорается ", "cfg": 9,
                           "prompt": "The lamp's glow  swells from dim to bright"}, ensure_ascii=False))  # fmt: skip
-    assert no == {"ok": False, "why": "motion", "reason": "Лампа не загорается", "cfg": None,
+    assert no == {"ok": False, "why": "motion", "reason": "Лампа не загорается", "cfg": None, "score": None,
                   "prompt": "The lamp's glow swells from dim to bright"}  # fmt: skip
+    # (63.1а) the take's mark, 0 to 10: asked for in both answers, brought into its room, and what is no number is none
+    assert form.count('"score": <0 to 10>') == 2 and '"score", 0 to 10' in system
+    assert [read(json.dumps({"ok": ok, "score": given}))["score"] for ok, given in (
+        (True, 9), (False, 6.26), (False, 14), (False, -2), (False, "7"), (False, "good"), (False, None),
+        (False, True), (False, float("nan")))] == [9.0, 6.3, 10.0, 0.0, 7.0, None, None, None, None]  # fmt: skip
     worded = read('{"ok": false, "why": "blurry"}')  # no words of its own, a fault not in the list
     assert (worded["why"], worded["prompt"]) == ("scene", "") and "описании" in worded["reason"]
     assert "движение" in read('{"ok": false, "why": "motion"}')["reason"]
@@ -942,6 +948,104 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
             assert held == ["", ""] and len(near.asked) == 2 and state.card.holder == ""
         finally:
             near.close()
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkeypatch):  # noqa: F811
+    """63.1а (DirectorIssues, problem 2): a scene the look rejected to the end kept the take filmed last - not the
+    best of the three. Now the look marks each take (0-10) and the scene keeps the one with the highest mark: its
+    clip, the prompt it was filmed from, the look's words on it; the next scene goes on from that one. The other
+    takes lie beside it (`takes`), and the person may choose one: the scenes that go on from the scene are stale
+    then, the joined film forgotten. A take is the scene's while what the video model was given stays: a prompt
+    changed by hand forgets them. «Переснять» by hand adds a take; the scene keeps four at most. A take that is not
+    the scene's own may be deleted in the Studio, and leaves the list; the cleanup of old pictures leaves them."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    filmed, video = [], state.visual.video
+
+    async def watched(spec, client):
+        job = await video(spec, client)
+        filmed.append((job["id"], spec.get("from_job")))
+        return job
+
+    monkeypatch.setattr(state.visual, "video", watched)
+
+    def no(score, prompt):
+        return json.dumps({"ok": False, "score": score, "why": "motion", "reason": f"Оценка {score}",
+                           "prompt": prompt}, ensure_ascii=False)  # fmt: skip
+
+    cloud = SeeingCloud([no(6, "the second prompt"), no(3, "the third prompt"), no(4, "a fourth, not filmed"),
+                         '{"ok": true, "score": 9}'])  # fmt: skip
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        film_id = _film_of(hub, PAIR, checks=True)
+        hub.portal.call(state.director.shoot, film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        first, second, third, next_one = (job for job, _from in filmed)
+        one = found["scenes"][0]
+        assert one["job_id"] == first  # the old code: the third, filmed last
+        assert (one["status"], one["tries"], one["verdict"], one["reason"]) == ("done", 2, "reject", "Оценка 6")
+        assert one["prompt"] == PAIR[0]["prompt"]  # the prompt the take that stays was filmed from
+        assert [(t["job"], t["score"], t["now"]) for t in one["takes"]] == [
+            (first, 6, True), (second, 3, False), (third, 4, False)]  # fmt: skip
+        assert [t["prompt"] for t in one["takes"]] == [PAIR[0]["prompt"], "the second prompt", "the third prompt"]
+        assert all(t["clip"].endswith(".webp") for t in one["takes"])
+        assert filmed[3] == (next_one, first)  # the scene after goes on from the best take
+        two = found["scenes"][1]
+        assert (two["verdict"], [(t["job"], t["score"], t["now"]) for t in two["takes"]]) == (
+            "ok", [(next_one, 9, True)])  # fmt: skip
+        kept = state.db.call(director.kept)
+        assert {first, second, third, next_one} <= kept  # the cleanup of old pictures leaves the takes
+
+        # another take chosen by the person: the scene is that take, what goes on from it is stale
+        state.db.call(lambda conn: director.update_film(conn, film_id, file="2026-11/film-x.mp4"))
+        assert hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": "nosuchjob000"}).status_code == 404
+        assert hub.post(f"/v1/films/{film_id}/scenes/9/take", json={"job": third}).status_code == 404
+        chosen = hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": third})
+        assert chosen.status_code == 200, chosen.text
+        now = chosen.json()["film"]
+        assert (now["scenes"][0]["job_id"], now["scenes"][0]["prompt"], now["scenes"][0]["reason"]) == (
+            third, "the third prompt", "Оценка 4")  # fmt: skip
+        assert [t["now"] for t in now["scenes"][0]["takes"]] == [False, False, True]
+        assert (now["scenes"][0]["status"], now["scenes"][1]["status"], now["file"]) == ("done", "stale", "")
+        # the take of the second scene went on from the first take: with another one before it, it is no take of it
+        assert now["scenes"][1]["takes"] == []
+        back = hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": first}).json()["film"]
+        assert [(t["job"], t["now"]) for t in back["scenes"][1]["takes"]] == [(next_one, True)]
+        assert back["scenes"][1]["status"] == "done"  # and its clip goes on from the scene before again
+
+        # a take that is not the scene's own is the Studio's to delete; the scene's own is not
+        assert hub.delete(f"/v1/visual/jobs/{first}").status_code == 409
+        assert hub.delete(f"/v1/visual/jobs/{second}").status_code == 200
+        left = hub.get(f"/v1/films/{film_id}").json()["film"]["scenes"][0]
+        assert [t["job"] for t in left["takes"]] == [first, third]
+
+        # «Переснять» by hand, the look off: one more take beside the others - four at most
+        state.db.call(lambda conn: director.update_film(conn, film_id, checks=0))
+        for _ in range(3):
+            hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+            more = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]
+        fresh = [job for job, _from in filmed[4:]]
+        assert [t["job"] for t in more["takes"]] == [third, *fresh] and len(more["takes"]) == director.TAKES
+        assert [t["now"] for t in more["takes"]] == [False, False, False, True] and more["job_id"] == fresh[-1]
+        assert more["takes"][-1]["score"] is None  # nobody looked at it
+
+        # while the film is at work a take is not chosen; a prompt changed by hand forgets the takes
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+        assert hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": third}).status_code == 409
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        edited = hub.put(f"/v1/films/{film_id}/scenes/1", json={"prompt": "another scene altogether"}).json()["film"]
+        assert edited["scenes"][0]["takes"] == [] and edited["scenes"][0]["status"] == "stale"
     finally:
         cloud.close()
 

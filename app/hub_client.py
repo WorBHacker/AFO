@@ -349,6 +349,10 @@ class HubClient:
         """A scene changed by hand - only what is named: words, prompt, mode, seconds, seed, sound_words, say."""
         return self._call("PUT", f"/v1/films/{film_id}/scenes/{n}", fields)
 
+    def choose_take(self, film_id: str, n: int, job_id: str) -> dict:
+        """(63.1а) Another of the scene's takes is its clip from now on: the film as it is then."""
+        return self._call("POST", f"/v1/films/{film_id}/scenes/{n}/take", {"job": job_id})
+
     def shoot_film(self, film_id: str, scene: int | None = None) -> dict:
         """«Снять всё» and «Продолжить»; `scene` - «Переснять» that one."""
         return self._call("POST", f"/v1/films/{film_id}/shoot", {"scene": scene})
