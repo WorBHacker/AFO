@@ -429,14 +429,58 @@ def seconds_long(program: Path, source: Path, *, cancel: threading.Event | None 
     return int(found[1]) * 3600 + int(found[2]) * 60 + float(found[3]) if found else None
 
 
+# (63.1л) a clip's first frame is the picture before it once more when it lies this much nearer to that picture than
+# the clip's next frames lie to each other (the stand's films of 2026-11: 0.29-0.47 at the joints of a «продолжение»,
+# 0.9 and more where the scene began with a picture of its own)
+REPEAT = 0.6
+REPEAT_FRAMES = 4  # of the clip looked at: its first and the three after it
+REPEAT_SIDE = 160  # both pictures made this small for the measure
+STILL_DIFFERENCE = 0.05  # frames that differ by less are one picture: a clip that stands still has no repeat to mend
+REPEAT_TIMEOUT_S = 60.0  # a look at four small frames
+
+
+def repeats(program: Path, before: Path, clip: Path, *, cancel: threading.Event | None = None) -> bool:
+    """Whether a clip begins with the picture `before` once more (63.1л, blocking). A scene that goes on from the
+    last frame of the scene before is given that frame and begins with it: joined cut to cut, the picture stood
+    for two frames at the joint (DirectorIssues, problem 7). Measured, not taken on trust - a model may move at
+    once: how far the clip's first frame lies from `before` against how far its next frames lie from each other
+    (the mean difference of the brightness, the pictures made small); under REPEAT of that - the same picture.
+    False too when ffmpeg did not say: the clip is joined whole, as it always was."""
+    small = f"scale={REPEAT_SIDE}:{REPEAT_SIDE}:flags=bilinear,format=yuv420p,setsar=1"
+    graph = (f"[0:v]{small},settb=AVTB,setpts=0[b];"
+             f"[1:v]trim=end_frame={REPEAT_FRAMES},{small},settb=AVTB,setpts=(N+1)/(25*TB)[c];"
+             "[b][c]concat=n=2:v=1:a=0,tblend=all_mode=difference,signalstats,"
+             "metadata=print:key=lavfi.signalstats.YAVG:file=-")  # fmt: skip
+    command = [str(program), "-hide_banner", "-i", str(before), "-i", str(clip), "-an", "-filter_complex", graph,
+               "-f", "null", "-"]  # fmt: skip
+    try:
+        done = _did(command, timeout=REPEAT_TIMEOUT_S, cancel=cancel)
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    if done.returncode != 0:
+        return False
+    marks = []
+    for line in (done.stdout or b"").decode("utf-8", "replace").splitlines():
+        if line.startswith("lavfi.signalstats.YAVG="):
+            with contextlib.suppress(ValueError):
+                marks.append(float(line.partition("=")[2]))
+    if len(marks) < 2:
+        return False
+    first, moving = marks[0], sorted(marks[1:])
+    usual = moving[len(moving) // 2]
+    return usual > STILL_DIFFERENCE and first < REPEAT * usual
+
+
 def join(program: Path, clips: list[tuple[Path, float]], target: Path, *, fps: int, fade_s: float = 0.0,
-         cancel: threading.Event | None = None) -> None:  # fmt: skip
+         skip: frozenset[int] = frozenset(), cancel: threading.Event | None = None) -> None:  # fmt: skip
     """Scenes into one MP4 (50.3, blocking): `clips` - each with its length in seconds (frames / fps: the engine's
     WebP does not say it). Cut to cut - every frame of each, once; with `fade_s` - a cross-fade of that length at
     each joint, the film shorter by the fades. Each scene's frames are stamped anew, one every 1/fps: a WebP keeps
     whole milliseconds, 42 for a frame of 24 a second, and a frame would be doubled every three seconds. With sound
     in any of them (52.2) the film has sound: each scene's own, as long as the scene - a shorter one padded, a
-    silent scene's stretch silence - and cross-faded where the picture is."""
+    silent scene's stretch silence - and cross-faded where the picture is. (63.1л) `skip` - the clips, by their
+    place, whose first frame is the last frame of the clip before once more (`repeats`): joined without it, that
+    frame's worth of their sound too; their length in `clips` is counted so already."""
     if not clips:
         raise EngineError(tr("нечего склеивать: в фильме нет снятых сцен"))
     if fade_s > 0 and any(seconds <= fade_s * (1 if n in (0, len(clips) - 1) else 2) for n, (_c, seconds)
@@ -447,9 +491,11 @@ def join(program: Path, clips: list[tuple[Path, float]], target: Path, *, fps: i
     args, graph = [], []
     for n, (clip, seconds) in enumerate(clips):
         args += ["-i", str(clip)]
-        graph.append(f"[{n}:v]setpts=N/({fps}*TB),fps={fps},format=yuv420p,setsar=1,settb=AVTB[v{n}]")
+        # (63.1л) without the frame that repeats the one before - and without that frame's worth of sound
+        past, heard_past = ("trim=start_frame=1,", f"atrim=start={1 / fps:.6f},") if n in skip else ("", "")
+        graph.append(f"[{n}:v]{past}setpts=N/({fps}*TB),fps={fps},format=yuv420p,setsar=1,settb=AVTB[v{n}]")
         if loud and sounds[n]:
-            graph.append(f"[{n}:a]{SOUND},apad,atrim=duration={seconds:.4f},asetpts=N/SR/TB[a{n}]")
+            graph.append(f"[{n}:a]{heard_past}{SOUND},apad,atrim=duration={seconds:.4f},asetpts=N/SR/TB[a{n}]")
         elif loud:
             graph.append(f"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={seconds:.4f},"
                          f"aformat=sample_fmts=fltp[a{n}]")  # fmt: skip

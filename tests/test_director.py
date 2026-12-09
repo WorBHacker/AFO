@@ -1338,6 +1338,58 @@ def test_the_sound_switch_may_leave_the_filmed_scenes_to_be_filmed_anew(hub, mon
     assert [s["status"] for s in again["scenes"]] == ["done", "done"] and len(FakeDrawSwap.video) == 4
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_scene_that_goes_on_does_not_show_the_frame_before_it_twice(hub, monkeypatch, tmp_path):  # noqa: F811
+    """63.1л (DirectorIssues, problem 7: «двоящийся кадр на стыке сцен»; measured on the stand's films of 2026-11,
+    cut to cut: at each joint of a «продолжение» the frames differed by a constant 1.2-1.4 where the scenes' own
+    frames differed by 2.7-5). A scene that goes on is given the last frame of the scene before and begins with it:
+    joined cut to cut, that picture stood for two frames at every such joint. Now the join looks at each such joint -
+    the clip's first frame against the frame it went on from - and leaves the repeated frame out: the film is that
+    one frame shorter, its sound's plan counts the scene so. A scene that begins with another picture is joined
+    whole; a film joined with a cross-fade is not looked at - the fade blends the two frames."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import BLUE, GREEN, ORANGE, _frames_of, _near, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    mid, plum = (200, 120, 40), (120, 30, 110)
+    clips = {
+        "a lamp": [ORANGE, mid, GREEN],  # the first scene ends on green ...
+        "it lights": [GREEN, plum, BLUE],  # ... the second goes on from that very frame ...
+        "it dims": [ORANGE, mid, GREEN],  # ... the third begins with another picture: the model moved at once
+    }
+    video = state.visual.video
+
+    async def filmed(spec, client):  # each scene's clip, as its video model would film it
+        FakeDrawSwap.filmed = animated_webp([_solid(c) for c in clips[spec["prompt"]]], 64, 64)
+        return await video(spec, client)
+
+    monkeypatch.setattr(state.visual, "video", filmed)
+    film_id = _film_of(hub, [
+        {"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25},
+        {"mode": "continue", "words": "Свет", "prompt": "it lights", "frames": 25},
+        {"mode": "continue", "words": "Гаснет", "prompt": "it dims", "frames": 25}])  # fmt: skip
+    window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    window.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready")
+
+    def colours(name):
+        from PySide6.QtGui import QImage
+
+        (tmp_path / f"{name}.mp4").write_bytes(window.film_file(film_id))
+        frames = _frames_of(program, tmp_path / f"{name}.mp4", tmp_path / name)
+        return [(lambda p: (p.red(), p.green(), p.blue()))(QImage(str(f)).pixelColor(32, 32)) for f in frames]
+
+    window.join_film(film_id, 0)
+    assert _until(hub, film_id, lambda f: f["status"] == "ready")["error"] == ""
+    cut = colours("cut")
+    wanted = [ORANGE, mid, GREEN, plum, BLUE, ORANGE, mid, GREEN]  # green once: the old code - nine frames, twice
+    assert len(cut) == len(wanted) and all(_near(got, c) for got, c in zip(cut, wanted, strict=True)), cut
+
+
 def test_a_shooting_begun_says_who_else_holds_the_card(hub, monkeypatch):  # noqa: F811
     """63.1з (DirectorIssues, recommendation Н2): the hub knows when another program holds the graphics card - a
     game, another program's model - and a model's trial waits for it by name; a film's shooting and a video of the

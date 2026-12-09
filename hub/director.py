@@ -1621,6 +1621,15 @@ class Director:
             clips.append((path, job["frames"] / job["fps"]))
         if len({(job["width"], job["height"], job["fps"]) for job in jobs}) > 1:
             raise DirectorError(tr("сцены сняты в разном размере — переснимите их одной моделью"), 422)
+        # (63.1л; DirectorIssues, problem 7) a scene that goes on begins with the frame the scene before ended on:
+        # cut to cut that picture stood for two frames. Each such joint is looked at, and a clip that does begin
+        # so is joined without that frame - counted a frame shorter from here on, in the sound's plan too. A
+        # cross-fade blends the two frames: nothing to leave out
+        skip = set()
+        for k in range(1, len(clips)) if fade <= 0 else ():
+            if found["scenes"][k]["mode"] in ("continue", "frames") and await self._repeated(jobs[k - 1], clips[k][0]):
+                skip.add(k)
+                clips[k] = (clips[k][0], clips[k][1] - 1 / jobs[k]["fps"])
         added = await self._added_sound(found, jobs, [seconds for _clip, seconds in clips], fade)
         # «Стоп» of the pieces' making and of ffmpeg's join - («мелочи» С8) of a film with no sound added too: its
         # join of every frame a key frame takes minutes for a long film, and «Стоп» said «это недолго»
@@ -1629,9 +1638,20 @@ class Director:
             self._sound.persons()  # (the Studio's audit, Б2) the person's own: the card given away is theirs again
         began = await self._changed(film_id, status="joining", error="")
         self._tasks[film_id] = asyncio.create_task(
-            self._background(film_id, self._join(film_id, clips, int(jobs[0]["fps"]), fade, added))
-        )
+            self._background(film_id, self._join(film_id, clips, int(jobs[0]["fps"]), fade, added,
+                                                 frozenset(skip)))
+        )  # fmt: skip
         return began
+
+    async def _repeated(self, before: dict[str, Any], clip: Path) -> bool:
+        """(63.1л) Whether a scene's clip begins with the last frame of the scene before once more
+        (`ffmpeg.repeats`). What cannot be looked at - that frame is not to be had, ffmpeg did not say - is no
+        repeat: the clip is joined whole, as it always was."""
+        try:
+            end = await self._studio.end_frame(before)
+            return bool(await self._studio.ffmpeg_asks(lambda program: ffmpeg.repeats(program, end, clip)))
+        except visual.VisualError:
+            return False
 
     async def _added_sound(self, found: dict[str, Any], jobs: list[dict[str, Any]], lengths: list[float],
                            fade: float) -> dict[str, Any] | None:  # fmt: skip
@@ -2234,7 +2254,9 @@ class Director:
         return said
 
     async def _join(self, film_id: str, clips: list[tuple[Path, float]], fps: int, fade: float,
-                    added: dict[str, Any] | None = None) -> None:  # fmt: skip
+                    added: dict[str, Any] | None = None, skip: frozenset[int] = frozenset()) -> None:  # fmt: skip
+        """The film joined in the background (`join`). (63.1л) `skip` - the scenes, by their place, whose clip begins
+        with the last frame of the scene before once more: joined without that frame."""
         name = f"{datetime.now(UTC):%Y-%m}/film-{film_id}-{uuid.uuid4().hex[:6]}.mp4"
         target, note = self.media / name, ""
         cut = target.with_name(target.stem + ".cut.mp4") if added else target  # the scenes joined, before the mix
@@ -2254,7 +2276,7 @@ class Director:
                     said += await self._lips(found, added, made["lines"], clips, stop)
             stop = self._stops.get(film_id)  # the film's «Стоп» (С8: with nothing added too)
             await self._made(cut, stop, lambda program, halt: ffmpeg.join(program, clips, cut, fps=fps, fade_s=fade,
-                                                                          cancel=halt))  # fmt: skip
+                                                                          skip=skip, cancel=halt))  # fmt: skip
             if stop is not None and stop.is_set():  # «Стоп» as the join ended
                 raise SoundError(tr("остановлено"))
             if added and made is not None:
