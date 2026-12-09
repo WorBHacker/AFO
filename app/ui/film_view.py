@@ -366,7 +366,7 @@ class FilmView(QObject):
         """What «Со звуком» does - by who makes the scenes' sound."""
         if self._films_sound():
             return tr("Модель видео снимает сцены со звуком. Что слышно в сцене, пишет режиссёр; поправить — "
-                      "«Изменить» у сцены. Выключатель действует на сцены, снятые после него.")  # fmt: skip
+                      "«Изменить» у сцены. Если сцены уже сняты, выключатель спросит, переснять ли их.")  # fmt: skip
         return tr("Модель видео снимает без звука — звук каждой сцены делается по её «что слышно», когда ролик "
                   "собирается. Что слышно, пишет режиссёр; поправить — «Изменить» у сцены.")  # fmt: skip
 
@@ -906,10 +906,30 @@ class FilmView(QObject):
         filmed so; one not begun keeps it for «Собрать сценарий»."""
         if on == self.sound:
             return
+        # (63.1ж; DirectorIssues, problem 13) scenes filmed by a model that films sound are of the film as it
+        # sounded: the person says whether they are filmed anew - the switch acted on the next ones without a word
+        if self.hasFilm and self._films_sound() and any(s["status"] == "done" for s in self._scenes()):
+            title = tr("Переснять сцены со звуком?") if on else tr("Переснять сцены без звука?")
+            text = (tr("Сцены сняты без звука. Переснять их все со звуком — или оставить как есть: тогда со звуком "
+                       "будут только сцены, снятые после этого.") if on else
+                    tr("Сцены сняты со звуком. Переснять их все без звука — или оставить как есть: тогда без звука "
+                       "будут только сцены, снятые после этого."))  # fmt: skip
+            self.app._ask(title, text, tr("Переснять все"), lambda choice: self._set_sound(on, choice),
+                          other=tr("Оставить как есть"))  # fmt: skip
+            return
+        self._set_sound(on, None)
+
+    def _set_sound(self, on: bool, reshoot: bool | None) -> None:
+        """«Со звуком» as the person answered: True - the scenes filmed are to be filmed anew, None - they stay,
+        False - «Отмена»: the switch is as it was."""
+        if reshoot is False:
+            self.changed.emit()  # the switch on the screen goes back
+            return
         self._sound = on
         if self.hasFilm:
             film_id = self._film["id"]
-            self._request(lambda: self.app.client.update_film(film_id, {"sound": on}),
+            fields = {"sound": on} | ({"reshoot": True} if reshoot else {})
+            self._request(lambda: self.app.client.update_film(film_id, fields),
                           N_("Звук не переключить: {error}"))  # fmt: skip
         else:
             self.changed.emit()

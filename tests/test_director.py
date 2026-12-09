@@ -1306,6 +1306,38 @@ def test_a_scene_is_written_anew_by_the_persons_wish_in_their_own_words(hub, mon
         cloud.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_sound_switch_may_leave_the_filmed_scenes_to_be_filmed_anew(hub, monkeypatch):  # noqa: F811
+    """63.1ж (DirectorIssues, problem 13): «Со звуком» acts on the scenes filmed after it - a film switched to
+    silent kept its scenes with sound until each was filmed anew by hand. Now the switch may say so itself
+    (`reshoot`): the scenes filmed are stale then, their takes forgotten, the joined film too - «Продолжить» films
+    them as the switch says. Without it the scenes stay, as before; the switch not changed leaves them too."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    film_id = _film_of(hub, PAIR)
+    window.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready")
+    hub.app.state.db.call(lambda conn: director.update_film(conn, film_id, file="2026-11/film-x.mp4"))
+
+    kept = window.update_film(film_id, {"sound": False})["film"]  # as before: the scenes filmed stay
+    assert [s["status"] for s in kept["scenes"]] == ["done", "done"] and kept["sound"] is False
+    same = window.update_film(film_id, {"sound": False, "reshoot": True})["film"]  # nothing has changed: they stay
+    assert [s["status"] for s in same["scenes"]] == ["done", "done"] and same["file"] == "2026-11/film-x.mp4"
+    anew = window.update_film(film_id, {"sound": True, "reshoot": True})["film"]
+    assert [s["status"] for s in anew["scenes"]] == ["stale", "stale"]  # the old code: done - the word was not heard
+    assert (anew["sound"], anew["file"], [s["takes"] for s in anew["scenes"]]) == (True, "", [[], []])
+    window.shoot_film(film_id)  # «Продолжить» films them, as the switch says now
+    again = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert [s["status"] for s in again["scenes"]] == ["done", "done"] and len(FakeDrawSwap.video) == 4
+
+
 TRIO = [*PAIR, {"mode": "continue", "words": "Лампа гаснет", "prompt": "the lamp dims slowly", "frames": 25}]
 
 

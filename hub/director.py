@@ -867,11 +867,14 @@ class Director:
             fields["retakes"] = int(bool(spec["retakes"]))
         if spec.get("sound") is not None:  # (52.6) the scenes filmed stay as they are: the next ones are filmed so
             fields["sound"] = int(bool(spec["sound"]))
+        # (63.1ж; DirectorIssues, problem 13) unless the person says with the switch that they are to be filmed anew
+        reshoot = bool(spec.get("reshoot")) and "sound" in fields and bool(fields["sound"]) != found["sound"]
         photo = await self._picture(spec)
         if photo is None and spec.get("photo") == "":
             fields["photo"] = ""
         look = photo is not None or "photo" in fields or any(k in fields and fields[k] != found[k]
                                                              for k in ("shape", "model_id"))  # fmt: skip
+        look = look or reshoot
 
         def write(conn: sqlite3.Connection) -> None:
             update_film(conn, film_id, **fields, **({"file": ""} if look or heard else {}))

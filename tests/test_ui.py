@@ -18779,6 +18779,29 @@ def test_the_directors_film_has_a_sound_switch_and_a_scenes_sound_is_changed_by_
         assert client.film_calls[-1] == ("scene", "f1", 1, {"sound_words": "distant thunder"})
         wait_until(lambda: not sheet.property("opened"))
 
+        # 63.1ж (DirectorIssues, problem 13): scenes are filmed - the switch asks what to do with them. «Переснять
+        # все» tells the hub so, «Оставить как есть» switches as before, «Отмена» leaves the switch where it was
+        client.films_list[0] = {**client.films_list[0], "scenes": film_scenes("done", "done", "new", "new")}
+        app.on_event({"type": "film.changed", "payload": {"film": client.films_list[0]}})
+        window.grabWindow()
+        calls = len(client.film_calls)
+        click(window, switch)
+        assert app.question["title"] == "Переснять сцены без звука?" and app.question["confirm"] == "Переснять все"
+        assert app.question["other"] == "Оставить как есть" and "сняты со звуком" in app.question["text"]
+        app.answer(False)  # «Отмена»
+        window.grabWindow()
+        assert films.sound and switch.property("checked") and len(client.film_calls) == calls
+        click(window, switch)
+        app.answer(True)  # «Переснять все»
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == (
+            "update", "f1", {"sound": False, "reshoot": True}))  # fmt: skip
+        assert not films.sound and not switch.property("checked")
+        click(window, switch)
+        assert app.question["title"] == "Переснять сцены со звуком?"
+        app.answerOther()  # «Оставить как есть»
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("update", "f1", {"sound": True}))
+        assert films.sound and switch.property("checked")
+
         client.visual_videos[0]["sound"] = False  # a model that films no sound: neither the switch nor the field
         app.visual_view.load()
         wait_until(lambda: not app.bg.busy and not films.canSound)

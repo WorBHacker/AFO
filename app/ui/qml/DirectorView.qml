@@ -307,6 +307,7 @@ Item {
             take = card.take
             proposed = card.proposed
             sceneWish.text = ""
+            sceneScroll.contentY = 0
             modes = Films.sceneModes(card.n)
             sceneWords.text = card.words
             scenePrompt.text = card.prompt
@@ -339,6 +340,22 @@ Item {
                 font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
+            // (63.1) the scene's fields scroll when they are taller than the window - a film with sound, a narrator,
+            // takes and a wish no longer fits it; the sheet's name and its buttons stay where they are
+            Flickable {
+                id: sceneScroll
+                objectName: "sceneScroll"
+                width: sceneSheet.availableWidth
+                height: Math.min(sceneFields.height,
+                                 Math.max(160, (sceneSheet.parent ? sceneSheet.parent.height : 720) - 190))
+                contentHeight: sceneFields.height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ThinScrollBar {}
+            Column {
+                id: sceneFields
+                width: sceneScroll.width
+                spacing: Theme.gap.lg
             Label { text: qsTr("Дубли"); visible: sceneTakes.visible }
             Segmented {  // 63.1а: another take chosen is the scene's clip, with the description it was filmed from
                 id: sceneTakes
@@ -391,20 +408,26 @@ Item {
                 }
             }
             Label { text: qsTr("Изменить словами") }
-            Area {  // 63.1д: what to change, in the person's own language - the director writes the description anew
-                id: sceneWish
-                edit.objectName: "sceneWish"
+            Row {  // 63.1д: what to change, in the person's own language - the director writes the description anew
                 width: sceneSheet.availableWidth
-                height: 48
-                placeholder: qsTr("Напишите по-русски, что изменить, — режиссёр сам перепишет описание")
-            }
-            PlainButton {
-                objectName: "sceneRewrite"
-                text: qsTr("Переписать описание")
-                enabled: sceneWish.text.trim() !== ""
-                onClicked: {
-                    Films.rewriteScene(sceneSheet.n, sceneWish.text)
-                    sceneSheet.close()
+                spacing: Theme.gap.md
+                Area {
+                    id: sceneWish
+                    edit.objectName: "sceneWish"
+                    width: parent.width - sceneRewrite.width - parent.spacing
+                    height: 40
+                    placeholder: qsTr("Что изменить — режиссёр сам перепишет описание")
+                }
+                PlainButton {
+                    id: sceneRewrite
+                    objectName: "sceneRewrite"
+                    anchors.verticalCenter: sceneWish.verticalCenter
+                    text: qsTr("Переписать")
+                    enabled: sceneWish.text.trim() !== ""
+                    onClicked: {
+                        Films.rewriteScene(sceneSheet.n, sceneWish.text)
+                        sceneSheet.close()
+                    }
                 }
             }
             Label { text: qsTr("Звук: что слышно (по-английски)"); visible: sceneSound.visible }
@@ -462,6 +485,8 @@ Item {
                 text: qsTr("Изменилось описание, звук, начало или длина — сцену нужно переснять, а с ней и те, что её продолжают. Реплика диктора пересъёмки не требует — только «Собрать ролик» заново.")
                 color: Theme.p.faint
             }
+            }  // sceneFields
+            }  // sceneScroll
             Row {
                 anchors.right: parent.right
                 spacing: Theme.gap.md

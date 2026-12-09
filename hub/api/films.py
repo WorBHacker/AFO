@@ -97,6 +97,7 @@ class Change(Photo):
     checks: bool | None = None
     retakes: bool | None = None  # (63.1г)
     sound: bool | None = None
+    reshoot: bool | None = None  # (63.1ж) with `sound` changed: the scenes filmed are to be filmed anew
     photo: Literal[""] | None = None
     voice: str | None = Field(default=None, max_length=40)  # (53.3)
     music: Literal["", "made", "file"] | None = None  # (53.4)
