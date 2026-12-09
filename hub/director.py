@@ -1385,6 +1385,9 @@ class Director:
         said = [(place("say", lambda p, t=text: self._sound.speak(p, stop, text=t, voice=plan["voice"]),
                        "clip", plan["voice"], text), at) for at, text in plan["lines"]]  # fmt: skip
         sounds = [{"scene": scene, "at": at, "seconds": length, "takes": [],
+                   # (63.2д) made in place of the scene's own sound, which was not right (`_own`): the better of
+                   # the two is the film's (`_replaced`) - such a one is never left out as wrong by itself
+                   "own": scene["n"] in (plan.get("amiss") or ()),
                    # (the Studio's audit, Б1) the scene's number: two scenes of one length with the same words had
                    # one file between them, and the joining failed at the second
                    "path": self._piece(film_id, "fx", scene["n"], scene["sound_words"], round(length, 2))}
@@ -1402,8 +1405,11 @@ class Director:
         if lines and free - SAY_GAP_S[1] > seconds + 0.05:
             note = tr("диктор не уместился в фильм на {over} с — сократите его текст",
                       over=f"{free - SAY_GAP_S[1] - seconds:.1f}")  # fmt: skip
-        return {"lines": lines, "effects": [(fx["path"], fx["at"], fx["seconds"]) for fx in sounds], "music": music,
-                "note": note}  # fmt: skip
+        # (63.2д) a made sound the director's model called wrong take after take is not the film's (`_takes`: `out`);
+        # its file is kept all the same (`kept`)
+        mixed = [fx for fx in sounds if not fx["out"]]
+        return {"lines": lines, "effects": [(fx["path"], fx["at"], fx["seconds"]) for fx in mixed], "music": music,
+                "note": note, "kept": [fx["path"] for fx in sounds]}  # fmt: skip
 
     async def _own_heard(self, found: dict[str, Any], scene: dict[str, Any], job: dict[str, Any],
                          hears: dict[str, Any], stop: asyncio.Event) -> dict[str, Any] | None:  # fmt: skip
@@ -1495,6 +1501,9 @@ class Director:
             return listens and fx["scene"]["heard"].get("made", {}).get("file") != fx["path"].name
 
         going = [fx for fx in sounds if not fx["path"].is_file() or unheard(fx)]
+        for fx in sounds:  # (63.2д) a sound heard before and left out of the film then is left out now
+            fx["out"] = fx not in going and not fx.get("own") and bool(
+                fx["scene"]["heard"].get("made", {}).get("out"))  # fmt: skip
 
         async def waits(chat: bool) -> None:  # («доделки», after П11) the window says what the film's sound waits for
             (self._waits_chat.add if chat else self._waits_chat.discard)(film_id)
@@ -1536,6 +1545,11 @@ class Director:
                 if said is not None:
                     made = {"file": fx["path"].name, "heard": said["heard"], "bad": said["bad"],
                             "mark": said["mark"], "takes": len(fx["takes"])}  # fmt: skip
+                    # (63.2д; DirectorIssues: problem 24, recommendation Щ) the best take is one the director's
+                    # model called wrong - so were they all: no made sound is better than music where wind was
+                    # asked for. The take stays on the disk, heard: the next join neither makes nor asks again
+                    if said["mark"] < hearing.FITS and not fx.get("own"):
+                        made["out"] = fx["out"] = True
                     await self._keep_heard(film_id, fx["scene"]["n"], made=made)
         finally:
             for fx in sounds:  # «Стоп», or a failure: a take made is not lost, the others are not left
@@ -1631,6 +1645,7 @@ class Director:
                 stop = self._stops[film_id]
                 found = await self._db.acall(lambda conn: film(conn, film_id))
                 amiss = await self._own(found, added, stop)
+                added["amiss"] = set(amiss)
                 if added["lines"] or added["effects"] or added["music"]:
                     made = await self._pieces(found, added, stop)
                 if added["lips"] and made is not None:
@@ -1642,12 +1657,15 @@ class Director:
                 raise SoundError(tr("остановлено"))
             if added and made is not None:
                 note = made["note"]
-                used = {p for p, *_ in (*made["lines"], *made["effects"])} | {made["music"]}
+                used = {p for p, *_ in (*made["lines"], *made["effects"])} | {made["music"]} | set(made["kept"])
                 mute = await self._replaced(film_id, added, made, amiss)
-                await self._made(target, stop, lambda program, halt: ffmpeg.dub(
-                    program, cut, target, seconds=added["seconds"], lines=made["lines"], music=made["music"],
-                    effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute,
-                    music_db=found["music_db"], effects_db=found["effects_db"], cancel=halt))  # fmt: skip
+                if made["lines"] or made["effects"] or made["music"] or mute:
+                    await self._made(target, stop, lambda program, halt: ffmpeg.dub(
+                        program, cut, target, seconds=added["seconds"], lines=made["lines"], music=made["music"],
+                        effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute,
+                        music_db=found["music_db"], effects_db=found["effects_db"], cancel=halt))  # fmt: skip
+                else:  # (63.2д) the one sound made was left out: nothing is added, the film as it was joined
+                    await asyncio.to_thread(os.replace, cut, target)
                 await asyncio.to_thread(self._unlink_pieces, film_id, used)
             elif added:  # the scenes' own sound was heard, and nothing is to be added: the film as it was joined
                 await asyncio.to_thread(os.replace, cut, target)

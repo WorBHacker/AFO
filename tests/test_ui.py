@@ -19414,6 +19414,21 @@ def test_a_scenes_card_says_what_sounds_in_it_and_the_listener_is_fetched_as_a_p
         quick.close()
 
 
+def test_a_scenes_card_says_that_its_made_sound_did_not_come_out_and_is_left_out(qapp):
+    """63.2д (DirectorIssues: problem 24, recommendation Щ): a scene whose made sound the hub left out of the film -
+    no take of it was right - says so on its card, in the error's colour: why, that the scene goes without it, and,
+    in the hint, what came out and what to do. Real QML, no screen."""
+    out = {"made": {"file": "film-f1-fx-0123456789.wav", "heard": "музыка", "bad": "просили ветер, а слышна музыка",
+                    "mark": 0, "takes": 3, "out": True}}  # fmt: skip
+    with sound_sheet(qapp, scenes=film_scenes("done", "done", "done", "done", s1={"heard": out})) as s:
+        card = s.films.scenes[0]
+        assert card["heard"] == "Звук не получился: просили ветер, а слышна музыка — в ролике сцена без него"
+        assert card["heardBad"] and "Вышло: музыка" in card["heardHint"] and "другими словами" in card["heardHint"]
+        line = item_named(s.director, "filmHeard_1")
+        assert line.property("visible") and line.property("text") == card["heard"]
+        assert s.films.anyHeard and s.films.scenes[1]["heard"] == ""
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_video_is_improved_from_the_studio_and_a_film_by_clicks(qapp):
     """54.6: «Улучшить…» under a video of the Studio's and under a joined film - the sheet: the size, the motion, the

@@ -553,6 +553,11 @@ class FilmView(QObject):
             else:
                 hint = tr("{line}. Сделанный заново звук вышел не лучше — оставлен звук модели видео.", line=line)
             return line, hint, True
+        if made.get("out"):  # (63.2д) no take of the made sound was right: the scene goes into the film without it
+            line = tr("Звук не получился: {bad} — в ролике сцена без него", bad=made.get("bad") or made["heard"])
+            hint = tr("{line}. Вышло: {heard}. Напишите «что слышно» другими словами («Изменить» у сцены) — звук "
+                      "сделается заново.", line=line, heard=made["heard"])  # fmt: skip
+            return line, hint, True
         line = tr("Слышно: {heard}", heard=made["heard"])
         if made.get("bad"):
             line = tr("Слышно: {heard} — не то: {bad}", heard=made["heard"], bad=made["bad"])

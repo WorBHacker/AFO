@@ -839,6 +839,51 @@ def test_a_films_music_and_scene_sounds_are_made_louder_or_quieter_by_the_mix_al
         assert f.client.film(f.film)["film"]["music_db"] == 9.0
 
 
+WIND = {"scenes": [{"mode": "text", "seconds": 3, "words": "Сосны", "prompt": "pines sway", "sound": "wind in pines",
+                    "say": ""},
+                   {"mode": "text", "seconds": 3, "words": "Чай", "prompt": "tea is poured", "sound": "",
+                    "say": "Чай готов."}]}  # fmt: skip
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_made_sound_that_is_not_right_after_three_takes_is_left_out_of_the_film(stand, monkeypatch, tmp_path):
+    """63.2д (DirectorIssues: problem 24, recommendation Щ): a scene's made sound that the director's model called
+    wrong three takes in a row went into the film all the same - the best of the three, «музыка» where wind was
+    asked for. Now such a scene has no made sound in the film, and what was heard says so; the take is kept, so the
+    next join neither makes nor asks again; other words for the sound - it is made anew and, right, goes in."""
+    from tests.test_director import _until
+    from tests.test_ffmpeg import _band
+
+    no = {"fits": False, "heard": "музыка", "why": "просили ветер, а слышна музыка"}
+    monkeypatch.setenv("FAKE_AUDIO_WRONG", "3")  # the scene's sound comes as music, all three takes of it
+    with filmed(stand, monkeypatch, tmp_path, WIND, "effects", "listener", "voice", answers=(no, no, no),
+                voice="serena") as f:  # fmt: skip
+        first = f.join()
+        assert first["error"] == "" and first["file"]
+        assert [a["seed"] for a in f.asked("moss_soundeffect")] == ["7", "8", "9"]
+        film = f.media / first["file"]
+        assert _band(f.program, film, 660, 0.5, 2.0) < -50  # not in the film (the old code: the best take was)
+        assert _band(f.program, film, 220, 3.3, 0.6) > -40  # the narrator's line is, as before
+        made = first["scenes"][0]["heard"]["made"]
+        assert (made["out"], made["takes"], made["heard"]) == (True, 3, "музыка") and "просили ветер" in made["bad"]
+        assert len(list(f.media.glob(f"*/film-{f.film}-fx-*.wav"))) == 1 and not list(f.media.glob("*/*.take*"))
+
+        engine, model = len(f.hub.asked()), len(f.cloud.asked)
+        second = f.join(first["file"])  # joined again: the takes are not made anew, the model is not asked again
+        assert second["error"] == "" and (len(f.hub.asked()), len(f.cloud.asked)) == (engine, model)
+        assert second["scenes"][0]["heard"]["made"] == made
+        assert _band(f.program, f.media / second["file"], 660, 0.5, 2.0) < -50
+
+        f.cloud.answers.append(json.dumps({"fits": True, "heard": "шум ветра", "why": ""}, ensure_ascii=False))
+        f.client.update_scene(f.film, 1, {"sound_words": "strong wind"})  # other words: the sound is made anew
+        f.client.shoot_film(f.film)
+        _until(f.hub, f.film, lambda x: x["status"] == "ready" and all(s["status"] == "done" for s in x["scenes"]))
+        third = f.join()
+        made = third["scenes"][0]["heard"]["made"]
+        assert third["error"] == "" and not made.get("out") and (made["bad"], made["takes"]) == ("", 1)
+        assert _band(f.program, f.media / third["file"], 1760, 0.5, 2.0) > -45  # and it is in the film
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_scenes_made_sound_is_heard_and_made_again_until_it_is_right(stand, monkeypatch, tmp_path):
     """53.13: with the listener installed a scene's made sound is heard before it goes into the film - the listener

@@ -39,6 +39,7 @@ SURE = 0.2  # a label the listener is at least this sure of is heard
 AIR = 0.03  # a broad noise with less of its energy above 8 kHz sounds as from an old loudspeaker
 MID = 0.05  # a sound with less above 1 kHz is a hum
 TOLD = 5  # the labels shown to the director's model, and - when it does not answer - the first two to the user
+FITS = 2  # a sound's mark (`verdict`) below this: the director's model said it is not what the scene asks for
 HEARD_CHARS, WHY_CHARS = 80, 160
 
 SYSTEM = """You check the sound of one scene of a short video. A sound classifier has listened to it and named \
