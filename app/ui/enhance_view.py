@@ -22,6 +22,10 @@ if TYPE_CHECKING:
 
 SIZES = [("", N_("Как есть")), ("sharp", N_("×2 быстро")), ("detail", N_("×2 с дорисовкой"))]
 MOTIONS = [("", N_("Как есть")), ("fps60", N_("60 к/с")), ("slow2", N_("Медленнее ×2")), ("slow4", N_("Медленнее ×4"))]
+SLOWED = ("slow2", "slow4")
+# (63.3а) a slowed video's sound: none - slowed with the picture it goes low and drawn out - or stretched, its pitch
+# kept
+SLOW_SOUNDS = [("", N_("Без звука")), ("stretch", N_("Растянуть звук"))]
 # (56) SAM 2.1: the object clicked, alone; (58) VACE: the object clicked, or all but it, drawn anew; (59) the whole
 # video drawn anew by its depth
 SUBJECTS = [("", N_("Весь кадр")), ("select", N_("Только предмет")), ("object", N_("Заменить предмет")),
@@ -60,7 +64,8 @@ def improvement(how: dict[str, Any] | None) -> str:
         kind = draw.get("kind")
         words.append(tr(DRAWN[kind]) if kind in DRAWN else tr("Формат {canvas}", canvas=draw.get("canvas", "")))
     words += [tr(n) for k, n in SIZES if k and k == how.get("size")]
-    return " · ".join(words + [tr(n) for k, n in MOTIONS if k and k == how.get("motion")])
+    words += [tr(n) for k, n in MOTIONS if k and k == how.get("motion")]
+    return " · ".join(words + ([tr("звук растянут")] if how.get("stretch") else []))  # (63.3а)
 
 
 def subsampled(fps: int) -> bool:
@@ -109,6 +114,7 @@ class EnhanceView(QObject):
         self._target: dict[str, str] = {}  # what is improved: {"from_job": id} or {"film": id}
         self._title = ""
         self._size, self._motion = "", ""
+        self._stretch = False  # (63.3а) a slowed video keeps its sound, stretched
         # (56) «Только предмет»: the moment of the video shown (a share of its length), its frame - the n-th one the
         # provider was given, 0: none yet -, where the object was clicked on it, what the frame's fetch says
         self._subject, self._moment, self._point = "", 0.0, None
@@ -245,6 +251,20 @@ class EnhanceView(QObject):
     def motion(self) -> str:
         return self._motion
 
+    @Property(bool, notify=changed)
+    def slowed(self) -> bool:
+        """(63.3а) The choice slows a video that has sound (or may have: a film's is not known here) - what becomes
+        of the sound is asked."""
+        return self._motion in SLOWED and self._sound is not False
+
+    @Property(list, notify=changed)
+    def slowSounds(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in SLOW_SOUNDS]
+
+    @Property(str, notify=changed)
+    def slowSound(self) -> str:
+        return "stretch" if self._stretch else ""
+
     @Property(list, notify=changed)
     def subjects(self) -> list:
         return [{"id": k, "name": tr(n)} for k, n in SUBJECTS]
@@ -353,8 +373,12 @@ class EnhanceView(QObject):
                             canvas=self._canvas))  # fmt: skip
         if self._size == "detail":
             notes.append(tr("С дорисовкой — дольше быстрого и только для роликов обычного размера, до 832 × 480."))
-        if self._motion in ("slow2", "slow4"):
-            notes.append(tr("Замедленный ролик — без звука."))
+        if self._motion in SLOWED:
+            if self._stretch and self.slowed:  # (63.3а; DirectorIssues Э: twice is bearable, four times worse)
+                notes.append(tr("Звук растянется вместе с роликом, голоса не станут ниже; при замедлении в 4 раза "
+                                "он звучит заметно хуже."))  # fmt: skip
+            else:
+                notes.append(tr("Замедленный ролик — без звука."))
         notes.append(tr("Готовый ролик появится в «Последних» «Студии» рядом с исходным; исходный не меняется."))
         return " ".join(notes)
 
@@ -418,6 +442,7 @@ class EnhanceView(QObject):
     def _open(self, target: dict[str, str], title: str, *, fps: int = 24, frames: int = 0,
               sound: bool | None = None, wide: bool = True) -> None:  # fmt: skip
         self._target, self._title, self._size, self._motion = target, title, "", ""
+        self._stretch = False
         self._subject, self._moment, self._point, self._frame, self._frame_note = "", 0.0, None, 0, ""
         self._canvas, self._words, self._fast, self._fps, self._frames = "", "", True, fps, frames
         self._lips, self._voice, self._sound = "", "", sound
@@ -453,8 +478,16 @@ class EnhanceView(QObject):
     def setMotion(self, motion: str) -> None:
         """(57) Slowed - without sound: not with «Губы»."""
         self._motion = motion if motion in {k for k, _n in MOTIONS} else ""
-        if self._motion in ("slow2", "slow4"):
+        if self._motion in SLOWED:
             self._lips = ""
+        else:
+            self._stretch = False  # (63.3а) a slowed video's alone
+        self._take(self._state)
+
+    @Slot(str)
+    def setSlowSound(self, sound: str) -> None:
+        """(63.3а) «Без звука» | «Растянуть звук» - of a slowed video."""
+        self._stretch = sound == "stretch" and self._motion in SLOWED
         self._take(self._state)
 
     @Slot(str)
@@ -595,7 +628,9 @@ class EnhanceView(QObject):
         if not self.canStart:
             return
         spec: dict[str, Any] = {**self._target, "size": self._size or None, "motion": self._motion or None}
-        clicked = {"share": round(self._moment, 4), "x": round(self._point[0], 4),
+        if self._stretch and self.slowed:  # (63.3а)
+            spec["stretch"] = True
+        clicked ={"share": round(self._moment, 4), "x": round(self._point[0], 4),
                    "y": round(self._point[1], 4)} if self._point is not None else {}  # fmt: skip
         if self._subject == "select" and clicked:
             spec["select"] = clicked

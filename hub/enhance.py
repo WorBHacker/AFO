@@ -805,14 +805,15 @@ class Enhance:
     async def make(self, source: Path, target: Path, cancel: asyncio.Event, *, ffmpeg: Path, fps: int,
                    size: str | None = None, motion: str | None = None, select: dict[str, Any] | None = None,
                    draw: dict[str, Any] | None = None, lips: dict[str, Any] | None = None,
-                   camera: dict[str, Any] | None = None,
+                   camera: dict[str, Any] | None = None, stretch: bool = False,
                    told: Callable[[float], Awaitable[None]] | None = None) -> int:  # fmt: skip
         """A video improved into `target` (MP4); how many frames it has. Its frames taken out by ffmpeg, made by the
         parts' programs, put back together, its sound with them. `size` (54.4): «sharp» - twice as large by
         Real-ESRGAN (four times, then ffmpeg brings each piece to twice: its frames of four times are not kept),
         «detail» - by RelayVSR, only a video of the usual sizes (`DETAIL_PIXELS`). `motion` (54.3): «fps60» - 60
         frames a second over the same time; «slow2», «slow4» - so many times slower, at its own rate, without sound
-        (a sound stretched so is not the sound). `select` (56, `subject`): the object clicked kept, the rest
+        (a sound slowed with it goes low and drawn out) - or (63.3а) `stretch`: with its sound stretched as many
+        times, its pitch kept; a slowed video's alone. `select` (56, `subject`): the object clicked kept, the rest
         darkened - first, at the video's own size. Then larger, then the motion: fewer frames are enlarged. Both go
         shot by shot: nothing is made across a cut. `draw` (58, `drawing`): an object, the background or the
         edges - (59) or the whole video, by its depth - drawn anew by VACE - first, at the video's own size; not with
@@ -833,6 +834,9 @@ class Enhance:
             raise EnhanceError(tr("нет такого улучшения"), 422)
         if motion == "fps60" and fps >= SMOOTH_FPS:
             raise EnhanceError(tr("в ролике уже {fps} кадров в секунду", fps=fps), 422)
+        slowed = int(motion.removeprefix("slow")) if motion in ("slow2", "slow4") else 1
+        if stretch and slowed == 1:
+            raise EnhanceError(tr("звук растягивается только у замедленного ролика"), 422)
         work = target.with_name(f".{target.stem}.work")
         await asyncio.to_thread(engines.remove_tree, work)
         stages = [s for s in ("camera" if camera else None, "draw" if draw else None, "select" if select else None,
@@ -879,11 +883,11 @@ class Enhance:
             if motion is not None:
                 frames = await self._smooth(frames, work, shots(count, cut), motion, fps, cancel,
                                             await stage(len(stages) - 1))  # fmt: skip
-            sound = None if motion in ("slow2", "slow4") else sound
+            sound = None if slowed > 1 and not stretch else sound
             made = len(await asyncio.to_thread(os.listdir, frames))
             rate = SMOOTH_FPS if motion == "fps60" else fps
             await self._stage(cancel, lambda halt: video.from_frames(ffmpeg, frames, target, fps=rate, sound=sound,
-                                                                     cancel=halt))  # fmt: skip
+                                                                     slower=slowed, cancel=halt))  # fmt: skip
         except EngineError as exc:
             raise EnhanceError(str(exc), 502) from None
         finally:

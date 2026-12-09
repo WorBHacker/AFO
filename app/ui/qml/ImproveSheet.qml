@@ -88,6 +88,18 @@ Popup {
                 value: Improve.motion
                 onPicked: (id) => Improve.setMotion(id)
             }
+            // (63.3а) a slowed video: without its sound, or the sound stretched with it
+            Label {
+                visible: Improve.slowed
+                text: qsTr("Звук замедленного ролика")
+            }
+            Segmented {
+                objectName: sheet.prefix + "SlowSound"
+                visible: Improve.slowed
+                options: Improve.slowSounds
+                value: Improve.slowSound
+                onPicked: (id) => Improve.setSlowSound(id)
+            }
             // (57) the mouth to a voice: the video's own sound, or a file of this computer
             Label { text: qsTr("Губы") }
             Segmented {

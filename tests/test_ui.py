@@ -19469,6 +19469,109 @@ def test_a_video_is_improved_from_the_studio_and_a_film_by_clicks(qapp):
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_slowed_videos_sound_is_kept_stretched_by_a_click(qapp):
+    """63.3а (DirectorIssues, problem 26): «Улучшить…» → «Медленнее ×2» of a video with sound asks what becomes of
+    the sound - «Без звука» (as it was) or «Растянуть звук»; the note says which, and what four times costs; the job
+    asks for the stretch only when chosen. Another motion - the question gone, the choice with it; a video without
+    sound is not asked at all. Real QML, mouse clicks, no screen."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject
+
+    from app.ui import enhance_view
+    from app.ui.main import QuickApp
+    from hub import ffmpeg
+
+    program = Path(shutil.which("ffmpeg"))
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        client.visual_models = lambda: {"models": [], "default": "", "videos": client.visual_videos}
+        month = app.paths.media / "2026-11"
+        month.mkdir(parents=True, exist_ok=True)
+        for name in ("loud", "mute"):
+            clip = month / f"{name}.webp"
+            clip.write_bytes(animated_clip(COLOURS[:4]))
+            ffmpeg.to_mp4(program, clip, clip.with_suffix(".mp4"))
+        client.visual_jobs_list = [
+            {"id": name, "kind": "video", "prompt": "дождь на улице", "model_id": "ltx", "status": "done",
+             "seconds": 64.0, "width": 64, "height": 64, "frames": 4, "fps": 24, "seed": 1, "error": "",
+             "file": f"2026-11/{name}.webp", "sound": int(name == "loud")} for name in ("loud", "mute")]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, improve = app.visual_view, app.enhance_view
+        view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.loaded and view.recent)
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+
+        def named(name):
+            return window.findChild(QObject, name) or item_named(window.contentItem(), name)
+
+        def opened(job_id):
+            view.pick(job_id)
+            wait_until(lambda: view.shown_job().get("id") == job_id)
+            click(window, item_named(studio, "visualImprove"))
+            wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+            window.grabWindow()
+
+        sheet = window.findChild(QObject, "improveSheet")
+        opened("loud")
+        go, kept = named("improveGo"), named("improveSlowSound")
+        assert not kept.property("visible")  # nothing slowed yet
+        click(window, item_saying(named("improveMotion"), "Медленнее ×2"))
+        wait_until(lambda: improve.motion == "slow2")
+        window.grabWindow()
+        assert kept.property("visible") and improve.slowSound == ""
+        assert "Замедленный ролик — без звука." in named("improveNote").property("text")
+        click(window, item_saying(kept, "Растянуть звук"))
+        wait_until(lambda: improve.slowSound == "stretch")
+        window.grabWindow()
+        said = named("improveNote").property("text")
+        assert "Звук растянется вместе с роликом" in said and "без звука" not in said and "в 4 раза" in said
+        click(window, item_saying(named("improveMotion"), "60 к/с"))  # not slowed: nothing to ask, the choice gone
+        wait_until(lambda: improve.motion == "fps60")
+        window.grabWindow()
+        assert not kept.property("visible") and improve.slowSound == ""
+        click(window, item_saying(named("improveMotion"), "Медленнее ×4"))
+        wait_until(lambda: improve.motion == "slow4")
+        window.grabWindow()
+        assert kept.property("visible") and improve.slowSound == ""  # asked anew
+        click(window, item_saying(kept, "Растянуть звук"))
+        wait_until(lambda: improve.slowSound == "stretch")
+        assert go.property("enabled")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        assert client.visual_calls[-1][1] == {"from_job": "loud", "size": None, "motion": "slow4", "stretch": True}
+        wait_until(lambda: not sheet.property("opened"))
+        assert enhance_view.improvement({"motion": "slow4", "stretch": True}) == "Медленнее ×4 · звук растянут"
+        assert enhance_view.improvement({"motion": "slow4"}) == "Медленнее ×4"
+
+        opened("mute")  # a video without sound: not asked, made as before
+        assert improve.slowSound == ""  # each time anew
+        click(window, item_saying(named("improveMotion"), "Медленнее ×2"))
+        wait_until(lambda: improve.motion == "slow2")
+        window.grabWindow()
+        assert not kept.property("visible")
+        assert "Замедленный ролик — без звука." in named("improveNote").property("text")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls[-1][1].get("from_job") == "mute")
+        assert client.visual_calls[-1][1] == {"from_job": "mute", "size": None, "motion": "slow2"}
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_films_improved_videos_keep_their_rows_as_they_go(qapp):
     """«План исправлений мелочей», step О5 б: a film's improved videos were a list handed to the view whole at every
     step of the Studio's queue - each row made anew several times a second (a click on «Открыть в «Студии»» or ✕ could

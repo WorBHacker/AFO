@@ -962,7 +962,8 @@ class Visual:
         """«Улучшить ролик» (54.5): a video of the Studio's (`from_job`) or a film's joined one (`film`) improved -
         `size` (sharp | detail: twice as large), `motion` (fps60 | slow2 | slow4), `select` (56: {share, x, y} -
         only the object clicked), `draw` (58, `enhance.drawing`: an object, the background or the edges drawn anew;
-        the edges' words, unless said, the video's own; (59) the whole video by its depth) - as a job of the queue,
+        the edges' words, unless said, the video's own; (59) the whole video by its depth), `stretch` (63.3а: a
+        slowed video keeps its sound, stretched with it) - as a job of the queue,
         in turn with the rest: its result a new video, the source as it was. The parts it needs not here, a size
         RelayVSR does not fit, 60 a second of a video that has them, a format the video has - refused at once."""
         size, motion = spec.get("size") or None, spec.get("motion") or None
@@ -987,8 +988,14 @@ class Visual:
         if lips is not None and (select is not None or draw is not None):
             raise VisualError(tr("«Губы под голос» — отдельно от «Предмета»: сделайте одно, потом улучшите готовый "
                                  "ролик"), 422)  # fmt: skip
-        if lips is not None and motion in ("slow2", "slow4"):
-            raise VisualError(tr("замедленный ролик — без звука: губы под голос с ним не делаются"), 422)
+        slowed = motion in ("slow2", "slow4")
+        stretch = spec.get("stretch") is True  # (63.3а) a slowed video's sound stretched with it, not dropped
+        if stretch and not slowed:
+            raise VisualError(tr("звук растягивается только у замедленного ролика"), 422)
+        if lips is not None and slowed:
+            raise VisualError(tr("губы под голос — не для замедленного ролика: сделайте губы, потом замедлите готовый "
+                                 "ролик") if stretch else
+                              tr("замедленный ролик — без звука: губы под голос с ним не делаются"), 422)  # fmt: skip
         if lips is not None and lips["voice"] == "file":
             voice = Path(lips["path"])
             if voice.suffix.lower() not in enhance.VOICE_FILES or not await asyncio.to_thread(voice.is_file):
@@ -1055,9 +1062,12 @@ class Visual:
                                  "выберите быстрое увеличение", width=width, height=height), 422)  # fmt: skip
         if motion == "fps60" and fps >= enhance.SMOOTH_FPS:
             raise VisualError(tr("в ролике уже {fps} кадров в секунду", fps=fps), 422)
-        sound = sound and motion not in ("slow2", "slow4")  # a slowed video goes without its sound (54.3)
+        stretch = stretch and bool(sound)  # a video without sound has none to stretch
+        sound = sound and (not slowed or stretch)  # a slowed video goes without its sound (54.3) unless stretched
         times = 2 if size else 1
         how = {"source": source, "job": from_job, "fps": fps, "size": size, "motion": motion, "sound": sound}
+        if stretch:
+            how["stretch"] = True
         if select is not None:
             how["select"] = select
         if draw is not None:
@@ -1936,7 +1946,7 @@ class Visual:
             frames = await self.enhance.make(source, target, cancel, ffmpeg=program, fps=int(how["fps"]),
                                              size=how["size"], motion=how["motion"], select=how.get("select"),
                                              draw=how.get("draw"), lips=lips, camera=how.get("camera"),
-                                             told=told)  # fmt: skip
+                                             stretch=bool(how.get("stretch")), told=told)  # fmt: skip
         except (enhance.EnhanceError, VisualError) as exc:
             stopped = job_id in self._stopping or cancel.is_set()
             await self._set(job_id, status="cancelled" if stopped else "failed", error="" if stopped else str(exc),

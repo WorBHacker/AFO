@@ -177,12 +177,14 @@ class Improve(BaseModel):
     """«Улучшить ролик» (54.5): a video of the Studio's or a film's joined one; twice as large (fast or with
     details), 60 frames a second or slowed, only the object clicked (56), an object, the background or the edges
     drawn anew (58), the mouth to a voice (57), another camera's move (59) - any of them, or several (`select`,
-    `draw`, `lips`, `camera` - one of them)."""
+    `draw`, `lips`, `camera` - one of them). (63.3а) `stretch` - a slowed video keeps its sound, stretched with
+    it: without it a slowed video has none."""
 
     from_job: str = Field(default="", max_length=64)
     film: str = Field(default="", max_length=64)
     size: Literal["sharp", "detail"] | None = None
     motion: Literal["fps60", "slow2", "slow4"] | None = None
+    stretch: bool = False
     select: Subject | None = None
     draw: Draw | None = None
     lips: Lips | None = None
