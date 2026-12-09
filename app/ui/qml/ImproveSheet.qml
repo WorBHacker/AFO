@@ -215,6 +215,24 @@ Popup {
                     border.color: "white"
                     border.width: 2
                 }
+                Repeater {  // (63.3в) the further clicks: what is added - as the first one; what is taken away - red
+                    model: Improve.clicks ? Improve.morePoints : []
+                    delegate: Rectangle {
+                        id: mark
+                        required property var modelData
+                        required property int index
+                        objectName: sheet.prefix + "MoreDot_" + mark.index
+                        visible: shot.status === Image.Ready
+                        x: clickable.x + mark.modelData.x * clickable.width - width / 2
+                        y: clickable.y + mark.modelData.y * clickable.height - height / 2
+                        width: 12
+                        height: 12
+                        radius: height / 2
+                        color: mark.modelData.keep ? Theme.p.accent : Theme.p.error
+                        border.color: "white"
+                        border.width: 2
+                    }
+                }
                 Text {
                     objectName: sheet.prefix + "FrameNote"
                     anchors.centerIn: parent
@@ -247,7 +265,20 @@ Popup {
                     onTriggered: Improve.setMoment(moment.value)
                 }
             }
+            // (63.3в) once something is picked: what the next click on the frame does
+            Label {
+                visible: Improve.clicks && Improve.picked
+                text: qsTr("Следующий щелчок")
+            }
+            Segmented {
+                objectName: sheet.prefix + "ClickMode"
+                visible: Improve.clicks && Improve.picked
+                options: Improve.clickModes
+                value: Improve.clickMode
+                onPicked: (id) => Improve.setClickMode(id)
+            }
             Note {
+                objectName: sheet.prefix + "PickHint"
                 visible: Improve.clicks
                 text: Improve.pickHint
             }

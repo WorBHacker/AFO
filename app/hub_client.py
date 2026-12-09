@@ -296,11 +296,14 @@ class HubClient:
         query = urlencode({**target, "share": f"{share:.4f}"})
         return self._raw("GET", f"/v1/visual/improve/frame?{query}", timeout=900)
 
-    def improve_outline(self, target: dict, share: float, x: float, y: float) -> bytes:
+    def improve_outline(self, target: dict, share: float, x: float, y: float, more: tuple = ()) -> bytes:
         """(63.3б) What a click picks, before the video is made: that frame with the object at (x, y) - shares of
         the frame - as it is and the rest darkened, a JPEG. The hub's SAM 2.1 looks at the one frame on the
-        processor: seconds - the first time longer, its Python read from the disk."""
-        query = urlencode({**target, "share": f"{share:.4f}", "x": f"{x:.4f}", "y": f"{y:.4f}"})
+        processor: seconds - the first time longer, its Python read from the disk. (63.3в) `more` - the further
+        clicks on the frame, (x, y, keep) each: picked too, or taken away."""
+        further = ";".join(f"{mx:.4f},{my:.4f},{int(bool(keep))}" for mx, my, keep in more)
+        query = urlencode({**target, "share": f"{share:.4f}", "x": f"{x:.4f}", "y": f"{y:.4f}",
+                           **({"more": further} if further else {})})  # fmt: skip
         return self._raw("GET", f"/v1/visual/improve/outline?{query}", timeout=900)
 
     def enhance(self) -> dict:

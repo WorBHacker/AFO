@@ -425,7 +425,7 @@ class FakeClient:
         self.enhance_calls = []  # «Улучшить ролик» (54.6): its parts
         self.frame_calls, self.frame = [], PICTURE  # (56) the frames asked to click the object on
         # (63.3б) the looks at what a click picks: the picture given (none - the frame itself), or what is refused
-        self.outline_calls, self.outline, self.outline_error = [], b"", ""
+        self.outline_calls, self.outline, self.outline_error, self.outline_more = [], b"", "", []
         self.enhance_state = {"parts": [
             {"id": "smooth", "name": "Плавность", "about": "RIFE 4.26: 60 кадров в секунду и замедление в 2 и 4 раза",
              "size": 33555661, "state": "ready", "why": ""},
@@ -794,8 +794,9 @@ class FakeClient:
         self.frame_calls.append((target, share))
         return self.frame
 
-    def improve_outline(self, target, share, x, y):  # (63.3б) what the click picks, shown on that frame
+    def improve_outline(self, target, share, x, y, more=()):  # (63.3б) what the click picks, shown on that frame
         self.outline_calls.append((target, share, x, y))
+        self.outline_more.append(list(more))  # (63.3в) the further clicks it was asked with
         if self.outline_error:
             raise HubError(self.outline_error)
         return self.outline or self.frame
@@ -18260,6 +18261,11 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         QMetaObject.invokeMethod(improve, "open")  # Studio's sheet; the film's is the same declaration
         wait_until(lambda: improve.property("opened"))
         go(improve.property("contentItem"))
+        app.enhance_view.setSubject("select")  # (63.3в) something picked on the frame: «Следующий щелчок» is shown
+        wait_until(lambda: not app.bg.busy and app.enhance_view.frame)
+        app.enhance_view.pick(0.5, 0.5)
+        wait_until(lambda: not app.bg.busy and app.enhance_view.picked)
+        go(improve.property("contentItem"))
         QMetaObject.invokeMethod(improve, "close")
         wait_until(lambda: not improve.property("visible"))
         app.setMode("chats")
@@ -20404,6 +20410,114 @@ def test_what_a_click_picks_is_shown_on_the_frame_before_the_video_is_made_by_cl
         note = named("improveFrameNote").property("text")
         assert note == "Не показать, что выделится: «Выделение предмета» не справилось: мало памяти"
         assert improve.picked and not improve.outlined and go.property("enabled")  # the click itself stays
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_further_clicks_add_to_what_is_picked_and_take_away_by_clicks(qapp):
+    """63.3в (DirectorIssues Б2 and В2, problems 30 and 34): once something is picked, «Следующий щелчок» says what
+    the next click on the frame does - «Выбирает заново» (as it was), «Добавляет» (another thing, or another part),
+    «Убирает» (what was picked for nothing). Each further click is marked on the frame - one that takes away in red
+    -, asked of the hub's look with the clicks before it, and goes into the job as `more`; picking anew forgets them,
+    another moment too. No more than eight clicks: one more is said and not taken. Real QML, mouse clicks, no
+    screen."""
+    from PySide6.QtCore import QObject, QPoint, QPointF
+    from PySide6.QtTest import QTest
+
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        client.enhance_state["parts"].append(
+            {"id": "select", "name": "Выделение предмета", "licence": "Apache-2.0", "state": "ready", "why": "",
+             "about": "", "size": 3_120_000_000, "disk": 8_240_000_000, "got": 0, "total": 3_120_000_000,
+             "error": ""})  # fmt: skip
+        opened("wide")
+        sheet = window.findChild(QObject, "improveSheet")
+        go, mode, hint = named("improveGo"), named("improveClickMode"), named("improvePickHint")
+
+        def click_on(item, across, down):
+            sheet.property("contentItem").setProperty("contentY", 0)
+            window.grabWindow()
+            at = item.mapToScene(QPointF(item.width() * across, item.height() * down))
+            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(round(at.x()), round(at.y())))  # fmt: skip
+            for _ in range(5):
+                QApplication.processEvents()
+            return at
+
+        click(window, item_saying(named("improveSubject"), "Только предмет"))
+        wait_until(lambda: improve.subject == "select" and not app.bg.busy and improve.frame)
+        window.grabWindow()
+        area = named("improveFrameClick")
+        assert not mode.property("visible")  # nothing picked yet: a click picks
+        click_on(area, 0.25, 0.75)
+        wait_until(lambda: improve.picked and improve.outlined and not app.bg.busy)
+        window.grabWindow()
+        assert mode.property("visible") and improve.clickMode == "pick" and client.outline_more == [[]]
+
+        click(window, item_saying(mode, "Добавляет"))
+        wait_until(lambda: improve.clickMode == "add")
+        window.grabWindow()
+        assert "добавить к выделенному" in hint.property("text")
+        added = click_on(area, 0.6, 0.4)
+        wait_until(lambda: len(client.outline_calls) == 2 and improve.outlined and not app.bg.busy)
+        window.grabWindow()
+        assert abs(improve.pointX - 0.25) < 0.01  # the first click stays where it was
+        ((x, y, keep),) = client.outline_more[-1]
+        assert abs(x - 0.6) < 0.01 and abs(y - 0.4) < 0.01 and keep is True
+        dot = named("improveMoreDot_0")
+        middle = dot.mapToScene(QPointF(dot.width() / 2, dot.height() / 2))
+        assert dot.property("visible") and abs(middle.x() - added.x()) < 2 and abs(middle.y() - added.y()) < 2
+
+        click(window, item_saying(mode, "Убирает"))
+        wait_until(lambda: improve.clickMode == "drop")
+        window.grabWindow()
+        assert "выделилось зря" in hint.property("text")
+        click_on(area, 0.1, 0.2)
+        wait_until(lambda: len(client.outline_calls) == 3 and improve.outlined and not app.bg.busy)
+        window.grabWindow()
+        assert [keep for _x, _y, keep in client.outline_more[-1]] == [True, False]
+        assert named("improveMoreDot_1").property("color") != named("improveMoreDot_0").property("color")  # red
+        assert go.property("enabled")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        select = client.visual_calls[-1][1]["select"]
+        assert select.keys() == {"share", "x", "y", "more"} and abs(select["x"] - 0.25) < 0.01
+        further = [(round(m["x"], 1), round(m["y"], 1), m["keep"]) for m in select["more"]]
+        assert further == [(0.6, 0.4, True), (0.1, 0.2, False)]
+
+        opened("wide")  # each time anew
+        click(window, item_saying(named("improveSubject"), "Заменить фон"))
+        wait_until(lambda: improve.subject == "background" and not app.bg.busy and improve.frame)
+        click_on(area, 0.5, 0.5)
+        wait_until(lambda: improve.picked and not app.bg.busy)
+        window.grabWindow()
+        assert improve.clickMode == "pick" and improve.morePoints == []
+        click(window, item_saying(mode, "Добавляет"))
+        wait_until(lambda: improve.clickMode == "add")
+        for k in range(7):
+            click_on(area, 0.1 + 0.1 * k, 0.3)
+        wait_until(lambda: len(improve.morePoints) == 7 and not app.bg.busy)
+        click_on(area, 0.9, 0.9)  # the ninth click: said, not taken
+        wait_until(lambda: "Больше щелчков не добавить" in app.flashText)
+        assert len(improve.morePoints) == 7
+        click(window, item_saying(mode, "Выбирает заново"))
+        wait_until(lambda: improve.clickMode == "pick")
+        click_on(area, 0.3, 0.3)  # picked anew: the clicks before forgotten
+        wait_until(lambda: improve.morePoints == [] and abs(improve.pointX - 0.3) < 0.01 and not app.bg.busy)
+        click(window, item_saying(mode, "Добавляет"))
+        wait_until(lambda: improve.clickMode == "add")
+        click_on(area, 0.7, 0.7)
+        wait_until(lambda: len(improve.morePoints) == 1 and not app.bg.busy)
+        click_on(named("improveMoment"), 0.75, 0.5)  # another moment: nothing picked, the next click picks
+        wait_until(lambda: not improve.picked and not app.bg.busy)
+        window.grabWindow()
+        assert improve.morePoints == [] and improve.clickMode == "pick" and not mode.property("visible")
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

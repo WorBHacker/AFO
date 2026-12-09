@@ -151,6 +151,7 @@ DETAIL_GIB = 15.5  # a card of 16 GB says 15.9: RelayVSR took 14.0-14.5 of it (5
 ROOM = 1 << 30  # left free on the disk after a download
 TICK_S = 0.5  # how often a download is told to the window
 RUN_TIMEOUT_S = 3600.0  # one piece - a scene at most (54.1: RelayVSR 35 s for 121 frames, Real-ESRGAN ~1 s a frame)
+MORE_CLICKS = 7  # (63.3в) further clicks on the frame clicked: eight in all - each kept one an object of SAM's
 # (63.3б) a look at one frame on the processor, before a video is made: the engine's Python and PyTorch read from the
 # disk first (56: the first import reads 7 GB), its work itself is seconds
 LOOK_TIMEOUT_S = 600.0
@@ -416,18 +417,37 @@ def detail_args(models: Path, source: Path, target: Path, *, frames: int, fps: i
             "-o", str(target / FRAMES)]  # fmt: skip
 
 
-def subject(raw: Any) -> dict[str, float] | None:
+def clicks(raw: Any) -> list[dict[str, Any]]:
+    """(63.3в) The further clicks on the frame clicked: [{x, y: where, shares of the frame; keep: True - another
+    thing, or another part, picked too; False - not the object, taken away}], `MORE_CLICKS` at most; none - []. In
+    their order. Anything else - refused."""
+    if raw is None:
+        return []
+    try:
+        found = [{"x": float(one["x"]), "y": float(one["y"]), "keep": one.get("keep", True)} for one in raw]
+    except TypeError, KeyError, ValueError, AttributeError:
+        raise EnhanceError(tr("нет такого улучшения"), 422) from None
+    if not all(0.0 <= one["x"] <= 1.0 and 0.0 <= one["y"] <= 1.0 and isinstance(one["keep"], bool) for one in found):
+        raise EnhanceError(tr("нет такого улучшения"), 422)
+    if len(found) > MORE_CLICKS:
+        raise EnhanceError(tr("слишком много щелчков: не больше {count} на кадре", count=MORE_CLICKS + 1), 422)
+    return found
+
+
+def subject(raw: Any) -> dict[str, Any] | None:
     """«Только предмет» (56): {share: where in the video - 0 its first frame, 1 its last; x, y: where in the frame,
-    shares of its width and height}; None - not asked. Anything else - refused."""
+    shares of its width and height; (63.3в) more: the further clicks on that frame (`clicks`) - named only when
+    there are any}; None - not asked. Anything else - refused."""
     if raw is None:
         return None
     try:
-        found = {k: float(raw[k]) for k in ("share", "x", "y")}
-    except TypeError, KeyError, ValueError:
+        found: dict[str, Any] = {k: float(raw[k]) for k in ("share", "x", "y")}
+        more = clicks(raw.get("more"))
+    except TypeError, KeyError, ValueError, AttributeError:
         raise EnhanceError(tr("нет такого улучшения"), 422) from None
     if not all(0.0 <= v <= 1.0 for v in found.values()):
         raise EnhanceError(tr("нет такого улучшения"), 422)
-    return found
+    return found | ({"more": more} if more else {})
 
 
 def drawing(raw: Any) -> dict[str, Any] | None:
@@ -453,7 +473,7 @@ def drawing(raw: Any) -> dict[str, Any] | None:
                            422)  # fmt: skip
     if kind == "motion":  # (59) the whole video: nothing to click
         return found
-    return found | subject({k: raw.get(k) for k in ("share", "x", "y")})  # type: ignore[operator]
+    return found | subject({k: raw.get(k) for k in ("share", "x", "y", "more")})  # type: ignore[operator]
 
 
 def camera_of(raw: Any) -> dict[str, Any] | None:
@@ -802,16 +822,17 @@ class Enhance:
         except EngineError as exc:
             raise EnhanceError(str(exc), 502) from None
 
-    async def outline(self, frame: Path, into: Path, cancel: asyncio.Event, *, x: float, y: float) -> Path:
+    async def outline(self, frame: Path, into: Path, cancel: asyncio.Event, *, x: float, y: float,
+                      more: list[dict[str, Any]] | None = None) -> Path:  # fmt: skip
         """(63.3б) What a click picks, before a video is made: `frame` (a PNG) with the object at (x, y) as it is
         and the rest darkened - SAM 2.1 at that frame alone, as at a video of one frame, on the processor: the card
         is not taken for it, whoever holds it goes on. Into `into` (made here); the picture's file. `cancel` kills
-        the engine."""
+        the engine. (63.3в) `more` - the further clicks (`clicks`): what they add and take away is in the picture."""
         frames, out = into / "frame", into / "seen"
         await asyncio.to_thread(frames.mkdir, parents=True)
         await asyncio.to_thread(_link, frame, frames / (FRAMES % 1))
-        await self.run("select", torch_engines.select_args(self.models, frames, out, at=0, x=x, y=y, device="cpu"),
-                       cancel, timeout=LOOK_TIMEOUT_S)  # fmt: skip
+        await self.run("select", torch_engines.select_args(self.models, frames, out, at=0, x=x, y=y, device="cpu",
+                                                           more=more), cancel, timeout=LOOK_TIMEOUT_S)  # fmt: skip
         made = out / (FRAMES % 1)
         if not await asyncio.to_thread(made.is_file):
             raise EnhanceError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=0, wanted=1), 502)
@@ -946,7 +967,8 @@ class Enhance:
             at = min(count - 1, max(0, round(draw["share"] * (count - 1))))
             masks = work / "masks"
             await self.run("select", torch_engines.select_args(self.models, frames, masks, at=at, x=draw["x"],
-                                                               y=draw["y"], masks=True), cancel)  # fmt: skip
+                                                               y=draw["y"], masks=True, more=draw.get("more")),
+                           cancel)  # fmt: skip
             came = len(await asyncio.to_thread(os.listdir, masks)) if await asyncio.to_thread(masks.is_dir) else 0
             if came != count:
                 raise EngineError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=came,
@@ -1153,7 +1175,7 @@ class Enhance:
         at = min(count - 1, max(0, round(select["share"] * (count - 1))))
         out = work / "selected"
         await self.run("select", torch_engines.select_args(self.models, frames, out, at=at, x=select["x"],
-                                                           y=select["y"]), cancel)  # fmt: skip
+                                                           y=select["y"], more=select.get("more")), cancel)  # fmt: skip
         came = len(await asyncio.to_thread(os.listdir, out)) if await asyncio.to_thread(out.is_dir) else 0
         if came != count:
             raise EngineError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=came,

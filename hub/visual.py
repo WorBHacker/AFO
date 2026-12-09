@@ -1143,18 +1143,23 @@ class Visual:
             raise VisualError(tr("нет такого ролика"), 404)
         return await self.mp4(found)
 
-    async def outline(self, spec: dict[str, Any], share: float, x: float, y: float) -> bytes:
+    async def outline(self, spec: dict[str, Any], share: float, x: float, y: float, more: Any = None) -> bytes:
         """(63.3б; DirectorIssues, problem 30) What a click picks, shown before the video is made: the frame of
         `frame` - the same video, the same share of its length - with the object at (x, y) as it is and the rest
         darkened, a JPEG as `frame` gives. SAM 2.1 looks at that one frame on the processor (`Enhance.outline`): no
-        job of the queue, the card not taken - a model answering or a video being filmed goes on."""
+        job of the queue, the card not taken - a model answering or a video being filmed goes on. (63.3в) `more` -
+        the further clicks on the frame (`enhance.clicks`): what they add and take away."""
+        try:
+            further = enhance.clicks(more)
+        except enhance.EnhanceError as exc:
+            raise VisualError(str(exc), exc.status) from None
         source = await self._improved(spec)
         if self.enhance is None or not await self.enhance.ready("select"):
             raise VisualError(tr("«{part}» не установлено: «Улучшить ролик» → «Скачать»",
                                  part=tr(enhance.PARTS["select"]["name"])), 422)  # fmt: skip
         engine = self.enhance
-        return await self._looked(source, share, lambda frame, into, cancel: engine.outline(frame, into, cancel,
-                                                                                            x=x, y=y))  # fmt: skip
+        return await self._looked(source, share, lambda frame, into, cancel: engine.outline(
+            frame, into, cancel, x=x, y=y, more=further))  # fmt: skip
 
     async def _looked(self, source: Path, share: float,
                       look: Callable[[Path, Path, asyncio.Event], Awaitable[Path]]) -> bytes:  # fmt: skip

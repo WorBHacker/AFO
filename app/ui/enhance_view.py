@@ -31,6 +31,10 @@ SLOW_SOUNDS = [("", N_("Без звука")), ("stretch", N_("Растянуть
 SUBJECTS = [("", N_("Весь кадр")), ("select", N_("Только предмет")), ("object", N_("Заменить предмет")),
             ("background", N_("Заменить фон")), ("motion", N_("Перерисовать всё"))]  # fmt: skip
 CLICKED = ("select", "object", "background")  # what is clicked on a frame first
+# (63.3в) what the next click on the frame does once something is picked: picks anew, adds another thing or part to
+# what is picked, takes away what was picked for nothing; so many further clicks at most, as the hub takes them
+CLICKS = [("pick", N_("Выбирает заново")), ("add", N_("Добавляет")), ("drop", N_("Убирает"))]
+MORE_CLICKS = 7
 FORMATS = [("", N_("Как есть")), ("9:16", "9:16"), ("1:1", "1:1"), ("16:9", "16:9")]  # (58) the edges drawn
 SPEEDS = [("fast", N_("Быстрее")), ("careful", N_("Тщательнее"))]  # (58) the person chooses: 58.1 saw no difference
 DRAWN = {"object": N_("Замена предмета"), "background": N_("Замена фона"), "motion": N_("Перерисовка всего")}
@@ -140,6 +144,9 @@ class EnhanceView(QObject):
         # (63.3б) what the click picks, shown on the frame: whether the frame shown is that picture, and whether it
         # was asked of the hub for the point as it is
         self._outlined, self._outline_asked = False, False
+        # (63.3в) the further clicks on the frame - (x, y, kept) each - and what the next click does (CLICKS)
+        self._more: list[tuple[float, float, bool]] = []
+        self._click = "pick"
         # (58) the format the edges are drawn to, what to draw, «Быстрее» or not; the video's rate and length
         self._canvas, self._words, self._fast = "", "", True
         self._fps, self._frames = 24, 0
@@ -247,8 +254,26 @@ class EnhanceView(QObject):
             return tr("Каким сделать ролик — например, «медный чайник в избе при свече, ночь»")
         return tr("Что вокруг — можно не писать: возьмётся описание ролика")
 
+    @Property(list, notify=changed)
+    def clickModes(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in CLICKS]
+
+    @Property(str, notify=changed)
+    def clickMode(self) -> str:
+        return self._click
+
+    @Property(list, notify=changed)
+    def morePoints(self) -> list:
+        """(63.3в) The further clicks, for their marks on the frame: where, and whether it adds or takes away."""
+        return [{"x": x, "y": y, "keep": keep} for x, y, keep in self._more]
+
     @Property(str, notify=changed)
     def pickHint(self) -> str:
+        if self._point is not None and self._click == "add":  # (63.3в)
+            return tr("Щёлкните по тому, что добавить к выделенному, — другому предмету или его части: например, "
+                      "по руке, которая держит кружку.")  # fmt: skip
+        if self._point is not None and self._click == "drop":
+            return tr("Щёлкните по тому, что выделилось зря, — оно уйдёт из выделения.")
         if self._subject == "background":
             return tr("Щёлкните по тому, что оставить, — человеку или предмету; всё остальное станет новым фоном. "
                       "Не видно здесь — передвиньте ползунок к другому моменту ролика.")  # fmt: skip
@@ -500,7 +525,7 @@ class EnhanceView(QObject):
               sound: bool | None = None, wide: bool = True, side: tuple[int, int] = (0, 0)) -> None:  # fmt: skip
         self._target, self._title, self._size, self._motion = target, title, "", ""
         self._stretch, self._side, self._camera_size, self._amount = False, side, False, "1"
-        self._outlined, self._outline_asked = False, False
+        self._outlined, self._outline_asked, self._more, self._click = False, False, [], "pick"
         self._subject, self._moment, self._point, self._frame, self._frame_note = "", 0.0, None, 0, ""
         self._canvas, self._words, self._fast, self._fps, self._frames = "", "", True, fps, frames
         self._lips, self._voice, self._sound = "", "", sound
@@ -634,17 +659,33 @@ class EnhanceView(QObject):
         if not self._target or (share == self._moment and self._frame):
             return
         self._moment, self._point = share, None
-        self._outlined, self._outline_asked = False, False
+        self._outlined, self._outline_asked, self._more, self._click = False, False, [], "pick"
         self._take(self._state)
         self._fetch_frame()
+
+    @Slot(str)
+    def setClickMode(self, mode: str) -> None:
+        """(63.3в) What the next click on the frame does: picks anew | adds | takes away."""
+        self._click = mode if mode in {k for k, _n in CLICKS} else "pick"
+        self.changed.emit()
 
     @Slot(float, float)
     def pick(self, x: float, y: float) -> None:
         """(56) The object clicked: where on the frame shown, shares of its width and height. (63.3б) What it picks
-        is asked of the hub at once and shown on the frame (`_outline`)."""
+        is asked of the hub at once and shown on the frame (`_outline`). (63.3в) With something picked the click
+        does what `clickMode` says: picks anew - the clicks before forgotten -, adds a thing to what is picked, or
+        takes away; MORE_CLICKS of those at most - one more is said and not taken."""
         if not self._frame:
             return
-        self._point = (min(max(float(x), 0.0), 1.0), min(max(float(y), 0.0), 1.0))
+        spot = (min(max(float(x), 0.0), 1.0), min(max(float(y), 0.0), 1.0))
+        if self._click == "pick" or self._point is None:
+            self._point, self._more = spot, []
+        elif len(self._more) >= MORE_CLICKS:
+            self.app.flash(tr("Больше щелчков не добавить: их уже {count}. Чтобы начать сначала — «Выбирает "
+                              "заново».", count=MORE_CLICKS + 1))  # fmt: skip
+            return
+        else:
+            self._more = [*self._more, (*spot, self._click == "add")]
         self._outlined, self._outline_asked = False, False
         self._take(self._state)
 
@@ -659,6 +700,7 @@ class EnhanceView(QObject):
         self._outline_asked = True
         self._asked += 1
         asked, target, share, (x, y) = self._asked, dict(self._target), self._moment, self._point
+        more = tuple(self._more)  # (63.3в) what the further clicks add and take away is in the picture
         self._frame_note = tr("Смотрю, что выделится…")
         self.changed.emit()
 
@@ -673,7 +715,7 @@ class EnhanceView(QObject):
                 self._frame_note = tr("Не показать, что выделится: {error}", error=error)
                 self.changed.emit()
 
-        if not self.app._call(lambda: self.app.client.improve_outline(target, share, x, y), got, failed):
+        if not self.app._call(lambda: self.app.client.improve_outline(target, share, x, y, more), got, failed):
             self._frame_note = ""  # no hub: said by the window already
             self.changed.emit()
 
@@ -736,8 +778,10 @@ class EnhanceView(QObject):
         spec: dict[str, Any] = {**self._target, "size": self._size or None, "motion": self._motion or None}
         if self._stretch and self.slowed:  # (63.3а)
             spec["stretch"] = True
-        clicked ={"share": round(self._moment, 4), "x": round(self._point[0], 4),
+        clicked = {"share": round(self._moment, 4), "x": round(self._point[0], 4),
                    "y": round(self._point[1], 4)} if self._point is not None else {}  # fmt: skip
+        if clicked and self._more:  # (63.3в) the further clicks: picked too, or taken away
+            clicked["more"] = [{"x": round(x, 4), "y": round(y, 4), "keep": keep} for x, y, keep in self._more]
         if self._subject == "select" and clicked:
             spec["select"] = clicked
         elif self._subject == "motion":  # (59) nothing clicked

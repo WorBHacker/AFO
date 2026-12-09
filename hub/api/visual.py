@@ -134,18 +134,30 @@ async def video(request: Request, body: Video, client: Annotated[Client, Depends
         raise _refusal(exc) from exc
 
 
+class Click(BaseModel):
+    """(63.3в) A further click on the frame clicked: `keep` - another thing, or another part of it, picked too;
+    not `keep` - what is not the object: taken away."""
+
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    keep: bool = True
+
+
 class Subject(BaseModel):
-    """(56) «Только предмет»: where the object was clicked - `share` of the video's length, `x`, `y` of the frame."""
+    """(56) «Только предмет»: where the object was clicked - `share` of the video's length, `x`, `y` of the frame;
+    (63.3в) `more` - the further clicks on that frame."""
 
     share: float = Field(ge=0.0, le=1.0)
     x: float = Field(ge=0.0, le=1.0)
     y: float = Field(ge=0.0, le=1.0)
+    more: list[Click] = Field(default_factory=list, max_length=7)
 
 
 class Draw(BaseModel):
     """(58) «Заменить предмет» (`object`), «Заменить фон» (`background`) - where the object was clicked, what to
     draw; «Формат» (`edges`) - the format the edges are drawn to; (59) «Перерисовать всё» (`motion`) - the whole
-    video by its depth and the words. `fast` - «Быстрее», else «Тщательнее»."""
+    video by its depth and the words. `fast` - «Быстрее», else «Тщательнее». (63.3в) `more` - the further clicks
+    on the frame clicked (an object, the background)."""
 
     kind: Literal["object", "background", "edges", "motion"]
     words: str = Field(default="", max_length=500)
@@ -153,6 +165,7 @@ class Draw(BaseModel):
     share: float | None = Field(default=None, ge=0.0, le=1.0)
     x: float | None = Field(default=None, ge=0.0, le=1.0)
     y: float | None = Field(default=None, ge=0.0, le=1.0)
+    more: list[Click] = Field(default_factory=list, max_length=7)
     canvas: Literal["9:16", "1:1", "16:9"] | None = None
 
 
@@ -217,14 +230,26 @@ async def improve_frame(request: Request, client: Annotated[Client, Depends(requ
 Share = Annotated[float, Query(ge=0.0, le=1.0)]
 
 
+def _clicks(said: str) -> list[dict]:
+    """(63.3в) `more` of a query - "x,y,1;x,y,0" - as the further clicks; not that - refused."""
+    try:
+        return [{"x": float(x), "y": float(y), "keep": {"1": True, "0": False}[keep]}
+                for x, y, keep in (one.split(",") for one in said.split(";") if one)]  # fmt: skip
+    except ValueError, KeyError:
+        raise HTTPException(status_code=422, detail=tr("нет такого улучшения")) from None
+
+
 @router.get("/improve/outline")
 async def improve_outline(request: Request, client: Annotated[Client, Depends(require_app)], share: Share, x: Share,
-                          y: Share, from_job: str = "", film: str = "") -> Response:  # fmt: skip
+                          y: Share, from_job: str = "", film: str = "",
+                          more: Annotated[str, Query(max_length=200)] = "") -> Response:  # fmt: skip
     """(63.3б) What a click picks, before the video is made: the frame of /improve/frame with the object at (`x`,
     `y`) - shares of the frame - as it is and the rest darkened, a JPEG. SAM 2.1 at that one frame, on the processor:
-    seconds, the card not taken; a newer look stops the one before (409 «остановлено»)."""
+    seconds, the card not taken; a newer look stops the one before (409 «остановлено»). (63.3в) `more` - the further
+    clicks on the frame, "x,y,1;x,y,0": 1 - picked too, 0 - taken away."""
     try:
-        data = await _visual(request).outline({"from_job": from_job[:64], "film": film[:64]}, share, x, y)
+        data = await _visual(request).outline({"from_job": from_job[:64], "film": film[:64]}, share, x, y,
+                                              _clicks(more))  # fmt: skip
     except v.VisualError as exc:
         raise _refusal(exc) from exc
     return Response(data, media_type="image/jpeg")
