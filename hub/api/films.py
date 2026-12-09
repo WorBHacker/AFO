@@ -19,6 +19,8 @@ what the look said of it (`verdict`, `reason`, `tries`).
 
 (63.1а) A scene's `takes` - the clips filmed for it, with the look's mark of each (`score`), the one it has marked
 `now`; POST /<id>/scenes/<n>/take {job} - another of them is the scene's clip.
+(63.1б) A scene's `edited` - its description is the person's own, and the look does not rewrite it: what the look
+would film by is the scene's `proposed`; POST /<id>/shoot {scene, proposed: true} films the scene by it.
 """
 
 from __future__ import annotations
@@ -115,6 +117,7 @@ class Take(BaseModel):
 
 class Shoot(BaseModel):
     scene: int | None = Field(default=None, ge=1)  # «Переснять» this one; none - all that are not filmed
+    proposed: bool = False  # (63.1б) with `scene`: by the description the look proposed for it
 
 
 class Join(BaseModel):
@@ -191,7 +194,8 @@ async def shoot(request: Request, film_id: str, client: Annotated[Client, Depend
                 body: Shoot | None = None) -> dict:  # fmt: skip
     ask_as(STUDIO)  # the person's, in the Studio: the card given away is theirs again (48.9г)
     try:
-        return {"film": await _director(request).shoot(film_id, only=body.scene if body else None)}
+        return {"film": await _director(request).shoot(film_id, only=body.scene if body else None,
+                                                       proposed=bool(body and body.proposed))}  # fmt: skip
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
 

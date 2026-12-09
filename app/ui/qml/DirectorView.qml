@@ -297,6 +297,7 @@ Item {
         property var modes: []
         property var takes: []  // 63.1а: the scene's takes, and which of them it has
         property string take: ""
+        property string proposed: ""  // 63.1б: the description the look proposed for a scene written by hand
 
         function openFor(card) {
             n = card.n
@@ -304,6 +305,7 @@ Item {
             length = card.length
             takes = card.takes
             take = card.take
+            proposed = card.proposed
             modes = Films.sceneModes(card.n)
             sceneWords.text = card.words
             scenePrompt.text = card.prompt
@@ -370,6 +372,22 @@ Item {
                 edit.objectName: "scenePrompt"
                 width: sceneSheet.availableWidth
                 height: 110
+            }
+            Note {  // 63.1б: the description is the person's own - what the look would film by is said, not done
+                id: sceneProposed
+                objectName: "sceneProposed"
+                visible: sceneSheet.proposed !== ""
+                width: sceneSheet.availableWidth
+                text: qsTr("Вы писали описание сами, поэтому проверка его не меняла. Она предлагает: %1").arg(sceneSheet.proposed)
+            }
+            PlainButton {
+                objectName: "sceneShootProposed"
+                visible: sceneProposed.visible
+                text: qsTr("Переснять по описанию режиссёра")
+                onClicked: {
+                    Films.shootProposed(sceneSheet.n)
+                    sceneSheet.close()
+                }
             }
             Label { text: qsTr("Звук: что слышно (по-английски)"); visible: sceneSound.visible }
             Area {  // 52.6: a film with sound

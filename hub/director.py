@@ -138,7 +138,7 @@ FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "sta
                "music_file")  # fmt: skip
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
                 "reason", "sound_words", "say", "heard", "speaks", "lips", "before",
-                "takes")  # fmt: skip
+                "takes", "edited", "proposed")  # fmt: skip
 # («мелочи» С9) what of a scene's take before a new one is kept in its row (`before`, JSON) and given back
 BEFORE = ("status", "job_id", "heard", "tries", "verdict", "reason")
 UNLOOKED = {"cfg": None, "tries": 0, "verdict": "", "reason": ""}  # a scene the look has said nothing of (51.1)
@@ -198,7 +198,8 @@ def _film(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     takes = _takes(conn, scenes)
     # (57.4) `lips`: {job, key} of the clip with its lips made - JSON as `heard` is
     listed = [{k: s[k] for k in s.keys() if k not in ("film_id", "before")} | {"heard": heard_of(s["heard"]),  # noqa: SIM118
-              "speaks": bool(s["speaks"]), "lips": heard_of(s["lips"]), "takes": takes[s["n"]]}
+              "speaks": bool(s["speaks"]), "lips": heard_of(s["lips"]), "takes": takes[s["n"]],
+              "edited": bool(s["edited"])}
               for s in scenes]  # fmt: skip
     # (54.5) its joined video improved: the Studio's jobs, the newest first
     improved = [dict(j) | {"enhance": json.loads(j["enhance"])} for j in conn.execute(
@@ -1008,8 +1009,11 @@ class Director:
         other = any(fields[k] != scene[k] for k in ("prompt", "mode", "frames", "seed", "sound_words") if k in fields)
         spoken = ("say" in fields and fields["say"] != scene["say"]) or (
             "speaks" in fields and bool(fields["speaks"]) != scene["speaks"])  # fmt: skip
+        if "prompt" in fields and fields["prompt"] != scene["prompt"]:
+            fields["edited"] = 1  # (63.1б) the person's own words: the look does not rewrite them by itself
         if other:
-            fields |= UNLOOKED | {"takes": ""}  # (63.1а) its takes are of the scene as it was
+            # (63.1а) its takes are of the scene as it was - and (63.1б) what the look proposed for it
+            fields |= UNLOOKED | {"takes": "", "proposed": ""}
         if "sound_words" in fields and fields["sound_words"] != scene["sound_words"]:
             fields["heard"] = ""  # (53.13) what was heard is of the sound asked before
         if other and scene["status"] != "new":
@@ -1042,9 +1046,11 @@ class Director:
             return self.shown(found)
 
         def write(conn: sqlite3.Connection) -> None:
+            # (63.1б) what the look proposed was for the description the scene had
+            proposed = scene["proposed"] if take["prompt"] == scene["prompt"] else ""
             update_scene(conn, film_id, n, job_id=job_id, status="done", error="", prompt=take["prompt"],
                          cfg=take.get("cfg"), verdict=take.get("verdict") or "", reason=take.get("reason") or "",
-                         before="")  # fmt: skip
+                         before="", edited=int(bool(take.get("edited"))), proposed=proposed)  # fmt: skip
             _stale_or_back(conn, film_id, n)
             update_film(conn, film_id, file="")
 
@@ -1052,9 +1058,11 @@ class Director:
         return await self._changed(film_id)
 
     @one_at_a_time
-    async def shoot(self, film_id: str, *, only: int | None = None) -> dict[str, Any]:
+    async def shoot(self, film_id: str, *, only: int | None = None, proposed: bool = False) -> dict[str, Any]:
         """«Снять всё» and «Продолжить» (50.7): the scenes not filmed - new, failed, stale - go one after another, in
-        order; `only` - «Переснять»: that scene alone. The film as it begins; it goes on in the background."""
+        order; `only` - «Переснять»: that scene alone. The film as it begins; it goes on in the background.
+        (63.1б) `proposed`, with `only` - «Переснять по описанию режиссёра»: the scene is filmed by the description
+        the look proposed for it, which is the scene's own from now on - and the look's to change again."""
         found = await self._film(film_id)
         model = await self.video_model(found)
         scenes = [s for s in found["scenes"] if (s["n"] == only if only else s["status"] != "done")]
@@ -1062,6 +1070,11 @@ class Director:
             words = (tr("нет такой сцены") if only else tr("снимать нечего: все сцены сняты") if found["scenes"]
                      else tr("сначала соберите сценарий"))  # fmt: skip
             raise DirectorError(words, 422)
+        if proposed:
+            if not only or not scenes[0]["proposed"]:
+                raise DirectorError(tr("режиссёр ничего не предлагал для этой сцены"), 422)
+            await self._db.acall(lambda conn: update_scene(
+                conn, film_id, only, prompt=scenes[0]["proposed"], edited=0, proposed="", cfg=None))  # fmt: skip
         self._stops[film_id] = asyncio.Event()
         began = await self._changed(film_id, status="filming", error="")
         self._tasks[film_id] = asyncio.create_task(self._shoot(found, model, [s["n"] for s in scenes]))
@@ -1166,7 +1179,7 @@ class Director:
             return None, tr("сцена {n} не снята: {error}", n=n, error=exc)
         # (63.1а) the take as the scene keeps it once it is filmed: what it was filmed from, what it goes on from
         take = {"job": job["id"], "score": None, "verdict": "", "reason": "", "prompt": scene["prompt"],
-                "cfg": scene.get("cfg"), "from": spec.get("from_job")}  # fmt: skip
+                "cfg": scene.get("cfg"), "from": spec.get("from_job"), "edited": scene["edited"]}  # fmt: skip
         await self._db.acall(lambda conn: update_film(conn, film_id, file=""))  # the joined film is of the old
         # («мелочи» С9) the take before is kept in the scene's row too, not in memory alone: the cleanup of old
         # pictures leaves its clip, and a hub that dies meanwhile gives it back when it starts (`start`)
@@ -1260,8 +1273,13 @@ class Director:
             await self._scene(film_id, n, verdict="ok", reason="")
             return False
         fields: dict[str, Any] = {"verdict": "reject", "reason": said["reason"]}
-        again = scene["tries"] < RETAKES and looks["left"] > 0
-        if again:
+        # (63.1б; DirectorIssues, problem 8) a description the person wrote by hand is theirs: the look's own is kept
+        # beside it (`proposed`), and the scene is filmed by it only when the person says so (`shoot`)
+        held = scene["edited"] and bool(said["prompt"])
+        again = not held and scene["tries"] < RETAKES and looks["left"] > 0
+        if held:
+            fields["proposed"] = said["prompt"]
+        elif again:
             looks["left"] -= 1
             fields["tries"] = scene["tries"] + 1
             if said["prompt"]:
@@ -1299,7 +1317,8 @@ class Director:
             best = max(enumerate(mine), key=lambda t: (t[1].get("score") or 0.0, t[0]))[1]
             if best["job"] != row["job_id"] and visual.job(conn, best["job"]) is not None:
                 update_scene(conn, film_id, n, job_id=best["job"], prompt=best["prompt"], cfg=best.get("cfg"),
-                             verdict=best.get("verdict") or "", reason=best.get("reason") or "")  # fmt: skip
+                             verdict=best.get("verdict") or "", reason=best.get("reason") or "",
+                             edited=int(bool(best.get("edited"))))  # fmt: skip
                 return best["job"]
             return row["job_id"]
 
@@ -1337,7 +1356,8 @@ class Director:
                     break
                 scene = await self._the_scene(film_id, n)
                 looked = {key: scene[key] for key in ("tries", "verdict", "reason")}  # of the take before (Б3)
-                await self._db.acall(lambda conn, n=n: update_scene(conn, film_id, n, tries=0, verdict="", reason=""))
+                await self._db.acall(lambda conn, n=n: update_scene(conn, film_id, n, tries=0, verdict="", reason="",
+                                                                    proposed=""))  # fmt: skip
                 shot: list[str] = []  # (63.1а) this shooting's takes of the scene
                 while True:
                     job, error = await self._take(found, model, n, stop, looked)

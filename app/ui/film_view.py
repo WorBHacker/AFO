@@ -599,6 +599,7 @@ class FilmView(QObject):
                 "heard": heard, "heardHint": hint, "heardBad": amiss,
                 # (63.1а) its takes, and which of them it has
                 "takes": self._takes(scene), "take": scene.get("job_id") or "",
+                "proposed": scene.get("proposed") or "",  # (63.1б) what the look would film a hand-written scene by
                 "thumb": QUrl.fromLocalFile(str(still_of(clip))).toString() if clip is not None else "",
                 "shootText": tr("Переснять") if clip is not None else tr("Снять")}  # fmt: skip
 
@@ -1040,6 +1041,14 @@ class FilmView(QObject):
             return
         film_id, self._run = self._film["id"], {n}
         self._request(lambda: self.app.client.shoot_film(film_id, n), N_("Не снять: {error}"))
+
+    @Slot(int)
+    def shootProposed(self, n: int) -> None:
+        """(63.1б) «Переснять по описанию режиссёра»: scene `n` filmed by what the look proposed for it."""
+        if self.busy or not self.hasFilm:
+            return
+        film_id, self._run = self._film["id"], {n}
+        self._request(lambda: self.app.client.shoot_proposed(film_id, n), N_("Не снять: {error}"))
 
     @Slot(int, str)
     def chooseTake(self, n: int, job_id: str) -> None:

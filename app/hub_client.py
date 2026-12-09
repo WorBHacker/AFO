@@ -357,6 +357,10 @@ class HubClient:
         """«Снять всё» and «Продолжить»; `scene` - «Переснять» that one."""
         return self._call("POST", f"/v1/films/{film_id}/shoot", {"scene": scene})
 
+    def shoot_proposed(self, film_id: str, scene: int) -> dict:
+        """(63.1б) «Переснять по описанию режиссёра»: the scene filmed by what the look proposed for it."""
+        return self._call("POST", f"/v1/films/{film_id}/shoot", {"scene": scene, "proposed": True})
+
     def stop_film(self, film_id: str) -> dict:
         """«Стоп»: the answer comes once the film has stopped - a scene's engine takes a moment."""
         return self._call("POST", f"/v1/films/{film_id}/stop", timeout=60)

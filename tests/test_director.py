@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from app.hub_client import HubClient, HubError
 from hub import director, retention, visual
 from hub.db import Database, migrate
 from hub.gateway.openai_compat import OpenAICompatProvider
@@ -663,7 +664,6 @@ def test_the_window_makes_a_film_through_the_hub_from_the_photo_to_the_joined_fi
     by hand, «Снять всё», «Собрать ролик» - one MP4 of every scene's frames (a real ffmpeg), given as a file. A scene
     changed after it was filmed is stale, those that go on from it too, the joined file forgotten; «Стоп» lets a
     hung director go; a film deleted takes its photo and its joined file with it. What cannot be done is said."""
-    from app.hub_client import HubClient, HubError
     from hub import ffmpeg
     from tests.test_ffmpeg import GREEN, ORANGE, _frames_of, _solid, animated_webp
     from tests.test_visual import PICTURE, FakeDrawSwap, _install
@@ -1020,7 +1020,8 @@ def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkey
         assert (now["scenes"][0]["status"], now["scenes"][1]["status"], now["file"]) == ("done", "stale", "")
         # the take of the second scene went on from the first take: with another one before it, it is no take of it
         assert now["scenes"][1]["takes"] == []
-        back = hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": first}).json()["film"]
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        back = window.choose_take(film_id, 1, first)["film"]  # as the window asks
         assert [(t["job"], t["now"]) for t in back["scenes"][1]["takes"]] == [(next_one, True)]
         assert back["scenes"][1]["status"] == "done"  # and its clip goes on from the scene before again
 
@@ -1046,6 +1047,62 @@ def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkey
         _until(hub, film_id, lambda f: f["status"] == "ready")
         edited = hub.put(f"/v1/films/{film_id}/scenes/1", json={"prompt": "another scene altogether"}).json()["film"]
         assert edited["scenes"][0]["takes"] == [] and edited["scenes"][0]["status"] == "stale"
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_description_written_by_hand_is_not_rewritten_by_the_look_without_the_person(hub, monkeypatch):  # noqa: F811
+    """63.1б (DirectorIssues, problem 8): the look that rejects a take writes the scene's description anew and films
+    by it - and a description the person had written by hand was gone without a question. Now such a scene is not
+    filmed anew by itself: it keeps the person's description, says why the take is not good and what the look
+    proposes; «Переснять по описанию режиссёра» films it by the proposal - the description is the look's from then
+    on, and the next look may change it as any other. A description nobody touched is rewritten as before."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    no = json.dumps({**NO, "score": 4}, ensure_ascii=False)
+    cloud = SeeingCloud([no, '{"ok": true}', '{"ok": true}', no, '{"ok": true}'])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        film_id = _film_of(hub, PAIR, checks=True)
+        mine = "a brass lamp on my grandfather's desk, the camera pushes in slowly"
+        assert window.update_scene(film_id, 1, {"prompt": mine})["film"]["scenes"][0]["prompt"] == mine
+        window.shoot_film(film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        one = found["scenes"][0]
+        assert one["prompt"] == mine  # the old code: the look's prompt, and the scene filmed anew by it
+        assert [v["prompt"] for v in FakeDrawSwap.video] == [mine, PAIR[1]["prompt"]]  # one take, not two
+        assert (one["status"], one["tries"], one["verdict"], one["reason"]) == ("done", 0, "reject", NO["reason"])
+        assert (one["proposed"], one["edited"]) == (NO["prompt"], True) and found["error"] == ""
+        assert found["scenes"][1]["verdict"] == "ok" and found["scenes"][1]["edited"] is False
+
+        # the person's «да»: the scene is filmed by what the look proposed, and the description is the look's now
+        with pytest.raises(HubError, match="ничего не предлагал"):
+            window.shoot_proposed(film_id, 2)
+        window.shoot_proposed(film_id, 1)
+        again = _until(hub, film_id, lambda f: f["status"] == "ready")
+        one = again["scenes"][0]
+        assert FakeDrawSwap.video[-1]["prompt"] == NO["prompt"] and len(FakeDrawSwap.video) == 3
+        assert (one["prompt"], one["edited"], one["proposed"], one["verdict"]) == (NO["prompt"], False, "", "ok")
+
+        # a description nobody touched: the look rewrites it and films anew, as before
+        window.shoot_film(film_id)  # the second scene, stale after the first
+        usual = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][1]
+        assert (usual["prompt"], usual["tries"], usual["verdict"], usual["proposed"]) == (NO["prompt"], 1, "ok", "")
+
+        # what the look proposed is of the scene as it was: another change by hand forgets it
+        state.db.call(lambda conn: director.update_scene(conn, film_id, 2, proposed="an old proposal"))
+        changed = window.update_scene(film_id, 2, {"seconds": 2})["film"]["scenes"][1]
+        assert (changed["proposed"], changed["edited"]) == ("", False)  # its description was not touched
     finally:
         cloud.close()
 

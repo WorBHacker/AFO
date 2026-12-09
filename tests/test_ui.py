@@ -937,6 +937,10 @@ class FakeClient:
         self.film_calls.append(("shoot", film_id, scene))
         return self._film(film_id, status="filming", error="")
 
+    def shoot_proposed(self, film_id, scene):  # (63.1б) by the description the look proposed
+        self.film_calls.append(("proposed", film_id, scene))
+        return self._film(film_id, status="filming", error="")
+
     def stop_film(self, film_id):
         self.film_calls.append(("stop", film_id))
         film = next(f for f in self.films_list if f["id"] == film_id)
@@ -19216,9 +19220,11 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
                   "from": None, "now": False, "clip": "2026-11/j3.webp"}]  # fmt: skip
         one = {"job_id": "j1", "clip": "2026-11/j1.webp", "took": 80.0, "tries": 2, "verdict": "reject",
                "reason": "Лампа стоит", "prompt": "the first", "takes": takes}  # fmt: skip
-        lone = {"job_id": "j9", "clip": "2026-11/j9.webp", "took": 80.0, "takes": [
-            {"job": "j9", "score": 9, "verdict": "ok", "reason": "", "prompt": "it lights", "cfg": None,
-             "from": "j1", "now": True, "clip": "2026-11/j9.webp"}]}  # fmt: skip
+        # (63.1б) the second scene's description is the person's own: the look proposed another and did not film by it
+        lone = {"job_id": "j9", "clip": "2026-11/j9.webp", "took": 80.0, "edited": True, "verdict": "reject",
+                "reason": "Свет гаснет", "proposed": "the lamp's glow swells slowly", "takes": [
+            {"job": "j9", "score": 4, "verdict": "reject", "reason": "Свет гаснет", "prompt": "it lights",
+             "cfg": None, "from": "j1", "now": True, "clip": "2026-11/j9.webp"}]}  # fmt: skip
         client.films_list = [{"id": "f1", "idea": "Ролик о лампе", "seconds": 15, "shape": "wide", "photo": "",
                               "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
                               "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0,
@@ -19263,6 +19269,26 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
         assert (card["take"], card["prompt"], card["statusText"]) == ("j2", "the second",
                                                                       "не прошла проверку: Лампа двоится")  # fmt: skip
         assert card["thumb"].endswith("j2.webp") or "j2" in card["thumb"]
+
+        # 63.1б (problem 8): a description written by hand was not rewritten - the sheet says what the look proposes,
+        # and one click films the scene by it; a scene with no proposal has neither the words nor the button
+        click(window, item_named(director, "filmEdit_1"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        assert not window.findChild(QObject, "sceneProposed").property("visible")
+        assert not window.findChild(QObject, "sceneShootProposed").property("visible")
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+        assert films.scenes[1]["statusText"] == "не прошла проверку: Свет гаснет"
+        click(window, item_named(director, "filmEdit_2"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        proposed = window.findChild(QObject, "sceneProposed")
+        assert proposed.property("visible") and "the lamp's glow swells slowly" in proposed.property("text")
+        assert window.findChild(QObject, "scenePrompt").property("text") == "the lamp lights up"  # the person's own
+        click(window, window.findChild(QObject, "sceneShootProposed"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("proposed", "f1", 2)])
+        wait_until(lambda: not sheet.property("opened"))
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
