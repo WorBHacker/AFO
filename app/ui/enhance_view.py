@@ -43,6 +43,7 @@ WINDOW_MIN = {True: 7.1, False: 8.7}
 # (57) MuseTalk: the mouth to the video's own sound, or to a voice's file chosen on this computer
 LIPS = [("", N_("Как есть")), ("clip", N_("Под звук ролика")), ("file", N_("Под файл…"))]
 VOICE_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")  # as the hub takes them
+SAMPLE_FILES = (".png", ".jpg", ".jpeg", ".webp")  # (63.3г) a sample picture of what an object is replaced with
 # (59) ReCamMaster's moves, as the hub names them; its 81 frames - another count is RIFE's («Плавность»); ≈ 21 min
 # (59.1: 25 steps of 44 s, the text and the model loaded)
 CAMERAS = [("", N_("Как есть")), ("pan_right", N_("Панорама вправо")), ("pan_left", N_("Панорама влево")),
@@ -157,6 +158,7 @@ class EnhanceView(QObject):
         # (63.3ж) the video's own frame (0 × 0 - not known: a film's); whether «×2 быстро» was set by the camera
         self._side, self._camera_size = (0, 0), False
         self._amount = "1"  # (63.3з) how far of its way the camera's move goes: one of CAMERA_AMOUNTS
+        self._sample = ""  # (63.3г) «Заменить предмет»: a sample picture of what it is replaced with - its file
 
     def _drawing(self) -> bool:
         return self._subject in DRAWN or bool(self._canvas)
@@ -212,6 +214,19 @@ class EnhanceView(QObject):
     def hasVoice(self) -> bool:
         """(57) A voice's file was chosen before: «Под файл…» takes it again - no dialog («Другой файл…» changes it)."""
         return bool(self._voice)
+
+    @Property(str, notify=changed)
+    def sampleName(self) -> str:
+        """(63.3г) The sample picture chosen for «Заменить предмет» - its name; "" - none."""
+        return Path(self._sample).name if self._sample else ""
+
+    def _film_photo(self) -> Path | None:
+        """(63.3г) The product's photo of the film whose video is improved - the nearest sample there is."""
+        return self.app.film_view._photo_file() if "film" in self._target else None
+
+    @Property(bool, notify=changed)
+    def hasFilmPhoto(self) -> bool:
+        return self._film_photo() is not None
 
     @Property(list, notify=changed)
     def formats(self) -> list:
@@ -436,6 +451,9 @@ class EnhanceView(QObject):
             notes.append(tr("Предмет, по которому вы щёлкнули, нарисуется заново по вашим словам на всём ролике; "
                             "всё остальное останется как было. Что держит предмет, но не названо словами, может "
                             "нарисоваться как попало."))  # fmt: skip
+            if self._sample:  # (63.3г; the probe of 58: a sample gave the look - colour and shape -, not the drawing)
+                notes.append(tr("Фото-образец передаст общий вид — цвет и форму, — но не точный рисунок и не "
+                                "надписи; слова всё равно нужны."))  # fmt: skip
         if self._subject == "background":
             notes.append(tr("Всё, кроме того, по чему вы щёлкнули, нарисуется заново по вашим словам — и руки "
                             "тоже, если они не выделены."))  # fmt: skip
@@ -529,7 +547,7 @@ class EnhanceView(QObject):
         self._subject, self._moment, self._point, self._frame, self._frame_note = "", 0.0, None, 0, ""
         self._canvas, self._words, self._fast, self._fps, self._frames = "", "", True, fps, frames
         self._lips, self._voice, self._sound = "", "", sound
-        self._camera, self._wide = "", wide
+        self._camera, self._wide, self._sample = "", wide, ""
         self._asked += 1  # a frame of the video before is not this one's
         self._take(self._state)
         self.load_parts()
@@ -640,6 +658,33 @@ class EnhanceView(QObject):
             return
         self._voice = str(Path(path))  # as this computer writes it
         self.setLips("file")
+
+    @Slot(str)
+    def chooseSample(self, url: str) -> None:
+        """(63.3г) «Фото-образец…»: a picture of this computer of what the object is replaced with - the hub copies
+        it for the job."""
+        path = QUrl(url).toLocalFile() if url.startswith("file:") else url
+        if not path:
+            return
+        if Path(path).suffix.lower() not in SAMPLE_FILES:
+            self.app.show_error(tr("Это не картинка: подойдут {formats}",
+                                   formats=", ".join(f[1:] for f in SAMPLE_FILES)))  # fmt: skip
+            return
+        self._sample = str(Path(path))  # as this computer writes it
+        self._take(self._state)
+
+    @Slot()
+    def useFilmPhoto(self) -> None:
+        """(63.3г) «Фото товара фильма» - the film's own photo as the sample."""
+        photo = self._film_photo()
+        if photo is not None:
+            self._sample = str(photo)
+            self._take(self._state)
+
+    @Slot()
+    def clearSample(self) -> None:
+        self._sample = ""
+        self._take(self._state)
 
     @Slot(str)
     def setWords(self, words: str) -> None:
@@ -788,6 +833,8 @@ class EnhanceView(QObject):
             spec["draw"] = {"kind": "motion", "words": self._words.strip(), "fast": self._fast}
         elif self._subject in DRAWN and clicked:  # (58)
             spec["draw"] = {"kind": self._subject, "words": self._words.strip(), "fast": self._fast, **clicked}
+            if self._subject == "object" and self._sample:  # (63.3г) what it is replaced with - by a picture too
+                spec["draw"]["sample"] = self._sample
         elif self._canvas:
             spec["draw"] = {"kind": "edges", "canvas": self._canvas, "words": self._words.strip(), "fast": self._fast}
         if self._camera:  # (59) its words - the video's own, the hub's; (63.3з) how far - unless the whole way

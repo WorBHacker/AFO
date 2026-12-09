@@ -236,6 +236,60 @@ def test_an_object_is_drawn_anew_shot_by_shot_and_faster_at_16_a_second(drawn, t
     assert hub.rife() == [96, 48, 99, 51]  # every frame drawn: RIFE not asked
 
 
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_an_object_is_replaced_by_the_look_of_a_sample_picture(drawn, tmp_path, monkeypatch):
+    """63.3г (DirectorIssues Д2, problem 33): «Заменить предмет» drew by words alone - what was picked but not named
+    came out anyhow. A sample picture of this computer goes with the words: the hub looks at it (a picture, not too
+    large), copies it beside the job - the person's file may go meanwhile - and gives it to VACE as its reference;
+    the copy goes with the job's end, and with a stop. Not a picture, no such file, a sample for the background or
+    the edges - refused at once; no sample - asked as before."""
+    from PySide6.QtGui import QColor, QImage
+
+    hub = drawn  # noqa: F811
+    media = hub.app.state.visual.media
+    source_id = a_video_job(hub)
+    sample = tmp_path / "mug.png"
+    picture = QImage(40, 30, QImage.Format.Format_RGB32)
+    picture.fill(QColor(200, 30, 30))
+    assert picture.save(str(sample), "PNG")
+    (tmp_path / "notes.png").write_bytes(b"this is no picture")
+    draw = {"kind": "object", "words": "a red mug", "fast": False, "share": 0.5, "x": 0.25, "y": 0.75}
+    for wrong, said in (({**draw, "sample": str(tmp_path / "notes.png")}, "не картинка"),
+                        ({**draw, "sample": str(tmp_path / "nothing.png")}, "не картинка"),
+                        ({**draw, "kind": "background", "sample": str(sample)}, "нет такого")):  # fmt: skip
+        refused = hub.post("/v1/visual/improve", json={"from_job": source_id, "draw": wrong})
+        assert refused.status_code == 422 and said in refused.json()["detail"], refused.text
+    assert not list(media.glob("*/sample-*"))  # nothing copied for what was refused
+
+    monkeypatch.setenv("FAKE_ENGINE_STEP_S", "0.05")
+    asked = hub.post("/v1/visual/improve", json={"from_job": source_id, "draw": {**draw, "sample": str(sample)}})
+    assert asked.status_code == 200, asked.text
+    job = asked.json()["job"]
+    kept = job["enhance"]["draw"].get("sample")
+    assert kept and Path(kept).name == f"sample-{job['id']}.png" and (media / kept).read_bytes() == sample.read_bytes()
+    sample.unlink()  # the person's own file gone meanwhile: the job has its copy
+    done = wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=60)
+    assert done["status"] == "done", done
+    plan = hub.plans()[-2]
+    assert plan["mode"] == "object" and Path(plan["sample"]) == media / kept  # what VACE is given as its reference
+    assert not (media / kept).exists()  # the copy went with the job's end
+
+    plain = hub.post("/v1/visual/improve", json={"from_job": source_id, "draw": draw}).json()["job"]
+    assert "sample" not in plain["enhance"]["draw"]
+    assert wait_job(hub, plain["id"], "done", "failed", "cancelled", timeout=60)["status"] == "done"
+    assert hub.plans()[-2].get("sample") is None  # no sample: as before
+
+    assert picture.save(str(sample), "PNG")
+    monkeypatch.setenv("FAKE_ENGINE_STEP_S", "5")
+    stopping = hub.post("/v1/visual/improve", json={"from_job": source_id,
+                                                    "draw": {**draw, "sample": str(sample)}}).json()["job"]  # fmt: skip
+    wait_job(hub, stopping["id"], "running")
+    time.sleep(1.0)
+    assert hub.post(f"/v1/visual/jobs/{stopping['id']}/cancel").status_code == 200
+    assert wait_job(hub, stopping["id"], "cancelled", "failed", "done", timeout=30)["status"] == "cancelled"
+    assert not list(media.glob("*/sample-*")) and not [p for p in media.rglob("*") if p.name.startswith(".")]
+
+
 def test_the_engines_put_in_before_stay_put_in_beside_the_depth():
     """59.2: «Глубина кадра» is a part of its own, on the libraries of «Замена и дорисовка»: the engines put in
     before keep their fingerprints (taken on the code of 57.5) - not taken for missing, their gigabytes not fetched

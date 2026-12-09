@@ -157,7 +157,8 @@ class Draw(BaseModel):
     """(58) «Заменить предмет» (`object`), «Заменить фон» (`background`) - where the object was clicked, what to
     draw; «Формат» (`edges`) - the format the edges are drawn to; (59) «Перерисовать всё» (`motion`) - the whole
     video by its depth and the words. `fast` - «Быстрее», else «Тщательнее». (63.3в) `more` - the further clicks
-    on the frame clicked (an object, the background)."""
+    on the frame clicked (an object, the background). (63.3г) `sample` - a picture of what the object is replaced
+    with, a file on this computer: the hub copies it for the job."""
 
     kind: Literal["object", "background", "edges", "motion"]
     words: str = Field(default="", max_length=500)
@@ -167,6 +168,7 @@ class Draw(BaseModel):
     y: float | None = Field(default=None, ge=0.0, le=1.0)
     more: list[Click] = Field(default_factory=list, max_length=7)
     canvas: Literal["9:16", "1:1", "16:9"] | None = None
+    sample: str = Field(default="", max_length=1000)
 
 
 class Lips(BaseModel):

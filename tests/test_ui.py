@@ -20526,6 +20526,104 @@ def test_further_clicks_add_to_what_is_picked_and_take_away_by_clicks(qapp):
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_an_object_is_replaced_by_a_sample_picture_chosen_in_the_sheet(qapp, tmp_path):
+    """63.3г (DirectorIssues Д2, problem 33): «Заменить предмет» - beside the words, «Фото-образец…»: a picture of
+    this computer of what the object becomes; its name is shown, the note says what a sample gives and what it does
+    not, the job asks for it; «Без образца» takes it off; a file that is no picture is said and not taken. A film's
+    sheet offers the film's own product photo. Another subject - no sample asked. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QMetaObject, QObject, QPoint, QPointF, QUrl
+    from PySide6.QtTest import QTest
+
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        client.enhance_state["parts"].append(
+            {"id": "select", "name": "Выделение предмета", "licence": "Apache-2.0", "state": "ready", "why": "",
+             "about": "", "size": 3_120_000_000, "disk": 8_240_000_000, "got": 0, "total": 3_120_000_000,
+             "error": ""})  # fmt: skip
+        mug, notes = tmp_path / "mug.png", tmp_path / "notes.txt"
+        mug.write_bytes(PICTURE)
+        notes.write_text("not a picture", encoding="utf-8")
+        opened("wide")
+        sheet = window.findChild(QObject, "improveSheet")
+        go, choose = named("improveGo"), named("improveSample")
+        assert not choose.property("visible")  # the whole frame: nothing to replace
+        click(window, item_saying(named("improveSubject"), "Заменить предмет"))
+        wait_until(lambda: improve.subject == "object" and not app.bg.busy and improve.frame)
+        window.grabWindow()
+        assert choose.property("visible") and choose.property("text") == "Фото-образец…"
+        assert not named("improveSampleName").property("visible") and not named("improveFilmPhoto").property("visible")
+        improve.chooseSample(QUrl.fromLocalFile(str(notes)).toString())  # the file dialog's answer: no picture
+        wait_until(lambda: "Это не картинка" in app.flashText)
+        assert improve.sampleName == ""
+        improve.chooseSample(QUrl.fromLocalFile(str(mug)).toString())
+        wait_until(lambda: improve.sampleName == "mug.png")
+        window.grabWindow()
+        assert named("improveSampleName").property("text") == "Образец: mug.png"
+        assert choose.property("text") == "Другое фото…" and named("improveNoSample").property("visible")
+        assert "Фото-образец передаст общий вид" in named("improveNote").property("text")
+
+        sheet.property("contentItem").setProperty("contentY", 0)
+        window.grabWindow()
+        area = named("improveFrameClick")
+        at = area.mapToScene(QPointF(area.width() * 0.5, area.height() * 0.5))
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(round(at.x()), round(at.y())))  # fmt: skip
+        wait_until(lambda: improve.picked and not app.bg.busy)
+        improve.setWords("красная кружка")
+        wait_until(lambda: go.property("enabled"))
+        window.grabWindow()
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        draw = client.visual_calls[-1][1]["draw"]
+        assert draw["kind"] == "object" and draw["sample"] == str(mug) and draw["words"] == "красная кружка"
+
+        opened("wide")  # each time anew
+        click(window, item_saying(named("improveSubject"), "Заменить предмет"))
+        wait_until(lambda: improve.subject == "object" and not app.bg.busy and improve.frame)
+        assert improve.sampleName == ""
+        improve.chooseSample(QUrl.fromLocalFile(str(mug)).toString())
+        wait_until(lambda: improve.sampleName == "mug.png")
+        window.grabWindow()
+        click(window, named("improveNoSample"))
+        wait_until(lambda: improve.sampleName == "")
+        improve.chooseSample(QUrl.fromLocalFile(str(mug)).toString())
+        click(window, item_saying(named("improveSubject"), "Заменить фон"))  # the background: no sample asked
+        wait_until(lambda: improve.subject == "background")
+        window.grabWindow()
+        assert not choose.property("visible")
+        improve.pick(0.5, 0.5)
+        improve.setWords("пляж")
+        wait_until(lambda: go.property("enabled") and not app.bg.busy)
+        window.grabWindow()
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls[-1][1].get("draw", {}).get("kind") == "background")
+        assert "sample" not in client.visual_calls[-1][1]["draw"]
+
+        photo = app.paths.media / "2026-11" / "film-f1-photo-ab12cd.png"  # a film's sheet: its product's photo
+        photo.write_bytes(PICTURE)
+        app.film_view._photo_file = lambda: photo
+        improve._open({"film": "f1"}, "Фильм: кружка")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        click(window, item_saying(named("improveSubject"), "Заменить предмет"))
+        wait_until(lambda: improve.subject == "object" and not app.bg.busy)
+        window.grabWindow()
+        offered = named("improveFilmPhoto")
+        assert offered.property("visible")
+        click(window, offered)
+        wait_until(lambda: improve.sampleName == photo.name)
+        window.grabWindow()
+        assert not offered.property("visible") and named("improveSampleName").property("text").endswith(photo.name)
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_the_sheet_says_whether_the_edges_drawn_come_out_as_sharp_as_the_video(qapp):
     """63.3д (DirectorIssues Е2, problem 35): «Формат» of a video larger than VACE's own frame - the edges are drawn
     smaller than the new frame: the note says they come out softer and what to fetch against it; with «Быстрое

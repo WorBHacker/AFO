@@ -145,6 +145,7 @@ CAMERA_AMOUNT = (0.1, 1.0)
 CAMERA_STEP_S = 90.0  # a step at most, for the time out (59.1: 44 s)
 VOICE_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")  # (57) a voice's file, as a film's music
 VOICE_BYTES = 200 << 20
+SAMPLE_BYTES = 50 << 20  # (63.3г) a sample picture of what an object is replaced with: a photo, not an archive
 STEP_S = 40.0  # a step at most, for the time out (58.1: 17.8-19.3 s, the VAE besides)
 LOAD_S = 1200.0  # the model and umT5 loaded, the text encoded
 DETAIL_GIB = 15.5  # a card of 16 GB says 15.9: RelayVSR took 14.0-14.5 of it (54.1)
@@ -453,17 +454,21 @@ def subject(raw: Any) -> dict[str, Any] | None:
 def drawing(raw: Any) -> dict[str, Any] | None:
     """(58) «Заменить предмет», «Заменить фон», «Формат», (59) «Перерисовать всё»: {kind: object | background | edges
     | motion, words: what to draw, fast: «Быстрее» (else «Тщательнее»), share, x, y: where the object was clicked
-    (object, background), canvas: the format (edges)}; None - not asked. The words are wanted for an object, the
+    (object, background), canvas: the format (edges); (63.3г) sample: a picture of what the object is replaced
+    with - its file, an object's alone}; None - not asked. The words are wanted for an object, the
     background and the whole video. Anything else - refused."""
     if raw is None:
         return None
     try:
         kind, words, fast = str(raw["kind"]), str(raw.get("words") or "").strip(), raw.get("fast", True)
+        sample = str(raw.get("sample") or "").strip()
     except TypeError, KeyError, AttributeError:
         raise EnhanceError(tr("нет такого улучшения"), 422) from None
     if kind not in DRAWS or len(words) > WORDS_MAX or not isinstance(fast, bool):
         raise EnhanceError(tr("нет такого улучшения"), 422)
-    found: dict[str, Any] = {"kind": kind, "words": words, "fast": fast}
+    if sample and kind != "object":  # (63.3г) a sample is of the thing an object is replaced with
+        raise EnhanceError(tr("нет такого улучшения"), 422)
+    found: dict[str, Any] = {"kind": kind, "words": words, "fast": fast} | ({"sample": sample} if sample else {})
     if kind == "edges":
         if raw.get("canvas") not in CANVASES:
             raise EnhanceError(tr("нет такого улучшения"), 422)
@@ -1020,7 +1025,7 @@ class Enhance:
         drawn, progress = work / "drawn", work / "progress.txt"
         steps, models = STEPS[draw["fast"]], self.models
         plan = {"mode": kind, "prompt": draw["words"], "negative": NEGATIVE, "steps": steps, "guidance": GUIDANCE,
-                "seed": SEED, "size": [vw, vh], "grow": GROW, "place": place,
+                "seed": SEED, "size": [vw, vh], "grow": GROW, "place": place, "sample": draw.get("sample"),
                 "model": str(torch_engines.vace_dir(models)), "encoder": str(torch_engines.encoder_file(models)),
                 "moments": moments, "windows": windows, "out": str(drawn), "progress": str(progress)}  # fmt: skip
         await asyncio.to_thread((work / "draw.json").write_bytes, json.dumps(plan).encode())

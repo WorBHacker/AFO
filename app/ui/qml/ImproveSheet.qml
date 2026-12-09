@@ -309,6 +309,50 @@ Popup {
                 text: Improve.words
                 onTextEdited: Improve.setWords(text)
             }
+            // (63.3г) «Заменить предмет»: a sample picture of what it becomes - beside the words
+            Flow {
+                visible: Improve.subject === "object"
+                width: sheet.availableWidth
+                spacing: Theme.gap.md
+                Text {
+                    objectName: sheet.prefix + "SampleName"
+                    visible: Improve.sampleName !== ""
+                    height: sampleChoose.height
+                    verticalAlignment: Text.AlignVCenter
+                    width: Math.min(implicitWidth, sheet.availableWidth)
+                    elide: Text.ElideMiddle
+                    text: qsTr("Образец: %1").arg(Improve.sampleName)
+                    color: Theme.p.text_soft
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+                PlainButton {
+                    id: sampleChoose
+                    objectName: sheet.prefix + "Sample"
+                    iconName: "image"
+                    text: Improve.sampleName === "" ? qsTr("Фото-образец…") : qsTr("Другое фото…")
+                    onClicked: sampleDialog.open()
+                }
+                PlainButton {
+                    objectName: sheet.prefix + "FilmPhoto"
+                    visible: Improve.hasFilmPhoto && Improve.sampleName === ""
+                    text: qsTr("Фото товара фильма")
+                    onClicked: Improve.useFilmPhoto()
+                }
+                PlainButton {
+                    objectName: sheet.prefix + "NoSample"
+                    visible: Improve.sampleName !== ""
+                    text: qsTr("Без образца")
+                    onClicked: Improve.clearSample()
+                }
+            }
+            FileDialog {
+                id: sampleDialog
+                title: qsTr("Фото-образец")
+                fileMode: FileDialog.OpenFile
+                nameFilters: [qsTr("Картинки (*.png *.jpg *.jpeg *.webp)")]
+                onAccepted: Improve.chooseSample(selectedFile.toString())
+            }
             Label {
                 visible: Improve.drawing
                 text: qsTr("Скорость")

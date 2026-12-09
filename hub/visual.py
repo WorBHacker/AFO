@@ -582,11 +582,13 @@ def own_files(media: Path, found: dict[str, Any]) -> list[Path]:
     video's, `film-<film>-<job>` (54.5). An improvement's source - another job's MP4, a film's joined video - is not
     its own; nothing outside data/media."""
     job_id = found["id"]
-    names = [found.get("file"), found.get("source"), found.get("last_frame"),
-             ((found.get("enhance") or {}).get("lips") or {}).get("file")]  # fmt: skip
+    how = found.get("enhance") or {}  # the voice (57) and (63.3г) the sample picture copied for its run
+    names = [found.get("file"), found.get("source"), found.get("last_frame"), (how.get("lips") or {}).get("file"),
+             (how.get("draw") or {}).get("sample")]  # fmt: skip
     root = media.resolve()
     folders = {(media / name).parent.resolve() for name in names if name}
-    starts = (job_id, f"voice-{job_id}") + ((f"film-{found['film_id']}-{job_id}",) if found.get("film_id") else ())
+    starts = (job_id, f"voice-{job_id}", f"sample-{job_id}") + (
+        (f"film-{found['film_id']}-{job_id}",) if found.get("film_id") else ())  # fmt: skip
     out = []
     for folder in sorted(folders):
         if not folder.is_relative_to(root) or not folder.is_dir():
@@ -1009,6 +1011,12 @@ class Visual:
                                      formats=", ".join(f[1:] for f in enhance.VOICE_FILES)), 422)  # fmt: skip
             if (await asyncio.to_thread(voice.stat)).st_size > enhance.VOICE_BYTES:
                 raise VisualError(tr("файл голоса больше {mb} МБ", mb=enhance.VOICE_BYTES >> 20), 413)
+        if draw is not None and draw.get("sample"):  # (63.3г) a sample picture of this computer: looked at first
+            sample = Path(draw["sample"])
+            if await asyncio.to_thread(picture_type, sample) is None:
+                raise VisualError(tr("образец не найден или это не картинка: подойдут PNG, JPEG, WebP"), 422)
+            if (await asyncio.to_thread(sample.stat)).st_size > enhance.SAMPLE_BYTES:
+                raise VisualError(tr("файл образца больше {mb} МБ", mb=enhance.SAMPLE_BYTES >> 20), 413)
         film_id = None
         if spec.get("film"):
             film_id = str(spec["film"])
@@ -1089,6 +1097,8 @@ class Visual:
             if lips["voice"] == "file":
                 how["lips"]["file"] = await self._keep_voice(Path(lips["path"]), job_id)
                 note = await self._voice_note(self.media / source, self.media / how["lips"]["file"])
+        if draw is not None and draw.get("sample"):  # (63.3г) copied beside the job, gone with its end - as a voice
+            how["draw"] = draw | {"sample": await self._keep_beside(Path(draw["sample"]), "sample", job_id)}
 
         def add(conn) -> None:
             conn.execute(
@@ -1109,7 +1119,12 @@ class Visual:
 
     async def _keep_voice(self, source: Path, job_id: str) -> str:
         """(57) The person's voice file, copied beside the job for its run: <month>/voice-<job>.<ext>."""
-        name = f"{datetime.now(UTC):%Y-%m}/voice-{job_id}{source.suffix.lower()}"
+        return await self._keep_beside(source, "voice", job_id)
+
+    async def _keep_beside(self, source: Path, kind: str, job_id: str) -> str:
+        """A file of the person's an improvement works from - its voice (57), (63.3г) its sample picture - copied
+        beside the job for its run: <month>/<kind>-<job>.<ext>. The person's own may go or change meanwhile."""
+        name = f"{datetime.now(UTC):%Y-%m}/{kind}-{job_id}{source.suffix.lower()}"
         await asyncio.to_thread((self.media / name).parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(shutil.copyfile, source, self.media / name)
         return name
@@ -1969,9 +1984,11 @@ class Visual:
         try:
             await self._enhance_job(found)
         finally:
-            voice = ((found.get("enhance") or {}).get("lips") or {}).get("file")
-            if voice:
-                await asyncio.to_thread((self.media / voice).unlink, missing_ok=True)
+            how = found.get("enhance") or {}
+            # (57) the voice's file copied for it, (63.3г) the sample picture - both go with the job's end
+            for copied in ((how.get("lips") or {}).get("file"), (how.get("draw") or {}).get("sample")):
+                if copied:
+                    await asyncio.to_thread((self.media / copied).unlink, missing_ok=True)
 
     async def _enhance_job(self, found: dict[str, Any]) -> None:
         job_id, how = found["id"], found["enhance"]
@@ -2011,9 +2028,12 @@ class Visual:
             if lips is not None and lips.get("file"):
                 lips = {"voice": "file", "path": str(self.media / lips["file"])} | ({"own": True} if lips.get("own")
                                                                                      else {})  # fmt: skip
+            draw = how.get("draw")  # (63.3г) a sample picture - where it was copied
+            if draw is not None and draw.get("sample"):
+                draw = draw | {"sample": str(self.media / draw["sample"])}
             frames = await self.enhance.make(source, target, cancel, ffmpeg=program, fps=int(how["fps"]),
                                              size=how["size"], motion=how["motion"], select=how.get("select"),
-                                             draw=how.get("draw"), lips=lips, camera=how.get("camera"),
+                                             draw=draw, lips=lips, camera=how.get("camera"),
                                              stretch=bool(how.get("stretch")), told=told)  # fmt: skip
         except (enhance.EnhanceError, VisualError) as exc:
             stopped = job_id in self._stopping or cancel.is_set()
