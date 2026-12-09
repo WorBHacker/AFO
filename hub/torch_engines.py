@@ -786,10 +786,12 @@ def lips_args(models: Path, frames: Path, voice: Path, out: Path, *, fps: int) -
 
 
 def select_args(models: Path, frames: Path, out: Path, *, at: int, x: float, y: float,
-                masks: bool = False) -> list[str]:  # fmt: skip
+                masks: bool = False, device: str = "") -> list[str]:  # fmt: skip
     """SAM 2.1: the object at (x, y) - shares of the frame's width and height - of frame `at` (from 0) followed
     through the frames of `frames` (FRAME_NAME) into `out` by the same names: it as it is, the rest darkened; (58)
-    `masks` - its masks instead (white the object, black the rest)."""
+    `masks` - its masks instead (white the object, black the rest); (63.3б) `device` «cpu» - on the processor, the
+    card not looked at: a look at one frame."""
     weights = weight_file(models, "select", ENGINES["select"]["weights"][0])
     return ["--weights", str(weights), "--frames", str(frames), "--out", str(out), "--at", str(at), "--x",
-            f"{x:.4f}", "--y", f"{y:.4f}", *(["--masks"] if masks else [])]  # fmt: skip
+            f"{x:.4f}", "--y", f"{y:.4f}", *(["--masks"] if masks else []),
+            *(["--device", device] if device else [])]  # fmt: skip

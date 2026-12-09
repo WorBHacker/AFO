@@ -424,6 +424,8 @@ class FakeClient:
         }  # fmt: skip
         self.enhance_calls = []  # «Улучшить ролик» (54.6): its parts
         self.frame_calls, self.frame = [], PICTURE  # (56) the frames asked to click the object on
+        # (63.3б) the looks at what a click picks: the picture given (none - the frame itself), or what is refused
+        self.outline_calls, self.outline, self.outline_error = [], b"", ""
         self.enhance_state = {"parts": [
             {"id": "smooth", "name": "Плавность", "about": "RIFE 4.26: 60 кадров в секунду и замедление в 2 и 4 раза",
              "size": 33555661, "state": "ready", "why": ""},
@@ -791,6 +793,12 @@ class FakeClient:
     def improve_frame(self, target, share):  # (56) the frame «Только предмет» is clicked on
         self.frame_calls.append((target, share))
         return self.frame
+
+    def improve_outline(self, target, share, x, y):  # (63.3б) what the click picks, shown on that frame
+        self.outline_calls.append((target, share, x, y))
+        if self.outline_error:
+            raise HubError(self.outline_error)
+        return self.outline or self.frame
 
     def enhance(self):
         return copy.deepcopy(self.enhance_state)
@@ -20298,6 +20306,104 @@ def test_a_larger_video_filmed_by_a_camera_is_enlarged_back_by_the_same_job_by_c
         wait_until(lambda: improve.camera == "zoom_in")
         window.grabWindow()
         assert improve.size == "" and "Кадр станет 832 × 480, длина и звук останутся." in note.property("text")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_what_a_click_picks_is_shown_on_the_frame_before_the_video_is_made_by_clicks(qapp):
+    """63.3б (DirectorIssues А2, problem 30): «Улучшить…» → «Только предмет» - a click on the frame asks the hub at
+    once what it picks, and the hub's picture - the object as it is, the rest darkened - takes the frame's place,
+    with a line saying what it shows; a click elsewhere asks anew; another moment - the plain frame again. Without
+    «Выделение предмета» nothing is asked - and it is asked by itself once the part is here. The hub's refusal is
+    said on the frame, the click stays and «Улучшить» with it. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QPointF
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtTest import QTest
+
+    def picture(colour):
+        image = QImage(320, 180, QImage.Format.Format_RGB32)
+        image.fill(QColor(*colour))
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "JPG")
+        return bytes(data)
+
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        client.frame, client.outline = picture((30, 120, 200)), picture((20, 20, 20))
+        client.enhance_state["parts"].append(
+            {"id": "select", "name": "Выделение предмета", "licence": "Apache-2.0", "state": "missing", "why": "",
+             "about": "", "size": 3_120_000_000, "disk": 8_240_000_000, "got": 0, "total": 3_120_000_000,
+             "error": ""})  # fmt: skip
+        opened("wide")
+        sheet = window.findChild(QObject, "improveSheet")
+        go, seen = named("improveGo"), named("improveOutlineNote")
+
+        def click_on(item, across, down):
+            sheet.property("contentItem").setProperty("contentY", 0)
+            window.grabWindow()
+            at = item.mapToScene(QPointF(item.width() * across, item.height() * down))
+            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(round(at.x()), round(at.y())))  # fmt: skip
+            for _ in range(5):
+                QApplication.processEvents()
+
+        frames = []  # the frame's picture as the sheet was given it, each time anew
+
+        def shown():  # the colour of the picture the frame shows now, in its middle
+            window.grabWindow()
+            frames.append(improve.frame)
+            assert named("improveFrame").property("paintedWidth") > 0  # the picture is drawn
+            image = QImage()
+            image.loadFromData(app.visual_view.provider.pick)
+            colour = image.pixelColor(image.width() // 2, image.height() // 2)
+            return colour.red(), colour.green(), colour.blue()
+
+        click(window, item_saying(named("improveSubject"), "Только предмет"))
+        wait_until(lambda: improve.subject == "select" and not app.bg.busy and improve.frame)
+        area = named("improveFrameClick")
+        click_on(area, 0.25, 0.75)
+        wait_until(lambda: improve.picked and not app.bg.busy)
+        window.grabWindow()
+        assert client.outline_calls == [] and not improve.outlined  # the part is not here: nothing to look with
+        assert not seen.property("visible") and shown()[2] > 150
+
+        hub_state = client.enhance()
+        next(p for p in hub_state["parts"] if p["id"] == "select")["state"] = "ready"
+        client.enhance_state = hub_state
+        app.on_event({"type": "enhance.changed", "payload": hub_state})  # put in meanwhile: asked by itself
+        wait_until(lambda: improve.outlined and not app.bg.busy)
+        ((target, share, x, y),) = client.outline_calls
+        assert target == {"from_job": "wide"} and share == 0.0 and abs(x - 0.25) < 0.01 and abs(y - 0.75) < 0.01
+        assert max(shown()) < 60 and frames[-1] != frames[-2]  # the hub's picture in the frame's place, shown anew
+        assert seen.property("visible") and "выделится на всём ролике" in seen.property("text")
+        assert named("improveDot").property("visible") and go.property("enabled")
+        assert named("improveFrameNote").property("text") == ""
+
+        click_on(area, 0.6, 0.4)  # elsewhere: asked anew
+        wait_until(lambda: len(client.outline_calls) == 2 and improve.outlined and not app.bg.busy)
+        assert abs(client.outline_calls[-1][2] - 0.6) < 0.01 and abs(client.outline_calls[-1][3] - 0.4) < 0.01
+
+        click_on(named("improveMoment"), 0.75, 0.5)  # another moment: its plain frame, nothing picked
+        wait_until(lambda: len(client.frame_calls) == 2 and not app.bg.busy)
+        window.grabWindow()
+        assert not improve.picked and not improve.outlined and not seen.property("visible")
+        assert shown()[2] > 150 and len(client.outline_calls) == 2
+
+        client.outline_error = "«Выделение предмета» не справилось: мало памяти"
+        click_on(area, 0.5, 0.5)
+        wait_until(lambda: len(client.outline_calls) == 3 and not app.bg.busy)
+        window.grabWindow()
+        note = named("improveFrameNote").property("text")
+        assert note == "Не показать, что выделится: «Выделение предмета» не справилось: мало памяти"
+        assert improve.picked and not improve.outlined and go.property("enabled")  # the click itself stays
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

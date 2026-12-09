@@ -151,6 +151,9 @@ DETAIL_GIB = 15.5  # a card of 16 GB says 15.9: RelayVSR took 14.0-14.5 of it (5
 ROOM = 1 << 30  # left free on the disk after a download
 TICK_S = 0.5  # how often a download is told to the window
 RUN_TIMEOUT_S = 3600.0  # one piece - a scene at most (54.1: RelayVSR 35 s for 121 frames, Real-ESRGAN ~1 s a frame)
+# (63.3б) a look at one frame on the processor, before a video is made: the engine's Python and PyTorch read from the
+# disk first (56: the first import reads 7 GB), its work itself is seconds
+LOOK_TIMEOUT_S = 600.0
 OUT_OF_CARD = "cannot make enough memory available"  # sd-cli's words when the card is too small for the piece
 FRAMES = video.FRAME_NAME  # how the frames of a piece are named, in and out
 MOTIONS = ("fps60", "slow2", "slow4")  # (54.3) 60 frames a second over the same time; two or four times slower
@@ -798,6 +801,21 @@ class Enhance:
             raise EnhanceError(str(exc)) from None
         except EngineError as exc:
             raise EnhanceError(str(exc), 502) from None
+
+    async def outline(self, frame: Path, into: Path, cancel: asyncio.Event, *, x: float, y: float) -> Path:
+        """(63.3б) What a click picks, before a video is made: `frame` (a PNG) with the object at (x, y) as it is
+        and the rest darkened - SAM 2.1 at that frame alone, as at a video of one frame, on the processor: the card
+        is not taken for it, whoever holds it goes on. Into `into` (made here); the picture's file. `cancel` kills
+        the engine."""
+        frames, out = into / "frame", into / "seen"
+        await asyncio.to_thread(frames.mkdir, parents=True)
+        await asyncio.to_thread(_link, frame, frames / (FRAMES % 1))
+        await self.run("select", torch_engines.select_args(self.models, frames, out, at=0, x=x, y=y, device="cpu"),
+                       cancel, timeout=LOOK_TIMEOUT_S)  # fmt: skip
+        made = out / (FRAMES % 1)
+        if not await asyncio.to_thread(made.is_file):
+            raise EnhanceError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=0, wanted=1), 502)
+        return made
 
     async def _stage[T](self, cancel: asyncio.Event, work: Callable[[threading.Event], T]) -> T:
         """An ffmpeg stage of `make` (`work(halt)`, blocking) in a thread; `cancel` kills its ffmpeg (the Studio's

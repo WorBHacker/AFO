@@ -251,6 +251,11 @@ Popup {
                 visible: Improve.clicks
                 text: Improve.pickHint
             }
+            Note {  // (63.3б) what the click picks, shown on the frame before the video is made
+                objectName: sheet.prefix + "OutlineNote"
+                visible: Improve.clicks && Improve.outlined
+                text: qsTr("Светлым на кадре осталось то, что выделится на всём ролике. Не то — щёлкните по-другому.")
+            }
             // (58) the edges drawn to another format - for the whole frame only
             Label {
                 visible: Improve.subject === ""

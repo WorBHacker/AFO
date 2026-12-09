@@ -137,6 +137,9 @@ class EnhanceView(QObject):
         # provider was given, 0: none yet -, where the object was clicked on it, what the frame's fetch says
         self._subject, self._moment, self._point = "", 0.0, None
         self._frame, self._asked, self._frame_note = 0, 0, ""
+        # (63.3б) what the click picks, shown on the frame: whether the frame shown is that picture, and whether it
+        # was asked of the hub for the point as it is
+        self._outlined, self._outline_asked = False, False
         # (58) the format the edges are drawn to, what to draw, «Быстрее» or not; the video's rate and length
         self._canvas, self._words, self._fast = "", "", True
         self._fps, self._frames = 24, 0
@@ -323,6 +326,11 @@ class EnhanceView(QObject):
     def picked(self) -> bool:
         return self._point is not None
 
+    @Property(bool, notify=changed)
+    def outlined(self) -> bool:
+        """(63.3б) The frame shown is the hub's look at the click: what is picked as it is, the rest darkened."""
+        return self._outlined and self._point is not None
+
     @Property(float, notify=changed)
     def pointX(self) -> float:
         return self._point[0] if self._point else 0.0
@@ -484,6 +492,7 @@ class EnhanceView(QObject):
             self._parts = parts
             self.partsChanged.emit()
         self.changed.emit()
+        self._outline()  # (63.3б) «Выделение предмета» came meanwhile: what the click picks is shown now
 
     # ================= what the person does =================
 
@@ -491,6 +500,7 @@ class EnhanceView(QObject):
               sound: bool | None = None, wide: bool = True, side: tuple[int, int] = (0, 0)) -> None:  # fmt: skip
         self._target, self._title, self._size, self._motion = target, title, "", ""
         self._stretch, self._side, self._camera_size, self._amount = False, side, False, "1"
+        self._outlined, self._outline_asked = False, False
         self._subject, self._moment, self._point, self._frame, self._frame_note = "", 0.0, None, 0, ""
         self._canvas, self._words, self._fast, self._fps, self._frames = "", "", True, fps, frames
         self._lips, self._voice, self._sound = "", "", sound
@@ -624,16 +634,48 @@ class EnhanceView(QObject):
         if not self._target or (share == self._moment and self._frame):
             return
         self._moment, self._point = share, None
+        self._outlined, self._outline_asked = False, False
         self._take(self._state)
         self._fetch_frame()
 
     @Slot(float, float)
     def pick(self, x: float, y: float) -> None:
-        """(56) The object clicked: where on the frame shown, shares of its width and height."""
+        """(56) The object clicked: where on the frame shown, shares of its width and height. (63.3б) What it picks
+        is asked of the hub at once and shown on the frame (`_outline`)."""
         if not self._frame:
             return
         self._point = (min(max(float(x), 0.0), 1.0), min(max(float(y), 0.0), 1.0))
+        self._outlined, self._outline_asked = False, False
         self._take(self._state)
+
+    def _outline(self) -> None:
+        """(63.3б; DirectorIssues, problem 30) What the click picks, before the video is made: the hub's SAM 2.1
+        looks at the frame clicked - seconds, on the processor - and its picture, the object as it is and the rest
+        darkened, takes the frame's place. Asked once for a point, when «Выделение предмета» is here; a later ask - a
+        click elsewhere, another moment - wins. Not shown - said on the frame; the click itself stays."""
+        if (self._outline_asked or self._point is None or not self._frame or self._subject not in CLICKED
+                or not self._target or self._part("select").get("state") != "ready"):  # fmt: skip
+            return
+        self._outline_asked = True
+        self._asked += 1
+        asked, target, share, (x, y) = self._asked, dict(self._target), self._moment, self._point
+        self._frame_note = tr("Смотрю, что выделится…")
+        self.changed.emit()
+
+        def got(data: bytes) -> None:
+            if asked == self._asked:
+                self.app.visual_view.provider.pick = data
+                self._frame, self._frame_note, self._outlined = self._frame + 1, "", True
+                self.changed.emit()
+
+        def failed(error: Exception) -> None:
+            if asked == self._asked:
+                self._frame_note = tr("Не показать, что выделится: {error}", error=error)
+                self.changed.emit()
+
+        if not self.app._call(lambda: self.app.client.improve_outline(target, share, x, y), got, failed):
+            self._frame_note = ""  # no hub: said by the window already
+            self.changed.emit()
 
     def _fetch_frame(self) -> None:
         """The frame of the moment, from the hub - the one the engine will be given; a later ask wins."""

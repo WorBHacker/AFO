@@ -531,3 +531,73 @@ def test_a_video_keeps_only_the_object_clicked_and_the_engine_runs_in_its_folder
     broken = hub.post("/v1/visual/improve", json={"from_job": source_id, "select": clicked}).json()["job"]["id"]
     failed = wait_job(hub, broken, "failed", "done", "cancelled")
     assert "No module named 'sam2'" in failed["error"] and "Выделение предмета" in failed["error"]
+
+
+def middle(data, path):
+    """The colour in the middle of a picture given as bytes: (red, green, blue)."""
+    from PySide6.QtGui import QImage
+
+    path.write_bytes(data)
+    image = QImage(str(path))
+    assert not image.isNull(), path
+    pixel = image.pixelColor(image.width() // 2, image.height() // 2)
+    return pixel.red(), pixel.green(), pixel.blue()
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_what_a_click_picks_is_shown_on_the_frame_before_the_video_is_made(stand, tmp_path, monkeypatch):
+    """63.3б (DirectorIssues А2, problem 30): what a click picks was seen only in the finished video - minutes later.
+    Now the hub shows it at once: the frame clicked - the same one the engine will be given, by its number - goes to
+    SAM 2.1 alone, on the processor (the card is not taken: nothing waits, nothing is unloaded), and comes back with
+    the object as it is and the rest darkened - a JPEG as the frame to click on is. One look at a time: a newer one
+    stops the one before, its engine killed with what it started. The part not here, no such video, a point outside
+    the frame - refused; the engine's failure - in its words; nothing is left of a look."""
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    base = torch_engines.home()
+    source_id = a_video_job(hub, side=96)  # 72 frames: 48 of a moving picture, then 24 of red
+    where = {"from_job": source_id, "share": 0.68, "x": 0.25, "y": 0.75}  # frame 48: red
+    refused = hub.get("/v1/visual/improve/outline", params=where)
+    assert refused.status_code == 422 and "«Выделение предмета» не установлено" in refused.json()["detail"]
+    hub.post("/v1/enhance/parts/select")
+    assert wait_state(hub, "ready", "missing")["state"] == "ready"
+    assert hub.get("/v1/visual/improve/outline", params=where | {"x": 1.5}).status_code == 422
+    assert hub.get("/v1/visual/improve/outline", params=where | {"from_job": "nothing"}).status_code == 404
+
+    plain = hub.get("/v1/visual/improve/frame", params={"from_job": source_id, "share": 0.68})
+    red, green, blue = middle(plain.content, tmp_path / "plain.jpg")
+    assert red > 200 and green < 60 and blue < 60  # the frame itself: red
+    seen = hub.get("/v1/visual/improve/outline", params=where)
+    assert seen.status_code == 200 and seen.headers["content-type"] == "image/jpeg", seen.text
+    red, green, blue = middle(seen.content, tmp_path / "seen.jpg")
+    assert abs(red - 128) < 12 and abs(green - 128) < 12 and abs(blue - 128) < 12  # what the engine made of it
+    run = hub.engine()[-1]
+    assert value(run["args"], "--device") == "cpu" and value(run["args"], "--at") == "0"  # one frame, the processor
+    assert value(run["args"], "--x") == "0.2500" and value(run["args"], "--y") == "0.7500"
+    assert "--masks" not in run["args"] and run["isolated"] and Path(run["cwd"]) == base / "select" / "home"
+    given = Path(value(run["args"], "--frames"))
+    assert not given.exists() and not given.parent.exists()  # nothing left of the look
+    assert not hub.get("/v1/visual/jobs").json()["jobs"][1:]  # no job of the queue: the source alone is there
+
+    pid_file = tmp_path / "engine-child.pid"
+    monkeypatch.setenv("FAKE_ENGINE_SLOW", "60")
+    monkeypatch.setenv("FAKE_ENGINE_CHILD", str(pid_file))
+    first = []
+    asking = threading.Thread(target=lambda: first.append(hub.get("/v1/visual/improve/outline", params=where)))
+    asking.start()
+    deadline = time.monotonic() + 30
+    while not pid_file.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    child = int(pid_file.read_text())
+    monkeypatch.delenv("FAKE_ENGINE_SLOW")
+    began = time.monotonic()
+    second = hub.get("/v1/visual/improve/outline", params=where | {"x": 0.5})  # clicked elsewhere meanwhile
+    asking.join(30)
+    assert second.status_code == 200 and time.monotonic() - began < 20, second.text
+    assert first and first[0].status_code == 409 and "остановлено" in first[0].json()["detail"]
+    assert not psutil.pid_exists(child)  # the look before: its engine killed with what it started
+    assert value(hub.engine()[-1]["args"], "--x") == "0.5000"
+
+    monkeypatch.setenv("FAKE_ENGINE_FAIL", "ModuleNotFoundError: No module named 'sam2'")
+    broken = hub.get("/v1/visual/improve/outline", params=where)
+    assert broken.status_code == 502 and "No module named 'sam2'" in broken.json()["detail"]

@@ -8,6 +8,8 @@ python -I select.py --weights <sam2.1_hiera_large.pt> --frames <dir> --out <dir>
 `--frames` (000001.png...) come out into `--out` by the same names: the object as it is, the rest darkened (DIM);
 with `--masks` (58) - its masks, one-channel PNGs: 255 the object, 0 the rest.
 `--at` - the frame clicked, from 0; `--x`, `--y` - where, in shares of its width and height.
+`--device cpu` (63.3б) - on the processor, the card not looked at at all: the hub's look at one frame before a video
+is made - what the click picks, shown at once, while the card is someone else's.
 
 SAM holds a video's frames on the card (56.1: 244 frames of 832×480 - 4.8 GiB), so a long one is followed piece by
 piece (PIECE frames): forward from the frame clicked - each piece from the mask the one before ended with -, then back
@@ -17,7 +19,9 @@ from it the same way. A piece's frames go to SAM as JPEGs named 0.jpg, 1.jpg... 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -61,6 +65,9 @@ def follow(predictor, frames: Path, first: int, end: int, start: int, prompt, re
 
 
 def select(args: argparse.Namespace) -> int:
+    on_card = args.device == "cuda"
+    if not on_card:  # (63.3б) PyTorch is not to see the card at all: sam2 warms its tables on it when it does
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
     import numpy as np
     import torch
     from PIL import Image
@@ -73,9 +80,11 @@ def select(args: argparse.Namespace) -> int:
         return 2
     width, height = Image.open(frames / (NAME % 1)).size
     point = (args.x * width, args.y * height)
-    predictor = build_sam2_video_predictor(CONFIG, args.weights, device="cuda")
+    predictor = build_sam2_video_predictor(CONFIG, args.weights, device=args.device)
     masks: dict = {}
-    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+    # half-precision is the card's; on the processor sam2 works as it is (its own notebooks do the same)
+    cast = torch.autocast("cuda", dtype=torch.bfloat16) if on_card else contextlib.nullcontext()
+    with torch.inference_mode(), cast:
         first, prompt = args.at, point
         while True:  # forward from the frame clicked
             end = min(first + PIECE, count)
@@ -121,6 +130,7 @@ def main() -> int:
     parser.add_argument("--x", type=float, default=0.5)
     parser.add_argument("--y", type=float, default=0.5)
     parser.add_argument("--masks", action="store_true")  # (58) the masks, for «Заменить предмет», «Заменить фон»
+    parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")  # (63.3б) cpu: a look at one frame
     args = parser.parse_args()
     return check() if args.check else select(args)
 

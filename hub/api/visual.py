@@ -214,6 +214,22 @@ async def improve_frame(request: Request, client: Annotated[Client, Depends(requ
     return Response(data, media_type="image/jpeg")
 
 
+Share = Annotated[float, Query(ge=0.0, le=1.0)]
+
+
+@router.get("/improve/outline")
+async def improve_outline(request: Request, client: Annotated[Client, Depends(require_app)], share: Share, x: Share,
+                          y: Share, from_job: str = "", film: str = "") -> Response:  # fmt: skip
+    """(63.3б) What a click picks, before the video is made: the frame of /improve/frame with the object at (`x`,
+    `y`) - shares of the frame - as it is and the rest darkened, a JPEG. SAM 2.1 at that one frame, on the processor:
+    seconds, the card not taken; a newer look stops the one before (409 «остановлено»)."""
+    try:
+        data = await _visual(request).outline({"from_job": from_job[:64], "film": film[:64]}, share, x, y)
+    except v.VisualError as exc:
+        raise _refusal(exc) from exc
+    return Response(data, media_type="image/jpeg")
+
+
 @router.get("/jobs")
 async def jobs(request: Request, client: Annotated[Client, Depends(require_app)], limit: int = 50) -> dict:
     found = await request.app.state.db.acall(lambda conn: v.jobs(conn, max(1, min(limit, 500))))

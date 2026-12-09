@@ -816,6 +816,10 @@ class Visual:
         self._waits_chat: str | None = None  # («доделки» П11) the improvement waiting for a local answer to end
         # (О4) the «Стоп» of a picture or a video waiting for a local answer to end before it asks llama-swap
         self._stop_wait: asyncio.Event | None = None
+        # (63.3б) a look at one frame of a video to be improved - an engine on the processor, past the queue: the
+        # «Стоп» of the one going on now, and their turn - one at a time
+        self._looking: asyncio.Event | None = None
+        self._look_turn = asyncio.Lock()
 
     def shown(self, found: dict[str, Any]) -> dict[str, Any]:
         """A job as the window is given it in a list or alone: its row and («доделки» П11) `waits` - "chat" while
@@ -858,6 +862,8 @@ class Visual:
         meanwhile and loaded its model while the hub went away -, the job going on stops as by ✕; what waits is failed
         when the hub starts again (`start`)."""
         self._closing = True
+        if self._looking is not None:  # (63.3б) a look at a frame going on: its engine killed
+            self._looking.set()
         if self._running:
             with contextlib.suppress(Exception):
                 await self.cancel(self._running)
@@ -1120,10 +1126,9 @@ class Visual:
         return tr("голос короче ролика на {under} с — дальше ролик без звука, губы как были",
                   under=decimal(f"{clip_s - voice_s:.1f}"))  # fmt: skip
 
-    async def frame(self, spec: dict[str, Any], share: float) -> bytes:
-        """(56) «Только предмет»: a frame of the video to be improved - a Studio's (`from_job`) or a film's (`film`)
-        - `share` of its length, as a JPEG, its longer side PICK_SIDE at most: the window shows it to be clicked on.
-        The same video, the same frame by number that the engine is given (`enhance.make`)."""
+    async def _improved(self, spec: dict[str, Any]) -> Path:
+        """The video to be improved that a look at its frame is asked of - a Studio's (`from_job`: its MP4) or a
+        film's joined one (`film`); none such - refused."""
         if spec.get("film"):
             film_id = str(spec["film"])
             row = await self._db.acall(
@@ -1131,12 +1136,70 @@ class Visual:
             source = self.media / row["file"] if row is not None and row["file"] else None
             if source is None or not await asyncio.to_thread(source.is_file):
                 raise VisualError(tr("ролик фильма ещё не собран"), 404)
-        else:
-            from_job = str(spec.get("from_job") or "")
-            found = await self._db.acall(lambda conn: job(conn, from_job)) if from_job else None
-            if found is None or found.get("kind") != "video" or found.get("status") != "done":
-                raise VisualError(tr("нет такого ролика"), 404)
-            source = await self.mp4(found)
+            return source
+        from_job = str(spec.get("from_job") or "")
+        found = await self._db.acall(lambda conn: job(conn, from_job)) if from_job else None
+        if found is None or found.get("kind") != "video" or found.get("status") != "done":
+            raise VisualError(tr("нет такого ролика"), 404)
+        return await self.mp4(found)
+
+    async def outline(self, spec: dict[str, Any], share: float, x: float, y: float) -> bytes:
+        """(63.3б; DirectorIssues, problem 30) What a click picks, shown before the video is made: the frame of
+        `frame` - the same video, the same share of its length - with the object at (x, y) as it is and the rest
+        darkened, a JPEG as `frame` gives. SAM 2.1 looks at that one frame on the processor (`Enhance.outline`): no
+        job of the queue, the card not taken - a model answering or a video being filmed goes on."""
+        source = await self._improved(spec)
+        if self.enhance is None or not await self.enhance.ready("select"):
+            raise VisualError(tr("«{part}» не установлено: «Улучшить ролик» → «Скачать»",
+                                 part=tr(enhance.PARTS["select"]["name"])), 422)  # fmt: skip
+        engine = self.enhance
+        return await self._looked(source, share, lambda frame, into, cancel: engine.outline(frame, into, cancel,
+                                                                                            x=x, y=y))  # fmt: skip
+
+    async def _looked(self, source: Path, share: float,
+                      look: Callable[[Path, Path, asyncio.Event], Awaitable[Path]]) -> bytes:  # fmt: skip
+        """(63.3б) A look at one frame of a video before it is improved: the frame at `share` of its length - by
+        its number, as `frame` reckons it - at its own size, given to `look(frame, a folder to work in, cancel)`,
+        and the picture that made of it back as a JPEG of `frame`'s size. One look at a time, each an engine on the
+        processor; a newer one - the person clicked elsewhere - stops the one before, and so does the hub's stop.
+        Its files lie in a temporary folder and go with it, whatever happened."""
+        if self._looking is not None:
+            self._looking.set()
+        cancel = self._looking = asyncio.Event()
+        async with self._look_turn:
+            if cancel.is_set() or self._closing:
+                raise VisualError(tr("остановлено"))
+            folder = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="afo-look-"))
+            try:
+
+                def take(program: Path) -> Path:
+                    count = ffmpeg.frame_count(program, source)
+                    return ffmpeg.frames_at(program, source, folder, [round(share * (count - 1))])[0]
+
+                async with self._ffmpeg:
+                    frame = await self._ffmpeg_does(take)
+                try:
+                    made = await look(frame, folder / "look", cancel)
+                except enhance.EnhanceError as exc:
+                    raise VisualError(str(exc), exc.status) from None
+
+                def shown(program: Path) -> bytes:
+                    small = folder / "shown"
+                    small.mkdir()
+                    return ffmpeg.frames_at(program, made, small, [0], small=PICK_SIDE)[0].read_bytes()
+
+                async with self._ffmpeg:
+                    return await self._ffmpeg_does(shown)
+            finally:
+                if self._looking is cancel:
+                    self._looking = None
+                await asyncio.to_thread(shutil.rmtree, folder, True)
+
+    async def frame(self, spec: dict[str, Any], share: float) -> bytes:
+        """(56) «Только предмет»: a frame of the video to be improved - a Studio's (`from_job`) or a film's (`film`)
+        - `share` of its length, as a JPEG, its longer side PICK_SIDE at most: the window shows it to be clicked on.
+        The same video, the same frame by number that the engine is given (`enhance.make`)."""
+        source = await self._improved(spec)
 
         def take(program: Path) -> bytes:
             count = ffmpeg.frame_count(program, source)
