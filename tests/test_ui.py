@@ -22386,7 +22386,8 @@ def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
         # the form's own: the idea (read by its field and by its field's own check), the music's words, the button's
         # state - and what `canWrite` asks itself: the film's state, who writes the script
         form = {"Film.idea", "Film.musicWords", "Film.canWrite", "Film.state", "Film.busy", "Film.hasFilm",
-                "Film.director"}  # fmt: skip
+                "Film.director",
+                "Film.bedWords"}  # (63.2ж) the background's words: the form's own, as the music's  # fmt: skip
 
         click(window, idea)
         QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
