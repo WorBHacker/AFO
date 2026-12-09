@@ -32,7 +32,7 @@ from PySide6.QtCore import Property, QBuffer, QByteArray, QIODevice, QObject, QS
 from PySide6.QtGui import QDesktopServices, QImage
 from PySide6.QtQuick import QQuickImageProvider
 
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 from common.picture_sizes import CPU_PIXELS, GUIDANCE, SHAPES, STEPS, clip_of, fit, size_for, video_size
 from common.plain_errors import plain
 
@@ -50,6 +50,7 @@ STATUS = {"queued": N_("в очереди"), "running": N_("рисую"), "done"
 # («доделки» П11) «Улучшить» or a piece of sound that waits for a local chat's answer to end (the hub's `waits`); (О4)
 # a picture or a video too
 WAITS_CHAT = N_("ждёт конца ответа чата")
+CARD_FLASH_MS = 12000  # (63.1з) who else holds the card: long enough to read and to close that program
 RECENT = 30  # the Studio's gallery (48.7в) - and its queue: the jobs going on are among the latest
 BLOBS = 16  # the chats' pictures the window keeps as the hub gave them: the last shown
 # the queue's strip and «Последние» row by row (the Studio's audit, Б19); key: the job's id
@@ -203,6 +204,22 @@ def sample_png(path: str) -> tuple[bytes, str] | None:
     image.save(buffer, "PNG")
     data = bytes(array.data())
     return data, base64.b64encode(data).decode()
+
+
+def card_taken(other: dict[str, Any] | None) -> str:
+    """(63.1з; DirectorIssues, Н2) What the person is told as a video or a film's shooting begins while another
+    program holds the graphics card - the hub's word with its answer (`card`): a game, a program drawing hard now,
+    another program's model and what it holds. "" - nobody else is on the card."""
+    if not other:
+        return ""
+    name = other.get("name") or tr("другая программа")
+    if other.get("kind") == "game":
+        first = tr("На видеокарте игра {name}.", name=name)
+    elif other.get("kind") == "drawing":
+        first = tr("{name} сейчас нагружает видеокарту.", name=name)
+    else:
+        first = tr("Видеокарту занимает {name} — {gib} ГБ.", name=name, gib=decimal(f"{other.get('gib') or 0:g}"))
+    return tr("{first} Съёмка может идти медленнее или не выйти — закройте эту программу или подождите.", first=first)
 
 
 def too_long(what: str, text: str, limit: int) -> str:
@@ -1276,6 +1293,8 @@ class VisualView(QObject):
 
         def started(result: dict[str, Any]) -> None:
             job = result.get("job") or {}
+            if said := card_taken(result.get("card")):  # (63.1з) another program holds the card: said at once
+                self.app.flash(said, ms=CARD_FLASH_MS)
             # among the latest as it came: the queue keeps the hub's order. Not over a later state of it - «рисую»
             # by an event that outran this answer went back to «в очереди» (the Studio's audit, А2)
             self._took(job)

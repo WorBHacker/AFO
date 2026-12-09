@@ -28,7 +28,17 @@ from ..hub_client import HubError
 from .enhance_view import improvement
 from .install_view import gb, part_loading
 from .models import ITEM_ROLES, RowModel
-from .visual_view import SOUND_WORDS, STATUS, WAITS_CHAT, improving, seconds_text, still_of, too_long
+from .visual_view import (
+    CARD_FLASH_MS,
+    SOUND_WORDS,
+    STATUS,
+    WAITS_CHAT,
+    card_taken,
+    improving,
+    seconds_text,
+    still_of,  # fmt: skip
+    too_long,
+)
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -1108,7 +1118,13 @@ class FilmView(QObject):
         if not self.canShoot:
             return
         film_id, self._run = self._film["id"], {s["n"] for s in self._scenes() if s["status"] != "done"}
-        self._request(lambda: self.app.client.shoot_film(film_id), N_("Не снять: {error}"))
+        self._request(lambda: self.app.client.shoot_film(film_id), N_("Не снять: {error}"), self._card_said)
+
+    def _card_said(self, answer: dict[str, Any]) -> None:
+        """(63.1з) A shooting begun while another program holds the graphics card: the person is told at once -
+        the clip may come out slowly or not at all, and it is theirs to close that program."""
+        if said := card_taken(answer.get("card")):
+            self.app.flash(said, ms=CARD_FLASH_MS)
 
     @Slot(int)
     def shootScene(self, n: int) -> None:
@@ -1116,7 +1132,7 @@ class FilmView(QObject):
         if self.busy or not self.hasFilm:
             return
         film_id, self._run = self._film["id"], {n}
-        self._request(lambda: self.app.client.shoot_film(film_id, n), N_("Не снять: {error}"))
+        self._request(lambda: self.app.client.shoot_film(film_id, n), N_("Не снять: {error}"), self._card_said)
 
     @Slot(int, str)
     def rewriteScene(self, n: int, wish: str) -> None:
@@ -1141,7 +1157,8 @@ class FilmView(QObject):
         if self.busy or not self.hasFilm:
             return
         film_id, self._run = self._film["id"], {n}
-        self._request(lambda: self.app.client.shoot_proposed(film_id, n), N_("Не снять: {error}"))
+        self._request(lambda: self.app.client.shoot_proposed(film_id, n), N_("Не снять: {error}"),
+                      self._card_said)  # fmt: skip
 
     @Slot(int, str)
     def chooseTake(self, n: int, job_id: str) -> None:

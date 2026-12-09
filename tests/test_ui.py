@@ -408,6 +408,7 @@ class FakeClient:
         self.visual_owns = {}  # each model's own settings (portion 5)
         self.visual_videos = []  # the video models (29.8)
         self.film_calls = []  # «Режиссёр» (50.9)
+        self.card_other = None  # (63.1з) who else holds the graphics card, as the hub says with «Снять»
         self.films_list = []
         self.sound_calls = []  # a film's added sound (53.6): the engine's parts
         self.piece_list = []  # the Studio's «Аудио» (portion 5): its pieces, the newest first
@@ -734,7 +735,7 @@ class FakeClient:
                "status": "queued", "width": 832, "height": 480, "frames": 49, "fps": 24, "seed": 7, "error": "",
                "seconds": None, "file": ""}  # fmt: skip
         self.visual_jobs_list.insert(0, job)
-        return {"job": job}
+        return {"job": job, "card": self.card_other}  # (63.1з)
 
     def visual_draw(self, spec):
         self.visual_calls.append(("draw", spec))
@@ -936,11 +937,11 @@ class FakeClient:
 
     def shoot_film(self, film_id, scene=None):
         self.film_calls.append(("shoot", film_id, scene))
-        return self._film(film_id, status="filming", error="")
+        return self._film(film_id, status="filming", error="") | {"card": self.card_other}
 
     def shoot_proposed(self, film_id, scene):  # (63.1б) by the description the look proposed
         self.film_calls.append(("proposed", film_id, scene))
-        return self._film(film_id, status="filming", error="")
+        return self._film(film_id, status="filming", error="") | {"card": self.card_other}
 
     def rewrite_scene(self, film_id, n, wish):  # (63.1д) the director writes the scene anew by the person's wish
         self.film_calls.append(("rewrite", film_id, n, wish))
@@ -13724,6 +13725,19 @@ def test_the_studio_with_only_video_models_films(qapp):
         view.draw()
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         assert client.visual_calls[-1][0] == "video" and client.visual_calls[-1][1]["model"] == "wan"
+        assert app.flashText == ""  # nobody else on the card: nothing to say
+        # 63.1з (DirectorIssues, Н2): the hub says with its answer that another program holds the graphics card -
+        # the window says it at once, by that program's name; the video is asked for all the same
+        for other, said in (
+            ({"kind": "model", "name": "llama-server", "gib": 15.8}, "Видеокарту занимает llama-server — 15,8 ГБ."),
+            ({"kind": "game", "name": "Cyberpunk2077.exe"}, "На видеокарте игра Cyberpunk2077.exe."),
+            ({"kind": "drawing", "name": "Telegram"}, "Telegram сейчас нагружает видеокарту."),
+        ):
+            client.card_other, calls = other, len(client.visual_calls)
+            view.draw()
+            wait_until(lambda calls=calls: not app.bg.busy and len(client.visual_calls) > calls)
+            assert app.flashText == (
+                f"{said} Съёмка может идти медленнее или не выйти — закройте эту программу или подождите.")  # fmt: skip
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
@@ -19375,9 +19389,11 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
         proposed = window.findChild(QObject, "sceneProposed")
         assert proposed.property("visible") and "the lamp's glow swells slowly" in proposed.property("text")
         assert window.findChild(QObject, "scenePrompt").property("text") == "the lamp lights up"  # the person's own
+        client.card_other = {"kind": "game", "name": "Game.exe"}  # (63.1з) a game is on the card: said at once
         click(window, window.findChild(QObject, "sceneShootProposed"))
         wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("proposed", "f1", 2)])
         wait_until(lambda: not sheet.property("opened"))
+        assert app.flashText.startswith("На видеокарте игра Game.exe. Съёмка может идти медленнее")
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

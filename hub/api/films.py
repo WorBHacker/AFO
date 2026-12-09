@@ -229,10 +229,12 @@ async def shoot(request: Request, film_id: str, client: Annotated[Client, Depend
                 body: Shoot | None = None) -> dict:  # fmt: skip
     ask_as(STUDIO)  # the person's, in the Studio: the card given away is theirs again (48.9г)
     try:
-        return {"film": await _director(request).shoot(film_id, only=body.scene if body else None,
-                                                       proposed=bool(body and body.proposed))}  # fmt: skip
+        began = await _director(request).shoot(film_id, only=body.scene if body else None,
+                                               proposed=bool(body and body.proposed))  # fmt: skip
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
+    # (63.1з) who else holds the card as the shooting begins - a game, another program's model: the window says it
+    return {"film": began, "card": request.app.state.card.other()}
 
 
 @router.post("/{film_id}/stop")

@@ -1338,6 +1338,36 @@ def test_the_sound_switch_may_leave_the_filmed_scenes_to_be_filmed_anew(hub, mon
     assert [s["status"] for s in again["scenes"]] == ["done", "done"] and len(FakeDrawSwap.video) == 4
 
 
+def test_a_shooting_begun_says_who_else_holds_the_card(hub, monkeypatch):  # noqa: F811
+    """63.1з (DirectorIssues, recommendation Н2): the hub knows when another program holds the graphics card - a
+    game, another program's model - and a model's trial waits for it by name; a film's shooting and a video of the
+    Studio's began at once and said nothing, and the clip might not come out for want of memory. Now the answer to
+    «Снять» names that program and what it holds (`card`) - the window says it; the shooting begins all the same,
+    it is the person's to decide. Nobody else on the card - nothing is said."""
+    from tests.test_visual import CLIP_PLAN, _install, _wait
+
+    _install(hub, "film", LTX)
+    _install(hub, "clip", CLIP_PLAN)
+    state = hub.app.state
+    film_id = _film_of(hub, PAIR[:1])
+    other = {"kind": "model", "name": "llama-server", "gib": 15.8}
+    monkeypatch.setattr(state.card, "other", lambda: other)
+    began = hub.post(f"/v1/films/{film_id}/shoot")
+    assert began.status_code == 200 and began.json()["film"]["status"] == "filming"
+    assert began.json().get("card") == other  # the old code: no word of it
+    _until(hub, film_id, lambda f: f["status"] == "ready")
+    video = hub.post("/v1/visual/videos", json={"prompt": "it runs", "model": "clip", "seconds": 1})
+    assert video.status_code == 200 and video.json()["card"] == other
+    _wait(hub, video.json()["job"]["id"], "done")
+
+    monkeypatch.setattr(state.card, "other", lambda: None)
+    assert hub.post(f"/v1/films/{film_id}/shoot", json={"scene": 1}).json()["card"] is None
+    _until(hub, film_id, lambda f: f["status"] == "ready")
+    quiet = hub.post("/v1/visual/videos", json={"prompt": "it runs", "model": "clip", "seconds": 1})
+    assert quiet.json()["card"] is None
+    _wait(hub, quiet.json()["job"]["id"], "done")
+
+
 TRIO = [*PAIR, {"mode": "continue", "words": "Лампа гаснет", "prompt": "the lamp dims slowly", "frames": 25}]
 
 

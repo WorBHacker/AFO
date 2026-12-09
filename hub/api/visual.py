@@ -129,9 +129,11 @@ class Video(BaseModel):
 async def video(request: Request, body: Video, client: Annotated[Client, Depends(require_app)]) -> dict:
     ask_as(STUDIO)  # the person's, in the Studio: the card given away is theirs again (48.9г)
     try:
-        return {"job": await _visual(request).video(body.model_dump(), client.name)}
+        job = await _visual(request).video(body.model_dump(), client.name)
     except v.VisualError as exc:
         raise _refusal(exc) from exc
+    # (63.1з) who else holds the card as the video is asked for - a game, another program's model: the window says it
+    return {"job": job, "card": request.app.state.card.other()}
 
 
 class Subject(BaseModel):
