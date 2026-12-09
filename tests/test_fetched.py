@@ -165,6 +165,37 @@ def test_what_is_no_link_to_a_file_is_refused_at_once(hub, url, words, isolated_
     assert left(isolated_data_dir) == []
 
 
+def test_a_fetched_files_name_is_a_plain_name_in_its_own_folder():
+    """The name is the site's to say, and a site may say anything: it is made a name Windows takes, the last part
+    alone - no way out of the fetch's folder, no device's name; a Russian name comes whole however the site wrote it."""
+    from hub import fetched
+
+    for said, name in (
+        ("attachment; filename*=UTF-8''%D0%BE%D1%82%D1%87%D1%91%D1%82%20%D0%B7%D0%B0%20%D0%B3%D0%BE%D0%B4.pdf",
+         "отчёт за год.pdf"),
+        ('attachment; filename="q3 \\"final\\".txt"', "q3 _final_.txt"),
+        ("attachment; filename=plain.csv", "plain.csv"),
+        ('attachment; filename="' + "отчёт.txt".encode().decode("latin-1") + '"', "отчёт.txt"),  # UTF-8 sent raw
+        ('attachment; filename="..\\..\\..\\Windows\\evil.cmd"', "evil.cmd"),
+        ('attachment; filename="../../etc/passwd"', "passwd.txt"),  # and its kind's ending: it has none
+        ('attachment; filename="CON.txt"', "_CON.txt"),
+        ("inline", "report.txt"),  # no name said: the link's last part
+    ):  # fmt: skip
+        assert fetched.name_of(said, "https://example.com/files/report.txt?v=2", "text/plain") == name
+    assert fetched.name_of("", "https://example.com/", "") == "file"
+    assert fetched.name_of("", "https://example.com/get?id=7", "image/jpeg") == "get.jpg"  # its kind's ending
+    assert fetched.name_of("", "https://example.com/a.tar.gz", "image/png") == "a.tar.gz"  # it has its own
+    assert fetched.name_of("", "https://example.com/%D1%84%D0%BE%D1%82%D0%BE.png", "") == "фото.png"
+    assert len(fetched.name_of("", "https://example.com/" + "x" * 300 + ".png", "")) <= 100
+
+
+def test_a_file_may_be_as_large_as_what_it_is_fetched_for_takes():
+    from hub import attachments, director, fetched
+
+    assert fetched.LIMITS == {"file": attachments.MAX_BYTES, "picture": attachments.MAX_BYTES,
+                              "music": director.MUSIC_BYTES}  # fmt: skip
+
+
 def test_a_fetch_that_does_not_come_out_says_why_and_leaves_nothing(hub, cloud, isolated_data_dir, monkeypatch):  # noqa: F811
     from hub import fetched as fetching
 

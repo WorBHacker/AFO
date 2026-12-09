@@ -82,7 +82,8 @@ def said_name(disposition: str) -> str:
     found = _NAMED.search(disposition)
     if found is None:
         return ""
-    name = re.sub(r"\\(.)", r"\1", found.group(1)) if found.group(1) is not None else found.group(2).strip()
+    # a quoted name's own escapes alone (\" and \\): any other backslash is a folder's of Windows, cut off with it
+    name = re.sub(r'\\(["\\])', r"\1", found.group(1)) if found.group(1) is not None else found.group(2).strip()
     with contextlib.suppress(UnicodeError):  # UTF-8 sent as it is, read as Latin-1 on the way: a Russian name
         name = name.encode("latin-1").decode("utf-8")
     return name
