@@ -303,6 +303,12 @@ PRESETS = {
 }
 
 
+def fetching(fetch_id, state="loading", **said):
+    """A file's fetch by its link as the hub tells it (63.5; hub/fetched.py `shown`)."""
+    return {"id": fetch_id, "url": "", "kind": "file", "name": "", "got": 0, "total": 0, "state": state, "error": "",
+            "path": "", "picture": False, **said}  # fmt: skip
+
+
 class FakeClient:
     token = "t"
     base_url = "http://127.0.0.1:8765"
@@ -407,6 +413,7 @@ class FakeClient:
         self.visual_rungs = {}  # the rung each model came out on here (29.4б)
         self.visual_owns = {}  # each model's own settings (portion 5)
         self.visual_videos = []  # the video models (29.8)
+        self.fetch_calls = []  # a file by its link (63.5): ("link", url, kind, id), ("drop", id)
         self.film_calls = []  # «Режиссёр» (50.9)
         self.card_other = None  # (63.1з) who else holds the graphics card, as the hub says with «Снять»
         self.films_list = []
@@ -867,6 +874,18 @@ class FakeClient:
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
+
+    def fetch_link(self, url, kind="file", fetch_id=""):
+        """A file by its link (63.5): begun - the test says how it goes on, as the hub would (`fetch.changed`)."""
+        self.fetch_calls.append(("link", url, kind, fetch_id))
+        return fetching(fetch_id, url=url, kind=kind)
+
+    def fetch_state(self, fetch_id):
+        return fetching(fetch_id)
+
+    def drop_fetch(self, fetch_id):
+        self.fetch_calls.append(("drop", fetch_id))
+        return {"deleted": fetch_id}
 
     def sound(self):
         return copy.deepcopy(self.sound_state)
@@ -4678,6 +4697,21 @@ def click(window, item):
     QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point, 1)
     for _ in range(5):
         QApplication.processEvents()
+
+
+def by_link(quick, name: str, link: str) -> None:
+    """«Файл по ссылке» (63.5) as a person does it: the button, the link put into the dialog's field, «Скачать»."""
+    from PySide6.QtCore import QObject
+
+    window, root = quick.window, quick.window.contentItem()
+    button = item_named(root, f"{name}Button")
+    assert button is not None, f"the window has no «{name}Button»: a file cannot be given by its link"
+    click(window, button)
+    dialog = window.findChild(QObject, name)
+    wait_until(lambda: dialog.property("opened"), message="the link's dialog not opened")
+    item_named(root, f"{name}Address").setProperty("text", link)
+    click(window, item_named(root, f"{name}Take"))
+    wait_until(lambda: not dialog.property("visible"), message="the link's dialog not closed")
 
 
 def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
@@ -12910,6 +12944,71 @@ def test_a_large_sample_is_made_smaller_off_the_windows_thread(app, tmp_path):
     view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "broken.png")).toString())
     wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не открыть картинку: "))
     assert view.sourceSource == "image://pictures/source/2"  # the one chosen before stays
+
+
+def test_the_studios_sample_comes_by_a_link(qapp, tmp_path):
+    """63.5 (the user's word of 2026-12-08: «нужна поддержка облачных файлов»): «Картинка по ссылке…» beside «По
+    картинке…» - the link given in its dialog, the hub fetches the picture (within a picture's limit) and the button
+    says how far; fetched, the picture is the sample as one chosen from the disk, and its fetched copy is not kept.
+    One that did not come - why, in words; one that is no picture - as a file that does not open."""
+    from app.ui.controller import file_size
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, root = app.visual_view, window.contentItem()
+        view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels)
+        window.show()
+
+        def asked() -> list:  # the fetches the window asked the hub for, in order
+            return [call for call in client.fetch_calls if call[0] == "link"]
+
+        by_link(quick, "visualSourceLink", "https://disk.yandex.ru/i/AbCdEf123456")
+        wait_until(lambda: not app.bg.busy and asked())
+        (_call, link, kind, key), button = asked()[0], item_named(root, "visualSourceLinkButton")
+        assert (link, kind) == ("https://disk.yandex.ru/i/AbCdEf123456", "picture")  # a picture's limit, not music's
+        assert view.sourceComing == "Скачиваю картинку" and button.property("text") == view.sourceComing
+        assert button.property("busy") and not button.property("enabled")  # one at a time
+        send(app, "fetch.changed", {"fetch": fetching(key, name="лиса.png", got=1 << 20, total=3 << 20)})
+        assert view.sourceComing == f"Скачиваю картинку: {file_size(1 << 20)} из {file_size(3 << 20)}"
+        send(app, "fetch.changed", {"fetch": fetching(key, name="лиса.png", got=1 << 20)})  # the site says no size
+        assert view.sourceComing == f"Скачиваю картинку: {file_size(1 << 20)}"
+        (tmp_path / "лиса.png").write_bytes(PICTURE)
+        send(app, "fetch.changed", {"fetch": fetching(key, "done", path=str(tmp_path / "лиса.png"), picture=True)})
+        assert not view.hasSource  # made a PNG off the window's thread, as one chosen from the disk (Б12)
+        wait_until(lambda: not app.bg.busy and view.hasSource)
+        assert view.sourceComing == "" and view.sourceSource.startswith("image://pictures/source/")
+        shown = view.provider.requestImage(view.sourceSource.split("pictures/")[1], QSize(), QSize())
+        assert shown.size() == QSize(32, 32)
+        assert ("drop", key) in client.fetch_calls  # the sample is the window's now: the fetched copy may go
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        assert sent_size(client.visual_calls[-1][1]["from_png"]) == QSize(32, 32)  # sent as one from the disk is
+
+        view.clearSource()  # one that did not come: why, in words - and no sample
+        by_link(quick, "visualSourceLink", "https://example.com/closed.png")
+        wait_until(lambda: not app.bg.busy and len(asked()) == 2)
+        gone = fetching(asked()[-1][3], "failed", error="файла по ссылке нет — проверьте ссылку")
+        send(app, "fetch.changed", {"fetch": gone})
+        assert app.flashText == "Картинка по ссылке не скачалась: файла по ссылке нет — проверьте ссылку"
+        assert app.flashError and not view.hasSource and view.sourceComing == "" and button.property("enabled")
+
+        by_link(quick, "visualSourceLink", "https://example.com/notes.txt")  # fetched, and no picture: said so
+        wait_until(lambda: not app.bg.busy and len(asked()) == 3)
+        key = asked()[-1][3]
+        (tmp_path / "notes.txt").write_bytes(b"not a picture")
+        send(app, "fetch.changed", {"fetch": fetching(key, "done", path=str(tmp_path / "notes.txt"))})
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не открыть картинку: "))
+        assert not view.hasSource and ("drop", key) in client.fetch_calls  # its copy is not left behind either
+        assert quick.warnings == []
+    finally:
+        quick.close()
 
 
 def test_a_text_longer_than_the_hub_takes_is_said_before_it_is_sent(app):

@@ -36,6 +36,17 @@ def site_of(link: str) -> str:
     return host or link[:60]
 
 
+def coming(what: str, fetch: dict[str, Any]) -> str:
+    """A fetch going on, in words for a button or a line: `what` («Скачиваю картинку») and how much has come - of
+    how much, when the site says how large its file is."""
+    from .controller import file_size  # the controller makes this module's object: not at its import
+
+    got, total = int(fetch.get("got") or 0), int(fetch.get("total") or 0)
+    if total:
+        return tr("{what}: {got} из {size}", what=what, got=file_size(got), size=file_size(total))
+    return tr("{what}: {got}", what=what, got=file_size(got)) if got else what
+
+
 class LinkFiles(QObject):
     """`start(key, url, kind, told)`: the hub fetches the file, `told(fetch)` on the window's thread with each word of
     it - loading (`name`, `got`, `total`), done (`path`), failed (`error`). `drop(key)`: not wanted any more -

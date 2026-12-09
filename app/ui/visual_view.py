@@ -38,6 +38,7 @@ from common.plain_errors import plain
 
 from ..hub_client import HubError
 from .enhance_view import improvement
+from .link_files import LinkFiles, coming
 from .models import RowModel
 
 if TYPE_CHECKING:
@@ -287,6 +288,7 @@ class VisualView(QObject):
         # every `load` again (the Studio's audit, А6)
         self._gone: set[str] = set()
         self._source: dict[str, str] = {}  # «По картинке»: {from_job | from_blob | from_png: value, shown: url}
+        self._coming: dict[str, str] = {}  # (63.5) «Картинка по ссылке…»: the sample being fetched - {key, text}
         self._shown = 0  # bumped with each source: QML asks the provider again
         self._strength = "some"
         self._mode = "picture"  # or video (29.8б)
@@ -1394,6 +1396,41 @@ class VisualView(QObject):
         """«Выбрать картинку…»: any picture Qt reads, sent as PNG - the sample once it is prepared (`png_of`)."""
         self.png_of(url, lambda data, png: self._use("from_png", png, data))
 
+    @Property(str, notify=changed)
+    def sourceComing(self) -> str:
+        """«Картинка по ссылке…» (63.5): the hub is fetching the sample - «Скачиваю картинку: 1,2 МБ из 3 МБ»; '' -
+        none is on its way."""
+        return self._coming.get("text", "")
+
+    @Slot(str)
+    def sourceByLink(self, link: str) -> None:
+        """«Картинка по ссылке…» (63.5): a picture of a cloud by its share link, or any picture by its address. The
+        hub fetches it (hub/fetched.py: within a picture's limit), and it is the sample as one chosen from the disk
+        (`chooseSource`); its fetched copy is not kept. One at a time."""
+        link = link.strip()
+        if not link or self._coming:
+            return
+        self._coming = {"key": LinkFiles.new_key(), "text": tr("Скачиваю картинку")}
+        self.changed.emit()
+        self.app.links.start(self._coming["key"], link, "picture", self._source_fetched)
+
+    def _source_fetched(self, fetch: dict[str, Any]) -> None:
+        key = self._coming.get("key")
+        if not key or fetch.get("id") != key:
+            return
+        if fetch.get("state") == "loading":
+            self._coming["text"] = coming(tr("Скачиваю картинку"), fetch)
+            self.changed.emit()
+            return
+        self._coming = {}
+        self.changed.emit()
+        if fetch.get("state") != "done":
+            self.app.links.drop(key)  # the hub forgets it
+            self.app.show_error(tr("Картинка по ссылке не скачалась: {why}", why=fetch.get("error", "")))
+            return
+        self.png_of(fetch["path"], lambda data, png: self._use("from_png", png, data),
+                    lastly=lambda: self.app.links.drop(key))  # fmt: skip
+
     @Slot()
     def clearSource(self) -> None:
         self._source = {}
@@ -1415,11 +1452,13 @@ class VisualView(QObject):
         self._last = {}
         self.changed.emit()
 
-    def png_of(self, url: str, then: Callable[[bytes, str], None]) -> None:
+    def png_of(self, url: str, then: Callable[[bytes, str], None],
+               lastly: Callable[[], None] | None = None) -> None:  # fmt: skip
         """A picture file - any Qt reads - made a PNG no larger than SAMPLE on a pool thread (the Studio's audit,
         Б12: read, encoded and turned into base64 on the window's thread, whole - a phone's photo held the window,
         and its PNG was more than the hub takes); then `then(the PNG, its base64)` on the window's. Said when it does
-        not open. No hub is asked: it goes with no hub too."""
+        not open. No hub is asked: it goes with no hub too. `lastly` (63.5) - once the file is not needed any more,
+        made a PNG or not: a file fetched by a link is taken away."""
         path = QUrl(url).toLocalFile() if url.startswith("file:") else url
 
         def done(made: tuple[bytes, str] | None) -> None:
@@ -1427,9 +1466,15 @@ class VisualView(QObject):
                 self.app.show_error(tr("Не открыть картинку: {path}", path=path))
             else:
                 then(*made)
+            if lastly is not None:
+                lastly()
 
-        self.app.bg.run(lambda: sample_png(path), done,
-                        lambda _e: self.app.show_error(tr("Не открыть картинку: {path}", path=path)))  # fmt: skip
+        def failed(_error: Exception) -> None:
+            self.app.show_error(tr("Не открыть картинку: {path}", path=path))
+            if lastly is not None:
+                lastly()
+
+        self.app.bg.run(lambda: sample_png(path), done, failed)
 
     @Slot(str)
     def setStrength(self, strength: str) -> None:

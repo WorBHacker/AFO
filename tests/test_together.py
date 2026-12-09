@@ -62,7 +62,7 @@ from tests.test_model_install import CLIP, DISTILLED, DRAW, FILM, MACHINE, FakeH
 from tests.test_model_install import hub as installs  # noqa: F401 - the installer's hub, as a fixture of this name
 from tests.test_tools import ToolProvider, hub  # noqa: F401 - the hub fixture
 from tests.test_tuning import setup, spec_server  # noqa: F401 - the tuning's fixtures
-from tests.test_ui import click, item_named, item_saying, qapp, wait_until  # noqa: F401 - the qapp fixture
+from tests.test_ui import by_link, click, item_named, item_saying, qapp, wait_until  # noqa: F401 - the qapp fixture
 from tests.test_web import fetch_call, site  # noqa: F401 - the site fixture
 
 A_TXT = tc.shell("if (Test-Path a.txt) { exit 0 } else { exit 1 }", "test -f a.txt")  # the terminal's shell (M1.7)
@@ -3164,21 +3164,6 @@ def quicker_asking(monkeypatch) -> None:
     if importlib.util.find_spec("app.ui.link_files") is not None:
         monkeypatch.setattr("app.ui.link_files.QUIET_S", 0.1)
         monkeypatch.setattr("app.ui.link_files.LOOK_MS", 50)
-
-
-def by_link(quick, name: str, link: str) -> None:
-    """«Файл по ссылке» as a person does it: the button, the link typed into the dialog's field, «Скачать»."""
-    from PySide6.QtCore import QObject
-
-    window, root = quick.window, quick.window.contentItem()
-    button = item_named(root, f"{name}Button")
-    assert button is not None, f"the window has no «{name}Button»: a file cannot be given by its link"
-    click(window, button)
-    dialog = window.findChild(QObject, name)
-    wait_until(lambda: dialog.property("opened"), message="the link's dialog not opened")
-    item_named(root, f"{name}Address").setProperty("text", link)
-    click(window, item_named(root, f"{name}Take"))
-    wait_until(lambda: not dialog.property("visible"), message="the link's dialog not closed")
 
 
 @pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client

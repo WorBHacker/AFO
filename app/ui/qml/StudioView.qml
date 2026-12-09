@@ -522,6 +522,23 @@ Item {
                         text: Visual.mode === "video" ? qsTr("Первый кадр…") : qsTr("По картинке…")
                         onClicked: sourceDialog.open()
                     }
+                    PlainButton {  // (63.5) the same from a cloud by its share link, or any picture by its address
+                        objectName: "visualSourceLinkButton"
+                        visible: !Visual.hasSource && (Visual.mode !== "video" || Visual.videoMode !== "text")
+                        kind: "quiet"
+                        iconName: "link"
+                        maxWidth: parent.width
+                        busy: Visual.sourceComing !== ""
+                        enabled: !busy
+                        text: busy ? Visual.sourceComing : qsTr("Картинка по ссылке…")
+                        onClicked: visualSourceLink.openUp()
+                        LinkDialog {
+                            id: visualSourceLink
+                            objectName: "visualSourceLink"
+                            heading: qsTr("Картинка по ссылке")
+                            onTaken: (link) => Visual.sourceByLink(link)
+                        }
+                    }
                     // «По картинке» (29.6б): the source and how much to change it
                     Row {
                         objectName: "visualSource"
