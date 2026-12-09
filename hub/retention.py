@@ -234,7 +234,9 @@ def prune_all(db: Database, root: Path, now: float | None = None) -> dict[str, i
         "terminals": prune_logs(db, root / "terminals", keep_days=days, max_total_bytes=max_bytes, now=moment),
         "files": prune_blobs(db, root / "blobs", days=days, now=now),
         "copies": prune_copies(root / "attachments", "*/*/*", days=days, max_bytes=max_bytes, now=now)
-        + prune_copies(root / "pasted", "*", days=days, max_bytes=max_bytes, now=now),
+        + prune_copies(root / "pasted", "*", days=days, max_bytes=max_bytes, now=now)
+        # (63.5) the files fetched by a link (data/fetched/<id>/<name>, hub/fetched.py): the same working copies
+        + prune_copies(root / "fetched", "*/*", days=days, max_bytes=max_bytes, now=now),
         "pictures": prune_copies(
             root / "media", "*/*", days=days, max_bytes=max_bytes, now=now, keep=db.call(director.kept)
         ),  # a film's files stay while the film is there (50.5)

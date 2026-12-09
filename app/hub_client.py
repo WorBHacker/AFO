@@ -419,6 +419,21 @@ class HubClient:
     def remove_sound_piece(self, piece_id: str) -> dict:
         return self._call("DELETE", f"/v1/sound/pieces/{piece_id}", timeout=60)
 
+    # a file by its link (63.5): the hub fetches it into the data folder (fetch.changed)
+
+    def fetch_link(self, url: str, kind: str = "file", fetch_id: str = "") -> dict:
+        """A file's fetch begun: {id, url, kind, name, got, total, state - loading | done | failed, error, path,
+        picture}. `kind` - file | picture | music: how large it may be; `fetch_id` (32 hex) - the window's own name
+        for it. What is no link to a file is refused at once, in words."""
+        return self._call("POST", "/v1/fetches", {"url": url, "kind": kind, "id": fetch_id})["fetch"]
+
+    def fetch_state(self, fetch_id: str) -> dict:
+        return self._call("GET", f"/v1/fetches/{fetch_id}")["fetch"]
+
+    def drop_fetch(self, fetch_id: str) -> dict:
+        """Taken away: one going on is stopped, the file gone from the disk."""
+        return self._call("DELETE", f"/v1/fetches/{fetch_id}", timeout=60)
+
     def install_search(self, query: str, *, task: str = "", size: str = "", sort: str = "downloads",
                        plain: bool = False, build: str = "", language: str = "", license: str = "",
                        author: str = "") -> dict:  # fmt: skip
