@@ -22,6 +22,7 @@ from typing import ClassVar
 
 import pytest
 
+from common import i18n_catalog
 from hub import audio_cpp, engines, hf, sound
 from tests.test_visual import FakeDrawSwap, hub  # noqa: F401 - the Studio's stand
 
@@ -378,6 +379,33 @@ def test_the_listener_says_what_is_heard_in_a_sound_without_the_card(stand, tmp_
     with pytest.raises(sound.SoundError, match="failed to read the audio file") as failed:
         hub.portal.call(lambda: listen(rain))
     assert failed.value.status == 502 and card.holder == ""
+
+
+def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model():
+    """63.2е (DirectorIssues: problem 23, recommendation Ш): with no director's model to name a scene's sound its
+    card said the listener's own words - AudioSet's, in English: «Слышно: Rain on surface, Rain». Now the names a
+    film meets are in Russian (hub/audioset_ru.json): the two surest, each once; a name the table lacks stays as it
+    is, a window in English reads AudioSet's own, and the model's own words - when it answers - stay the words."""
+    from common import i18n
+    from hub import hearing
+
+    bands = {"level": -20.0, "low": 0.1, "mid": 0.5, "top": 0.3, "air": 0.1}
+    rain = [("Rain on surface", 0.6), ("Rain", 0.5), ("Water", 0.3)]
+    assert hearing.verdict(rain, bands, None) == {"heard": "дождь по поверхности, дождь", "bad": "", "mark": 3}
+    assert hearing.verdict([("Groan", 0.5), ("Wail, moan", 0.4)], bands, None)["heard"] == "стон"  # one word, once
+    assert hearing.verdict([("Speech", 0.9), ("Zzz of a kind", 0.4)], bands, None)["heard"] == "речь, Zzz of a kind"
+    said = {"fits": True, "heard": "шум дождя по крыше", "why": ""}
+    assert hearing.verdict(rain, bands, said)["heard"] == "шум дождя по крыше"
+    table = hearing.NAMES["ru"]
+    assert len(table) > 400 and all(name == name.strip() and name for name in table.values())
+    assert set(table) >= hearing.BROAD | hearing.LOW  # what the measure knows by name is named in Russian too
+    assert not [name for name in table.values() if not i18n_catalog.RUSSIAN.search(name)]
+    before = i18n.language()
+    try:
+        i18n.set_language("en")
+        assert hearing.verdict(rain, bands, None)["heard"] == "Rain on surface, Rain"
+    finally:
+        i18n.set_language(before)
 
 
 def test_the_listener_is_not_removed_while_it_listens(stand, tmp_path, monkeypatch):
@@ -919,8 +947,9 @@ def test_a_scenes_made_sound_is_heard_and_made_again_until_it_is_right(stand, mo
         before = len(hub.asked())
         plain = joined()
         assert effects(before) == [("rain on leaves", "7")] and len(cloud.asked) == 8
-        assert heard(plain, 1) == {"file": heard(plain, 1)["file"], "heard": "Rain, Rain on surface", "bad": "",
-                                   "mark": 3, "takes": 1}  # fmt: skip
+        # (63.2е) in the window's language, though no model names them: the old code - «Rain, Rain on surface»
+        assert heard(plain, 1) == {"file": heard(plain, 1)["file"], "heard": "дождь, дождь по поверхности",
+                                   "bad": "", "mark": 3, "takes": 1}  # fmt: skip
 
         monkeypatch.setenv("FAKE_AUDIO_DULL", "1000")
         monkeypatch.setenv("FAKE_AUDIO_SLEEP", "2")

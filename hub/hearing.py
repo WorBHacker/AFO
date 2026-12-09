@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from common.i18n import language, tr
@@ -59,6 +60,32 @@ FORM = ('{{"fits": true | false, "heard": "<what is heard: two to five words, in
 TONGUES = {"ru": "Russian", "en": "English"}
 
 Labels = list[tuple[str, float]]
+
+
+def _names(code: str) -> dict[str, str]:
+    """AudioSet's names in a language - hub/audioset_<code>.json, the listener's name to that language's; {} - no
+    such table, or it cannot be read."""
+    try:
+        found = json.loads(Path(__file__).with_name(f"audioset_{code}.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+# (63.2е; DirectorIssues: problem 23, recommendation Ш) the listener names what it hears in English - AudioSet's 527
+# names. With no director's model to say it in the film's language a scene's card said «Слышно: Rain on surface,
+# Rain». The names a film meets are in Russian here, read once; a name the table lacks stays AudioSet's own
+NAMES = {"ru": _names("ru")}
+
+
+def named(label: str) -> str:
+    """One of the listener's names in the window's language; AudioSet's own where there is no other."""
+    return NAMES.get(language(), {}).get(label, label)
+
+
+def heard_words(labels: Labels) -> str:
+    """What the listener heard, in words, when no model names it: its two surest names, each once."""
+    return ", ".join(dict.fromkeys(named(name) for name, _sure in labels[:2]))
 
 
 def fault(labels: Labels, bands: dict[str, float] | None) -> str:
@@ -106,7 +133,7 @@ def verdict(labels: Labels, bands: dict[str, float] | None, said: dict[str, Any]
     its measure}. `said` - the director's model's answer; None - it was not asked or did not answer: the listener's
     own labels are the words, and only the measure can find a fault."""
     measured = fault(labels, bands)
-    heard = (said or {}).get("heard") or ", ".join(name for name, _sure in labels[:2]) or tr("тишина")
+    heard = (said or {}).get("heard") or heard_words(labels) or tr("тишина")
     wrong = said is not None and not said["fits"]
     bad = (said["why"] or tr("слышно не то, что в описании")) if wrong else measured
     fits = 1 if said is None else 2 if said["fits"] else 0
