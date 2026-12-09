@@ -1645,13 +1645,17 @@ class ChatService:
         named by a message, kept as long as it, D30) - the model hears only words of it."""
         if self.visual is None:
             return "pictures are not available here", True, {}
-        video = call["name"] == visual.GENERATE_VIDEO["name"]  # a video's WebP (29.8б)
-        output, error, data = await (self.visual.handle_video if video else self.visual.handle)(
-            conversation_id, call, cancel)  # fmt: skip
+        video, loud = call["name"] == visual.GENERATE_VIDEO["name"], False  # a video's WebP (29.8б)
+        if video:
+            output, error, data, loud = await self.visual.handle_video(conversation_id, call, cancel)
+        else:
+            output, error, data = await self.visual.handle(conversation_id, call, cancel)
         if data is None or self.blobs is None:
             return output, error, {}
         blob = await asyncio.to_thread(attachments.keep, self.blobs, data)
-        return output, error, {"blob": blob, "media_type": "image/webp" if video else "image/png", "size": len(data)}
+        kept = {"blob": blob, "media_type": "image/webp" if video else "image/png", "size": len(data)}
+        # (63.4а) filmed with sound: the MP4 beside the chat's copy holds it - kept with the message (hub/retention.py)
+        return output, error, kept | ({"sound": True} if loud else {})
 
     async def _page_snapshot(self, conversation_id: str, call: dict, ctx: ToolContext,
                              cloud: bool) -> tuple[str, bool, dict[str, Any]]:  # fmt: skip

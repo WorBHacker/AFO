@@ -168,13 +168,16 @@ def prune_screens(folder: Path, *, days: int, max_bytes: int, now: float | None 
 def prune_blobs(db: Database, folder: Path, *, days: int, now: float | None = None) -> int:
     """Files and pictures sent with messages (data/blobs): kept while a message names them - conversations are kept
     always (D30), and a picture goes with every request of its chat; one no message names (a send that was refused,
-    a deleted chat) goes after `days`."""
+    a deleted chat) goes after `days`. (63.4а) A chat's video filmed with sound (`sound` of its block): the MP4
+    beside its copy (<sha256>.mp4) is the sound's only holder - kept as the copy is; a silent video's MP4 goes with
+    the old files, as before, and is made again from the copy."""
     now = time.time() if now is None else now
     named: set[str] = set()
     query = "SELECT content FROM messages WHERE content LIKE '%\"blob\"%'"
     for (content,) in db.call(lambda conn: conn.execute(query).fetchall()):  # parsed with the database free
         with contextlib.suppress(ValueError, TypeError):
-            named |= {b["blob"] for b in json.loads(content) if isinstance(b, dict) and b.get("blob")}
+            blocks = [b for b in json.loads(content) if isinstance(b, dict) and b.get("blob")]
+            named |= {b["blob"] for b in blocks} | {f"{b['blob']}.mp4" for b in blocks if b.get("sound")}
     removed = 0
     for path, _size, mtime in _files(folder, "*"):
         if path.name not in named and mtime < now - days * 86400:

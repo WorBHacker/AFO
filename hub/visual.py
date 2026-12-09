@@ -488,6 +488,11 @@ GENERATE_VIDEO = {
             "prompt": {"type": "string", "description": "What happens, in detail (English works best)"},
             "shape": {"type": "string", "enum": list(SHAPES), "description": "wide (default), tall or square"},
             "seconds": {"type": "number", "description": "1 to 5; 2 unless said"},
+            # (63.4а) a model that films sound films a chat's video with it; one that films none takes no notice
+            "sound": {
+                "type": "string",
+                "description": "What is heard in it - one short sentence, English; for a video model that films sound",
+            },
         },
         "required": ["prompt"],
     },
@@ -1392,43 +1397,65 @@ class Visual:
         return done
 
     async def handle_video(self, conversation_id: str, call: dict[str, Any],
-                           cancel: asyncio.Event) -> tuple[str, bool, bytes | None]:  # fmt: skip
+                           cancel: asyncio.Event) -> tuple[str, bool, bytes | None, bool]:  # fmt: skip
         """generate_video (29.8б): the video filmed and waited for - (what the model hears, whether it is an error,
-        the WebP)."""
+        the WebP, whether it has sound). (63.4а; DirectorIssues, problem 14) With sound, when the video model films
+        it - `sound` of the call is what is heard; it was asked silent always (52.3): a chat keeps its video as a WebP
+        - a message's picture -, and the engine's clip with sound is a WebM. The chat's copy of such a clip is its
+        frames as a WebP still (`_chat_webp`); the sound is its MP4's, beside the copy (`_chat_mp4`)."""
         args = call["input"] if isinstance(call["input"], dict) else {}
         prompt = str(args.get("prompt") or "").strip()
+
+        def no(words: str) -> tuple[str, bool, None, bool]:
+            return words, True, None, False
+
         if not prompt:
-            return "nothing filmed: `prompt` is empty - say what happens", True, None
+            return no("nothing filmed: `prompt` is empty - say what happens")
         if not await self.can_film():
             if await self._db.acall(lambda conn: installed(conn, "video")):  # (48.10в) by a picture only
-                return ("nothing filmed: the video models here film only from a picture, not from words alone - the "
-                        "user can film one from a picture in the window's Studio - say so"), True, None  # fmt: skip
-            return (f"no video model is installed here: the user can install one in the window ({INSTALL_HERE}) - "
-                    "say so"), True, None  # fmt: skip
+                return no("nothing filmed: the video models here film only from a picture, not from words alone - the "
+                          "user can film one from a picture in the window's Studio - say so")  # fmt: skip
+            return no(f"no video model is installed here: the user can install one in the window ({INSTALL_HERE}) - "
+                      "say so")  # fmt: skip
         try:
             seconds = min(SECONDS[1], max(1.0, float(args.get("seconds") or 2.0)))
         except TypeError, ValueError:
             seconds = 2.0
-        # silent (52.3): a chat keeps its video as a WebP - a message's picture -, and a WebM is none
         spec = {"prompt": prompt[:4000], "shape": str(args.get("shape") or "wide"), "seconds": seconds,
-                "conversation_id": conversation_id, "sound": False}  # fmt: skip
+                "conversation_id": conversation_id, "sound_words": str(args.get("sound") or "")}  # fmt: skip
         try:
             job_id = (await self.video(spec, "chat"))["id"]
         except VisualError as exc:
-            return f"nothing filmed: {exc}", True, None
+            return no(f"nothing filmed: {exc}")
         done = await self.until_done(job_id, cancel)
         if done is None or done["status"] == "cancelled":
-            return "not filmed: the user stopped it", True, None
+            return no("not filmed: the user stopped it")
         path = self.file(done) if done["status"] == "done" else None
         if path is None:
-            return f"the video did not come out: {done['error'] or done['status']}", True, None
-        data = await asyncio.to_thread(path.read_bytes)
+            return no(f"the video did not come out: {done['error'] or done['status']}")
+        loud = path.suffix == SOUND_SUFFIX
+        try:
+            data = await self._chat_webp(path) if loud else await asyncio.to_thread(path.read_bytes)
+        except VisualError as exc:  # filmed, and no picture of it for the chat: it stays the Studio's
+            return no(f"the video is filmed, but the chat cannot show it ({exc}) - it is in the window's Studio")
         await self._chat_mp4(path, data)
         length = round(done["frames"] / done["fps"], 1)
-        return (f"Filmed and shown to the user in the chat: {done['width']}×{done['height']}, {length:g} s "
-                f"({done['frames']} frames at {done['fps']}/s), seed {done['seed']}, {done['seconds']} s to make. You "
-                "cannot see it - do not describe it as seen; ask whether it is what they wanted."), False, (
-                    data)  # fmt: skip
+        return (f"Filmed{' with sound' if loud else ''} and shown to the user in the chat: {done['width']}×"
+                f"{done['height']}, {length:g} s ({done['frames']} frames at {done['fps']}/s), seed {done['seed']}, "
+                f"{done['seconds']} s to make. You cannot see{' or hear' if loud else ''} it - do not describe it as "
+                "seen; ask whether it is what they wanted."), False, data, loud  # fmt: skip
+
+    async def _chat_webp(self, clip: Path) -> bytes:
+        """A clip filmed with sound as a chat keeps it (63.4а): its frames as an animated WebP, silent - a message's
+        picture, as a silent video's is. Made in a folder of its own and not kept: the chat's copy is the only one."""
+
+        def frames(program: Path) -> bytes:
+            with tempfile.TemporaryDirectory() as folder:
+                made = Path(folder) / "clip.webp"
+                ffmpeg.to_webp(program, clip, made)
+                return made.read_bytes()
+
+        return await self.ffmpeg_asks(frames)
 
     async def handle(self, conversation_id: str, call: dict[str, Any],
                      cancel: asyncio.Event) -> tuple[str, bool, bytes | None]:  # fmt: skip

@@ -46,6 +46,8 @@ H264 = ("-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "1", "-movflags", "+fast
         "-f", "mp4")  # fmt: skip
 PNG = ("-c:v", "png", "-f", "image2")  # one picture, whatever the file is called while it is written
 JPEG = ("-frames:v", "1", "-update", "1", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "3", "-f", "image2")
+# (63.4а) a clip's frames as an animated WebP, each kept, played over and over, no sound: a chat's picture of a video
+WEBP = ("-an", "-fps_mode", "passthrough", "-c:v", "libwebp", "-q:v", "80", "-loop", "0", "-f", "webp")
 SOUND = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"  # every scene's sound alike, to be joined
 STILL_SIDE = 64  # the frames compared to tell a clip that does not move
 
@@ -178,6 +180,12 @@ def to_mp4(program: Path, source: Path, target: Path) -> None:
     (48.12.8): the window's player goes to a frame by decoding it alone, not the clip's frames from the first
     (x264's one key frame in 250) - three times the size, a 3 s clip at 960×960 2.3 MB."""
     _written(program, ["-i", str(source), *H264], target, N_("ffmpeg не перевёл видео в MP4: {said}"))
+
+
+def to_webp(program: Path, source: Path, target: Path) -> None:
+    """A clip's frames as an animated WebP, silent (63.4а, blocking): what a chat keeps of a video filmed with sound -
+    a message's picture, as a silent video's WebP from the engine is; the sound is its MP4's."""
+    _written(program, ["-i", str(source), *WEBP], target, N_("ffmpeg не перевёл видео в WebP: {said}"))
 
 
 def heard(program: Path, source: Path, *, cancel: threading.Event | None = None) -> bool:

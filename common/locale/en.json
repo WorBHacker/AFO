@@ -220,6 +220,7 @@
  "ffmpeg не запустился: {error}": "ffmpeg did not start: {error}",
  "ffmpeg не нашёл стыки сцен: {said}": "ffmpeg did not find the scenes' joints: {said}",
  "ffmpeg не перевёл видео в MP4: {said}": "ffmpeg did not turn the video into MP4: {said}",
+ "ffmpeg не перевёл видео в WebP: {said}": "ffmpeg did not turn the video into WebP: {said}",
  "ffmpeg не разобрал видео на кадры: {said}": "ffmpeg did not take the video apart into frames: {said}",
  "ffmpeg не свёл звук фильма: {said}": "ffmpeg did not mix the film's sound: {said}",
  "ffmpeg не скачался: {error}": "ffmpeg did not download: {error}",
