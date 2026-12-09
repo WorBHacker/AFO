@@ -54,6 +54,7 @@
  "%1\nЩелчок — ход работы": "%1\nClick — the work log",
  "%1 %": "%1%",
  "%1 % — сквозь меню, окна и поле ввода видно то, что под ними": "%1% — menus, windows and the input show what lies under them",
+ "%1 · лицензия %2": "%1 · license %2",
  "%1 — карточка могла устареть.": "%1 — the card may be out of date.",
  "%1 — откачена": "%1 — rolled back",
  "%1 — секретный файл: моделям не показывается": "%1 — a secret file: not shown to models",

@@ -10125,6 +10125,56 @@ def test_a_found_video_model_in_the_window(qapp):
         quick.close()
 
 
+def test_a_lists_card_says_that_its_licence_is_not_for_work(qapp):
+    """63.4б (DirectorIssues, problem 36; Ж2): a card of «Подборка» named its licence alone - «лицензия
+    flux-1-dev-non-commercial-license», cut where the card ends -, and that the model is not for work the person
+    learnt only from the question after «Установить». The card says it first, in the licence's colour, as a found
+    model's line does; a licence one may work under stays a quiet name. Real QML."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QColor
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        listed = client.install_pictures()
+        listed["models"][0] |= {"license_kind": "terms"}  # openrail++: for work too, on its terms
+        listed["models"][1] |= {"license": "flux-1-dev-non-commercial-license", "license_kind": "closed"}
+        client.install_pictures = lambda: listed
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.install_view
+        sheet = window.findChild(QObject, "installSheet")
+        window.resize(1200, 800)
+        window.show()
+        app.openUi("install-models")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and view.catalog)
+        chats = view.catalog  # chat models of the list: licences to work under
+        view.setPurpose("image")
+        wait_until(lambda: not app.bg.busy and len(view.catalog) == 2 and view.catalog[0]["id"] == "sdxs-512")
+        window.grabWindow()
+
+        def licence_of(name):  # the card's own line of its licence
+            return next(item for item in items_below(sheet) if item.isVisible()
+                        and str(item.property("text") or "").endswith(f"лицензия {name}"))  # fmt: skip
+
+        said, quiet = licence_of("flux-1-dev-non-commercial-license"), licence_of("openrail++")
+        assert said.property("text") == "не для работы · лицензия flux-1-dev-non-commercial-license"
+        assert QColor(said.property("color")) == QColor(app.theme.p["error"])
+        assert said.property("width") > 80  # the mark is its beginning: the name is what the card's end cuts
+        assert said.objectName() == "installLicence_z-image-turbo"
+        assert quiet.property("text") == "лицензия openrail++"
+        assert QColor(quiet.property("color")) == QColor(app.theme.p["faint"])
+        light, best = view.catalog
+        assert (light["licenceMark"], light["licenceTone"]) == ("", "")
+        assert (best["licenceMark"], best["licenceTone"]) == ("не для работы", "error")
+        assert all(row["licenceMark"] == "" for row in chats)
+    finally:
+        quick.close()
+
+
 def test_installing_a_local_model_from_the_window(qapp):
     from PySide6.QtCore import QObject
 

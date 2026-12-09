@@ -1131,6 +1131,22 @@ def test_a_model_whose_licence_forbids_commercial_use_is_fetched_only_with_the_p
     assert wait_for(hub, free.json()["job"]["id"], "done", "failed")["status"] == "done"
 
 
+def test_the_lists_cards_say_what_a_licence_lets_one_do(hub, monkeypatch):
+    """63.4б (DirectorIssues, problem 36; Ж2): the card of a picture or video model named its licence alone
+    («flux-1-dev-non-commercial-license») - that it is not for work the person learnt from the window's question
+    after «Установить», while a model found by the search says it beside its licence. The hub says what a licence
+    lets one do (`license_kind`, as of a found model) with every card of both lists."""
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["pictures"] = [{**DRAW, "license": "flux-1-dev-non-commercial-license"}, {**DRAW, "id": "free"},
+                           {**CLIP, "license": "ltx-2-community-license-agreement"}]  # fmt: skip
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(hub.app.state.installer, "machine", lambda: MACHINE)
+    listed = {m["id"]: m.get("license_kind") for m in hub.get("/v1/install/pictures").json()["models"]}
+    assert listed == {"draw": "closed", "free": "free", "clip": ""}  # the last: the hub cannot tell, the page says
+    FakeHub.licence = "cc-by-nc-4.0"
+    assert hub.get("/v1/install/catalog").json()["models"][0].get("license_kind") == "closed"
+
+
 def test_a_video_model_installed_and_tried_with_a_short_video(hub, monkeypatch):
     """29.8а: Wan2.2-TI2V-5B (here «Clip»): its files from three repositories, the same engine; offered where this
     computer makes videos (hardware.pictures_for: local, or slow); its VAE in tiles where the tier says (Vulkan on

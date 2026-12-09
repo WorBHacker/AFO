@@ -383,13 +383,18 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                     }
                     Text {
                         id: cardLicence
+                        objectName: "installLicence_" + card.row.id
+                        // (63.4б) a licence that forbids work says so first, in its tone - the name is what the
+                        // card's end cuts; one to work under stays a quiet name
+                        readonly property bool marked: !!card.row.licenceMark
                         visible: card.row.license !== ""
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(implicitWidth, parent.width * 0.3)
+                        width: Math.min(implicitWidth, parent.width * (marked ? 0.45 : 0.3))
                         elide: Text.ElideRight
-                        text: qsTr("лицензия %1").arg(card.row.license)
-                        color: Theme.p.faint
+                        text: marked ? qsTr("%1 · лицензия %2").arg(card.row.licenceMark).arg(card.row.license)
+                                     : qsTr("лицензия %1").arg(card.row.license)
+                        color: marked ? sheet.tone(card.row.licenceTone) : Theme.p.faint
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.xs
                     }
