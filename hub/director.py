@@ -110,9 +110,15 @@ MODE_WORDS = {
     "text": '- "text": by your words alone, nothing shown to the video model.',
 }  # fmt: skip
 # (52.6) asked only of a film whose video model films with sound
+# (63.2и; DirectorIssues: problem 15, recommendation О) the sounds named are those a sound model makes well: it gave
+# a low hum under 60 Hz for «wind», «a sip, a breath out» (53.7, measured) and a clear bark, clink and hiss
 SOUND_RULE = ('- "sound": English, one short sentence: what is heard in the scene - the place\'s own sounds, the '
               "product's, what moves in it. No music and no speech unless the idea asks for them. The video model "
-              "films the scene with this sound.\n")  # fmt: skip
+              "films the scene with this sound. Name sounds that have a shape of their own - a knock, steps, a "
+              "splash, a hiss, a clink, a pour, a click, an engine - one or two that the picture shows being made. "
+              'A steady air is no such sound: of "wind", "a breath", "silence", "ambience" a sound model makes a low '
+              "hum - where a scene has only air, name what the air moves (leaves rustling, a flag flapping, rain "
+              "on a roof).\n")  # fmt: skip
 # (53.3) asked of a film with a narrator: the line read while the scene goes
 SAY_CPS = 11  # characters a second a line may have: the voices read 12-14 (53.1) - a breath is left
 SAY_RULE = ('- "say": the narrator\'s line read while the scene goes, in the language of the idea - a voice-over that '

@@ -885,6 +885,23 @@ def test_a_made_sound_that_is_not_right_after_three_takes_is_left_out_of_the_fil
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_director_is_told_to_name_sounds_that_have_a_shape_of_their_own(stand, monkeypatch, tmp_path):
+    """63.2и (DirectorIssues: problem 15, recommendation О): the model of sounds makes a distinct sound well - a
+    bark, a clink, a hiss - and a low hum of «wind», «a breath», «silence». The director wrote such words freely:
+    in «термокружка» three sounds of four came out so. Now a film with sound asks its director for sounds with a
+    shape of their own, and for what the air moves where a scene has only air; a film without sound is not asked.
+    Whether real sounds come out better by it is not measured here."""
+    from hub import director
+
+    system = director.question("Чай в лесу", 6, "wide", ["text"], False, sound=True)[0]
+    assert "a knock, steps, a splash" in system and '"wind"' in system and "leaves rustling" in system
+    assert "a knock, steps" not in director.question("Чай в лесу", 6, "wide", ["text"], False)[0]
+    with filmed(stand, monkeypatch, tmp_path, WIND, "effects") as f:  # the question as the model gets it
+        asked = json.dumps(f.cloud.asked[0]["messages"][0])
+        assert "a knock, steps, a splash" in asked and "leaves rustling" in asked
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_scenes_made_sound_is_heard_and_made_again_until_it_is_right(stand, monkeypatch, tmp_path):
     """53.13: with the listener installed a scene's made sound is heard before it goes into the film - the listener
     (a real process) names what sounds, a real ffmpeg measures where its energy lies, the director's model says
