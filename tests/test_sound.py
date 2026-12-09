@@ -3,6 +3,7 @@ graphics card. A real hub, stand-ins of GitHub and Hugging Face, and a stand-in 
 process that writes a real WAV (tests/fake_audio_cli.py)."""
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ import struct
 import sys
 import threading
 import time
+import types
 import wave
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -490,6 +492,58 @@ SILENT = {"engine": "sd", "set": "film", "kind": "video", "tier": "video", "size
                                                                "square": [640, 640]}}}  # fmt: skip
 
 
+@contextlib.contextmanager
+def filmed(stand, monkeypatch, tmp_path, board, *parts, answers=(), **spec):
+    """(Stage 63.2) A film on the stand, ready to be joined: `board`'s scenes written by the stand's cloud director
+    and shot by a video model that films no sound (each scene a silent WebP of 73 frames - 3 s), the parts of sound
+    named installed; a real ffmpeg. `answers` - what the director's model says after the storyboard, in turn. The
+    stand as a namespace: client, film, cloud, program, media, `join()` - «Собрать ролик» waited for, `asked(family)`
+    - what the engine of sound was asked for."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from hub.gateway.openai_compat import OpenAICompatProvider
+    from tests.test_autonomous import use
+    from tests.test_director import _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_judge import SeeingCloud, roles
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    said = [a if isinstance(a, str) or a is None else json.dumps(a, ensure_ascii=False) for a in (board, *answers)]
+    cloud = SeeingCloud(said)
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        install(hub, *parts)
+        seconds = 3 * len(board["scenes"])
+        film_id = client.new_film({"idea": "Дождь", "seconds": seconds, "checks": False} | spec)["film"]["id"]
+        client.write_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        client.shoot_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+
+        def join(before=""):
+            client.join_film(film_id)
+            return _until(hub, film_id, lambda f: f["status"] == "ready" and (
+                (f["file"] and f["file"] != before) or f["error"]))  # fmt: skip
+
+        def asked(family, since=0):
+            return [a for a in hub.asked()[since:] if a["family"] == family]
+
+        yield types.SimpleNamespace(hub=hub, client=client, film=film_id, cloud=cloud, program=program, join=join,
+                                    media=hub.app.state.visual.media, asked=asked, card=hub.app.state.card)  # fmt: skip
+    finally:
+        cloud.close()
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_joined(stand, monkeypatch, tmp_path):
     """53.3-53.5: a film with a narrator and made music - the director is asked each scene's line and what music,
@@ -714,6 +768,47 @@ def test_two_scenes_with_the_same_sound_each_get_their_own(stand, monkeypatch, t
         assert len(hub.asked()) == before
     finally:
         cloud.close()
+
+
+RAIN = {"scenes": [{"mode": "text", "seconds": 3, "words": "Дождь", "prompt": "rain falls", "sound": "rain"},
+                   {"mode": "text", "seconds": 3, "words": "Крыша", "prompt": "a roof", "sound": ""}],
+        "music": "calm piano"}  # fmt: skip
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_music_and_scene_sounds_are_made_louder_or_quieter_by_the_mix_alone(stand, monkeypatch, tmp_path):
+    """63.2а (DirectorIssues: problem 20, recommendation У): the film's music and its scenes' sounds stood at levels
+    written into the program - the music could not be made louder or quieter. Now the film has two levels, in dB
+    from the usual: another one forgets the joined file alone - the pieces made stay, and the next «Собрать ролик»
+    only mixes them anew (a real engine's stand-in is not asked again), each kind louder or quieter by as much."""
+    from app.hub_client import HubError
+    from tests.test_ffmpeg import _band
+
+    with filmed(stand, monkeypatch, tmp_path, RAIN, "music", "effects", music="made") as f:
+        first = f.join()
+        assert first["error"] == "" and first["file"]
+        film = f.media / first["file"]
+        music, rain = _band(f.program, film, 660, 1.0, 2.0), _band(f.program, film, 1760, 0.5, 2.0)
+        assert music > -45 and rain > -45
+        made, pieces = len(f.hub.asked()), sorted(p.name for p in f.media.glob(f"*/film-{f.film}-*.wav"))
+
+        changed = f.client.update_film(f.film, {"music_db": 9, "effects_db": -9})["film"]
+        assert changed["file"] == ""  # the film as it sounded is another film now
+        assert (changed["music_db"], changed["effects_db"]) == (9.0, -9.0)
+        assert [s["status"] for s in changed["scenes"]] == ["done", "done"]
+        second = f.join()
+        assert second["error"] == "" and second["file"] != first["file"]
+        assert len(f.hub.asked()) == made  # nothing is made anew: the mix alone
+        assert sorted(p.name for p in f.media.glob(f"*/film-{f.film}-*.wav")) == pieces
+        film = f.media / second["file"]
+        assert _band(f.program, film, 660, 1.0, 2.0) == pytest.approx(music + 9, abs=1.5)
+        assert _band(f.program, film, 1760, 0.5, 2.0) == pytest.approx(rain - 9, abs=1.5)
+
+        same = f.client.update_film(f.film, {"music_db": 9.0})["film"]  # the level it has: the joined film stays
+        assert same["file"] == second["file"]
+        with pytest.raises(HubError):  # past what the mix can do
+            f.client.update_film(f.film, {"music_db": 40})
+        assert f.client.film(f.film)["film"]["music_db"] == 9.0
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")

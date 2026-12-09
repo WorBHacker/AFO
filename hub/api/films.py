@@ -90,6 +90,9 @@ class Change(Photo):
     music: Literal["", "made", "file"] | None = None  # (53.4)
     music_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # («доделки» П7) as at its beginning
     music_path: str | None = Field(default=None, max_length=1000)  # the user's own file, on this computer
+    # (63.2а) how loud the music and the scenes' sounds are in the joined film, dB from the usual
+    music_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
+    effects_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
 
 
 class Scene(BaseModel):

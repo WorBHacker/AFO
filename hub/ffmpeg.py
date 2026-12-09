@@ -507,8 +507,8 @@ def _silenced(stretches: list[tuple[float, float]]) -> str:
 
 def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: list[tuple[Path, float]] | None = None,
         music: Path | None = None, effects: list[tuple[Path, float, float]] | None = None,
-        own_music: bool = False, mute: list[tuple[float, float]] | None = None,
-        cancel: threading.Event | None = None) -> None:  # fmt: skip
+        own_music: bool = False, mute: list[tuple[float, float]] | None = None, music_db: float = 0.0,
+        effects_db: float = 0.0, cancel: threading.Event | None = None) -> None:  # fmt: skip
     """The joined film with its added sound (53.5, blocking): the picture as it is - copied, not coded anew - and
     one sound track of `seconds`: the film's own sound (its scenes', when they have one), the scenes' made sounds
     (`effects`: file, the second it begins at, how long it is), music under the whole film (`music`: a shorter one
@@ -518,6 +518,8 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
     kind's frequency first (VOICE_CUT...), and its volume is that of what is left; `own_music` - the music is the
     user's file: as it is. `mute` (53.14) - the stretches of the film (begins, seconds) where its own sound is taken
     away: the scenes whose sound, as the video model filmed it, was not right - a made one is in `effects`.
+    (63.2а) `music_db`, `effects_db` - the person's own levels, dB from the kind's usual one: the music's, and the
+    scenes' sounds' - the made ones and the film's own, which is taken as it was filmed and moved by as much.
 
     Every sound is cut to its length where it is read (`-t` before its `-i`), and a track is made as long as the
     film by mixing it with silence of that length - nothing in the graph throws a sound's end away. Cut inside the
@@ -528,14 +530,15 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
     silence = f"anullsrc=channel_layout=stereo:sample_rate=48000:duration={seconds:.3f},aformat=sample_fmts=fltp"
     bed, said, spoken, at = [], [], [], 1
     if heard(program, source, cancel=cancel):
-        graph.append(f"[0:a]{SOUND}{_silenced(mute or [])}[own]")
+        moved = f",volume={effects_db:.1f}dB" if effects_db else ""
+        graph.append(f"[0:a]{SOUND}{_silenced(mute or [])}{moved}[own]")
         bed.append("[own]")
     for clip, begins, length in effects:
         length = min(length, seconds - begins)
         if length <= 2 * EFFECT_FADE_S:
             continue
         args += ["-t", f"{length:.3f}", "-i", str(clip)]
-        level = _level(loudness(program, clip, EFFECT_CUT, cancel=cancel), EFFECT_DB)
+        level = _level(loudness(program, clip, EFFECT_CUT, cancel=cancel), EFFECT_DB + effects_db)
         graph.append(f"[{at}:a]{EFFECT_CUT},{SOUND},{level},afade=t=in:d={EFFECT_FADE_S},"
                      f"afade=t=out:st={length - EFFECT_FADE_S:.3f}:d={EFFECT_FADE_S},"
                      f"adelay={round(begins * 1000)}:all=1[e{at}]")  # fmt: skip
@@ -547,7 +550,8 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
         again = max(0, math.ceil(seconds / long) - 1) if long else 0  # times it goes round after the first
         args += [*(["-stream_loop", str(again)] if again else []), "-t", f"{seconds:.3f}", "-i", str(music)]
         come, go = MUSIC_FADES_S
-        graph.append(f"[{at}:a]{cut + ',' if cut else ''}{SOUND},{_level(mean, MUSIC_DB)},afade=t=in:d={come},"
+        graph.append(f"[{at}:a]{cut + ',' if cut else ''}{SOUND},{_level(mean, MUSIC_DB + music_db)},"
+                     f"afade=t=in:d={come},"
                      f"afade=t=out:st={max(0.0, seconds - go):.3f}:d={go}[music]")  # fmt: skip
         bed.append("[music]")
         at += 1

@@ -41,6 +41,7 @@ SCENE_MODES = {"picture": N_("по фото"), "continue": N_("продолже�
 SCENE_LENGTHS = [("2", N_("2 с")), ("3", N_("3 с")), ("4", N_("4 с")), ("5", N_("5 с"))]
 JOINTS = [("cut", N_("Встык")), ("fade", N_("Плавно"))]
 MUSICS = [("", N_("Нет")), ("made", N_("По описанию")), ("file", N_("Свой файл"))]  # (53.6) the film's music
+LEVEL_DB = (-12.0, 12.0)  # (63.2а) how far a level of the film's mix goes from the usual, dB: as the hub's
 FADE_S = 0.5  # «Плавно»: a cross-fade at each joint
 BUSY = ("writing", "filming", "joining")
 
@@ -109,6 +110,7 @@ class FilmView(QObject):
         # (53.6) the added sound of a film not begun yet: the narrator's voice, the music - its kind, its
         # description, the user's own file (a path: sent once the film is begun)
         self._voice, self._music, self._music_words, self._music_path = "", "", "", ""
+        self._music_db, self._effects_db = 0.0, 0.0  # (63.2а) the mix's levels of a film not begun yet
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts, as the hub has them (/v1/sound)
         self._parts: list[dict[str, Any]] = []
         self._shown = 0  # the scene in the player; 0 - the joined film
@@ -383,6 +385,24 @@ class FilmView(QObject):
         said = tr("диктор: {voice}", voice=self.voiceName) if self.voice else tr("без диктора")
         music = tr({"": N_("без музыки"), "made": N_("музыка по описанию"), "file": N_("своя музыка")}[self.music])
         return f"{said} · {music}"
+
+    @Property(float, notify=changed)
+    def musicDb(self) -> float:
+        """(63.2а) How loud the film's music is in the joined film: dB from the usual level."""
+        return float(self._film.get("music_db") or 0.0) if self.hasFilm else self._music_db
+
+    @Property(float, notify=changed)
+    def effectsDb(self) -> float:
+        """(63.2а) How loud the scenes' sounds are in the joined film: dB from the usual level."""
+        return float(self._film.get("effects_db") or 0.0) if self.hasFilm else self._effects_db
+
+    @Slot(float, result=str)
+    def levelText(self, db: float) -> str:
+        """A level of the mix in words, beside its slider."""
+        whole = round(db)
+        if not whole:
+            return tr("как обычно")
+        return tr("громче на {db} дБ", db=whole) if whole > 0 else tr("тише на {db} дБ", db=-whole)
 
     @Property(bool, notify=changed)
     def addsSound(self) -> bool:
@@ -734,6 +754,7 @@ class FilmView(QObject):
         self._sound = bool(film.get("sound", True))
         self._voice, self._music = film.get("voice") or "", film.get("music") or ""
         self._music_words, self._music_path = film.get("music_words") or "", ""
+        self._music_db, self._effects_db = float(film.get("music_db") or 0.0), float(film.get("effects_db") or 0.0)
         if not film.get("file"):  # not joined yet: its latest scene filmed plays
             filmed = [s["n"] for s in self._scenes() if s["status"] == "done" and self._clip(s) is not None]
             self._shown = filmed[-1] if filmed else 0
@@ -899,6 +920,23 @@ class FilmView(QObject):
         self._music, self._music_path = "file", path
         self._added({"music_path": path}, N_("Файл музыки не взять: {error}"))
 
+    def _level(self, name: str, db: float, failed: str) -> None:
+        """(63.2а) A level of the film's mix chosen: whole dB within LEVEL_DB. The pieces of sound made stay - the
+        next «Собрать ролик» only mixes them anew."""
+        db = float(max(LEVEL_DB[0], min(LEVEL_DB[1], round(db))))
+        if db == (self.musicDb if name == "music_db" else self.effectsDb) or self.busy:
+            return
+        setattr(self, f"_{name}", db)
+        self._added({name: db}, failed)
+
+    @Slot(float)
+    def setMusicDb(self, db: float) -> None:
+        self._level("music_db", db, N_("Громкость музыки не изменить: {error}"))
+
+    @Slot(float)
+    def setEffectsDb(self, db: float) -> None:
+        self._level("effects_db", db, N_("Громкость звуков не изменить: {error}"))
+
     def _sound_part(self, call, failed: str) -> None:
         self.app._call(call, self._take_sound, lambda e: self.app.show_error(tr(failed, error=e)))
 
@@ -978,10 +1016,14 @@ class FilmView(QObject):
         added = {"voice": self._voice, "music": self._music if self._music != "file" else "",
                  "music_words": self._music_words}  # fmt: skip
         own = self._music_path if self._music == "file" else ""
+        # (63.2а) the mix's levels moved before the film is begun: the hub takes them of a film begun
+        mixed = {k: v for k, v in (("music_db", self._music_db), ("effects_db", self._effects_db)) if v}
 
         def ask() -> dict[str, Any]:
             if not film.get("id"):
                 made = client.new_film({k: v for k, v in (fields | added).items() if k != "photo"})["film"]
+                if mixed:
+                    made = client.update_film(made["id"], mixed)["film"]
                 if own:
                     # the hub may refuse the file (no sound, too large) - the film is begun all the same: it is
                     # opened with the reason said, and the next click is about it (the Studio's audit, Б19: the

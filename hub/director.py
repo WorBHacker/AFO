@@ -133,9 +133,11 @@ HEAR_USD = 0.2  # what the director's model's words on the sounds of one joining
 HEAR_TIMEOUT_S = 60.0  # one answer of it
 SHAPES = ("wide", "tall", "square")
 MODES = ("text", "picture", "continue", "frames")  # how a scene begins: film_scenes.mode
+LEVEL_DB = (-12.0, 12.0)  # (63.2а) how far the film's music and its scenes' sounds may go from their usual level
 FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "status", "error", "file", "fade",
                "tokens", "cost_usd", "checks", "checking", "sound", "voice", "music", "music_words",
-               "music_file")  # fmt: skip
+               "music_file",
+               "music_db", "effects_db")  # fmt: skip
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
                 "reason", "sound_words", "say", "heard", "speaks", "lips", "before")  # fmt: skip
 # («мелочи» С9) what of a scene's take before a new one is kept in its row (`before`, JSON) and given back
@@ -683,6 +685,20 @@ class Director:
             fields["music_words"] = _within(spec["music_words"], visual.SOUND_WORDS)
         return fields
 
+    # the film's fields that change how its joined file sounds, and nothing of its scenes: another value of one
+    # forgets the joined file alone (`change`)
+    HEARD = ("voice", "music", "music_words", "music_db", "effects_db")
+
+    @staticmethod
+    def _mixed(spec: dict[str, Any]) -> dict[str, Any]:
+        """How the film's added sound is mixed, as a request names it (63.2а) - a film begun alone has it: the
+        levels of its music and of its scenes' sounds, dB from the usual, within LEVEL_DB."""
+        fields: dict[str, Any] = {}
+        for name in ("music_db", "effects_db"):
+            if spec.get(name) is not None:
+                fields[name] = round(min(LEVEL_DB[1], max(LEVEL_DB[0], float(spec[name]))), 1)
+        return fields
+
     @staticmethod
     async def _music_source(path: str) -> Path:
         """The user's own music, a file on this computer (53.4): looked at - a sound, not too large."""
@@ -717,7 +733,7 @@ class Director:
         the film; another of them - the joined file is of the film as it sounded: forgotten, the scenes stay."""
         found = await self._film(film_id)
         fields = {k: spec[k] for k in ("idea", "seconds", "shape", "director", "fade") if spec.get(k) is not None}
-        fields |= self._added(spec)
+        fields |= self._added(spec) | self._mixed(spec)
         # («мелочи» С4) the user's own music is looked at here and copied last, just before the film is written: it
         # was copied first, and a check after it refused the change - the copy stayed nobody's, kept with the film
         music = await self._music_source(str(spec["music_path"])) if spec.get("music_path") else None
@@ -725,8 +741,7 @@ class Director:
             fields["music"] = "file"
         if fields.get("music", found["music"]) == "file" and music is None and not found["music_file"]:
             raise DirectorError(tr("выберите файл музыки"), 422)
-        heard = music is not None or any(k in fields and fields[k] != found[k] for k in ("voice", "music",
-                                                                                         "music_words"))  # fmt: skip
+        heard = music is not None or any(k in fields and fields[k] != found[k] for k in self.HEARD)
         if "idea" in fields:
             fields["idea"] = str(fields["idea"]).strip()
             if not fields["idea"]:
@@ -1632,7 +1647,7 @@ class Director:
                 await self._made(target, stop, lambda program, halt: ffmpeg.dub(
                     program, cut, target, seconds=added["seconds"], lines=made["lines"], music=made["music"],
                     effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute,
-                    cancel=halt))  # fmt: skip
+                    music_db=found["music_db"], effects_db=found["effects_db"], cancel=halt))  # fmt: skip
                 await asyncio.to_thread(self._unlink_pieces, film_id, used)
             elif added:  # the scenes' own sound was heard, and nothing is to be added: the film as it was joined
                 await asyncio.to_thread(os.replace, cut, target)
