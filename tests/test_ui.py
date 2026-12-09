@@ -2630,10 +2630,11 @@ def test_the_apps_own_fonts_and_icons(qapp):
 
 def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
     """Design.md, Д0.2: every radius, font size, gap and move of the window is a name of app/palette.py that QML reads
-    through Theme - the look changes in one place."""
+    through Theme - the look changes in one place. The moves as they are, whatever the computer asks (CI's ask for
+    less motion: every move 0 ms)."""
     from PySide6.QtQml import QQmlComponent, QQmlEngine
 
-    theme = Theme("dark")
+    theme = Theme("dark", "on")
     engine = QQmlEngine()
     engine.rootContext().setContextProperty("Theme", theme)
     names = [(kind, name, value) for kind, values in palette.SIZES.items() for name, value in values.items()]
@@ -2647,6 +2648,7 @@ def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
         assert made.property(f"{kind}_{name}") == value, (kind, name)
 
 
+@pytest.mark.system_motion  # this computer's own setting, not the tests' moving window (conftest)
 def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
     """Design.md, Д1.5: a hover or a press 120 ms, a menu or a sheet 200, a window 320. Where the person asks for
     less motion - Windows' «Анимация в Windows» off, or app.ini's ui/motion «off» - nothing moves: a menu and a sheet
@@ -6477,6 +6479,9 @@ def test_a_macs_window_takes_its_keys_where_macos_leaves_them(qapp):
         app.projects.openProject("p1")
         terms = app.terminals
         wait_until(lambda: terms.tabs and not app.bg.busy)
+        asked = len(client.tree_calls)  # before a terminal has the keys: Windows' F5 is a shell's key there
+        press(*refresh)
+        wait_until(lambda: len(client.tree_calls) > asked, message="⌘R did not refresh the project")
         assert not terms.panelOpen
         press(Qt.Key.Key_QuoteLeft, terminal)  # the old code on a Mac: nothing
         assert terms.panelOpen, "⌃` did not show the terminals"
@@ -6493,9 +6498,6 @@ def test_a_macs_window_takes_its_keys_where_macos_leaves_them(qapp):
         press(Qt.Key.Key_QuoteLeft, terminal)
         assert not terms.panelOpen
 
-        asked = len(client.tree_calls)
-        press(*refresh)
-        wait_until(lambda: len(client.tree_calls) > asked, message="⌘R did not refresh the project")
         tips = [str(i.property("tip")) for i in items_below(window.contentItem()) if i.property("tip")]
         assert ("Обновить дерево и git (⌘R)" if MAC else "Обновить дерево и git (F5)") in tips, tips
         menu = window.findChild(QObject, "projectMoreMenu").property("items").toVariant()
