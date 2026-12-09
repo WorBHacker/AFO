@@ -40,8 +40,10 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+from common import task_words
 from common.i18n import N_, tr
 from common.logging_setup import log_task_exception
+from common.task_words import CHAT_DELETED, MISSED, UNCHECKED  # a task's ends in words: the board's, the window's
 
 from . import (
     agent_tools,
@@ -120,11 +122,10 @@ ENDED = {"done": "done", "error": "failed", "cancelled": "cancelled"}  # a run's
 # a task's statuses, as the board counts them: checking - its run is done, the hub checks it; escalated - its check
 # did not pass in ROUNDS rounds, or cannot be made: a person is needed (16.3)
 STATUSES = ("done", "escalated", "failed", "cancelled", "skipped", "checking", "running", "pending")
-MISSED = {"failed": "failed", "skipped": "was skipped", "cancelled": "was cancelled", "escalated": "needs a person"}
-CHAT_DELETED = "its chat was deleted"  # a run's end when the user deleted its chat (portion 9, step 2)
+# (63.4г) why a task ended as it did - MISSED, CHAT_DELETED (portion 9, step 2), UNCHECKED and the rest - is said in
+# common/task_words.py: the hub fills those phrases, the window finds them again and says them in its language
 DONE_WHEN = "\n\nDONE WHEN (the hub checks it when you end; you cannot declare it done):\n"
 FILES_NOTE = "\n\nTHE FILES OF THIS TASK - their text is in your context (read_file gives more of a long one): "
-UNCHECKED = "the hub restarted before the task was checked: nobody checks it now"
 HUB_STOPS = "the hub stops"  # (A5) `_check`'s word for a check that ended while the hub stops: no verdict
 STOP_WAIT_S = 10.0  # (A5) the hub stops: how long a batch going on after a restart gets to let go (as an answer does)
 RESUMED = "[AFO hub] The hub restarted while you worked on this task. Look at where you stopped and go on."
@@ -283,10 +284,10 @@ def used_up(conn: sqlite3.Connection, run: dict[str, Any]) -> tuple[int, str | N
     round of its check, the going on after a restart - used to get them from zero."""
     steps = steps_made(conn, run["conversation_id"])
     if steps >= run["max_steps"]:
-        return steps, f"the step limit ({run['max_steps']}) was reached"
+        return steps, task_words.STEP_LIMIT.format(steps=run["max_steps"])
     spent = money_spent(conn, run["conversation_id"])
     if run["budget_usd"] is not None and spent >= run["budget_usd"]:
-        return steps, f"the task's budget (${run['budget_usd']:g}) was reached at ${spent:.4f}"
+        return steps, task_words.BUDGET.format(budget=f"{run['budget_usd']:g}", spent=f"{spent:.4f}")
     if run["seconds"] >= run["max_minutes"] * 60:  # the time it worked, its waits for the person left out (#9)
         return steps, TIME_LIMIT
     return steps, None
@@ -852,7 +853,7 @@ class AgentRunner:
                     continue
                 if row["status"] == "pending":  # nobody waits for it now
                     _mark(conn, row["coordinator"], row["task_id"], status="cancelled",
-                          detail="the hub restarted before it began", ended_at=utc_now())  # fmt: skip
+                          detail=task_words.NOT_BEGUN, ended_at=utc_now())  # fmt: skip
                 elif row["status"] == "checking" or row["criteria"]:
                     _mark(conn, row["coordinator"], row["task_id"], status="escalated", detail=UNCHECKED,
                           ended_at=utc_now())  # fmt: skip
@@ -1151,7 +1152,7 @@ class AgentRunner:
                     local[t["task_id"]] = model["id"] if model is not None and model["locality"] == "local" else None
                     if profile is None and t["status"] == "pending":
                         _mark(conn, coordinator, t["task_id"], status="failed", ended_at=utc_now(),
-                              detail=f"its agent «{t['agent']}» is gone")  # fmt: skip
+                              detail=task_words.AGENT_GONE.format(agent=t["agent"]))  # fmt: skip
                         t["status"] = "failed"
                 return profiles, local, _cloud(conn, coordinator)
 
@@ -1342,7 +1343,7 @@ class AgentRunner:
                 try:
                     clashed = await self._seed(parent_id, task, child_id)
                 except sandbox.SandboxError as exc:
-                    why = f"its sandbox could not start from what the tasks it waited for left: {exc}"
+                    why = task_words.SANDBOX.format(error=exc)
                     await self._finish(child_id, Outcome(status="error", detail=why))
                     return
                 if clashed:  # it is told before it begins
@@ -1425,7 +1426,7 @@ class AgentRunner:
                 return
             _steps, used = await self._db.acall(lambda conn: used_up(conn, get_run(conn, child_id)))
             if used:  # (#3) nothing is left of its limits for another round: a person looks
-                why = f"the check did not pass, and {used}"[:1000]
+                why = task_words.LIMIT.format(limit=used)[:1000]
                 await self._db.acall(lambda conn, why=why: _mark(conn, parent_id, task_id, status="escalated",
                                                                  ended_at=utc_now(), detail=why))  # fmt: skip
                 await self._told(parent_id)
@@ -1527,10 +1528,11 @@ class AgentRunner:
         elif found.get("blocked"):
             fields = {"status": "escalated", "detail": found["blocked"]}
         elif failed is not None or round_no >= ROUNDS:
-            short = "; ".join(missing) or verdict or "the check did not pass"
-            why = f"not passed after {ROUNDS} rounds: {short}"
+            short = "; ".join(missing) or verdict or task_words.NO_PASS
+            why = task_words.NOT_PASSED.format(rounds=ROUNDS, short=short)
             if failed is not None:
-                why = f"its run failed{f' ({failed})' if failed else ''}, and its check did not pass: {short}"
+                why = (task_words.RUN_FAILED_WHY.format(failed=failed, short=short) if failed
+                       else task_words.RUN_FAILED.format(short=short))  # fmt: skip
             fields = {"status": "escalated", "detail": why[:1000]}
         else:
             await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="running", verdict=verdict,
@@ -1776,7 +1778,7 @@ class AgentRunner:
             await self._finish(run_id, Outcome(status="error", detail=str(exc)))
         except Exception:
             log.exception("run %s did not start", run_id)
-            await self._finish(run_id, Outcome(status="error", detail="internal error"))
+            await self._finish(run_id, Outcome(status="error", detail=task_words.INTERNAL))
 
     async def _begin(self, run: dict[str, Any], *, local: bool, resume: bool, text: str | None) -> None:
         """Its turn for the GPU (a local run), then its chat run - under way."""

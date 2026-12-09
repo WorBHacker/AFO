@@ -596,6 +596,68 @@ def test_a_failed_task_skips_the_tasks_after_it(hub):  # noqa: F811
     assert "[c] «Ревьюер» — skipped: a failed" in board["output"]
 
 
+def test_the_windows_board_says_why_a_task_ended_in_the_windows_language(hub):  # noqa: F811
+    """63.4г (DirectorIssues, problem 54; Ю2): under a task's status the window's board showed the hub's `detail` as
+    it is written for the coordinator's model - «the step limit (1) was reached», «a failed» in a Russian window. The
+    board of a real batch through the window's rows: the hub's own phrases in the window's language - Russian, and
+    English when the window is English -, the coordinator's model reading what it read before. A phrase inside a
+    phrase is said too; what a model, a command or a program said inside one, and a text that is none of the hub's
+    phrases, stay as they were said."""
+    from app.ui.tasks_view import board_rows
+
+    tasks = batch(("a", "Зацикленный", "зациклись"), ("b", "Писатель", "Напиши"), ("c", "Ревьюер", "Сведи", ["a"]))
+    plug(hub, ByTask("cloudy", "cloud", {"Сделай дело": [[tasks]]}))
+    profile(hub, name="Зацикленный", model_id="cloudy/echo", tools=[], max_steps=1)
+    for name in ("Писатель", "Ревьюер"):
+        profile(hub, name=name, model_id="cloudy/echo", tools=[])
+    boss = profile(hub, name="Координатор", model_id="cloudy/echo", tools=["delegate_tasks"])
+    run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    assert ended(hub, run_id)["status"] == "done"
+    listed = hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]
+    rows = {row["id"]: row for row in board_rows(listed, {})}
+    assert (rows["a"]["statusText"], rows["a"]["detail"]) == ("не удалась", "предел шагов (1) исчерпан")
+    assert (rows["c"]["statusText"], rows["c"]["detail"]) == ("пропущена", "a — не удалась")
+    assert rows["b"]["detail"] == ""
+    (board,) = outputs(hub, run_id)  # the model's own reading: the hub's words, as they were
+    assert "[c] «Ревьюер» — skipped: a failed" in board["output"]
+
+    from common import i18n, task_words
+
+    said = {  # every phrase the hub makes, filled as the hub fills it
+        task_words.NOT_BEGUN: "хаб перезапустился раньше, чем задача началась",
+        task_words.UNCHECKED: "хаб перезапустился до проверки задачи: теперь её никто не проверит",
+        task_words.CHAT_DELETED: "её чат удалён",
+        task_words.AGENT_GONE.format(agent="Писатель"): "её агент «Писатель» удалён",
+        task_words.SANDBOX.format(error="файл занят"): (
+            "её копия проекта не собралась из того, что оставили задачи перед ней: файл занят"),
+        task_words.LIMIT.format(limit=task_words.BUDGET.format(budget="0.02", spent="0.0240")): (
+            "проверка не пройдена, и бюджет задачи ($0.02) исчерпан на $0.0240"),
+        task_words.LIMIT.format(limit=task_words.TIME_LIMIT): (
+            "проверка не пройдена, и время задачи вышло: дайте ей больше времени или задачу поуже"),
+        task_words.NOT_PASSED.format(rounds=3, short="criterion 1: exit code 1; criterion 2: no such file"): (
+            "проверка не пройдена и после 3-го круга: criterion 1: exit code 1; criterion 2: no such file"),
+        task_words.NOT_PASSED.format(rounds=3, short="INCOMPLETE"): (
+            "проверка не пройдена и после 3-го круга: не дотянула"),
+        task_words.RUN_FAILED.format(short=task_words.NO_PASS): (
+            "её работа кончилась ошибкой, и проверка не пройдена: проверка не пройдена"),
+        task_words.RUN_FAILED_WHY.format(failed="the server is overloaded (503)", short="criterion 1: x"): (
+            "её работа кончилась ошибкой (the server is overloaded (503)), и проверка не пройдена: criterion 1: x"),
+        task_words.INTERNAL: "внутренняя ошибка хаба",
+        "a failed; b-2 was skipped; c_3 was cancelled; d needs a person": (
+            "a — не удалась; b-2 — пропущена; c_3 — отменена; d — ждёт человека"),
+        "модель молчит": "модель молчит",  # not the hub's phrase: as it was said
+        "a failed; and then the disk was full": "a failed; and then the disk was full",
+        "закончил без отчёта": "закончил без отчёта",
+        "": "",
+    }  # fmt: skip
+    assert {detail: task_words.shown(detail) for detail in said} == said
+    i18n.set_language("en")  # an English window: English words - the window's, by its catalogue
+    assert task_words.shown(task_words.AGENT_GONE.format(agent="Writer")) == "its agent «Writer» was deleted"
+    assert task_words.shown("a failed; b was skipped") == "a failed; b was skipped"
+    assert task_words.shown(task_words.LIMIT.format(limit=task_words.STEP_LIMIT.format(steps=40))) == (
+        "the check did not pass, and the step limit (40) is used up")  # fmt: skip
+
+
 def test_local_tasks_take_the_gpu_one_at_a_time_grouped_by_model(hub):  # noqa: F811
     tasks = batch(("x", "Первый", "x"), ("y", "Второй", "y"), ("z", "Третий", "z"))
     provider = plug(hub, ByTask("fake", "local", {"Сделай дело": [[tasks]]}, pause=0.1, refs=("echo", "other")))

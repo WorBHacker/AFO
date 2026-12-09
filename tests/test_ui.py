@@ -9056,8 +9056,9 @@ def test_a_coordinators_board_in_the_window(qapp):
         assert (a["statusText"], a["tone"], a["model"], a["time"], a["cost"], a["check"]) == (
             "готово", "ok", MODELS[0]["name"], "12.0 с", "$0.01", "круг 2 из 3 · принято")  # fmt: skip
         assert (b["statusText"], b["tone"], b["check"]) == ("ждёт вас", "warn", "")
-        assert (c["statusText"], c["check"], c["detail"]) == ("нужен человек", "круг 3 из 3 · не дотянула",
-                                                              "not passed after 3 rounds: criterion 1")  # fmt: skip
+        # (63.4г) the hub's own phrase in the window's language; the criterion's line - as the check said it
+        assert (c["statusText"], c["check"]) == ("нужен человек", "круг 3 из 3 · не дотянула")
+        assert c["detail"] == "проверка не пройдена и после 3-го круга: criterion 1"
         assert (d["statusText"], d["after"], d["time"]) == ("ждёт очереди", "после a, c", "")
 
         # the task that waits: its request shows here, under the coordinator, named
