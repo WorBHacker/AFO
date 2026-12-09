@@ -893,6 +893,15 @@ Item {
                     tip: qsTr("Приложить файлы или картинки — их можно и перетащить в поле, и вставить Ctrl+V")
                     onClicked: fileDialog.open()
                 }
+                IconButton {  // (63.5) a file of a cloud by its share link, or any file by its address
+                    objectName: "attachLinkButton"
+                    implicitWidth: 32
+                    implicitHeight: 32
+                    iconName: "link"
+                    tip: qsTr("Приложить файл по ссылке — из облака или с сайта")
+                    onClicked: attachLink.openUp()
+                    LinkDialog { id: attachLink; objectName: "attachLink"; onTaken: (link) => App.attachLink(link) }
+                }
                 PlainButton {
                     id: send
                     // stops the answer - unless the model asked and the input holds the user's answer to it, or the

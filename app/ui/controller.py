@@ -54,6 +54,7 @@ from .goal_view import GoalView
 from .gpu_view import GpuView
 from .history_view import HistoryView
 from .install_view import InstallView
+from .link_files import LinkFiles, site_of
 from .mail_view import MailView
 from .mcp_view import McpView
 from .memory_view import MemoryView
@@ -337,9 +338,12 @@ class Controller(QObject):
         # files for the next message: {path, name, size, picture, key, state, got, why} - the state "reading" (read in
         # a thread: how far, `got`), "ready", "failed" (`why`; it can be read again), "big" (over MAX_FILE_BYTES: it
         # stays a row that says so, and does not go) (Design.md, Д10.7)
+        # (63.5) a file by its link is a row too: "loading" while the hub fetches it (`link` - its address, no `path`
+        # yet: it does not go with a message), then a file on this computer as the others - "ready", or "failed"
         self._files: list[dict[str, Any]] = []
         self._reader = FileReader(self)
         self._reader.read.connect(self._file_read)
+        self.links = LinkFiles(self)  # the files fetched by their links: the composer's, the Studio's, a film's
         self.attached = RowModel(self, ATTACH_ROLES)  # the same rows for the composer, kept in place
         self.attachmentsChanged.connect(lambda: self.attached.sync(self.attachments))
         self.modelChanged.connect(self.attachmentsChanged)  # «sees pictures?» is the model's
@@ -1302,6 +1306,7 @@ class Controller(QObject):
 
     def shutdown(self) -> None:
         self._reader.stop_all()  # a file read for the composer: no word of it any more
+        self.links.stop_all()  # nor of one the hub fetches by its link: nobody's now, the hub stops it (63.5)
         if self._drafts_timer.isActive():
             self._save_drafts()
         self.editor.write_drafts()  # an edit of the last moments: on the disk, for the next start (14.4)
@@ -2013,13 +2018,27 @@ class Controller(QObject):
         out = []
         for f in self._files:
             state, got = f.get("state", "ready"), f.get("got", f["size"])
+            fetched = state == "failed" and f.get("link") and not f["path"]  # (63.5) a link's file that did not come
             note = (self._reading_note(f) if state == "reading"
+                    else self._loading_note(f) if state == "loading"
                     else tr("больше {size} МБ — не отправится", size=MAX_FILE_BYTES // (1024 * 1024)) if state == "big"
+                    else tr("не скачался: {why}", why=f.get("why", "")) if fetched
                     else tr("не прочитался: {why}", why=f.get("why", "")) if state == "failed" else "")  # fmt: skip
+            # a file being fetched by its link is a file being read, to the row: its line, its words under the name;
+            # a site that does not say how large its file is - the line waits empty
+            percent = 100 if state == "ready" else round(100 * got / f["size"]) if f["size"] else 0
             out.append({"key": f.get("key", f["path"]), "name": f["name"], "size": file_size(f["size"]),
-                        "picture": f["picture"], "phase": state, "note": note,
-                        "percent": 100 if state == "ready" else round(100 * got / max(f["size"], 1))})  # fmt: skip
+                        "picture": f["picture"], "phase": "reading" if state == "loading" else state, "note": note,
+                        "percent": min(100, percent)})  # fmt: skip
         return out
+
+    @staticmethod
+    def _loading_note(f: dict[str, Any]) -> str:
+        """A file the hub is fetching by its link (63.5): how much has come - of how much, when the site said."""
+        got, size = f.get("got", 0), f["size"]
+        if size:
+            return tr("скачивается: {got} из {size}", got=file_size(got), size=file_size(size))
+        return tr("скачивается: {got}", got=file_size(got)) if got else tr("скачивается")
 
     @staticmethod
     def _reading_note(f: dict[str, Any]) -> str:
@@ -2049,6 +2068,9 @@ class Controller(QObject):
             got, whole = sum(f.get("got", 0) for f in reading), sum(f["size"] for f in reading)
             return tr("Читаю {reading} из {count} · {got} из {whole}", reading=len(reading), count=len(self._files),
                       got=file_size(got), whole=file_size(whole))  # fmt: skip
+        loading = sum(f.get("state") == "loading" for f in self._files)
+        if loading:  # (63.5) fetched by their links: each row says how far - a site may not say how large its file is
+            return tr("Скачиваю {loading} из {count}", loading=loading, count=len(self._files))
         ready = sum(f.get("state", "ready") == "ready" for f in self._files)
         if ready < len(self._files):
             return tr("{ready} из {count} готовы", ready=ready, count=len(self._files))
@@ -2107,6 +2129,40 @@ class Controller(QObject):
         for entry in began:
             self._reader.start(entry["key"], entry["path"])
 
+    @Slot(str)
+    def attachLink(self, link: str) -> None:
+        """«Файл по ссылке» (63.5): a file of a cloud by its share link, or any file by its address - a row at once,
+        the hub fetches it (hub/fetched.py) and the row says how far; fetched, it is a file on this computer as one
+        chosen from the disk. The same link twice is one row."""
+        link = link.strip()
+        if not link or any(f.get("link") == link for f in self._files):
+            return
+        if len(self._files) >= MAX_FILES:
+            self.show_error(tr("Не больше {count} файлов в одном сообщении", count=MAX_FILES))
+            return
+        entry = {"path": "", "link": link, "name": site_of(link), "size": 0, "key": LinkFiles.new_key(),
+                 "picture": False, "got": 0, "why": "", "began": time.monotonic(), "state": "loading"}  # fmt: skip
+        self._set_files([*self._files, entry])
+        self.links.start(entry["key"], link, "file", self._link_fetched)
+
+    def _link_fetched(self, fetch: dict[str, Any]) -> None:
+        """The hub's word of a file it fetches by its link: how far, that it has come (where it lies), or why not."""
+        for index, f in enumerate(self._files):
+            if f.get("key") != fetch.get("id") or f.get("state") != "loading":
+                continue
+            if fetch.get("state") == "done":
+                picture = bool(fetch.get("picture")) or Path(fetch["path"]).suffix.lower() in PICTURE_SUFFIXES
+                f = {**f, "path": fetch["path"], "name": fetch["name"], "size": fetch["got"], "got": fetch["got"],
+                     "picture": picture, "state": "ready"}  # fmt: skip
+            elif fetch.get("state") == "failed":
+                f = {**f, "state": "failed", "why": fetch.get("error", "")}
+            else:
+                f = {**f, "name": fetch.get("name") or f["name"], "got": fetch.get("got", 0),
+                     "size": fetch.get("total", 0)}  # fmt: skip
+            self._files[index] = f
+            self.attachmentsChanged.emit()
+            return
+
     def _file_read(self, key: str, got: int, why: str) -> None:
         """A file's reader says how far it has come, that it is all read, or why it is not."""
         for index, f in enumerate(self._files):
@@ -2119,25 +2175,43 @@ class Controller(QObject):
                 self.attachmentsChanged.emit()
                 return
 
+    def _unlink(self, f: dict[str, Any]) -> None:
+        """A row taken away: a file fetched by its link (63.5) is not wanted - the hub stops its fetch and removes
+        the file it fetched; a file of the person's own stays where it is."""
+        if f.get("link"):
+            self.links.drop(f.get("key", ""))
+
     @Slot(int)
     def removeAttachment(self, index: int) -> None:
         if 0 <= index < len(self._files):
             self._reader.stop(self._files[index].get("key", ""))
+            self._unlink(self._files[index])
             self._set_files([f for i, f in enumerate(self._files) if i != index])
 
     @Slot(int)
     def retryAttachment(self, index: int) -> None:
-        """A file that did not read («повторить»): read again."""
+        """A file that did not read («повторить»): read again - one that did not come by its link is fetched again."""
         if 0 <= index < len(self._files) and self._files[index].get("state") == "failed":
-            f = self._files[index] = {**self._files[index], "state": "reading", "got": 0, "why": "",
-                                      "began": time.monotonic()}  # fmt: skip
+            f = self._files[index]
+            if f.get("link") and not f["path"]:
+                self.links.drop(f["key"])  # the hub forgets the fetch that failed: this one is another
+                f = self._files[index] = {**f, "state": "loading", "got": 0, "size": 0, "why": "",
+                                          "key": LinkFiles.new_key(), "began": time.monotonic()}  # fmt: skip
+                self.attachmentsChanged.emit()
+                self.links.start(f["key"], f["link"], "file", self._link_fetched)
+                return
+            f = self._files[index] = {**f, "state": "reading", "got": 0, "why": "", "began": time.monotonic()}
             self.attachmentsChanged.emit()
             self._reader.start(f["key"], f["path"])
 
     @Slot()
     def clearUnsent(self) -> None:
-        """«Очистить»: the files that will not go - too large, not read - taken away."""
-        self._set_files([f for f in self._files if f.get("state", "ready") in ("ready", "reading")])
+        """«Очистить»: the files that will not go - too large, not read, not fetched - taken away."""
+        kept = ("ready", "reading", "loading")
+        for f in self._files:
+            if f.get("state", "ready") not in kept:
+                self._unlink(f)
+        self._set_files([f for f in self._files if f.get("state", "ready") in kept])
 
     def _clipboard(self):
         """The system clipboard - every read and write of the window's goes through here, so tests put a stand-in
@@ -2187,6 +2261,10 @@ class Controller(QObject):
             return
         text = text.strip()
         if (not text and not self._sendable()) or self.client is None:
+            self.restore_draft(here, text)
+            return
+        if any(f.get("state") == "loading" for f in self._files):  # (63.5) it would go without the file asked for
+            self.show_error(tr("Файл по ссылке ещё скачивается — дождитесь его или уберите из сообщения"))
             self.restore_draft(here, text)
             return
         if self._model_id not in self.models:
@@ -2274,6 +2352,8 @@ class Controller(QObject):
         def sent(conversation_id: str) -> None:
             self._sent(conversation_id, ends)
             settled(conversation_id)
+            for f in sending:  # (63.5) the hub keeps what went with the message: a fetched file's copy may go
+                self._unlink(f)
 
         def failed(error: Exception) -> None:
             settled(None, error)
@@ -2621,6 +2701,8 @@ class Controller(QObject):
                 self.audio_view.on_event(kind, payload)
         elif kind.startswith("enhance."):
             self.enhance_view.on_event(kind, payload)
+        elif kind.startswith("fetch."):  # a file by its link: how far, done, failed (63.5)
+            self.links.on_event(kind, payload)
         elif kind.startswith("gpu."):
             self.gpu_view.on_event(kind, payload)
         elif kind.startswith("setup."):
