@@ -2,6 +2,7 @@
 history and a streamed answer (no QML warnings allowed). Offscreen, software scene graph."""
 
 import base64
+import contextlib
 import copy
 import hashlib
 import itertools
@@ -12,6 +13,7 @@ import shutil
 import struct
 import sys
 import time
+import types
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
@@ -870,7 +872,9 @@ class FakeClient:
         self.film_calls.append(("update", film_id, fields))
         kept = {k: v for k, v in fields.items() if k in ("idea", "seconds", "shape", "fade", "checks", "sound",
                                                          "voice", "music", "music_words", "director",
-                                                         "retakes", "after")}  # fmt: skip
+                                                         "retakes", "after",
+                                                         "music_db", "effects_db", "voice_tempo",
+                                                         "subtitles", "bed_words")}  # fmt: skip
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
@@ -905,6 +909,19 @@ class FakeClient:
 
     def remove_sound(self, part):
         return self._sound_part("remove", part, state="missing", got=0)
+
+    def tune_film(self, film_id):  # (63.2б) «Сделать и послушать»: made already (`tunes`) - named; else it begins
+        self.film_calls.append(("tune", film_id))
+        made = getattr(self, "tunes", {}).get(film_id, "")
+        return (self._film(film_id) if made else self._film(film_id, status="joining", making="music")) | {
+            "tune": made}  # fmt: skip
+
+    def say_again(self, film_id, n):  # (63.2в) «Озвучить заново»: the scene's line gets its next reading
+        self.film_calls.append(("say", film_id, n))
+        film = next(f for f in self.films_list if f["id"] == film_id)
+        scene = next(s for s in film["scenes"] if s["n"] == n)
+        scene["say_take"] = scene.get("say_take", 0) + 1
+        return self._film(film_id, file="")
 
     def sound_pieces(self, limit=50):
         return {"pieces": copy.deepcopy(self.piece_list[:limit])}
@@ -19392,6 +19409,365 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         quick.close()
 
 
+@contextlib.contextmanager
+def sound_sheet(qapp, **film):
+    """(Stage 63.2) The window on «Режиссёр» with one film of the hub's open - four scenes filmed, `film`'s fields
+    over the usual ones - and every part of the engine of sound here: (quick, client, films, named). Real QML, no
+    screen; «Звук фильма…» is opened by `open_sound()`."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2", "tier": "video", "size": 832, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        scenes = film.pop("scenes", None) or film_scenes("done", "done", "done", "done")
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True,
+                              "voice": "", "music": "", "music_words": "", "music_file": "",
+                              "scenes": scenes} | film]  # fmt: skip
+        for part in client.sound_state["parts"]:
+            part["state"] = "ready"
+        client.sound_state["engine"]["ready"] = True
+        client.model_saved[""] = [{"roles": {"director": "llama-swap/coder"}}]
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available)
+        window = quick.window
+        studio = window.findChild(QObject, "studioView")
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 4)
+        director = item_named(studio, "directorView")
+        window.grabWindow()
+
+        def named(name):
+            return window.findChild(QObject, name) or item_named(window.contentItem(), name)
+
+        def open_sound():
+            click(window, item_named(director, "filmAdded"))
+            sheet = window.findChild(QObject, "soundSheet")
+            wait_until(lambda: sheet.property("opened"))
+            window.grabWindow()
+            return sheet
+
+        yield types.SimpleNamespace(quick=quick, app=app, client=client, films=films, window=window, named=named,
+                                    director=director, open_sound=open_sound)  # fmt: skip
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def slide_to(window, slider, share):
+    """A person's click on a slider's line, at this share of its width: the slider goes there."""
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtTest import QTest
+
+    click(window, slider)  # scrolled into sight, as a click does it
+    at = slider.mapToScene(QPointF(slider.width() * share, slider.height() / 2))
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     QPoint(round(at.x()), round(at.y())))  # fmt: skip
+    for _ in range(5):
+        QApplication.processEvents()
+
+
+def test_the_films_music_and_scene_sounds_have_their_levels_in_the_sound_sheet(qapp):
+    """63.2а (DirectorIssues: problem 20, recommendation У): «Звук фильма…» has two sliders - how loud the music and
+    the scenes' sounds are in the joined film, in whole dB around the usual level, each said in words. A slider moved
+    tells the hub once it rests; a film not begun keeps its levels and sends them when it is begun. The sheet, taller
+    now, scrolls in a low window. Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, music="made", music_words="calm piano", music_db=0.0, effects_db=-3.0) as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = s.open_sound()
+        music, sounds = s.named("filmMusicDb"), s.named("filmEffectsDb")
+        assert (music.property("from"), music.property("to"), music.property("stepSize")) == (-12, 12, 1)
+        assert music.property("value") == 0 and sounds.property("value") == -3
+        said = [item_saying(sheet.property("contentItem"), text) for text in ("как обычно", "тише на 3 дБ")]
+        assert all(item is not None for item in said)
+
+        calls = len(client.film_calls)
+        slide_to(window, music, 0.75)  # three quarters of the way: some 6 dB up, a whole number of them
+        louder = music.property("value")
+        assert louder in (6, 7) and len(client.film_calls) == calls  # not at each step of its way
+        wait_until(lambda: not s.app.bg.busy and len(client.film_calls) > calls)
+        assert client.film_calls[-1] == ("update", "f1", {"music_db": louder})
+        window.grabWindow()
+        assert films.musicDb == louder
+        assert item_saying(sheet.property("contentItem"), f"громче на {louder:g} дБ") is not None
+        slide_to(window, sounds, 0.0)
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"effects_db": -12.0}))
+        assert films.levelText(-12.0) == "тише на 12 дБ"
+        calls = len(client.film_calls)
+        films.setMusicDb(louder + 0.2)  # the level it has: nothing is sent
+        wait_until(lambda: not s.app.bg.busy)
+        assert len(client.film_calls) == calls
+
+        low = window.height()
+        try:  # a low window: the sheet is no taller than it, and its last button is reached by scrolling
+            assert sheet.property("height") > 560 - 40  # as tall as its rows while the window has the room
+            window.setHeight(560)
+            wait_until(lambda: window.grabWindow() and sheet.property("height") <= 560 - 40)
+            assert sheet.property("contentItem").property("interactive")
+            click(window, s.named("soundDone"))
+            wait_until(lambda: not sheet.property("opened"))
+        finally:
+            window.setHeight(low)
+
+        films.pick("")  # a film not begun: its levels wait for «Собрать сценарий»
+        calls = len(client.film_calls)
+        films.setEffectsDb(4.0)
+        wait_until(lambda: not s.app.bg.busy)
+        assert films.effectsDb == 4.0 and films.musicDb == 0.0 and len(client.film_calls) == calls
+        item_named(s.director, "filmIdea").setProperty("text", "Ролик о чайнике")
+        click(window, item_named(s.director, "filmWrite"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1][0] == "write")
+        new, mixed = client.film_calls[calls], client.film_calls[calls + 1]
+        assert new[0] == "new" and mixed == ("update", client.films_list[0]["id"], {"effects_db": 4.0})
+        assert films.effectsDb == 4.0
+
+
+def test_a_scenes_sheet_says_that_its_line_is_longer_than_the_scene(qapp):
+    """63.2г (DirectorIssues: problems 21 and 37, recommendations Ц and З2): a line written by hand longer than its
+    scene was found out from the joined film - the last scene's cut at the film's end, a speaking scene's lips
+    standing while the voice went on. Now the scene's sheet says it as the line is typed: about how long it is read,
+    how long the scene goes, and what follows - by the scene's place and by «Говорит в кадре»; a line that has its
+    room, and a film without a narrator, say nothing. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QObject
+
+    scenes = film_scenes("done", "done", "done", "done", s1={"say": "Тёплый свет для дома"})
+    with sound_sheet(qapp, voice="serena", scenes=scenes) as s:
+        films, window = s.films, s.window
+        sheet = window.findChild(QObject, "sceneSheet")
+
+        def opened(n):
+            click(window, item_named(s.director, f"filmEdit_{n}"))
+            wait_until(lambda: sheet.property("opened"))
+            window.grabWindow()
+            return window.findChild(QObject, "sceneSay"), window.findChild(QObject, "sceneSayNote")
+
+        def closed():
+            click(window, window.findChild(QObject, "sceneCancel"))
+            wait_until(lambda: not sheet.property("opened"))
+
+        line, note = opened(1)  # 4 s: a line of 20 letters is read in under two
+        assert line.property("text") == "Тёплый свет для дома" and not note.property("visible")
+        line.setProperty("text", "Тёплый свет для дома, который остаётся с вами на долгие годы и ещё дольше")
+        window.grabWindow()
+        assert note.property("visible")
+        assert note.property("text") == (
+            "Реплика читается около 6,1 с, а сцена идёт 4 с: диктор договорит уже в следующей сцене, и её реплика "
+            "начнётся позже. Сократите реплику или сделайте сцену длиннее.")  # fmt: skip
+        click(window, window.findChild(QObject, "sceneSpeaks"))  # the person in the frame says it
+        window.grabWindow()
+        assert "губы остановятся раньше голоса" in note.property("text")
+        click(window, item_saying(window.findChild(QObject, "sceneLength"), "5 с"))  # a longer scene: still short
+        window.grabWindow()
+        assert "а сцена идёт 5 с" in note.property("text")
+        line.setProperty("text", "Тёплый свет для дома на долгие годы")
+        window.grabWindow()
+        assert not note.property("visible") and note.property("text") == ""
+        closed()
+
+        line, note = opened(4)  # the film's last scene, 3 s
+        line.setProperty("text", "Лампа, которая остаётся с вами на долгие годы и ещё дольше")
+        window.grabWindow()
+        assert note.property("visible") and "сцена последняя — ролик кончится раньше" in note.property("text")
+        closed()
+        assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) != ""
+        films.setVoice("")  # no narrator: nobody reads the line
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) == ""
+
+
+def test_the_narrators_voice_and_the_films_music_are_heard_before_the_film_is_joined(qapp):
+    """63.2б (DirectorIssues: problem 16, recommendation П): the narrator's voice was chosen by its name alone, and
+    the music was heard only in the joined film. Now «Звук фильма…» has a player under the voice - the clip that
+    very voice reads by, another voice, another clip; no narrator, no player - and «Сделать и послушать» under the
+    music's words: the words as typed are kept first, the hub makes the music («Стоп» meanwhile), and when it says
+    the music is made - `film.tune` - the player of it appears; made already, it is here at once. Other words: the
+    music heard is not theirs. Real QML, mouse clicks, no screen."""
+    from pathlib import Path
+
+    with sound_sheet(qapp, voice="serena", music="made", music_words="calm piano") as s:
+        films, client, window, app = s.films, s.client, s.window, s.app
+        sheet = s.open_sound()
+        sample = s.named("filmVoiceSample")
+        assert sample.property("visible") and sample.property("source") == films.voiceSample
+        clip = Path(QUrl(films.voiceSample).toLocalFile())
+        assert clip.name == "serena.wav" and clip.is_file()  # the hub's own clip of that voice
+        films.setVoice("ryan")
+        wait_until(lambda: not app.bg.busy and films.voice == "ryan")
+        assert Path(QUrl(sample.property("source")).toLocalFile()).name == "ryan.wav"
+
+        button, note, player = s.named("filmTune"), s.named("filmTuneNote"), s.named("filmTunePlayer")
+        assert button.property("visible") and button.property("enabled") and not player.property("visible")
+        assert button.property("text") == "Сделать и послушать" and "около минуты" in note.property("text")
+        s.named("filmMusicWords").setProperty("text", "slow  jazz, a double bass")  # typed, not kept yet
+        calls = len(client.film_calls)
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("tune", "f1"))
+        assert client.film_calls[calls] == ("update", "f1", {"music_words": "slow jazz, a double bass"})
+        window.grabWindow()
+        assert films.tuneMaking and films.statusText == "делаю музыку…"
+        assert button.property("text") == "Стоп" and button.property("enabled")
+        assert note.property("text") == "делаю музыку…"
+
+        made = app.paths.media / "2026-12" / "film-f1-music-0123456789.wav"  # the hub says the music is made
+        made.parent.mkdir(parents=True, exist_ok=True)
+        made.write_bytes(b"RIFF")
+        ready = client._film("f1", status="ready", making="")["film"]
+        app.on_event({"type": "film.changed", "payload": {"film": ready}})
+        app.on_event({"type": "film.tune", "payload": {"id": "f1", "file": "2026-12/film-f1-music-0123456789.wav"}})
+        window.grabWindow()
+        assert not films.tuneMaking and player.property("visible")
+        assert Path(QUrl(player.property("source")).toLocalFile()) == made
+        assert button.property("text") == "Сделать и послушать" and "она же пойдёт в ролик" in note.property("text")
+
+        client.tunes = {"f1": "2026-12/film-f1-music-0123456789.wav"}  # pressed again: it is there, named at once
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("tune", "f1"))
+        assert not films.tuneMaking and player.property("visible")
+        films.setMusicWords("quiet piano")  # other words: what was heard is not their music
+        wait_until(lambda: not app.bg.busy and films.musicWords == "quiet piano")
+        window.grabWindow()
+        assert films.tuneSource == "" and not player.property("visible")
+
+        films.setVoice("")
+        wait_until(lambda: not app.bg.busy and films.voice == "")
+        window.grabWindow()
+        assert films.voiceSample == "" and not sample.property("visible")
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened"))
+
+
+def test_a_scenes_line_is_read_anew_by_a_click_and_the_narrator_has_a_pace(qapp):
+    """63.2в (DirectorIssues: problem 17, recommendation Р): a scene's sheet has «Озвучить заново» - for the line
+    as it is kept (typed over and not saved, the button waits; a scene with no line has none): a click asks the hub
+    for the line's next reading and says what to do next, the sheet staying open; «Звук фильма…» has the narrator's
+    pace - three choices, sent at once, and the note of a line too long for its scene counts by it; a film without
+    a narrator shows neither. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QObject
+
+    scenes = film_scenes("done", "done", "done", "done", s1={"say": "Тёплый свет для дома на долгие-долгие годы"})
+    with sound_sheet(qapp, voice="serena", voice_tempo=1.0, scenes=scenes) as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = window.findChild(QObject, "sceneSheet")
+        click(window, item_named(s.director, "filmEdit_1"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        again, line = window.findChild(QObject, "sceneSayAgain"), window.findChild(QObject, "sceneSay")
+        assert again.property("visible") and again.property("enabled")
+        line.setProperty("text", "Совсем другой текст")  # not saved yet: there is nothing of it to read anew
+        window.grabWindow()
+        assert not again.property("enabled")
+        line.setProperty("text", "Тёплый свет для дома на долгие-долгие годы")
+        window.grabWindow()
+        click(window, again)
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("say", "f1", 1))
+        assert sheet.property("opened") and "прозвучит по-новому" in s.app.flashText
+        note = window.findChild(QObject, "sceneSayNote")
+        assert not note.property("visible")  # 42 letters in 4 s: read in 3.5
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+        click(window, item_named(s.director, "filmEdit_2"))  # a scene with no line
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        assert not again.property("visible")
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+
+        sound = s.open_sound()
+        pace = s.named("filmTempo")
+        assert pace.property("visible") and films.tempo == "1"
+        assert [o["name"] for o in films.tempos] == ["Медленнее", "Как читает", "Быстрее"]
+        click(window, item_saying(pace, "Медленнее"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"voice_tempo": 0.9}))
+        assert films.tempo == "0.9"
+        # the same line at the slower pace: 3.9 s read - still within the scene's 4 s and a half more
+        assert films.sayNote(1, "Тёплый свет для дома на долгие-долгие годы", "", False) == ""
+        assert "около 5,5 с" in films.sayNote(1, "Тёплый свет для дома на долгие-долгие годы и ещё дольше нас", "",
+                                              False)  # fmt: skip
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sound.property("opened"))
+        films.setVoice("")
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        s.open_sound()
+        assert not pace.property("visible")  # no narrator: no pace to choose
+        click(window, s.named("soundDone"))
+
+
+def test_the_films_sound_of_its_surroundings_is_written_in_the_sound_sheet(qapp):
+    """63.2ж (DirectorIssues: problem 11, recommendation Х): «Звук фильма…» has «Фон» - what is heard around under
+    the whole film, in words: kept when the sheet closes, as the music's words are, shown again when it is opened;
+    a film with a background alone makes sound at the join; words longer than the hub keeps are said, not sent.
+    Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, bed_words="") as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = s.open_sound()
+        words = s.named("filmBedWords")
+        assert words.property("visible") and words.property("text") == "" and not films.bedWords
+        words.setProperty("text", "steady rain  on a street")
+        calls = len(client.film_calls)
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened") and not s.app.bg.busy and len(client.film_calls) > calls)
+        assert client.film_calls[-1] == ("update", "f1", {"bed_words": "steady rain on a street"})
+        assert films.bedWords == "steady rain on a street" and films.addsSound
+        s.open_sound()
+        assert words.property("text") == "steady rain on a street"
+        calls = len(client.film_calls)
+        films.setBedWords("rain " * 150)
+        wait_until(lambda: "длиннее 600 знаков" in s.app.flashText)
+        assert len(client.film_calls) == calls and films.bedWords == "steady rain on a street"
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened") and not s.app.bg.busy)
+        assert len(client.film_calls) == calls  # nothing typed: nothing sent
+
+
+def test_the_narrators_subtitles_are_switched_in_the_sound_sheet(qapp):
+    """63.2з (DirectorIssues: recommendation Ф): «Звук фильма…» has «Субтитры» for a film with a narrator - a click
+    tells the hub at once and a note says where the words will stand; a film without a narrator has no such switch;
+    a film not begun keeps it and sends it when it is begun. Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, voice="serena", subtitles=0) as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = s.open_sound()
+        switch = s.named("filmSubtitles")
+        assert switch.property("visible") and not switch.property("checked") and not films.subtitles
+        assert item_saying(sheet.property("contentItem"), "Субтитры") is not None
+        click(window, switch)
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"subtitles": True}))
+        window.grabWindow()
+        assert films.subtitles and switch.property("checked")
+        films.setVoice("")
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        window.grabWindow()
+        assert not switch.property("visible")  # nobody speaks: nothing to write under the picture
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened"))
+
+        films.pick("")  # a film not begun
+        calls = len(client.film_calls)
+        films.setVoice("ryan")
+        films.setSubtitles(True)
+        wait_until(lambda: not s.app.bg.busy)
+        assert films.subtitles and len(client.film_calls) == calls
+        item_named(s.director, "filmIdea").setProperty("text", "Ролик о чайнике")
+        click(window, item_named(s.director, "filmWrite"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1][0] == "write")
+        assert client.film_calls[calls + 1] == ("update", client.films_list[0]["id"], {"subtitles": True})
+
+
 def test_the_films_read_anew_do_not_undo_what_an_event_said(app):
     """The Studio's audit, Б19: the answer of `GET /v1/films` replaced what the window knew of the films, whatever
     had come meanwhile - «пишу сценарий…» again over a script an event had brought, a film begun meanwhile gone from
@@ -19872,6 +20248,21 @@ def test_a_scenes_card_says_what_sounds_in_it_and_the_listener_is_fetched_as_a_p
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_a_scenes_card_says_that_its_made_sound_did_not_come_out_and_is_left_out(qapp):
+    """63.2д (DirectorIssues: problem 24, recommendation Щ): a scene whose made sound the hub left out of the film -
+    no take of it was right - says so on its card, in the error's colour: why, that the scene goes without it, and,
+    in the hint, what came out and what to do. Real QML, no screen."""
+    out = {"made": {"file": "film-f1-fx-0123456789.wav", "heard": "музыка", "bad": "просили ветер, а слышна музыка",
+                    "mark": 0, "takes": 3, "out": True}}  # fmt: skip
+    with sound_sheet(qapp, scenes=film_scenes("done", "done", "done", "done", s1={"heard": out})) as s:
+        card = s.films.scenes[0]
+        assert card["heard"] == "Звук не получился: просили ветер, а слышна музыка — в ролике сцена без него"
+        assert card["heardBad"] and "Вышло: музыка" in card["heardHint"] and "другими словами" in card["heardHint"]
+        line = item_named(s.director, "filmHeard_1")
+        assert line.property("visible") and line.property("text") == card["heard"]
+        assert s.films.anyHeard and s.films.scenes[1]["heard"] == ""
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
@@ -22587,7 +22978,8 @@ def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
         # the form's own: the idea (read by its field and by its field's own check), the music's words, the button's
         # state - and what `canWrite` asks itself: the film's state, who writes the script
         form = {"Film.idea", "Film.musicWords", "Film.canWrite", "Film.state", "Film.busy", "Film.hasFilm",
-                "Film.director"}  # fmt: skip
+                "Film.director",
+                "Film.bedWords"}  # (63.2ж) the background's words: the form's own, as the music's  # fmt: skip
 
         click(window, idea)
         QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)

@@ -55,7 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 from common.picture_sizes import SECONDS, frames_for, scene_modes
 
 from . import audio_cpp, enhance, ffmpeg, hearing, model_settings, visual
@@ -110,9 +110,15 @@ MODE_WORDS = {
     "text": '- "text": by your words alone, nothing shown to the video model.',
 }  # fmt: skip
 # (52.6) asked only of a film whose video model films with sound
+# (63.2и; DirectorIssues: problem 15, recommendation О) the sounds named are those a sound model makes well: it gave
+# a low hum under 60 Hz for «wind», «a sip, a breath out» (53.7, measured) and a clear bark, clink and hiss
 SOUND_RULE = ('- "sound": English, one short sentence: what is heard in the scene - the place\'s own sounds, the '
               "product's, what moves in it. No music and no speech unless the idea asks for them. The video model "
-              "films the scene with this sound.\n")  # fmt: skip
+              "films the scene with this sound. Name sounds that have a shape of their own - a knock, steps, a "
+              "splash, a hiss, a clink, a pour, a click, an engine - one or two that the picture shows being made. "
+              'A steady air is no such sound: of "wind", "a breath", "silence", "ambience" a sound model makes a low '
+              "hum - where a scene has only air, name what the air moves (leaves rustling, a flag flapping, rain "
+              "on a roof).\n")  # fmt: skip
 # (53.3) asked of a film with a narrator: the line read while the scene goes
 SAY_CPS = 11  # characters a second a line may have: the voices read 12-14 (53.1) - a breath is left
 SAY_RULE = ('- "say": the narrator\'s line read while the scene goes, in the language of the idea - a voice-over that '
@@ -135,18 +141,23 @@ MUSIC = ("", "made", "file")  # films.music: none, made by its description, the 
 MUSIC_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")
 MUSIC_BYTES = 200 << 20
 SAY_GAP_S = (0.15, 0.25)  # a line begins this long after its scene does, and this long after the line before ends
+SAY_OVER_S = 0.3  # (63.2г) a speaking scene's line this much longer than the scene is said: the lips stop before it
 FX_TAKES = 3  # (53.13) a scene's made sound that is not right is made again, by the next seed: so many takes at most
 HEAR_USD = 0.2  # what the director's model's words on the sounds of one joining may cost
 HEAR_TIMEOUT_S = 60.0  # one answer of it
 SHAPES = ("wide", "tall", "square")
 MODES = ("text", "picture", "continue", "frames")  # how a scene begins: film_scenes.mode
+LEVEL_DB = (-12.0, 12.0)  # (63.2а) how far the film's music and its scenes' sounds may go from their usual level
+TEMPO = (0.8, 1.25)  # (63.2в) the narrator's pace, of the voice's own: slower than this drags, faster gabbles
 FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "status", "error", "file", "fade",
                "retakes", "after",
                "tokens", "cost_usd", "checks", "checking", "sound", "voice", "music", "music_words",
-               "music_file")  # fmt: skip
+               "music_file",
+               "music_db", "effects_db", "voice_tempo", "subtitles", "bed_words")  # fmt: skip
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
                 "reason", "sound_words", "say", "heard", "speaks", "lips", "before",
-                "takes", "edited", "proposed")  # fmt: skip
+                "takes", "edited", "proposed",
+                "say_take")  # fmt: skip
 # («мелочи» С9) what of a scene's take before a new one is kept in its row (`before`, JSON) and given back
 BEFORE = ("status", "job_id", "heard", "tries", "verdict", "reason")
 UNLOOKED = {"cfg": None, "tries": 0, "verdict": "", "reason": ""}  # a scene the look has said nothing of (51.1)
@@ -653,12 +664,16 @@ class Director:
         self._tasks: dict[str, asyncio.Task] = {}  # the films at work in the background: written, shot, joined
         self._locks: dict[str, asyncio.Lock] = {}  # a film's change, one at a time (`one_at_a_time`)
         self._waits_chat: set[str] = set()  # («доделки», after П11) films whose sound waits for a local answer
+        self._making: dict[str, str] = {}  # (63.2б) films a piece of whose sound alone is being made: "music"
 
     def shown(self, found: dict[str, Any]) -> dict[str, Any]:
         """A film as the window is told it and reads it: its row and («доделки», after П11) `waits` - "chat" while its
         sound waits for a local chat's answer to end before the models are unloaded; "" - nothing. It said «делаю
-        звук и склеиваю ролик…» all the while."""
-        return found | {"waits": "chat" if found.get("id") in self._waits_chat else ""}
+        звук и склеиваю ролик…» all the while. (63.2б) `making` - "music" while its music alone is made to be heard
+        (`tune`): the film is «joining» then, and nothing is joined."""
+        film_id = found.get("id")
+        return found | {"waits": "chat" if film_id in self._waits_chat else "",
+                        "making": self._making.get(film_id, "")}  # fmt: skip
 
     async def start(self) -> int:
         """Films a stopped hub left being written, shot or joined are ready again - the scenes not filmed are
@@ -827,6 +842,27 @@ class Director:
             fields["music_words"] = _within(spec["music_words"], visual.SOUND_WORDS)
         return fields
 
+    # the film's fields that change how its joined file sounds, and nothing of its scenes: another value of one
+    # forgets the joined file alone (`change`)
+    HEARD = ("voice", "music", "music_words", "music_db", "effects_db", "voice_tempo", "subtitles", "bed_words")
+
+    @staticmethod
+    def _mixed(spec: dict[str, Any]) -> dict[str, Any]:
+        """How the film's added sound is mixed, as a request names it (63.2а) - a film begun alone has it: the
+        levels of its music and of its scenes' sounds, dB from the usual, within LEVEL_DB; (63.2в) the narrator's
+        pace, within TEMPO."""
+        fields: dict[str, Any] = {}
+        for name in ("music_db", "effects_db"):
+            if spec.get(name) is not None:
+                fields[name] = round(min(LEVEL_DB[1], max(LEVEL_DB[0], float(spec[name]))), 1)
+        if spec.get("voice_tempo") is not None:
+            fields["voice_tempo"] = round(min(TEMPO[1], max(TEMPO[0], float(spec["voice_tempo"]))), 2)
+        if spec.get("subtitles") is not None:  # (63.2з) the narrator's lines drawn into the picture
+            fields["subtitles"] = int(bool(spec["subtitles"]))
+        if spec.get("bed_words") is not None:  # (63.2ж) the sound of the surroundings under the whole film
+            fields["bed_words"] = _within(spec["bed_words"], visual.SOUND_WORDS)
+        return fields
+
     @staticmethod
     async def _music_source(path: str) -> Path:
         """The user's own music, a file on this computer (53.4): looked at - a sound, not too large."""
@@ -861,7 +897,7 @@ class Director:
         the film; another of them - the joined file is of the film as it sounded: forgotten, the scenes stay."""
         found = await self._film(film_id)
         fields = {k: spec[k] for k in ("idea", "seconds", "shape", "director", "fade") if spec.get(k) is not None}
-        fields |= self._added(spec)
+        fields |= self._added(spec) | self._mixed(spec)
         # («мелочи» С4) the user's own music is looked at here and copied last, just before the film is written: it
         # was copied first, and a check after it refused the change - the copy stayed nobody's, kept with the film
         music = await self._music_source(str(spec["music_path"])) if spec.get("music_path") else None
@@ -869,8 +905,7 @@ class Director:
             fields["music"] = "file"
         if fields.get("music", found["music"]) == "file" and music is None and not found["music_file"]:
             raise DirectorError(tr("выберите файл музыки"), 422)
-        heard = music is not None or any(k in fields and fields[k] != found[k] for k in ("voice", "music",
-                                                                                         "music_words"))  # fmt: skip
+        heard = music is not None or any(k in fields and fields[k] != found[k] for k in self.HEARD)
         if "idea" in fields:
             fields["idea"] = str(fields["idea"]).strip()
             if not fields["idea"]:
@@ -1606,9 +1641,11 @@ class Director:
         fades. What cannot be made is refused here, before anything begins."""
         starts = [sum(lengths[:k]) - k * fade for k in range(len(lengths))]
         plan: dict[str, Any] = {"seconds": sum(lengths) - (len(lengths) - 1) * fade, "lines": [], "effects": [],
-                                "music": None, "voice": found["voice"]}  # fmt: skip
-        if found["voice"]:
-            plan["lines"] = [(starts[k], s["say"]) for k, s in enumerate(found["scenes"]) if s["say"]]
+                                "music": None, "voice": found["voice"],
+                                "tempo": float(found.get("voice_tempo") or 1.0)}  # fmt: skip
+        if found["voice"]:  # (63.2в) each with which reading of it the scene has
+            plan["lines"] = [(starts[k], s["say"], int(s.get("say_take") or 0))
+                             for k, s in enumerate(found["scenes"]) if s["say"]]  # fmt: skip
         plan["lips"] = await self._speaking(found, jobs, starts, lengths)
         if found["music"] == "made":
             if not found["music_words"]:
@@ -1630,7 +1667,99 @@ class Director:
         if found["sound"] and await self._sound.ready("listener"):
             plan["own"] = [(starts[k], s, lengths[k], job) for k, (s, job) in enumerate(
                 zip(found["scenes"], jobs, strict=True)) if s["sound_words"] and job.get("sound")]  # fmt: skip
-        return plan if plan["lines"] or plan["effects"] or plan["music"] or plan["own"] else None
+        # (63.2ж; DirectorIssues: problem 11, recommendation Х) one sound of the surroundings under the whole film,
+        # made by the part that makes the scenes' sounds
+        plan["bed"] = found.get("bed_words") or ""
+        if plan["bed"] and not await self._sound.ready("effects"):
+            raise DirectorError(tr("«{part}» не установлено: «Звук фильма» → «Скачать»",
+                                   part=tr(audio_cpp.PARTS["effects"]["name"])), 422)  # fmt: skip
+        return plan if plan["lines"] or plan["effects"] or plan["music"] or plan["own"] or plan["bed"] else None
+
+    @one_at_a_time
+    async def say_again(self, film_id: str, n: int) -> dict[str, Any]:
+        """«Озвучить заново» (63.2в; DirectorIssues: problem 17, recommendation Р): scene `n`'s line gets its next
+        reading - the same words by the same voice, read by other seeds (`Sound.speak`: `take`) - when the film is
+        joined next. The joined file is of the reading before: forgotten; the scene's clip stays. A scene with no
+        line, a film with no narrator - there is nothing to read."""
+        found = await self._film(film_id)
+        scene = next((s for s in found["scenes"] if s["n"] == n), None)
+        if scene is None:
+            raise DirectorError(tr("нет такой сцены"), 404)
+        if not found["voice"] or not scene["say"]:
+            raise DirectorError(tr("у сцены нет реплики диктора — озвучивать нечего"), 422)
+
+        def write(conn: sqlite3.Connection) -> None:
+            update_scene(conn, film_id, n, say_take=int(scene.get("say_take") or 0) + 1)
+            update_film(conn, film_id, file="")
+
+        await self._db.acall(write)
+        return await self._changed(film_id)
+
+    async def _length(self, found: dict[str, Any]) -> float:
+        """(63.2б) How long the film is as its scenes stand, before it is joined - what its music is made for: a
+        scene filmed is as long as its clip, one not filmed yet as its frames at the video model's rate; less the
+        film's fades, as it was joined last. The join counts the same way by the clips alone (`_added_sound`)."""
+        fps = int((await self.video_model(found))["clip"]["fps"])
+        jobs = await self._db.acall(lambda conn: [
+            visual.job(conn, s["job_id"]) if s["job_id"] and s["status"] == "done" else None
+            for s in found["scenes"]])  # fmt: skip
+        lengths = [job["frames"] / job["fps"] if job is not None else scene["frames"] / fps
+                   for scene, job in zip(found["scenes"], jobs, strict=True)]  # fmt: skip
+        return sum(lengths) - (len(lengths) - 1) * float(found["fade"] or 0.0)
+
+    @one_at_a_time
+    async def tune(self, film_id: str) -> tuple[dict[str, Any], str]:
+        """«Сделать и послушать» (63.2б; DirectorIssues: problem 16, recommendation П): the film's music by its
+        description, made now - before the film is joined, where it could only be heard. (The film, the music's
+        file relative to data/media): the piece is there already - named at once; else '' and the film as its
+        making begins - in the background, «joining» with `making` "music", stopped by the film's «Стоп»; when it
+        is made, `film.tune` {id, file} says so. The piece is the one the join takes (`_pieces`: the same words,
+        the same length to a second) - a film whose length changes since has its music made anew then. No made
+        music, no words for it, no scenes to tell its length by, the part not here - refused before anything
+        begins."""
+        found = await self._film(film_id)
+        if found["music"] != "made" or not found["music_words"]:
+            raise DirectorError(tr("напишите, какая музыка нужна фильму: «Звук фильма» → «Музыка»"), 422)
+        if not found["scenes"]:
+            raise DirectorError(tr("сначала соберите сценарий — музыка делается на длину ролика"), 422)
+        seconds = await self._length(found)
+        path = await asyncio.to_thread(self._piece, film_id, "music", found["music_words"], round(seconds))
+        if await asyncio.to_thread(path.is_file):
+            return self.shown(found), path.relative_to(self.media).as_posix()
+        if not await self._sound.ready("music"):
+            raise DirectorError(tr("«{part}» не установлено: «Звук фильма» → «Скачать»",
+                                   part=tr(audio_cpp.PARTS["music"]["name"])), 422)  # fmt: skip
+        self._stops[film_id] = asyncio.Event()
+        self._sound.persons()  # the person's own: the card given away is theirs again (Б2)
+        self._making[film_id] = "music"
+        began = await self._changed(film_id, status="joining", error="")
+        self._tasks[film_id] = asyncio.create_task(self._background(film_id, self._tune(found, path, seconds)))
+        return began, ""
+
+    async def _tune(self, found: dict[str, Any], path: Path, seconds: float) -> None:
+        """(63.2б) The film's music made into `path`, the card held for it; the film is ready again whatever came
+        of it - a failure in its words, «Стоп» without any."""
+        film_id, error = found["id"], ""
+        stop = self._stops[film_id]
+
+        async def waits(chat: bool) -> None:  # as a join's sound says what it waits for («доделки», after П11)
+            (self._waits_chat.add if chat else self._waits_chat.discard)(film_id)
+            await self._changed(film_id)
+
+        try:  # (63.2к) its words in English for the engine, asked before the card is taken - as the join asks
+            words = await self._english(found, found["music_words"], "music", {"spent": 0.0, "off": ""}, stop)
+            async with self._sound.working(stop, waits):
+                await self._sound.music(path, stop, words=words, seconds=seconds)
+        except SoundError as exc:
+            error = "" if stop.is_set() else str(exc)
+        finally:
+            self._stops.pop(film_id, None)
+            self._making.pop(film_id, None)
+            self._waits_chat.discard(film_id)
+            await self._changed(film_id, status="ready", error=error)
+        if not error and await asyncio.to_thread(path.is_file):
+            await self._bus.publish("film.tune", {"id": film_id, "file": path.relative_to(self.media).as_posix()},
+                                    persist=False)  # fmt: skip
 
     async def _speaking(self, found: dict[str, Any], jobs: list[dict[str, Any]], starts: list[float],
                         lengths: list[float]) -> list[tuple[Any, ...]]:  # fmt: skip
@@ -1653,16 +1782,23 @@ class Director:
         return [(k, said.index(k), found["scenes"][k], jobs[k], starts[k], lengths[k]) for k in speaking]
 
     async def _lips(self, found: dict[str, Any], plan: dict[str, Any], lines: list[tuple[Path, float]],
-                    clips: list[tuple[Path, float]], stop: asyncio.Event) -> None:  # fmt: skip
+                    clips: list[tuple[Path, float]], stop: asyncio.Event) -> list[str]:  # fmt: skip
         """(57.4) The speaking scenes' clips in `clips` in place of their own: each through «Губы под голос», a job
         of the Studio's in turn with the rest - the card is the Studio's for it. Its voice is its line where the
         film says it (`lines`: the narrator's, placed), silence around it, as long as the scene; its sound stays the
-        clip's own. One made before from the same clip and the same line is taken again."""
-        film_id = found["id"]
+        clip's own. One made before from the same clip and the same line is taken again. (63.2г; DirectorIssues:
+        problem 37, recommendation З2) What is to be said of them: a line that goes on past its scene - the voice is
+        heard in the next one, where no mouth moves to it; the film's last scene is not said here - its line is cut
+        with the film (`_pieces`: «диктор не уместился»)."""
+        film_id, notes = found["id"], []
         for k, line, scene, job, at, seconds in plan["lips"]:
             if stop.is_set():
                 raise SoundError(tr("остановлено"))
             voice, begins = lines[line]
+            over = begins + await asyncio.to_thread(seconds_of, voice) - (at + seconds)
+            if over > SAY_OVER_S and k != len(clips) - 1:
+                notes.append(tr("сцена {n}: реплика длиннее сцены на {over} с — губы остановятся раньше голоса",
+                                n=scene["n"], over=decimal(f"{over:.1f}")))  # fmt: skip
             offset = round(max(0.0, begins - at), 3)
             key = hashlib.sha256(repr((job["id"], voice.name, offset, round(seconds, 3))).encode()).hexdigest()[:16]
             kept = scene["lips"]
@@ -1678,6 +1814,7 @@ class Director:
                 raise visual.VisualError(tr("губы сцены {n} не сделаны: {error}", n=scene["n"],
                                             error=tr("видео не собрано")))  # fmt: skip
             clips[k] = (path, clips[k][1])
+        return notes
 
     async def _lipped(self, found: dict[str, Any], scene: dict[str, Any], job: dict[str, Any], voice: Path,
                       offset: float, seconds: float, stop: asyncio.Event) -> dict[str, Any]:  # fmt: skip
@@ -1724,29 +1861,121 @@ class Director:
                 todo.append((path, make))
             return path
 
-        # "clip": read by the voice's clip (53.8) - a line read before that, by the model's own voices, is not kept
-        said = [(place("say", lambda p, t=text: self._sound.speak(p, stop, text=t, voice=plan["voice"]),
-                       "clip", plan["voice"], text), at) for at, text in plan["lines"]]  # fmt: skip
+        tempo = float(plan.get("tempo") or 1.0)
+
+        def read(text: str, take: int) -> Callable[[Path], Awaitable[Path]]:
+            """What reads a line into its file. (63.2в) `take` - which reading of it this is; a narrator of another
+            pace than the voice's own has the line read as the voice reads and brought to the pace by ffmpeg - its
+            pitch stays, its length changes: everything after goes by the file's own length."""
+
+            async def make(path: Path) -> Path:
+                if tempo == 1.0:
+                    return await self._sound.speak(path, stop, text=text, voice=plan["voice"], take=take)
+                own = path.with_name(f"{path.stem}.read{path.suffix}")
+                try:
+                    await self._sound.speak(own, stop, text=text, voice=plan["voice"], take=take)
+                    await self._studio.with_ffmpeg(path, lambda program: ffmpeg.paced(program, own, path, tempo))
+                finally:
+                    with contextlib.suppress(OSError):
+                        await asyncio.to_thread(own.unlink, True)
+                return path
+
+            return make
+
+        def named(text: str, take: int) -> tuple[Any, ...]:
+            """What a line's file is named by. "clip": read by the voice's clip (53.8) - a line read before that, by
+            the model's own voices, is not kept. The first reading at the voice's own pace is named as it always
+            was: a film joined before keeps its lines."""
+            first = ("clip", plan["voice"], text)
+            return first if not take and tempo == 1.0 else (*first, take, tempo)
+
+        said = [(place("say", read(text, take), *named(text, take)), at) for at, text, take in plan["lines"]]
         sounds = [{"scene": scene, "at": at, "seconds": length, "takes": [],
+                   # (63.2д) made in place of the scene's own sound, which was not right (`_own`): the better of
+                   # the two is the film's (`_replaced`) - such a one is never left out as wrong by itself
+                   "own": scene["n"] in (plan.get("amiss") or ()),
                    # (the Studio's audit, Б1) the scene's number: two scenes of one length with the same words had
                    # one file between them, and the joining failed at the second
                    "path": self._piece(film_id, "fx", scene["n"], scene["sound_words"], round(length, 2))}
                   for at, scene, length in plan["effects"]]  # fmt: skip
+        # (63.2к) the joining's questions to the director's model about its sounds - whether one fits, what a
+        # description is in English: one purse (HEAR_USD), one «it does not answer»
+        hears: dict[str, Any] = {"spent": 0.0, "off": ""}
+        english: dict[str, str] = {}
+
+        async def worded(text: str, kind: str) -> str:
+            """(63.2к) A description as the engine of sound is given it - in English: asked once a joining, and only
+            of a piece that is to be made now. The piece stays named by the person's own words."""
+            if text not in english:
+                english[text] = await self._english(found, text, kind, hears, stop)
+            return english[text]
+
         music = plan["music"]
         if isinstance(music, str):
-            music = place("music", lambda p: self._sound.music(p, stop, words=plan["music"], seconds=seconds),
-                          plan["music"], round(seconds))  # fmt: skip
-        await self._takes(found, sounds, todo, stop)
+            key = (plan["music"], round(seconds))
+            tune = music if self._piece(film_id, "music", *key).is_file() else await worded(music, "music")
+            music = place("music", lambda p: self._sound.music(p, stop, words=tune, seconds=seconds), *key)
+        bed = None  # (63.2ж) the surroundings' sound, as long as the film: named by its words and that length
+        if plan.get("bed"):
+            key = (plan["bed"], round(seconds))
+            air = plan["bed"] if self._piece(film_id, "bed", *key).is_file() else await worded(plan["bed"], "sound")
+            bed = place("bed", lambda p: self._bed(p, stop, words=air, seconds=seconds), *key)
+        await self._takes(found, sounds, todo, stop, hears, worded)
         lines, free, note = [], 0.0, ""
-        for path, at in said:
+        spoken = []  # (63.2з) each line as it is said: when it begins, how long its reading is, its words
+        for (path, at), (_at, text, _take) in zip(said, plan["lines"], strict=True):
             begins = max(at + SAY_GAP_S[0], free)
-            free = begins + await asyncio.to_thread(seconds_of, path) + SAY_GAP_S[1]
+            long = await asyncio.to_thread(seconds_of, path)
+            free = begins + long + SAY_GAP_S[1]
             lines.append((path, begins))
+            spoken.append((begins, long, text))
         if lines and free - SAY_GAP_S[1] > seconds + 0.05:
             note = tr("диктор не уместился в фильм на {over} с — сократите его текст",
                       over=f"{free - SAY_GAP_S[1] - seconds:.1f}")  # fmt: skip
-        return {"lines": lines, "effects": [(fx["path"], fx["at"], fx["seconds"]) for fx in sounds], "music": music,
-                "note": note}  # fmt: skip
+        # (63.2д) a made sound the director's model called wrong take after take is not the film's (`_takes`: `out`);
+        # its file is kept all the same (`kept`)
+        mixed = [fx for fx in sounds if not fx["out"]]
+        return {"lines": lines, "effects": [(fx["path"], fx["at"], fx["seconds"]) for fx in mixed], "music": music,
+                "note": note, "kept": [fx["path"] for fx in sounds], "spoken": spoken, "bed": bed}  # fmt: skip
+
+    async def _bed(self, path: Path, stop: asyncio.Event, *, words: str, seconds: float) -> Path:
+        """(63.2ж) The sound of the film's surroundings into `path`, as long as the film. Inside `Sound.working`.
+        The model makes EFFECT_S at most at once: a longer film has the piece go round, cross-faded (`ffmpeg.looped`).
+        With the listener here a take is measured as a scene's sound is - what it is named, where its energy lies
+        (`hearing.fault`) - and one that came out as a hum or as silence is made again, FX_TAKES at most, the first
+        without a fault kept; no model is asked: under a whole film any sound of the place fits."""
+        long = min(seconds, audio_cpp.EFFECT_S[1])
+        listens = await self._sound.ready("listener")
+        takes: list[tuple[bool, int, Path]] = []
+        try:
+            for n in range(FX_TAKES if listens else 1):
+                if stop.is_set():
+                    raise SoundError(tr("остановлено"))
+                take = path.with_name(f"{path.stem}.take{n}{path.suffix}")
+                await self._sound.effect(take, stop, words=words, seconds=long, take=n)
+                amiss = False
+                if listens:
+                    try:
+                        labels = await self._sound.listen(take, stop)
+                        bands = await self._studio.ffmpeg_asks(lambda program, t=take: ffmpeg.bands(program, t))
+                        amiss = bool(hearing.fault(labels, bands))
+                    except SoundError, visual.VisualError:
+                        if stop.is_set():
+                            raise SoundError(tr("остановлено")) from None
+                takes.append((amiss, n, take))
+                if not amiss:
+                    break
+            best = min(takes)[2]
+            if seconds > long + 0.5:
+                await self._studio.with_ffmpeg(
+                    path, lambda program: ffmpeg.looped(program, best, path, seconds=seconds))  # fmt: skip
+            else:
+                await asyncio.to_thread(os.replace, best, path)
+        finally:
+            for _amiss, _n, take in takes:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(take.unlink, True)
+        return path
 
     async def _own_heard(self, found: dict[str, Any], scene: dict[str, Any], job: dict[str, Any],
                          hears: dict[str, Any], stop: asyncio.Event) -> dict[str, Any] | None:  # fmt: skip
@@ -1818,9 +2047,43 @@ class Director:
         made["effects"] = [fx for fx in made["effects"] if fx[1] not in out]
         return mute
 
+    async def _english(self, found: dict[str, Any], text: str, kind: str, hears: dict[str, Any],
+                       stop: asyncio.Event) -> str:  # fmt: skip
+        """(63.2к; DirectorIssues: problem 44, recommendation П2) A description of music or of a sound (`kind`) as
+        the engine of sound is given it. The models of sound were taught on English, and a description written in
+        Russian went to them as it was: now the director's model - the film's, else the role's - puts it into
+        English first (`hearing.english_question`). Asked as a sound's fitness is asked (`_fits`): of the joining's
+        purse, a model on this computer thinking less, «Выгрузить» stopping the film. The words as they are - when
+        they are English already by their letters, there is no model, the purse is spent, or it does not answer:
+        the film is made all the same, as before; a model that did not answer in time is not asked again in this
+        joining."""
+        if not hearing.foreign(text) or hears["off"] or stop.is_set():
+            return text
+        chosen = found["director"] or await self._db.acall(role_model)
+        if not chosen or hears["spent"] >= HEAR_USD:
+            return text
+        system, prompt, form = hearing.english_question(text, kind)
+        local = self._judge.local(chosen)
+        asking = self._studio.asking(stop.set) if local else contextlib.nullcontext()
+        shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}
+        try:
+            with asking:
+                said = await self._judge.complete(
+                    chosen, system, prompt, hearing.english_reader(visual.SOUND_WORDS), conversation_id=None,
+                    meta={"purpose": "director", "film_id": found["id"]}, form=form, timeout_s=HEAR_TIMEOUT_S,
+                    cancel=stop, **shorter)  # fmt: skip
+        except JudgeError as exc:
+            await self._paid(found["id"], hears, exc.tokens, exc.cost_usd)
+            if exc.kind != "form":  # it did not answer at all: the rest of this joining goes without it
+                hears["off"] = str(exc)
+            log.warning("film %s: a description goes to the engine of sound as it is written: %s", found["id"], exc)
+            return text
+        await self._paid(found["id"], hears, said["tokens"], said["cost_usd"])
+        return said["english"]
+
     async def _takes(self, found: dict[str, Any], sounds: list[dict[str, Any]],
-                     todo: list[tuple[Path, Callable[[Path], Awaitable[Path]]]],
-                     stop: asyncio.Event) -> None:  # fmt: skip
+                     todo: list[tuple[Path, Callable[[Path], Awaitable[Path]]]], stop: asyncio.Event,
+                     hears: dict[str, Any], worded: Callable[[str, str], Awaitable[str]]) -> None:  # fmt: skip
         """The pieces to be made (`todo`) and the scenes' sounds (`sounds`: scene, seconds, path) - made, the card
         held for all of a round in a row. (53.13) With the listener here a scene's sound is heard once made: what
         sounds in it, where its energy lies, whether that is what the scene asks for (`_verdict`). One that is not
@@ -1829,7 +2092,6 @@ class Director:
         director's model is asked between the rounds, the card given: its answer may come from the card."""
         film_id = found["id"]
         listens = bool(sounds) and await self._sound.ready("listener")
-        hears = {"spent": 0.0, "off": ""}
 
         def take(fx: dict[str, Any], n: int) -> Path:
             return fx["path"].with_name(f"{fx['path'].stem}.take{n}{fx['path'].suffix}")
@@ -1838,6 +2100,9 @@ class Director:
             return listens and fx["scene"]["heard"].get("made", {}).get("file") != fx["path"].name
 
         going = [fx for fx in sounds if not fx["path"].is_file() or unheard(fx)]
+        for fx in sounds:  # (63.2д) a sound heard before and left out of the film then is left out now
+            fx["out"] = fx not in going and not fx.get("own") and bool(
+                fx["scene"]["heard"].get("made", {}).get("out"))  # fmt: skip
 
         async def waits(chat: bool) -> None:  # («доделки», after П11) the window says what the film's sound waits for
             (self._waits_chat.add if chat else self._waits_chat.discard)(film_id)
@@ -1849,6 +2114,8 @@ class Director:
                     await asyncio.to_thread(os.replace, fx["path"], take(fx, 0))
             for n in range(FX_TAKES if listens else 1):
                 making = [fx for fx in going if not take(fx, n).is_file()]
+                for fx in making:  # (63.2к) in English for the engine - asked before the card is taken
+                    fx["words"] = await worded(fx["scene"]["sound_words"], "sound")
                 if making or todo:
                     async with self._sound.working(stop, waits):
                         for path, make in todo:
@@ -1859,8 +2126,7 @@ class Director:
                         for fx in making:
                             if stop.is_set():
                                 raise SoundError(tr("остановлено"))
-                            scene = fx["scene"]
-                            await self._sound.effect(take(fx, n), stop, words=scene["sound_words"],
+                            await self._sound.effect(take(fx, n), stop, words=fx["words"],
                                                      seconds=fx["seconds"], take=n)  # fmt: skip
                 again = []
                 for fx in going:
@@ -1879,6 +2145,11 @@ class Director:
                 if said is not None:
                     made = {"file": fx["path"].name, "heard": said["heard"], "bad": said["bad"],
                             "mark": said["mark"], "takes": len(fx["takes"])}  # fmt: skip
+                    # (63.2д; DirectorIssues: problem 24, recommendation Щ) the best take is one the director's
+                    # model called wrong - so were they all: no made sound is better than music where wind was
+                    # asked for. The take stays on the disk, heard: the next join neither makes nor asks again
+                    if said["mark"] < hearing.FITS and not fx.get("own"):
+                        made["out"] = fx["out"] = True
                     await self._keep_heard(film_id, fx["scene"]["n"], made=made)
         finally:
             for fx in sounds:  # «Стоп», or a failure: a take made is not lost, the others are not left
@@ -1968,29 +2239,45 @@ class Director:
         target, note = self.media / name, ""
         cut = target.with_name(target.stem + ".cut.mp4") if added else target  # the scenes joined, before the mix
         clips, made = list(clips), None
+        said: list[str] = []  # (63.2г) what the join says of the film besides its sound's own note
+        mixed = target  # (63.2з) the film with its sound mixed, before its subtitles are drawn: beside, then
         try:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
             if added:  # the pieces first: (57.4) a speaking scene's lips go where its line is said
                 stop = self._stops[film_id]
                 found = await self._db.acall(lambda conn: film(conn, film_id))
                 amiss = await self._own(found, added, stop)
-                if added["lines"] or added["effects"] or added["music"]:
+                added["amiss"] = set(amiss)
+                if added["lines"] or added["effects"] or added["music"] or added["bed"]:
                     made = await self._pieces(found, added, stop)
                 if added["lips"] and made is not None:
-                    await self._lips(found, added, made["lines"], clips, stop)
+                    said += await self._lips(found, added, made["lines"], clips, stop)
             stop = self._stops.get(film_id)  # the film's «Стоп» (С8: with nothing added too)
             await self._made(cut, stop, lambda program, halt: ffmpeg.join(program, clips, cut, fps=fps, fade_s=fade,
                                                                           cancel=halt))  # fmt: skip
             if stop is not None and stop.is_set():  # «Стоп» as the join ended
                 raise SoundError(tr("остановлено"))
             if added and made is not None:
-                note = made["note"]
-                used = {p for p, *_ in (*made["lines"], *made["effects"])} | {made["music"]}
+                note = "; ".join(filter(None, [made["note"], *said]))
+                used = {p for p, *_ in (*made["lines"], *made["effects"])} | {made["music"], made["bed"]} | set(
+                    made["kept"])  # fmt: skip
                 mute = await self._replaced(film_id, added, made, amiss)
-                await self._made(target, stop, lambda program, halt: ffmpeg.dub(
-                    program, cut, target, seconds=added["seconds"], lines=made["lines"], music=made["music"],
-                    effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute,
-                    cancel=halt))  # fmt: skip
+                # (63.2з; DirectorIssues: recommendation Ф) the narrator's lines as subtitles: the film is mixed
+                # beside first (`mixed`), then its picture is coded anew with them drawn in
+                cues = ffmpeg.captions(made["spoken"], added["seconds"]) if found["subtitles"] else []
+                if cues:
+                    mixed = target.with_name(target.stem + ".mix.mp4")
+                if made["lines"] or made["effects"] or made["music"] or made["bed"] or mute:
+                    await self._made(mixed, stop, lambda program, halt: ffmpeg.dub(
+                        program, cut, mixed, seconds=added["seconds"], lines=made["lines"], music=made["music"],
+                        effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute,
+                        music_db=found["music_db"], effects_db=found["effects_db"], ambience=made["bed"],
+                        cancel=halt))  # fmt: skip
+                else:  # (63.2д) the one sound made was left out: nothing is added, the film as it was joined
+                    await asyncio.to_thread(os.replace, cut, mixed)
+                if cues:
+                    await self._made(target, stop, lambda program, halt: ffmpeg.captioned(
+                        program, mixed, target, cues, cancel=halt))  # fmt: skip
                 await asyncio.to_thread(self._unlink_pieces, film_id, used)
             elif added:  # the scenes' own sound was heard, and nothing is to be added: the film as it was joined
                 await asyncio.to_thread(os.replace, cut, target)
@@ -2002,9 +2289,9 @@ class Director:
             raise DirectorError(str(exc), exc.status) from None
         finally:
             self._stops.pop(film_id, None)
-            if cut != target:
+            for beside in {cut, mixed} - {target}:
                 with contextlib.suppress(OSError):
-                    await asyncio.to_thread(cut.unlink, True)
+                    await asyncio.to_thread(beside.unlink, True)
         # the ones joined before - not the film's improved videos, nor the joined video one of them is being made
         # from: the mask is theirs too (the Studio's audit, А3)
         spare = await self._db.acall(lambda conn: improved(conn, film_id))
@@ -2021,8 +2308,8 @@ class Director:
             try:
                 await self._studio.improve({"film": film_id, **after}, "film")
             except visual.VisualError as exc:
-                said = tr("улучшение после сборки не начато: {error}", error=exc)
-                note = f"{note}; {said}" if note else said
+                missed = tr("улучшение после сборки не начато: {error}", error=exc)
+                note = f"{note}; {missed}" if note else missed
         await self._changed(film_id, status="ready", file=name, fade=fade, error=note)
 
     async def _made(self, target: Path, stop: asyncio.Event | None,
@@ -2045,7 +2332,7 @@ class Director:
 
     def _unlink_pieces(self, film_id: str, used: set[Path | None]) -> None:
         """The pieces of the film's added sound that the film as it is now does not use (blocking)."""
-        for kind in ("say", "fx", "music"):
+        for kind in ("say", "fx", "music", "bed"):
             for path in self.media.glob(f"*/film-{film_id}-{kind}-*.wav"):
                 if path not in used:
                     with contextlib.suppress(OSError):

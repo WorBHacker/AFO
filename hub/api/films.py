@@ -12,6 +12,10 @@ begun: id, scene, job), film.deleted (id).
 the line read while it goes; `music` - '' | made | file, `music_words` - what music is made, `music_path` (PATCH) -
 the user's own file. They are made and mixed in when the film is joined; POST /<id>/stop stops their making.
 (57.4) A scene's `speaks` - the person in its frame says its line: the clip goes through «Губы под голос» then.
+(63.2) PATCH /<id>: `music_db`, `effects_db` - how loud the music and the scenes' sounds are in the joined film, dB
+from the usual; `voice_tempo` - the narrator's pace. POST /<id>/scenes/<n>/say - «Озвучить заново»: the scene's line
+gets its next reading (`say_take`) when the film is joined. POST /<id>/music - «Сделать и послушать»: the film's
+music made before the join ({film, tune: its file}); event film.tune (id, file) - it is made.
 
 (Stage 51) `checks` - the film's switch, at its beginning and in PATCH: each scene filmed is looked at by the
 director's model, one that is not good is filmed anew. The film says the scene looked at now (`checking`), a scene -
@@ -104,6 +108,12 @@ class Change(Photo):
     music: Literal["", "made", "file"] | None = None  # (53.4)
     music_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # («доделки» П7) as at its beginning
     music_path: str | None = Field(default=None, max_length=1000)  # the user's own file, on this computer
+    # (63.2а) how loud the music and the scenes' sounds are in the joined film, dB from the usual
+    music_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
+    effects_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
+    voice_tempo: float | None = Field(default=None, ge=d.TEMPO[0], le=d.TEMPO[1])  # (63.2в) the narrator's pace
+    subtitles: bool | None = None  # (63.2з) the narrator's lines drawn into the joined film's picture
+    bed_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # (63.2ж) the surroundings' sound; '' - none
 
 
 class Scene(BaseModel):
@@ -202,6 +212,15 @@ async def take(request: Request, film_id: str, n: int, body: Take,
         raise _refusal(exc) from exc
 
 
+@router.post("/{film_id}/scenes/{n}/say")
+async def say_again(request: Request, film_id: str, n: int, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(63.2в) «Озвучить заново»: the scene's line is read anew - another reading - when the film is joined next."""
+    try:
+        return {"film": await _director(request).say_again(film_id, n)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
 @router.post("/{film_id}/scenes/{n}/rewrite")
 async def rewrite(request: Request, film_id: str, n: int, body: Wish,
                   client: Annotated[Client, Depends(require_app)]) -> dict:  # fmt: skip
@@ -223,6 +242,19 @@ async def look(request: Request, film_id: str, n: int, client: Annotated[Client,
         return {"film": await _director(request).look_at(film_id, n)}
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/music")
+async def tune(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(63.2б) «Сделать и послушать»: the film's music made now, before the film is joined. `tune` - its file,
+    relative to data/media, when it is there already; else '' - it is being made (the film «joining», `making`
+    "music"), and film.tune {id, file} says when it is."""
+    ask_as(STUDIO)  # the person's, in the Studio: the card given away is theirs again (48.9г; Б2)
+    try:
+        film, file = await _director(request).tune(film_id)
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+    return {"film": film, "tune": file}
 
 
 @router.post("/{film_id}/shoot")
