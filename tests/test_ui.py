@@ -942,6 +942,10 @@ class FakeClient:
         self.film_calls.append(("proposed", film_id, scene))
         return self._film(film_id, status="filming", error="")
 
+    def rewrite_scene(self, film_id, n, wish):  # (63.1д) the director writes the scene anew by the person's wish
+        self.film_calls.append(("rewrite", film_id, n, wish))
+        return self._film(film_id, status="writing", error="", checking=n)
+
     def look_scene(self, film_id, n):  # (63.1в) «Проверить сцену»: the film at work, the scene looked at named
         self.film_calls.append(("look", film_id, n))
         return self._film(film_id, status="filming", error="", checking=n)
@@ -19307,6 +19311,30 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
         app.on_event({"type": "film.changed", "payload": {"film": client.films_list[0]}})
         window.grabWindow()
         assert look(1).property("enabled")
+
+        # 63.1д (recommendation И): what to change is written in the person's own words - the hub's director writes
+        # the description anew; with no wish the button waits
+        click(window, item_named(director, "filmEdit_1"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        rewrite = window.findChild(QObject, "sceneRewrite")
+        assert not rewrite.property("enabled")
+        window.findChild(QObject, "sceneWish").setProperty("text", "  Пусть лампа мигнёт дважды ")
+        window.grabWindow()
+        assert rewrite.property("enabled")
+        click(window, rewrite)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [
+            ("rewrite", "f1", 1, "Пусть лампа мигнёт дважды")])  # fmt: skip
+        wait_until(lambda: not sheet.property("opened"))
+        assert films.statusText == "режиссёр переписывает сцену 1…" and films.busy
+        client.films_list[0] = {**client.films_list[0], "status": "ready", "checking": 0}
+        app.on_event({"type": "film.changed", "payload": {"film": client.films_list[0]}})
+        window.grabWindow()
+        click(window, item_named(director, "filmEdit_1"))  # the wish is not kept for the next time
+        wait_until(lambda: sheet.property("opened"))
+        assert window.findChild(QObject, "sceneWish").property("text") == ""
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
 
         # 63.1б (problem 8): a description written by hand was not rewritten - the sheet says what the look proposes,
         # and one click films the scene by it; a scene with no proposal has neither the words nor the button

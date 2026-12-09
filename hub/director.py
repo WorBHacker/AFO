@@ -388,6 +388,51 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
     return read
 
 
+# (63.1д) a scene written anew by the person's wish, said in their own language
+WISH_CHARS = 600
+REWRITE_SYSTEM = """You are the director of a short product video. One scene of its storyboard is to be changed as \
+the user asks. You get the film's idea, the scene - what happens in it, how it begins, how long it is, the prompt a \
+video model films it from - and the user's wish, in the user's own language.
+
+Write the scene anew so that it does what the user asks and is the same scene otherwise:
+- "prompt": English, one paragraph. Begin with the motion: who or what moves and how, concretely, in the present \
+tense. Then the camera, the light, the style - briefly. One action only. Name the parts that must keep their number, \
+shape and place, and say that they keep them. Invent no text, logos or labels on the product.
+- A scene that begins with a picture: the video model sees that frame already - do not retell what it shows, say \
+what happens next. Something must visibly move; do not write "static" or "still" in a scene whose subject moves.
+- "words": one short sentence saying what happens in the scene now, in the language of the idea - the user reads it.
+
+Answer with the JSON object only: {form}"""  # i18n: keep
+REWRITE_FORM = '{"words": "...", "prompt": "..."}'
+
+
+def rewrite_question(idea: str, scene: dict[str, Any], seconds: float, wish: str) -> tuple[str, str, str]:
+    """What the director is asked to write one scene anew (63.1д): (system, prompt, form)."""
+    prompt = (f"<idea>\n{idea}\n</idea>\n<scene>\nWhat happens: {scene['words']}\nIt begins {BEGINS[scene['mode']]}.\n"
+              f"It is {seconds:g} seconds long.\nThe prompt it is filmed from: {scene['prompt']}\n</scene>\n"
+              f"<wish>\n{wish}\n</wish>\nWrite the scene anew. Answer with the JSON only.")  # fmt: skip
+    return REWRITE_SYSTEM.replace("{form}", REWRITE_FORM), prompt, REWRITE_FORM
+
+
+def rewrite_reader(scene: dict[str, Any]) -> Callable[[str], dict[str, Any] | None]:
+    """What reads a scene written anew (63.1д): {prompt, words} - the words the scene had, when the model gave
+    none; None - no scene, asked again: no JSON, no prompt."""
+
+    def read(answer: str) -> dict[str, Any] | None:
+        start, end = answer.find("{"), answer.rfind("}")
+        try:
+            data = json.loads(answer[start : end + 1]) if 0 <= start < end else None
+        except json.JSONDecodeError:
+            data = None
+        prompt = " ".join(str(data.get("prompt") or "").split()) if isinstance(data, dict) else ""
+        if not prompt:
+            return None
+        words = " ".join(str(data.get("words") or "").split()) or scene["words"]
+        return {"prompt": prompt[: TEXT_CHARS["prompt"]], "words": words[: TEXT_CHARS["words"]]}
+
+    return read
+
+
 LOOK_FRAMES = 6  # of a scene shown to the look, evenly from its first to its last: what changes between them
 LOOK_SIDE = 768  # their longer side, points: a scene's own size or near it - small parts are told one from another
 LOOK_TIMEOUT_S = 120.0  # one answer of the look's
@@ -1063,6 +1108,57 @@ class Director:
 
         await self._db.acall(write)
         return await self._changed(film_id)
+
+    @one_at_a_time
+    async def rewrite_scene(self, film_id: str, n: int, wish: str, *,
+                            timeout_s: float | None = None) -> dict[str, Any]:  # fmt: skip
+        """(63.1д) A scene written anew by the person's wish, said in their own language: the director's model - the
+        film's, else the role's - gets the idea, the scene as it is and the wish, and answers with the scene's
+        description and what happens in it. They are the scene's as after a change by hand (`edit_scene`): the scene
+        is stale, the look does not rewrite its description. The film as it begins («режиссёр переписывает сцену
+        N»); the question goes on in the background, «Стоп» lets it go, what did not come out is the film's error."""
+        found = await self._film(film_id)
+        scene = next((s for s in found["scenes"] if s["n"] == n), None)
+        if scene is None:
+            raise DirectorError(tr("нет такой сцены"), 404)
+        wish = " ".join(str(wish).split())
+        if not wish:
+            raise DirectorError(tr("напишите, что изменить в сцене"), 422)
+        if len(wish) > WISH_CHARS:
+            raise DirectorError(tr("слишком длинно: не больше {count} знаков", count=WISH_CHARS), 422)
+        chosen = found["director"] or await self._db.acall(role_model)
+        if not chosen:
+            raise DirectorError(tr("выберите модель для роли «Режиссёр»: «Модели» → «Роли»"), 422)
+        model = await self.video_model(found)
+        seconds = (scene["frames"] - 1) / int(model["clip"]["fps"])
+        system, prompt, form = rewrite_question(found["idea"], scene, seconds, wish)
+        stop = self._stops[film_id] = asyncio.Event()
+        began = await self._changed(film_id, status="writing", error="", checking=n)
+
+        async def ask() -> None:
+            got, error = None, ""
+            try:
+                got = await self._judge.complete(
+                    chosen, system, prompt, rewrite_reader(scene), conversation_id=None,
+                    meta={"purpose": "director", "film_id": film_id, "scene": n}, form=form,
+                    timeout_s=WRITE_TIMEOUT_S if timeout_s is None else timeout_s, cancel=stop)  # fmt: skip
+            except JudgeError as exc:
+                error = "" if stop.is_set() else tr("сцена {n} не переписана: {error}", n=n, error=exc)
+                got = {"tokens": exc.tokens, "cost_usd": exc.cost_usd}
+            finally:
+                self._stops.pop(film_id, None)
+            # the film at rest and the scene changed are one step: no other change of the film slips in between
+            async with self._locks.setdefault(film_id, asyncio.Lock()):
+                await self._db.acall(lambda conn: conn.execute(
+                    "UPDATE films SET tokens = tokens + ?, cost_usd = round(cost_usd + ?, 6) WHERE id = ?",
+                    (got["tokens"], got["cost_usd"], film_id)))  # fmt: skip
+                await self._changed(film_id, status="ready", error=error, checking=0)
+                if "prompt" in got:
+                    await Director.edit_scene.__wrapped__(self, film_id, n, {"prompt": got["prompt"],
+                                                                              "words": got["words"]})  # fmt: skip
+
+        self._tasks[film_id] = asyncio.create_task(self._background(film_id, ask()))
+        return began
 
     @one_at_a_time
     async def look_at(self, film_id: str, n: int) -> dict[str, Any]:

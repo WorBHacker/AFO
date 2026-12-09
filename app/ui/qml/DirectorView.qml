@@ -306,6 +306,7 @@ Item {
             takes = card.takes
             take = card.take
             proposed = card.proposed
+            sceneWish.text = ""
             modes = Films.sceneModes(card.n)
             sceneWords.text = card.words
             scenePrompt.text = card.prompt
@@ -386,6 +387,23 @@ Item {
                 text: qsTr("Переснять по описанию режиссёра")
                 onClicked: {
                     Films.shootProposed(sceneSheet.n)
+                    sceneSheet.close()
+                }
+            }
+            Label { text: qsTr("Изменить словами") }
+            Area {  // 63.1д: what to change, in the person's own language - the director writes the description anew
+                id: sceneWish
+                edit.objectName: "sceneWish"
+                width: sceneSheet.availableWidth
+                height: 48
+                placeholder: qsTr("Напишите по-русски, что изменить, — режиссёр сам перепишет описание")
+            }
+            PlainButton {
+                objectName: "sceneRewrite"
+                text: qsTr("Переписать описание")
+                enabled: sceneWish.text.trim() !== ""
+                onClicked: {
+                    Films.rewriteScene(sceneSheet.n, sceneWish.text)
                     sceneSheet.close()
                 }
             }

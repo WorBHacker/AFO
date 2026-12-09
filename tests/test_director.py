@@ -1226,6 +1226,72 @@ def test_a_films_look_may_only_mark_the_scenes_and_a_take_says_how_long_it_took(
         cloud.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_scene_is_written_anew_by_the_persons_wish_in_their_own_words(hub, monkeypatch):  # noqa: F811
+    """63.1д (DirectorIssues, recommendation И): a scene's description is English, for the video model - to change
+    the scene the person had to write English. Now they say what to change, in their own language, and the
+    director's model writes the scene anew: its description and what happens in it. The scene is stale then, as
+    after a change by hand - the scenes that go on from it too - and its description is the person's: the look does
+    not rewrite it. The director is told the film's idea, the scene as it is and the wish; an answer that is no
+    scene is asked once more; what did not come out is the film's error, and the scene stays; «Стоп» lets the
+    director go. No wish, no such scene, no director's model - refused in words."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    anew = {"words": "Лампа мигает дважды", "prompt": "The lamp blinks twice, then glows steadily; the camera holds"}
+    cloud = SeeingCloud(["I would make it blink.", json.dumps(anew, ensure_ascii=False)])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        film_id = _film_of(hub, PAIR)
+        window.shoot_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        wish = {"wish": "Пусть лампа мигнёт дважды"}
+
+        refused = hub.post(f"/v1/films/{film_id}/scenes/1/rewrite", json=wish)
+        assert refused.status_code == 422 and "Режиссёр" in refused.json()["detail"]  # the old code: 404, no such way
+        roles(hub, director="studio-cloud/eye")
+        began = hub.post(f"/v1/films/{film_id}/scenes/1/rewrite", json=wish)
+        assert began.status_code == 200, began.text
+        assert (began.json()["film"]["status"], began.json()["film"]["checking"]) == ("writing", 1)
+        with pytest.raises(HubError, match="фильм занят"):
+            window.rewrite_scene(film_id, 2, "Иначе")
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        one, two = found["scenes"]
+        assert (one["prompt"], one["words"]) == (anew["prompt"], anew["words"])
+        assert (one["status"], one["edited"], one["takes"], two["status"]) == ("stale", True, [], "stale")
+        assert (found["error"], found["checking"], found["tokens"]) == ("", 0, 2 * 920)
+        system, asked = cloud.asked[0]["messages"][0]["content"], cloud.asked[0]["messages"][1]["content"]
+        said = asked if isinstance(asked, str) else asked[0]["text"]
+        assert "Пусть лампа мигнёт дважды" in said and PAIR[0]["prompt"] in said and "Ролик о лампе" in said
+        assert "Begin with the motion" in system and '"prompt"' in system and '"words"' in system
+        assert "That is not the JSON" in cloud.asked[1]["messages"][-1]["content"]  # asked once more
+
+        # the director did not answer: the film says so, the scene stays as it was
+        monkeypatch.setattr(director, "WRITE_TIMEOUT_S", 0.5)
+        window.rewrite_scene(film_id, 2, "Пусть свет будет холоднее")
+        silent = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert silent["error"].startswith("сцена 2 не переписана")
+        assert silent["scenes"][1]["prompt"] == PAIR[1]["prompt"]
+
+        # «Стоп» lets the director go, with no error
+        monkeypatch.setattr(director, "WRITE_TIMEOUT_S", 120.0)
+        window.rewrite_scene(film_id, 2, "Пусть свет будет холоднее")
+        _until(hub, film_id, lambda f: f["checking"] == 2)
+        stopped = window.stop_film(film_id)["film"]
+        assert (stopped["status"], stopped["error"], stopped["checking"]) == ("ready", "", 0)
+
+        assert hub.post(f"/v1/films/{film_id}/scenes/1/rewrite", json={"wish": "   "}).status_code == 422
+        assert hub.post(f"/v1/films/{film_id}/scenes/9/rewrite", json=wish).status_code == 404
+    finally:
+        cloud.close()
+
+
 TRIO = [*PAIR, {"mode": "continue", "words": "Лампа гаснет", "prompt": "the lamp dims slowly", "frames": 25}]
 
 

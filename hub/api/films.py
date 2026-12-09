@@ -24,6 +24,8 @@ would film by is the scene's `proposed`; POST /<id>/shoot {scene, proposed: true
 (63.1в) POST /<id>/scenes/<n>/look - «Проверить сцену»: the look at a scene already filmed, nothing filmed anew.
 (63.1г) `retakes` - beside `checks`: the look films a bad take anew, or (false) only marks it; a take's `took` - how
 long it took to film.
+(63.1д) POST /<id>/scenes/<n>/rewrite {wish} - the director writes the scene anew by the person's wish, said in
+their own language; the film is «writing» meanwhile, `checking` names the scene.
 """
 
 from __future__ import annotations
@@ -116,6 +118,10 @@ class Scene(BaseModel):
     speaks: bool | None = None  # (57.4) the person in the frame says it: «Губы под голос» when the film is joined
 
 
+class Wish(BaseModel):
+    wish: str = Field(min_length=1, max_length=d.WISH_CHARS)  # (63.1д) what to change in the scene, in any language
+
+
 class Take(BaseModel):
     job: str = Field(min_length=1, max_length=64)  # (63.1а) the take's clip: a job of the Studio's
 
@@ -190,6 +196,18 @@ async def take(request: Request, film_id: str, n: int, body: Take,
     """(63.1а) Another of the scene's takes is its clip from now on - the person's choice."""
     try:
         return {"film": await _director(request).choose_take(film_id, n, body.job)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/scenes/{n}/rewrite")
+async def rewrite(request: Request, film_id: str, n: int, body: Wish,
+                  client: Annotated[Client, Depends(require_app)]) -> dict:  # fmt: skip
+    """(63.1д) A scene written anew by the person's wish: the film as the director begins; the scene comes with
+    film.changed."""
+    ask_as(STUDIO)  # the person's: a director on this computer answers from the card given away
+    try:
+        return {"film": await _director(request).rewrite_scene(film_id, n, body.wish)}
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
 

@@ -487,6 +487,8 @@ class FilmView(QObject):
         film, scenes = self._film, self._scenes()
         status = film.get("status", "")
         if status == "writing":
+            if film.get("checking"):  # (63.1д) one scene written anew by the person's wish
+                return tr("режиссёр переписывает сцену {n}…", n=film["checking"])
             return tr("режиссёр пишет сценарий…")
         if status == "joining":
             if film.get("waits") == "chat":  # («доделки», after П11) its sound waits for a chat's answer to end
@@ -1095,6 +1097,15 @@ class FilmView(QObject):
             return
         film_id, self._run = self._film["id"], {n}
         self._request(lambda: self.app.client.shoot_film(film_id, n), N_("Не снять: {error}"))
+
+    @Slot(int, str)
+    def rewriteScene(self, n: int, wish: str) -> None:
+        """(63.1д) Scene `n` written anew by the director's model as the person asks, in their own words."""
+        if self.busy or not self.hasFilm or not wish.strip():
+            return
+        film_id, self._run = self._film["id"], set()
+        self._request(lambda: self.app.client.rewrite_scene(film_id, n, wish.strip()),
+                      N_("Сцену не переписать: {error}"))  # fmt: skip
 
     @Slot(int)
     def lookScene(self, n: int) -> None:
