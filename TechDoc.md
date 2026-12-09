@@ -373,7 +373,7 @@
 - `app/events.py` — живые события хаба на фоновом потоке → сигналы Qt
 - `app/hub_client.py` — клиент API хаба
 - `app/palette.py` — цвета тёмной темы «Ночь» и светлой «День» (Д1.1), в том числе затемнение под диалогами;
-  размеры окна по именам — скругления, шрифт, отступы, движение (Д0.2)
+  фиолетовые — только из набора Pantone пользователя (`PANTONE`, Д12); размеры окна по именам — скругления, шрифт, отступы, движение (Д0.2)
 - `app/presenter.py` — что показывает окно, простым текстом, без Qt
 - `app/render.py` — Markdown → то, что показывает чат
 - `app/tasks.py` — блокирующие вызовы вне потока окна
@@ -503,7 +503,10 @@
 - `app/ui/qml/Kbd.qml` — подсказка клавиш
 - `app/ui/qml/KeysSection.qml` — раздел ключей API агента
 - `app/ui/qml/LiveGlass.qml` — живое стекло: то, что под ним, размыто, затемнено и окрашено как застывшее; только на
-  графике — под окнами по центру, меню, окнами капсулы и полем ввода (Д7.2)
+  графике — под окнами по центру, меню, окнами капсулы и полем ввода (Д7.2); с `AFO_LIQUID_GLASS=1` — liquid glass
+  (Д11, проба): линза у края и свет кромки
+- `app/ui/qml/shaders/` — шейдеры liquid glass (Д11): `liquid.frag` (линза), `rim.frag` (кромка) и готовые `.qsb`;
+  после правки `.frag` — `pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -o X.frag.qsb X.frag`
 - `app/ui/qml/LiveImage.qml` — кадр рисунка «живого элемента» по часам `Live` (Д10.0)
 - `app/ui/qml/LoginElsewhere.qml` — при входе в Windows запускается другая копия AFO: её папка и «Запускать эту»
 - `app/ui/qml/MailSection.qml` — раздел почты агента
@@ -723,7 +726,8 @@
 - `tests/stress/__init__.py` — пакет стенда
 - `tests/stress/conftest.py` — настройка стенда и пределы
 - `tests/stress/render.py` — замер отрисовки окна на экране: процессор, встроенная графика, видеокарта (Design.md,
-  Д6.1); способы `intel-plain`, `card-plain` — та же графика без украшений (Д7.6) — `python -m tests.stress.render
+  Д6.1); способы `intel-plain`, `card-plain` — та же графика без украшений (Д7.6), `intel-liquid`, `card-liquid` —
+  с liquid glass (Д11.3) — `python -m tests.stress.render
   <файл.json> [способы]`, не тест
 - `tests/stress/stand.py` — общие части стенда
 - `tests/stress/test_chat.py` — длинный чат: 1000 сообщений

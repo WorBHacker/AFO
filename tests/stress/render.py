@@ -9,6 +9,8 @@ inside), hidden in the tray - and shown again from there (how long its first fra
 A way ending in «-plain» (intel-plain, card-plain) is the same drawing without the extras of graphics (Д7: the live
 glass, the light, the spring - `Theme.effects` off, as before Д7): what the extras cost is the difference. It skips
 the clip and the living elements - the same in both, and a clip wants the extras' VideoOutput on graphics (Д6.8).
+A way ending in «-liquid» (intel-liquid, card-liquid) draws the live glass as liquid glass (Д11: bent at its edge,
+its rim lit - AFO_LIQUID_GLASS=1); it too skips the clip and the living elements.
 
 From outside, by Windows' counters (as hub/gpu_prefs reads them): the window's and dwm's video memory on each adapter
 (its own and shared), how busy each engine of each adapter is kept by them, the window's private memory and CPU. The
@@ -16,6 +18,7 @@ window itself tells: how long its first frame took; scrolling - how long a step 
 shows it, and how many steps went; a timer of its thread every 20 ms - how late it comes (the thread held up).
 
     python -m tests.stress.render <result.json> [ways]    ways: cpu intel card card12 intel-plain card-plain
+                                                          intel-liquid card-liquid
                                                           (default: cpu intel card)
 
 The window appears on the screen for about a minute each way. The person's GPU is read before (nvidia-smi): a game
@@ -128,6 +131,7 @@ def window(way: str, clip: str) -> None:
             yield from walk(child)
 
     base, plain = way.split("-")[0], way.endswith("-plain")
+    bare = plain or way.endswith("-liquid")  # no clip, no living elements: the same in each, measured once
     apis = QSGRendererInterface.GraphicsApi
     api = {"cpu": apis.Software, "card12": apis.Direct3D12}.get(base, apis.Direct3D11)
     if base != "cpu":  # test_ui (imported above) asked for Software: that set the scene graph's backend to "software",
@@ -223,7 +227,8 @@ def window(way: str, clip: str) -> None:
     QMetaObject.invokeMethod(settings, "open")
     wait(1.5)
     live = sum(1 for i in walk(shown.contentItem()) if i.objectName() == "liveBlur" and i.isVisible())
-    scrolled("glass", live_blurs=live)
+    rims = sum(1 for i in walk(shown.contentItem()) if i.objectName() == "liquidRim")  # liquid glass (Д11)
+    scrolled("glass", live_blurs=live, liquid_rims=rims)
     QMetaObject.invokeMethod(settings, "close")
     wait(1.0)
 
@@ -246,8 +251,8 @@ def window(way: str, clip: str) -> None:
     component = QQmlComponent(quick.engine)
     component.setData(f"import QtQuick\nVideoPlayer {{ width: {CLIP}; height: {CLIP}; z: 1000 }}".encode(),
                       QUrl.fromLocalFile(str(REPO / "app" / "ui" / "qml" / "Measured.qml")))  # fmt: skip
-    player = None if plain else component.create(quick.engine.rootContext())
-    if player is None and not plain:
+    player = None if bare else component.create(quick.engine.rootContext())
+    if player is None and not bare:
         say(event="error", what="the video player did not load: " + component.errorString())
     elif player is not None:
         player.setParentItem(shown.contentItem())
@@ -276,7 +281,7 @@ def window(way: str, clip: str) -> None:
         ("figure", "GlowFigure { width: 360; height: 360 }"),
         ("button", 'ProgressButton { phase: "going"; word: "Скачать"; goingWord: "Скачивается" }'),
     )
-    for name, source in () if plain else elements:
+    for name, source in () if bare else elements:
         component = QQmlComponent(quick.engine)
         component.setData(f"import QtQuick\n{source}".encode(),
                           QUrl.fromLocalFile(str(REPO / "app" / "ui" / "qml" / "Measured.qml")))  # fmt: skip
@@ -366,12 +371,17 @@ def memory(pids: set[int]) -> dict:
 
 def adapter_env(way: str, adapters: list[dict]) -> dict[str, str]:
     """The environment that puts Direct3D on the adapter of `way`: Qt takes DXGI's adapter 0 unless told its index."""
-    way = way.split("-")[0]  # «-plain»: the same adapter
+    liquid = way.endswith("-liquid")
+    way = way.split("-")[0]  # «-plain», «-liquid»: the same adapter
     if way == "cpu":
         return {}
     vendor = 0x8086 if way == "intel" else 0x10DE
     index = next(i for i, a in enumerate(adapters) if a["vendor"] == vendor)
     env = {"QT_D3D_ADAPTER_INDEX": str(index)}
+    if liquid:  # the live glass drawn as liquid glass (Д11)
+        from app.ui.theme import LIQUID_ENV
+
+        env[LIQUID_ENV] = "1"
     if way.startswith("card"):  # the card holding the monitors: Qt's vblank thread never wakes there (Д6.1)
         env["QT_D3D_NO_VBLANK_THREAD"] = "1"
     return env

@@ -324,6 +324,40 @@ def over(top, under):
     return "#" + "".join(f"{round(a * alpha + b * (1 - alpha)):02x}" for a, b in zip(rgb, below, strict=True))
 
 
+VIOLETS = ("accent", "accent_fill", "accent_hover", "link", "spot", "spot_rows", "selection", "item_selected",
+           "inline_code_bg")  # fmt: skip
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_every_lavender_and_violet_is_one_of_the_users_pantone_colours(palette):
+    """Design.md, Д12 (the user, 2026-12-09: «из этих цветов мы должны брать, а не рандомно»): each lavender and
+    violet of the window is one of the twelve Pantone colours of the user's table - as it is, laid see-through (a spot
+    of the ground), thinned by the theme's ground or card (a chosen row, the selection, code in a line), or, for the
+    light theme's words, 5 % darker. And no other colour of the palette is a violet of its own: a new one comes from
+    the set too. On the old colours (#B8A4E3 and the rest, picked by eye) it fails."""
+    from app.palette import PANTONE
+
+    def made(colour):
+        match = re.fullmatch(r"rgba\((\d+),\s*(\d+),\s*(\d+),\s*[\d.]+\)", colour)
+        rgb = "#" + "".join(f"{int(v):02x}" for v in match.groups()) if match else colour.lower()
+        for code in PANTONE.values():
+            if rgb == code or rgb == darker(code, 1.05):
+                return True
+            for ground in (palette.window, palette.card):
+                if any(rgb == over(f"rgba({int(code[1:3], 16)}, {int(code[3:5], 16)}, {int(code[5:], 16)}, {k / 100})",
+                                   ground) for k in range(1, 100)):  # fmt: skip
+                    return True
+        return False
+
+    for role in VIOLETS:
+        assert made(getattr(palette, role)), f"{role} {getattr(palette, role)}: not from the set"
+    for role, colour in vars(palette).items():
+        if role in VIOLETS or not isinstance(colour, str) or not colour.startswith(("#", "rgba")):
+            continue
+        hue, saturation = QColor(over(colour, palette.window)).hslHueF(), QColor(colour).hslSaturationF()
+        assert not (0.66 <= hue <= 0.86 and saturation >= 0.3), f"{role} {colour}: a violet not from the set"
+
+
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_words_read_on_the_glass_and_the_ground_at_their_spots(palette):
     """Design.md, Д1.2 and Д1.3: the title bar stands on the window's ground and the side panel is glass over it; the

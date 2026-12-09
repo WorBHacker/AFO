@@ -387,6 +387,18 @@ for x, y in ((120, 420), (120, 128)):  # the navigator's empty room, its «Но�
         lit = window.grabWindow().pixelColor(140, 420)  # beside the mouse: what the light makes of the glass
         said["lit"] = lit.red() + lit.green() + lit.blue() - dark.red() - dark.green() - dark.blue()
 QTest.mouseMove(window, QPoint(700, 300))
+settle(0.5)
+# the input's card (Д11): liquid glass lights its rim - its top edge against the glass 14 points in
+glassed = named("composer").findChild(QObject, "liveGlass")
+said["rims"] = sum(1 for o in window.findChildren(QObject) if o.objectName() == "liquidRim")
+if glassed is not None:
+    shot = window.grabWindow()
+    top = glassed.mapToScene(QPointF(glassed.width() / 2, 0))
+    x, y = int(top.x()), int(round(top.y()))
+    def brightness(at_y):
+        c = shot.pixelColor(x, at_y)
+        return c.red() + c.green() + c.blue()
+    said["rim_lit"] = max(brightness(y + i) for i in range(3)) - brightness(y + 14)
 win = named("settingsWindow")
 scales = []
 quick.controller.openUi("settings-look")
@@ -416,15 +428,21 @@ os._exit(0)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Direct3D: Windows")
-def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spring():
+@pytest.mark.parametrize("liquid", [False, True], ids=["live", "liquid"])
+def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spring(liquid):
     """Design.md, Д7.2: drawn by graphics, the glass is live - the settings window shows the window under it blurred
     as it changes: the work area under it turned red, its glass turns red too (the frozen picture of the processor,
     taken once as it opened, stays as it was), and no picture is taken for it. It comes growing from 0.96 with a
     spring. The input's card is glass over the conversation, which runs on under it. A soft light follows the mouse
     over the navigator - over its rows too, where a hover of its own under them would lose it. On the old code: a
-    frozen picture, no spring, no light. Windows' own renderer draws it - on a locked screen too."""
+    frozen picture, no spring, no light. Windows' own renderer draws it - on a locked screen too.
+    Д11: asked for liquid glass (AFO_LIQUID_GLASS=1), the same glass is bent at its edge and its rim catches the light
+    - the input's card's top edge well brighter than the glass inside; not asked, no rim at all. Its shaders load
+    (no QML warning) and the settings window's glass stays live under it."""
+    env = {**os.environ, "AFO_LIQUID_GLASS": "1"} if liquid else {k: v for k, v in os.environ.items()
+                                                                     if k != "AFO_LIQUID_GLASS"}  # fmt: skip
     done = subprocess.run([sys.executable, "-c", LIVE], cwd=PROJECT_ROOT, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+                          encoding="utf-8", errors="replace", timeout=120, env=env)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
     said = json.loads(done.stdout.strip().splitlines()[-1])
     assert said["api"] == "Direct3D11" and said["drawn"], said
@@ -433,14 +451,19 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     assert said["light"] == [[True, 120, 420], [True, 120, 128]] and said["lit"] >= 6, said  # seen: ~+5 a channel
     over_chat, chat_bottom, card_bottom = said["input"]
     assert over_chat and chat_bottom >= card_bottom, said
+    if liquid:
+        assert said["rims"] >= 1 and said["rim_lit"] >= 90, said  # the rim's light: +234 of 765 at its brightest
+    else:
+        assert said["rims"] == 0 and said["rim_lit"] < 90, said  # the glass's hairline edge: +49
     assert said["warnings"] == []
 
 
-def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
+def test_the_processor_draws_nothing_of_the_live_glass(qapp, monkeypatch):  # noqa: F811
     """Design.md, Д7.1: what only graphics draws comes by Theme.effects alone - drawn by the processor (the tests', and
     the user's «Авто»), no item of the live glass or the light exists, not even hidden, under any kind of popup; none
     grows as it comes, even with motion on; the dialogs still stand on the frozen picture, and the conversation ends
-    where the input begins. The 340 window tests are drawn so."""
+    where the input begins. The 340 window tests are drawn so. Liquid glass asked for (Д11) changes nothing there:
+    no shader of its own, Theme.liquid false."""
     from PySide6.QtCore import QMetaObject, QObject, QPointF
     from PySide6.QtQuick import QQuickItem
 
@@ -451,8 +474,9 @@ def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
     def effects():
         return [item.objectName() or item.metaObject().className() for item in window.findChildren(QQuickItem)
                 if item.objectName() in ("liveGlass", "glassLight") or item.inherits("QQuickShaderEffectSource")
-                or item.inherits("QQuickMultiEffect")]  # fmt: skip
+                or item.inherits("QQuickMultiEffect") or item.inherits("QQuickShaderEffect")]  # fmt: skip
 
+    monkeypatch.setenv("AFO_LIQUID_GLASS", "1")
     paths = data_paths().ensure()
     ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
     ini.setValue("ui/motion", "on")
@@ -466,7 +490,7 @@ def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
         window.show()
         opened(app)
         window.grabWindow()
-        assert effects() == []
+        assert effects() == [] and quick.theme.property("liquid") is False
         for name in ("settingsWindow", "budgetsSheet", "palette", "modelMenu", "activityList", "chatParamsPanel",
                      "contextSheet"):  # fmt: skip
             popup = window.findChild(QObject, name)

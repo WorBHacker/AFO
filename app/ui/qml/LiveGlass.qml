@@ -8,6 +8,9 @@ import QtQuick.Effects
 // default the window's content (Main.qml's `windowContent`: the ground, the navigator, the work), never the popups'
 // layer, which would look at itself; the input's card - the conversation under it. `base`: what shows where the
 // source has nothing; `edge`: a hairline round it, drawn over the glass (an owner's own border is under it).
+// Liquid glass (Design.md, Д11; Theme.liquid): the blur goes through shaders/liquid.frag - bent near the edge as a
+// thick lens - and shaders/rim.frag lays the light its rim catches over the tint. Their .qsb are compiled once and
+// kept with them: pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -o <name>.frag.qsb <name>.frag
 Item {
     id: glass
     objectName: "liveGlass"
@@ -15,8 +18,13 @@ Item {
     property real radius: 0
     property color base: Theme.p.window
     property color edge: "transparent"
+    property bool liquid: Theme.liquid
     readonly property Item under: source || content(Window.contentItem)
 
+    function premultiplied(colour) {
+        const c = Qt.color(colour)
+        return Qt.vector4d(c.r * c.a, c.g * c.a, c.b * c.a, c.a)
+    }
     function content(top) {
         if (!top)
             return null
@@ -71,20 +79,52 @@ Item {
         blurEnabled: true
         blurMax: 32
         blur: 1
-        maskEnabled: true
+        maskEnabled: !glass.liquid // the lens cuts the corners itself
         maskSource: corners
         maskThresholdMin: 0.5
         maskSpreadAtMin: 1
+        layer.enabled: glass.liquid
+        layer.effect: ShaderEffect {
+            objectName: "liquidLens"
+            readonly property size extent: Qt.size(width, height)
+            readonly property real radius: glass.radius
+            readonly property real rim: Theme.gap.xl4 // the lens bends this far in from the edge
+            readonly property real bend: Theme.gap.xl // a point at the very edge comes from this far in
+            // the tint, drawn by the lens: whole from `clear` points in - no word stands nearer the edge (the nearest,
+            // a field's or a menu row's, 10 points in) - thinner at the very edge, where the bending shows
+            readonly property real clear: Theme.gap.md
+            readonly property real edge_tint: 0.35
+            readonly property vector4d dim: glass.premultiplied(Theme.p.frost_dim)
+            readonly property vector4d frost: glass.premultiplied(Theme.p.frost)
+            fragmentShader: "shaders/liquid.frag.qsb"
+        }
     }
+    // the tint of the plain live glass (the liquid one's lens draws its own)
     Rectangle {
         anchors.fill: parent
         radius: glass.radius
         color: Theme.p.frost_dim
+        visible: !glass.liquid
     }
     Rectangle {
         anchors.fill: parent
         radius: glass.radius
         color: Theme.p.frost
         border.color: glass.edge
+        visible: !glass.liquid
+    }
+    // the light the liquid glass's rim catches: over the tint, within a few points of the edge, where no word stands
+    Loader {
+        anchors.fill: parent
+        active: glass.liquid
+        sourceComponent: ShaderEffect {
+            objectName: "liquidRim"
+            readonly property size extent: Qt.size(width, height)
+            readonly property real radius: glass.radius
+            readonly property real glow: Theme.gap.md
+            readonly property real strength: Theme.p.dark ? 0.32 : 0.9
+            readonly property color light: "#ffffff"
+            fragmentShader: "shaders/rim.frag.qsb"
+        }
     }
 }
