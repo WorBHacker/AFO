@@ -9,7 +9,8 @@ python -I camera.py --camera <plan.json>
 
 `--camera`: {dit (ReCamMaster's wan_video_dit.py), flow (its flow_match.py), paths (its camera_extrinsics.json), ckpt
 (step20000.ckpt), vace (the replace engine's model folder: its tokenizer and Wan VAE), encoder (umT5's GGUF), frames:
-[81 paths], move (1-10), prompt, negative, steps, cfg, seed, out, progress}: the frames - each brought to 832 × 480,
+[81 paths], move (1-10), amount ((63.3з) how far of its way the move goes, 0..1; none - the whole way), prompt,
+negative, steps, cfg, seed, out, progress}: the frames - each brought to 832 × 480,
 covering it, its middle kept - filmed anew, into `out` numbered from 1; `progress` - a file: steps done / all.
 
 Without the base Wan2.1-T2V-1.3B files (59.1): ReCamMaster's checkpoint is its whole DiT (their own inference loads it
@@ -76,8 +77,17 @@ def covered(picture, width: int, height: int):
     return picture.crop((x, y, x + width, y + height))
 
 
-def poses(paths: str, move: int):
-    """The camera of each fourth frame along the move, from the first one's place - their dataset's own reckoning."""
+def path_frames(amount: float) -> list[int]:
+    """The frames of a move's path whose cameras the 21 latent frames take: each fourth of its 81 - 0, 4 ... 80.
+    (63.3з) `amount` below 1 - the move goes only so far of its way, over the whole video: the cameras of that part
+    of the path, the nearest ones (a half of the way - frames 0, 2 ... 40). Their file has a camera for each of the
+    81 frames: none is reckoned here."""
+    return [min(FRAMES - 1, round(i * amount)) for i in range(0, FRAMES, 4)]
+
+
+def poses(paths: str, move: int, amount: float = 1.0):
+    """The camera of each fourth frame along the move, from the first one's place - their dataset's own reckoning;
+    (63.3з) `amount` - how far of its way the move goes (`path_frames`)."""
     import numpy as np
     import torch
 
@@ -88,7 +98,7 @@ def poses(paths: str, move: int):
         return np.array([list(map(float, r.replace("[", "").replace("]", "").split())) for r in rows])
 
     found = []
-    for i in list(range(FRAMES))[::4]:
+    for i in path_frames(amount):
         c2w = matrix(cams[f"frame{i}"][f"cam{move:02d}"]).T[:, [1, 2, 0, 3]]
         c2w[:3, 1] *= -1.0
         c2w[:3, 3] /= 100
@@ -115,7 +125,7 @@ def camera(plan: dict) -> int:
         raise SystemExit(f"ReCamMaster films {FRAMES} frames, not {len(frames)}")
     dit_code = module("recam_dit", plan["dit"], "from .utils import hash_state_dict_keys")
     flow = module("recam_flow", plan["flow"])
-    cam = poses(plan["paths"], int(plan["move"]))
+    cam = poses(plan["paths"], int(plan["move"]), float(plan.get("amount") or 1.0))
 
     tokens = AutoTokenizer.from_pretrained(str(Path(plan["vace"]) / "tokenizer"))
     encoder = UMT5EncoderModel.from_pretrained(str(Path(plan["encoder"]).parent), gguf_file=Path(plan["encoder"]).name,

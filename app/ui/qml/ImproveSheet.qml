@@ -88,6 +88,18 @@ Popup {
                 value: Improve.motion
                 onPicked: (id) => Improve.setMotion(id)
             }
+            // (63.3а) a slowed video: without its sound, or the sound stretched with it
+            Label {
+                visible: Improve.slowed
+                text: qsTr("Звук замедленного ролика")
+            }
+            Segmented {
+                objectName: sheet.prefix + "SlowSound"
+                visible: Improve.slowed
+                options: Improve.slowSounds
+                value: Improve.slowSound
+                onPicked: (id) => Improve.setSlowSound(id)
+            }
             // (57) the mouth to a voice: the video's own sound, or a file of this computer
             Label { text: qsTr("Губы") }
             Segmented {
@@ -136,6 +148,23 @@ Popup {
                 options: Improve.cameras
                 value: Improve.camera
                 onPicked: (id) => Improve.setCamera(id)
+            }
+            // (63.3з) how far of its way the move goes: the less the camera moves, the less is made up
+            Label {
+                visible: Improve.camera !== ""
+                text: qsTr("Насколько")
+            }
+            Segmented {
+                objectName: sheet.prefix + "CameraAmount"
+                visible: Improve.camera !== ""
+                options: Improve.cameraAmounts
+                value: Improve.cameraAmount
+                onPicked: (id) => Improve.setCameraAmount(id)
+            }
+            Note {
+                objectName: sheet.prefix + "CameraAmountNote"
+                visible: Improve.camera !== ""
+                text: qsTr("Сколько своего пути пройдёт камера за весь ролик. Чем меньше движение, тем меньше придётся дорисовывать того, чего не было в кадре.")
             }
             Label { text: qsTr("Предмет") }
             Segmented {
@@ -186,6 +215,24 @@ Popup {
                     border.color: "white"
                     border.width: 2
                 }
+                Repeater {  // (63.3в) the further clicks: what is added - as the first one; what is taken away - red
+                    model: Improve.clicks ? Improve.morePoints : []
+                    delegate: Rectangle {
+                        id: mark
+                        required property var modelData
+                        required property int index
+                        objectName: sheet.prefix + "MoreDot_" + mark.index
+                        visible: shot.status === Image.Ready
+                        x: clickable.x + mark.modelData.x * clickable.width - width / 2
+                        y: clickable.y + mark.modelData.y * clickable.height - height / 2
+                        width: 12
+                        height: 12
+                        radius: height / 2
+                        color: mark.modelData.keep ? Theme.p.accent : Theme.p.error
+                        border.color: "white"
+                        border.width: 2
+                    }
+                }
                 Text {
                     objectName: sheet.prefix + "FrameNote"
                     anchors.centerIn: parent
@@ -218,9 +265,63 @@ Popup {
                     onTriggered: Improve.setMoment(moment.value)
                 }
             }
+            // (63.3в) once something is picked: what the next click on the frame does
+            Label {
+                visible: Improve.clicks && Improve.picked
+                text: qsTr("Следующий щелчок")
+            }
+            Segmented {
+                objectName: sheet.prefix + "ClickMode"
+                visible: Improve.clicks && Improve.picked
+                options: Improve.clickModes
+                value: Improve.clickMode
+                onPicked: (id) => Improve.setClickMode(id)
+            }
             Note {
+                objectName: sheet.prefix + "PickHint"
                 visible: Improve.clicks
                 text: Improve.pickHint
+            }
+            Note {  // (63.3б) what the click picks, shown on the frame before the video is made
+                objectName: sheet.prefix + "OutlineNote"
+                visible: Improve.clicks && Improve.outlined
+                text: qsTr("Светлым на кадре осталось то, что выделится на всём ролике. Не то — щёлкните по-другому.")
+            }
+            // (63.3е) «Перерисовать всё»: what it draws by - the depth of a frame from the video's middle, shown
+            // before the video is made
+            Rectangle {
+                objectName: sheet.prefix + "Depth"
+                visible: Improve.depthFrame !== "" || Improve.depthNote !== ""
+                width: sheet.availableWidth
+                height: 180
+                radius: Theme.radius.md
+                color: Theme.p.code_bg
+                border.color: Theme.p.hairline
+                Image {
+                    objectName: sheet.prefix + "DepthFrame"
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    fillMode: Image.PreserveAspectFit
+                    source: Improve.depthFrame
+                    cache: false
+                }
+                Text {
+                    objectName: sheet.prefix + "DepthNote"
+                    anchors.centerIn: parent
+                    width: parent.width - 24
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    visible: text !== ""
+                    text: Improve.depthNote
+                    color: Theme.p.text_soft
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+            }
+            Note {
+                objectName: sheet.prefix + "DepthHint"
+                visible: Improve.depthFrame !== ""
+                text: qsTr("Так модель видит кадр из середины ролика: светлое — близко, тёмное — далеко. По этим очертаниям она и нарисует новый ролик.")
             }
             // (58) the edges drawn to another format - for the whole frame only
             Label {
@@ -243,6 +344,55 @@ Popup {
                 placeholderText: Improve.wordsHint
                 text: Improve.words
                 onTextEdited: Improve.setWords(text)
+            }
+            Note {  // (63.3е) what the words of «Перерисовать всё» can do, and what they cannot
+                objectName: sheet.prefix + "MotionHint"
+                visible: Improve.subject === "motion"
+                text: qsTr("Опишите, чем станет то, что уже есть в кадре: рука, чайник, кружка… Модель рисует по очертаниям — чего в кадре нет, того в новом ролике не появится.")
+            }
+            // (63.3г) «Заменить предмет»: a sample picture of what it becomes - beside the words
+            Flow {
+                visible: Improve.subject === "object"
+                width: sheet.availableWidth
+                spacing: Theme.gap.md
+                Text {
+                    objectName: sheet.prefix + "SampleName"
+                    visible: Improve.sampleName !== ""
+                    height: sampleChoose.height
+                    verticalAlignment: Text.AlignVCenter
+                    width: Math.min(implicitWidth, sheet.availableWidth)
+                    elide: Text.ElideMiddle
+                    text: qsTr("Образец: %1").arg(Improve.sampleName)
+                    color: Theme.p.text_soft
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+                PlainButton {
+                    id: sampleChoose
+                    objectName: sheet.prefix + "Sample"
+                    iconName: "image"
+                    text: Improve.sampleName === "" ? qsTr("Фото-образец…") : qsTr("Другое фото…")
+                    onClicked: sampleDialog.open()
+                }
+                PlainButton {
+                    objectName: sheet.prefix + "FilmPhoto"
+                    visible: Improve.hasFilmPhoto && Improve.sampleName === ""
+                    text: qsTr("Фото товара фильма")
+                    onClicked: Improve.useFilmPhoto()
+                }
+                PlainButton {
+                    objectName: sheet.prefix + "NoSample"
+                    visible: Improve.sampleName !== ""
+                    text: qsTr("Без образца")
+                    onClicked: Improve.clearSample()
+                }
+            }
+            FileDialog {
+                id: sampleDialog
+                title: qsTr("Фото-образец")
+                fileMode: FileDialog.OpenFile
+                nameFilters: [qsTr("Картинки (*.png *.jpg *.jpeg *.webp)")]
+                onAccepted: Improve.chooseSample(selectedFile.toString())
             }
             Label {
                 visible: Improve.drawing

@@ -462,6 +462,7 @@ Item {
         property var modes: []
         property var takes: []  // 63.1а: the scene's takes, and which of them it has
         property string take: ""
+        property string chosen: ""  // the take just chosen here, until the hub says the scene is it
         property string proposed: ""  // 63.1б: the description the look proposed for a scene written by hand
         property string said: ""  // (63.2в) the scene's line as the hub keeps it
 
@@ -471,6 +472,7 @@ Item {
             length = card.length
             takes = card.takes
             take = card.take
+            chosen = ""
             proposed = card.proposed
             sceneWish.text = ""
             sceneScroll.contentY = 0
@@ -482,6 +484,22 @@ Item {
             said = card.say
             sceneSpeaks.checked = card.speaks
             open()
+        }
+        // 63.1а: another take chosen in the open sheet - the scene is that take now. What is the take's own comes
+        // with it - the description it was filmed from, what the look proposed; what the person has typed or
+        // switched in the sheet meanwhile stays theirs
+        Connections {
+            target: Films
+            enabled: sceneSheet.opened && sceneSheet.chosen !== ""
+            function onScenesChanged() {
+                const card = Films.scenes.find((c) => c.n === sceneSheet.n)
+                if (card && card.take === sceneSheet.chosen) {
+                    sceneSheet.chosen = ""
+                    sceneSheet.takes = card.takes
+                    sceneSheet.proposed = card.proposed
+                    scenePrompt.text = card.prompt
+                }
+            }
         }
 
         parent: Overlay.overlay
@@ -534,8 +552,9 @@ Item {
                 onPicked: (id) => {
                     if (id === sceneSheet.take)
                         return
+                    sceneSheet.take = id  // lit at once; the sheet takes the take's own description when it comes
+                    sceneSheet.chosen = id
                     Films.chooseTake(sceneSheet.n, id)
-                    sceneSheet.close()
                 }
             }
             Note {

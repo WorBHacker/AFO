@@ -308,12 +308,16 @@ def scaled_frames(program: Path, folder: Path, target: Path, *, width: int, heig
 
 
 def from_frames(program: Path, folder: Path, target: Path, *, fps: int, sound: Path | None = None,
-                cancel: threading.Event | None = None) -> None:  # fmt: skip
+                slower: int = 1, cancel: threading.Event | None = None) -> None:  # fmt: skip
     """A video of the PNG frames in `folder` (FRAME_NAME) at `fps` (54.3, blocking): H.264 as `to_mp4` makes it,
-    with the sound of `sound` - another video - when it has one, cut to the picture's length."""
+    with the sound of `sound` - another video - when it has one, cut to the picture's length. (63.3а) `slower` - the
+    picture is that video slowed two or four times: its sound is stretched as many times, its pitch kept (atempo
+    halves the tempo at a step: a voice stays a voice, not a growl)."""
     args = ["-framerate", str(fps), "-i", str(folder / FRAME_NAME)]
     if sound is not None:
         args += ["-i", str(sound), "-map", "0:v", "-map", "1:a?", "-shortest"]
+        if slower > 1:
+            args += ["-filter:a", ",".join(["atempo=0.5"] * (slower.bit_length() - 1))]
     _written(program, [*args, *H264], target, N_("ffmpeg не собрал видео из кадров: {said}"),
              timeout=JOIN_TIMEOUT_S, cancel=cancel)  # fmt: skip
 

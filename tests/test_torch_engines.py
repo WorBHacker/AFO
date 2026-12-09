@@ -531,3 +531,199 @@ def test_a_video_keeps_only_the_object_clicked_and_the_engine_runs_in_its_folder
     broken = hub.post("/v1/visual/improve", json={"from_job": source_id, "select": clicked}).json()["job"]["id"]
     failed = wait_job(hub, broken, "failed", "done", "cancelled")
     assert "No module named 'sam2'" in failed["error"] and "Выделение предмета" in failed["error"]
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_further_clicks_add_to_what_is_picked_and_take_away(stand, tmp_path, monkeypatch):
+    """63.3в (DirectorIssues Б2 and В2, problems 30 and 34): one click picked one thing, and a wrong pick could only
+    be clicked anew. A selection takes further clicks on the same frame - `more`: one that keeps (another thing, or
+    another part: a mug and the hand that holds it) and one that takes away (what was picked for nothing). The engine
+    is given them all - the first as before, the rest as `--more` -, for «Только предмет», for the masks of an object
+    or the background drawn anew, and for the look at what is picked; the job keeps them. One click - asked exactly as
+    before. More than eight clicks, a click outside the frame - refused."""
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    source_id = a_video_job(hub)
+    hub.post("/v1/enhance/parts/select")
+    assert wait_state(hub, "ready", "missing")["state"] == "ready"
+    clicked = {"share": 0.5, "x": 0.25, "y": 0.75,
+               "more": [{"x": 0.6, "y": 0.4}, {"x": 0.1, "y": 0.2, "keep": False}]}  # fmt: skip
+    asked = hub.post("/v1/visual/improve", json={"from_job": source_id, "select": clicked})
+    assert asked.status_code == 200, asked.text
+    job = asked.json()["job"]
+    assert job["enhance"]["select"].get("more") == [{"x": 0.6, "y": 0.4, "keep": True},
+                                                    {"x": 0.1, "y": 0.2, "keep": False}]  # fmt: skip
+    assert wait_job(hub, job["id"], "done", "failed", "cancelled")["status"] == "done"
+    run = hub.engine()[-1]
+    assert value(run["args"], "--more") == "0.6000,0.4000,1;0.1000,0.2000,0"
+    assert value(run["args"], "--x") == "0.2500" and value(run["args"], "--at") == "36"  # the first click: as before
+
+    one = {"share": 0.5, "x": 0.25, "y": 0.75}
+    job = hub.post("/v1/visual/improve", json={"from_job": source_id, "select": one}).json()["job"]
+    assert job["enhance"]["select"] == one  # one click: nothing more is kept or asked
+    assert wait_job(hub, job["id"], "done", "failed", "cancelled")["status"] == "done"
+    assert "--more" not in hub.engine()[-1]["args"]
+
+    where = {"from_job": source_id, "share": 0.5, "x": 0.25, "y": 0.75, "more": "0.6,0.4,1;0.1,0.2,0"}
+    seen = hub.get("/v1/visual/improve/outline", params=where)  # the look at what is picked: with them too
+    assert seen.status_code == 200, seen.text
+    look = hub.engine()[-1]["args"]
+    assert value(look, "--more") == "0.6000,0.4000,1;0.1000,0.2000,0" and value(look, "--device") == "cpu"
+    for wrong in ("0.6,0.4", "a,b,1", "0.6,0.4,2", "1.5,0.4,1"):
+        assert hub.get("/v1/visual/improve/outline", params=where | {"more": wrong}).status_code == 422, wrong
+
+    many = [{"x": 0.1 * k, "y": 0.5} for k in range(1, 9)]  # eight more: nine clicks
+    for wrong in (many, [{"x": 1.5, "y": 0.5}], [{"x": 0.5}]):
+        refused = hub.post("/v1/visual/improve", json={"from_job": source_id, "select": one | {"more": wrong}})
+        assert refused.status_code == 422, refused.text
+    with pytest.raises(enhance.EnhanceError, match="не больше 8"):
+        enhance.subject(one | {"more": many})
+
+    # an object or the background drawn anew: the same clicks, kept with the drawing and given for its masks
+    draw = enhance.drawing({"kind": "background", "words": "a beach", "fast": True, **clicked})
+    assert draw["more"] == job_more(clicked) and enhance.drawing({"kind": "object", "words": "a mug", **one}) == {
+        "kind": "object", "words": "a mug", "fast": True, **one}  # fmt: skip
+    masks = torch_engines.select_args(models_home(), tmp_path, tmp_path, at=3, x=0.25, y=0.75, masks=True,
+                                      more=draw["more"])  # fmt: skip
+    assert "--masks" in masks and value(masks, "--more") == "0.6000,0.4000,1;0.1000,0.2000,0"
+
+
+def job_more(clicked):
+    return [{"x": one["x"], "y": one["y"], "keep": one.get("keep", True)} for one in clicked["more"]]
+
+
+def _select_script():
+    """hub/torch_scripts/select.py as a module: the engine's Python runs it, the hub never imports it; its PyTorch,
+    numpy and sam2 are imported only where it works."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("select_script", torch_engines.SCRIPTS / "select.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Mask:
+    """A stand-in of an object's mask in a frame: whether anything of the object is seen there."""
+
+    def __init__(self, name, on=True):
+        self.name, self.on = name, on
+
+    def any(self):
+        return self.on
+
+    def __repr__(self):
+        return self.name
+
+
+def test_the_things_clicked_are_followed_piece_by_piece_each_from_where_it_was_seen():
+    """63.3в: what SAM is asked for the clicks, and how a long video is gone through. One click - one object by
+    one point, as it always was; each further click that keeps - an object of its own; one that takes away - a point
+    «not this» of every object. A video longer than a piece: forward from the frame clicked, each piece from the
+    masks the one before ended with; then back from the frame clicked the same way. An object seen no more is not
+    asked for in the next piece - the others go on; none seen - that way ends."""
+    script = _select_script()
+    assert script.more_of("") == [] and script.more_of("0.6000,0.4000,1;0.1000,0.2000,0") == [
+        (0.6, 0.4, True), (0.1, 0.2, False)]  # fmt: skip
+    assert script.prompts_of([(0.25, 0.75, True)], 200, 100) == {1: [(50.0, 75.0, 1)]}  # the one click: as before
+    asked = script.prompts_of([(0.25, 0.75, True), (0.5, 0.5, True), (0.1, 0.1, False)], 200, 100)
+    assert asked == {1: [(50.0, 75.0, 1), (20.0, 10.0, 0)], 2: [(100.0, 50.0, 1), (20.0, 10.0, 0)]}
+
+    def run(count, at, prompts, gone=frozenset()):
+        """`gone`: (object, frame) - not seen there. What each piece was asked, in order; the masks."""
+        pieces = []
+
+        def follow(first, end, start, given, reverse):
+            pieces.append((first, end, start, given, reverse))
+            return {n: {thing: Mask(f"{thing}@{n}", (thing, n) not in gone) for thing in given}
+                    for n in range(first, end)}  # fmt: skip
+
+        return pieces, script.tracked(count, at, prompts, follow, piece=120)
+
+    one = {1: [(50.0, 75.0, 1)]}
+    pieces, masks = run(300, 130, one)
+    assert [(first, end, start, reverse) for first, end, start, _given, reverse in pieces] == [
+        (130, 250, 0, False), (249, 300, 0, False), (11, 131, 119, True), (0, 12, 11, True)]  # fmt: skip
+    assert pieces[0][3] is one and repr(pieces[1][3]) == "{1: 1@249}"  # from the mask the piece before ended with
+    assert repr(pieces[2][3]) == "{1: 1@130}" and repr(pieces[3][3]) == "{1: 1@11}"
+    assert sorted(masks) == list(range(300))
+    pieces, masks = run(81, 0, one)  # a video of one piece, clicked at its first frame: one piece, nothing back
+    assert [(first, end, start, reverse) for first, end, start, _g, reverse in pieces] == [(0, 81, 0, False)]
+    pieces, masks = run(1, 0, one)  # (63.3б) a look at one frame
+    assert len(pieces) == 1 and repr(masks) == "{0: {1: 1@0}}"
+
+    two = {1: [(50.0, 75.0, 1)], 2: [(100.0, 50.0, 1)]}
+    pieces, masks = run(300, 130, two, gone={(2, 249), (1, 11), (2, 11)})
+    assert repr(pieces[1][3]) == "{1: 1@249}"  # object 2 is seen no more at the piece's end: object 1 goes on alone
+    assert repr(pieces[2][3]) == "{1: 1@130, 2: 2@130}" and len(pieces) == 3  # back: both; at frame 11 none - ended
+    assert sorted(masks) == list(range(11, 300)) and set(masks[200]) == {1, 2} and set(masks[280]) == {1}
+
+
+def middle(data, path):
+    """The colour in the middle of a picture given as bytes: (red, green, blue)."""
+    from PySide6.QtGui import QImage
+
+    path.write_bytes(data)
+    image = QImage(str(path))
+    assert not image.isNull(), path
+    pixel = image.pixelColor(image.width() // 2, image.height() // 2)
+    return pixel.red(), pixel.green(), pixel.blue()
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_what_a_click_picks_is_shown_on_the_frame_before_the_video_is_made(stand, tmp_path, monkeypatch):
+    """63.3б (DirectorIssues А2, problem 30): what a click picks was seen only in the finished video - minutes later.
+    Now the hub shows it at once: the frame clicked - the same one the engine will be given, by its number - goes to
+    SAM 2.1 alone, on the processor (the card is not taken: nothing waits, nothing is unloaded), and comes back with
+    the object as it is and the rest darkened - a JPEG as the frame to click on is. One look at a time: a newer one
+    stops the one before, its engine killed with what it started. The part not here, no such video, a point outside
+    the frame - refused; the engine's failure - in its words; nothing is left of a look."""
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    base = torch_engines.home()
+    source_id = a_video_job(hub, side=96)  # 72 frames: 48 of a moving picture, then 24 of red
+    where = {"from_job": source_id, "share": 0.68, "x": 0.25, "y": 0.75}  # frame 48: red
+    refused = hub.get("/v1/visual/improve/outline", params=where)
+    assert refused.status_code == 422 and "«Выделение предмета» не установлено" in refused.json()["detail"]
+    hub.post("/v1/enhance/parts/select")
+    assert wait_state(hub, "ready", "missing")["state"] == "ready"
+    assert hub.get("/v1/visual/improve/outline", params=where | {"x": 1.5}).status_code == 422
+    assert hub.get("/v1/visual/improve/outline", params=where | {"from_job": "nothing"}).status_code == 404
+
+    plain = hub.get("/v1/visual/improve/frame", params={"from_job": source_id, "share": 0.68})
+    red, green, blue = middle(plain.content, tmp_path / "plain.jpg")
+    assert red > 200 and green < 60 and blue < 60  # the frame itself: red
+    seen = hub.get("/v1/visual/improve/outline", params=where)
+    assert seen.status_code == 200 and seen.headers["content-type"] == "image/jpeg", seen.text
+    red, green, blue = middle(seen.content, tmp_path / "seen.jpg")
+    assert abs(red - 128) < 12 and abs(green - 128) < 12 and abs(blue - 128) < 12  # what the engine made of it
+    run = hub.engine()[-1]
+    assert value(run["args"], "--device") == "cpu" and value(run["args"], "--at") == "0"  # one frame, the processor
+    assert value(run["args"], "--x") == "0.2500" and value(run["args"], "--y") == "0.7500"
+    assert "--masks" not in run["args"] and run["isolated"] and Path(run["cwd"]) == base / "select" / "home"
+    given = Path(value(run["args"], "--frames"))
+    assert not given.exists() and not given.parent.exists()  # nothing left of the look
+    assert not hub.get("/v1/visual/jobs").json()["jobs"][1:]  # no job of the queue: the source alone is there
+
+    pid_file = tmp_path / "engine-child.pid"
+    monkeypatch.setenv("FAKE_ENGINE_SLOW", "60")
+    monkeypatch.setenv("FAKE_ENGINE_CHILD", str(pid_file))
+    first = []
+    asking = threading.Thread(target=lambda: first.append(hub.get("/v1/visual/improve/outline", params=where)))
+    asking.start()
+    deadline = time.monotonic() + 30
+    while not pid_file.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    child = int(pid_file.read_text())
+    monkeypatch.delenv("FAKE_ENGINE_SLOW")
+    began = time.monotonic()
+    second = hub.get("/v1/visual/improve/outline", params=where | {"x": 0.5})  # clicked elsewhere meanwhile
+    asking.join(30)
+    assert second.status_code == 200 and time.monotonic() - began < 20, second.text
+    assert first and first[0].status_code == 409 and "остановлено" in first[0].json()["detail"]
+    assert not psutil.pid_exists(child)  # the look before: its engine killed with what it started
+    assert value(hub.engine()[-1]["args"], "--x") == "0.5000"
+
+    monkeypatch.setenv("FAKE_ENGINE_FAIL", "ModuleNotFoundError: No module named 'sam2'")
+    broken = hub.get("/v1/visual/improve/outline", params=where)
+    assert broken.status_code == 502 and "No module named 'sam2'" in broken.json()["detail"]

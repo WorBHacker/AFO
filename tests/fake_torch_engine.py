@@ -3,7 +3,8 @@ the hub with the engine's own Python (`python -I fake_torch_engine.py <arguments
 
 - --check: a line of JSON, exit 0 ($FAKE_ENGINE_NO_CUDA - the card not seen: exit 3).
 - --frames <dir> --out <dir> --at <n> --x --y ... [--masks]: each frame copied into <out> by its name - as SAM 2.1
-  gives the frames back, the object kept (or its masks: a file a frame).
+  gives the frames back, the object kept (or its masks: a file a frame). (63.3б) With `--device cpu` - a look at
+  one frame: each frame comes back a gray one of its size - not the frame itself, so a test tells them apart.
 - (58, hub/torch_scripts/replace.py) --draw <plan.json>: each window's moments not kept from the one before - the
   moment's picture copied into the plan's `out` as the moment drawn, its steps written into `progress` as it goes
   ($FAKE_ENGINE_STEP_S a step); the plan copied beside $FAKE_ENGINE_LOG as plan-<n>.json. --compose <plan.json>:
@@ -142,9 +143,15 @@ def main():
         return
     frames, out = Path(value(args, "--frames")), Path(value(args, "--out"))
     out.mkdir(parents=True, exist_ok=True)
+    look = value(args, "--device") == "cpu"  # (63.3б) a look at one frame: what the engine made of it
     count = 0
     for frame in sorted(frames.glob("*.png")):
-        shutil.copyfile(frame, out / frame.name)
+        if look:
+            head = frame.read_bytes()[:24]  # a PNG's header: its width and height
+            made = gray_png(int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big"))
+            (out / frame.name).write_bytes(made)
+        else:
+            shutil.copyfile(frame, out / frame.name)
         count += 1
     if voice := value(args, "--voice"):  # (57) the lips
         if log := os.environ.get("FAKE_ENGINE_LOG"):

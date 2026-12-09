@@ -124,6 +124,9 @@ STEPS = {True: 20, False: 25}  # «Быстрее», «Тщательнее» (5
 VACE_FPS = 16  # «Быстрее» draws a video of 24 a second at 16; RIFE makes the frames between
 GUIDANCE, SEED = 5.0, 42  # without guidance - a blur (58.1)
 GROW, FEATHER = 9, 4  # the object's mask grown at VACE's size; the drawn area's soft edge at the video's
+# (63.3д) the edges drawn for a frame larger than VACE's are enlarged by Real-ESRGAN, so many frames at a time: its
+# frames of four times (480 × 832 → 1920 × 3328, ~10 MB each) are brought to the frame's size at once and not kept
+EDGE_PIECE = 24
 # Wan's own negative words, as its examples give them (58.6: with a short one a background drawn anew was all a net of
 # dots - the same with the full umT5 and English words; with these - clean)
 NEGATIVE = ("Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, "
@@ -136,15 +139,23 @@ WORDS_MAX = 500
 CAMERAS = {"pan_right": 1, "pan_left": 2, "tilt_up": 3, "tilt_down": 4, "zoom_in": 5, "zoom_out": 6, "rise": 7,
            "sink": 8, "arc_left": 9, "arc_right": 10}  # fmt: skip
 CAMERA_SIZE, CAMERA_FRAMES, CAMERA_STEPS = (832, 480), 81, 25
+# (63.3з) how far of its way a move goes, over the whole video: the less it moves, the less of the frame is made up
+# (DirectorIssues, problem 43). The cameras are the path's own, of its first part (hub/torch_scripts/camera.py)
+CAMERA_AMOUNT = (0.1, 1.0)
 CAMERA_STEP_S = 90.0  # a step at most, for the time out (59.1: 44 s)
 VOICE_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")  # (57) a voice's file, as a film's music
 VOICE_BYTES = 200 << 20
+SAMPLE_BYTES = 50 << 20  # (63.3г) a sample picture of what an object is replaced with: a photo, not an archive
 STEP_S = 40.0  # a step at most, for the time out (58.1: 17.8-19.3 s, the VAE besides)
 LOAD_S = 1200.0  # the model and umT5 loaded, the text encoded
 DETAIL_GIB = 15.5  # a card of 16 GB says 15.9: RelayVSR took 14.0-14.5 of it (54.1)
 ROOM = 1 << 30  # left free on the disk after a download
 TICK_S = 0.5  # how often a download is told to the window
 RUN_TIMEOUT_S = 3600.0  # one piece - a scene at most (54.1: RelayVSR 35 s for 121 frames, Real-ESRGAN ~1 s a frame)
+MORE_CLICKS = 7  # (63.3в) further clicks on the frame clicked: eight in all - each kept one an object of SAM's
+# (63.3б) a look at one frame on the processor, before a video is made: the engine's Python and PyTorch read from the
+# disk first (56: the first import reads 7 GB), its work itself is seconds
+LOOK_TIMEOUT_S = 600.0
 OUT_OF_CARD = "cannot make enough memory available"  # sd-cli's words when the card is too small for the piece
 FRAMES = video.FRAME_NAME  # how the frames of a piece are named, in and out
 MOTIONS = ("fps60", "slow2", "slow4")  # (54.3) 60 frames a second over the same time; two or four times slower
@@ -407,34 +418,57 @@ def detail_args(models: Path, source: Path, target: Path, *, frames: int, fps: i
             "-o", str(target / FRAMES)]  # fmt: skip
 
 
-def subject(raw: Any) -> dict[str, float] | None:
+def clicks(raw: Any) -> list[dict[str, Any]]:
+    """(63.3в) The further clicks on the frame clicked: [{x, y: where, shares of the frame; keep: True - another
+    thing, or another part, picked too; False - not the object, taken away}], `MORE_CLICKS` at most; none - []. In
+    their order. Anything else - refused."""
+    if raw is None:
+        return []
+    try:
+        found = [{"x": float(one["x"]), "y": float(one["y"]), "keep": one.get("keep", True)} for one in raw]
+    except TypeError, KeyError, ValueError, AttributeError:
+        raise EnhanceError(tr("нет такого улучшения"), 422) from None
+    if not all(0.0 <= one["x"] <= 1.0 and 0.0 <= one["y"] <= 1.0 and isinstance(one["keep"], bool) for one in found):
+        raise EnhanceError(tr("нет такого улучшения"), 422)
+    if len(found) > MORE_CLICKS:
+        raise EnhanceError(tr("слишком много щелчков: не больше {count} на кадре", count=MORE_CLICKS + 1), 422)
+    return found
+
+
+def subject(raw: Any) -> dict[str, Any] | None:
     """«Только предмет» (56): {share: where in the video - 0 its first frame, 1 its last; x, y: where in the frame,
-    shares of its width and height}; None - not asked. Anything else - refused."""
+    shares of its width and height; (63.3в) more: the further clicks on that frame (`clicks`) - named only when
+    there are any}; None - not asked. Anything else - refused."""
     if raw is None:
         return None
     try:
-        found = {k: float(raw[k]) for k in ("share", "x", "y")}
-    except TypeError, KeyError, ValueError:
+        found: dict[str, Any] = {k: float(raw[k]) for k in ("share", "x", "y")}
+        more = clicks(raw.get("more"))
+    except TypeError, KeyError, ValueError, AttributeError:
         raise EnhanceError(tr("нет такого улучшения"), 422) from None
     if not all(0.0 <= v <= 1.0 for v in found.values()):
         raise EnhanceError(tr("нет такого улучшения"), 422)
-    return found
+    return found | ({"more": more} if more else {})
 
 
 def drawing(raw: Any) -> dict[str, Any] | None:
     """(58) «Заменить предмет», «Заменить фон», «Формат», (59) «Перерисовать всё»: {kind: object | background | edges
     | motion, words: what to draw, fast: «Быстрее» (else «Тщательнее»), share, x, y: where the object was clicked
-    (object, background), canvas: the format (edges)}; None - not asked. The words are wanted for an object, the
+    (object, background), canvas: the format (edges); (63.3г) sample: a picture of what the object is replaced
+    with - its file, an object's alone}; None - not asked. The words are wanted for an object, the
     background and the whole video. Anything else - refused."""
     if raw is None:
         return None
     try:
         kind, words, fast = str(raw["kind"]), str(raw.get("words") or "").strip(), raw.get("fast", True)
+        sample = str(raw.get("sample") or "").strip()
     except TypeError, KeyError, AttributeError:
         raise EnhanceError(tr("нет такого улучшения"), 422) from None
     if kind not in DRAWS or len(words) > WORDS_MAX or not isinstance(fast, bool):
         raise EnhanceError(tr("нет такого улучшения"), 422)
-    found: dict[str, Any] = {"kind": kind, "words": words, "fast": fast}
+    if sample and kind != "object":  # (63.3г) a sample is of the thing an object is replaced with
+        raise EnhanceError(tr("нет такого улучшения"), 422)
+    found: dict[str, Any] = {"kind": kind, "words": words, "fast": fast} | ({"sample": sample} if sample else {})
     if kind == "edges":
         if raw.get("canvas") not in CANVASES:
             raise EnhanceError(tr("нет такого улучшения"), 422)
@@ -444,21 +478,23 @@ def drawing(raw: Any) -> dict[str, Any] | None:
                            422)  # fmt: skip
     if kind == "motion":  # (59) the whole video: nothing to click
         return found
-    return found | subject({k: raw.get(k) for k in ("share", "x", "y")})  # type: ignore[operator]
+    return found | subject({k: raw.get(k) for k in ("share", "x", "y", "more")})  # type: ignore[operator]
 
 
 def camera_of(raw: Any) -> dict[str, Any] | None:
-    """(59) «Камера»: {move: one of `CAMERAS`, words: what is in the video - unless said, its own words}; None - not
+    """(59) «Камера»: {move: one of `CAMERAS`, words: what is in the video - unless said, its own words; (63.3з)
+    amount: how far of its way the move goes, `CAMERA_AMOUNT` - named only when not the whole way}; None - not
     asked. Anything else - refused."""
     if raw is None:
         return None
     try:
         move, words = str(raw["move"]), str(raw.get("words") or "").strip()
-    except TypeError, KeyError, AttributeError:
+        amount = 1.0 if raw.get("amount") is None else round(float(raw["amount"]), 2)
+    except TypeError, KeyError, AttributeError, ValueError:
         raise EnhanceError(tr("нет такого улучшения"), 422) from None
-    if move not in CAMERAS or len(words) > WORDS_MAX:
+    if move not in CAMERAS or len(words) > WORDS_MAX or not CAMERA_AMOUNT[0] <= amount <= CAMERA_AMOUNT[1]:
         raise EnhanceError(tr("нет такого улучшения"), 422)
-    return {"move": move, "words": words}
+    return {"move": move, "words": words} | ({"amount": amount} if amount < 1.0 else {})
 
 
 def camera_moments(count: int) -> list[int]:
@@ -560,6 +596,13 @@ def _picked(frames: Path, chosen: list[int], piece: Path) -> None:
     piece.mkdir(parents=True)
     for n, k in enumerate(chosen, start=1):
         _link(frames / (FRAMES % (k + 1)), piece / (FRAMES % n))
+
+
+def _linked(pictures: list[str], piece: Path) -> None:
+    """(63.3д) These pictures - wherever each lies - into `piece`, numbered from 1 in their order - linked."""
+    piece.mkdir(parents=True)
+    for n, picture in enumerate(pictures, start=1):
+        _link(Path(picture), piece / (FRAMES % n))
 
 
 def _progress(path: Path) -> float | None:
@@ -784,6 +827,37 @@ class Enhance:
         except EngineError as exc:
             raise EnhanceError(str(exc), 502) from None
 
+    async def outline(self, frame: Path, into: Path, cancel: asyncio.Event, *, x: float, y: float,
+                      more: list[dict[str, Any]] | None = None) -> Path:  # fmt: skip
+        """(63.3б) What a click picks, before a video is made: `frame` (a PNG) with the object at (x, y) as it is
+        and the rest darkened - SAM 2.1 at that frame alone, as at a video of one frame, on the processor: the card
+        is not taken for it, whoever holds it goes on. Into `into` (made here); the picture's file. `cancel` kills
+        the engine. (63.3в) `more` - the further clicks (`clicks`): what they add and take away is in the picture."""
+        frames, out = into / "frame", into / "seen"
+        await asyncio.to_thread(frames.mkdir, parents=True)
+        await asyncio.to_thread(_link, frame, frames / (FRAMES % 1))
+        await self.run("select", torch_engines.select_args(self.models, frames, out, at=0, x=x, y=y, device="cpu",
+                                                           more=more), cancel, timeout=LOOK_TIMEOUT_S)  # fmt: skip
+        made = out / (FRAMES % 1)
+        if not await asyncio.to_thread(made.is_file):
+            raise EnhanceError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=0, wanted=1), 502)
+        return made
+
+    async def depth_of(self, frame: Path, into: Path, cancel: asyncio.Event) -> Path:
+        """(63.3е) What «Перерисовать всё» will draw by, before a video is made: the depth of `frame` (a PNG) - gray,
+        near bright - by «Глубина кадра», on the processor (59.1: 0.3-0.4 s a frame): the card is not taken for it.
+        Into `into` (made here); the picture's file. `cancel` kills the engine."""
+        out = into / "depth"
+        await asyncio.to_thread(into.mkdir, parents=True, exist_ok=True)
+        plan = {"model": str(torch_engines.depth_dir(self.models)), "frames": [str(frame)], "out": str(out),
+                "progress": str(into / "depth.txt"), "device": "cpu"}  # fmt: skip
+        await asyncio.to_thread((into / "depth.json").write_bytes, json.dumps(plan).encode())
+        await self.run("depth", ["--depth", str(into / "depth.json")], cancel, timeout=LOOK_TIMEOUT_S)
+        made = out / (FRAMES % 1)
+        if not await asyncio.to_thread(made.is_file):
+            raise EnhanceError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=0, wanted=1), 502)
+        return made
+
     async def _stage[T](self, cancel: asyncio.Event, work: Callable[[threading.Event], T]) -> T:
         """An ffmpeg stage of `make` (`work(halt)`, blocking) in a thread; `cancel` kills its ffmpeg (the Studio's
         audit, Б9): the stages - the video taken apart into frames, its cuts found, the frames scaled, the voice
@@ -805,14 +879,15 @@ class Enhance:
     async def make(self, source: Path, target: Path, cancel: asyncio.Event, *, ffmpeg: Path, fps: int,
                    size: str | None = None, motion: str | None = None, select: dict[str, Any] | None = None,
                    draw: dict[str, Any] | None = None, lips: dict[str, Any] | None = None,
-                   camera: dict[str, Any] | None = None,
+                   camera: dict[str, Any] | None = None, stretch: bool = False,
                    told: Callable[[float], Awaitable[None]] | None = None) -> int:  # fmt: skip
         """A video improved into `target` (MP4); how many frames it has. Its frames taken out by ffmpeg, made by the
         parts' programs, put back together, its sound with them. `size` (54.4): «sharp» - twice as large by
         Real-ESRGAN (four times, then ffmpeg brings each piece to twice: its frames of four times are not kept),
         «detail» - by RelayVSR, only a video of the usual sizes (`DETAIL_PIXELS`). `motion` (54.3): «fps60» - 60
         frames a second over the same time; «slow2», «slow4» - so many times slower, at its own rate, without sound
-        (a sound stretched so is not the sound). `select` (56, `subject`): the object clicked kept, the rest
+        (a sound slowed with it goes low and drawn out) - or (63.3а) `stretch`: with its sound stretched as many
+        times, its pitch kept; a slowed video's alone. `select` (56, `subject`): the object clicked kept, the rest
         darkened - first, at the video's own size. Then larger, then the motion: fewer frames are enlarged. Both go
         shot by shot: nothing is made across a cut. `draw` (58, `drawing`): an object, the background or the
         edges - (59) or the whole video, by its depth - drawn anew by VACE - first, at the video's own size; not with
@@ -833,6 +908,9 @@ class Enhance:
             raise EnhanceError(tr("нет такого улучшения"), 422)
         if motion == "fps60" and fps >= SMOOTH_FPS:
             raise EnhanceError(tr("в ролике уже {fps} кадров в секунду", fps=fps), 422)
+        slowed = int(motion.removeprefix("slow")) if motion in ("slow2", "slow4") else 1
+        if stretch and slowed == 1:
+            raise EnhanceError(tr("звук растягивается только у замедленного ролика"), 422)
         work = target.with_name(f".{target.stem}.work")
         await asyncio.to_thread(engines.remove_tree, work)
         stages = [s for s in ("camera" if camera else None, "draw" if draw else None, "select" if select else None,
@@ -866,7 +944,7 @@ class Enhance:
                     raise EnhanceError(tr("в ролике есть склейки — «Камера» снимает одну сцену без склеек"), 422)
                 frames = await self._camera(frames, work, count, camera, cancel, await stage(0))
             if draw is not None:
-                frames = await self._draw(frames, work, count, fps, cut, draw, cancel, await stage(0))
+                frames = await self._draw(frames, work, count, fps, cut, draw, cancel, await stage(0), ffmpeg)
             if select is not None:
                 frames = await self._select(frames, work, count, select, cancel, await stage(0))
             sound: Path | None = source
@@ -879,11 +957,11 @@ class Enhance:
             if motion is not None:
                 frames = await self._smooth(frames, work, shots(count, cut), motion, fps, cancel,
                                             await stage(len(stages) - 1))  # fmt: skip
-            sound = None if motion in ("slow2", "slow4") else sound
+            sound = None if slowed > 1 and not stretch else sound
             made = len(await asyncio.to_thread(os.listdir, frames))
             rate = SMOOTH_FPS if motion == "fps60" else fps
             await self._stage(cancel, lambda halt: video.from_frames(ffmpeg, frames, target, fps=rate, sound=sound,
-                                                                     cancel=halt))  # fmt: skip
+                                                                     slower=slowed, cancel=halt))  # fmt: skip
         except EngineError as exc:
             raise EnhanceError(str(exc), 502) from None
         finally:
@@ -891,14 +969,17 @@ class Enhance:
         return made
 
     async def _draw(self, frames: Path, work: Path, count: int, fps: int, cut: list[int], draw: dict[str, Any],
-                    cancel: asyncio.Event, told: Callable[[float], Awaitable[None]] | None) -> Path:  # fmt: skip
+                    cancel: asyncio.Event, told: Callable[[float], Awaitable[None]] | None,
+                    ffmpeg: Path | None = None) -> Path:  # fmt: skip
         """(58) VACE draws anew: SAM 2.1's masks of the object clicked first (an object, the background); then
         shot by shot - nothing drawn across a cut - the moments it draws: each frame, or at «Быстрее» 16 a second
         (RIFE's half-frames for those between two), in windows of 81 that keep the last moments of the one before;
         the frames between drawn ones by RIFE back at the video's rate; then each frame the source with only the
         drawn area put in, its edge soft (edges: the source in the middle of the new frame). (59) motion: no object
         - each moment's depth by «Глубина кадра», VACE draws all of the frame by it; the frames are what it drew. The
-        frames come back numbered as they were."""
+        frames come back numbered as they were. (63.3д) Edges for a frame larger than VACE's: what it drew is
+        enlarged by «Быстрое увеличение», when that part is here (`_sharpened`; `ffmpeg` brings it to the frame's
+        size), and not stretched - else the edges are softer than the video in their middle."""
         kind, step = draw["kind"], stride(fps, draw["fast"])
         width, height = await asyncio.to_thread(png_size, frames / (FRAMES % 1))
         masks = None
@@ -906,7 +987,8 @@ class Enhance:
             at = min(count - 1, max(0, round(draw["share"] * (count - 1))))
             masks = work / "masks"
             await self.run("select", torch_engines.select_args(self.models, frames, masks, at=at, x=draw["x"],
-                                                               y=draw["y"], masks=True), cancel)  # fmt: skip
+                                                               y=draw["y"], masks=True, more=draw.get("more")),
+                           cancel)  # fmt: skip
             came = len(await asyncio.to_thread(os.listdir, masks)) if await asyncio.to_thread(masks.is_dir) else 0
             if came != count:
                 raise EngineError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=came,
@@ -958,7 +1040,7 @@ class Enhance:
         drawn, progress = work / "drawn", work / "progress.txt"
         steps, models = STEPS[draw["fast"]], self.models
         plan = {"mode": kind, "prompt": draw["words"], "negative": NEGATIVE, "steps": steps, "guidance": GUIDANCE,
-                "seed": SEED, "size": [vw, vh], "grow": GROW, "place": place,
+                "seed": SEED, "size": [vw, vh], "grow": GROW, "place": place, "sample": draw.get("sample"),
                 "model": str(torch_engines.vace_dir(models)), "encoder": str(torch_engines.encoder_file(models)),
                 "moments": moments, "windows": windows, "out": str(drawn), "progress": str(progress)}  # fmt: skip
         await asyncio.to_thread((work / "draw.json").write_bytes, json.dumps(plan).encode())
@@ -991,6 +1073,11 @@ class Enhance:
             for j, picture in enumerate(pictures, start=first):
                 made.append({"source": str(frames / (FRAMES % (j + 1))), "drawn": str(picture),
                              "mask": str(masks / (FRAMES % (j + 1))) if masks else None})  # fmt: skip
+        if canvas is not None and canvas[0] > vw and ffmpeg is not None and await self.ready("sharp"):
+            sharp = await self._sharpened([each["drawn"] for each in made], work, (canvas[0], canvas[1]), ffmpeg,
+                                          cancel)  # fmt: skip
+            for each, picture in zip(made, sharp, strict=True):
+                each["drawn"] = str(picture)
         out = work / "drawn-in"
         compose = {"mode": kind, "grow": round(GROW * width / vw), "feather": FEATHER, "frames": made,
                    "canvas": canvas, "out": str(out)}  # fmt: skip
@@ -1000,12 +1087,40 @@ class Enhance:
         if came != count:
             raise EngineError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=came,
                                  wanted=count))  # fmt: skip
-        for done in (frames, masks, drawn, work / "half", work / "back", work / "depth"):
+        for done in (frames, masks, drawn, work / "half", work / "back", work / "depth", work / "edges"):
             if done is not None:
                 await asyncio.to_thread(engines.remove_tree, done)
         if told is not None:
             await told(1.0)
         return out
+
+    async def _sharpened(self, pictures: list[str], work: Path, size: tuple[int, int], ffmpeg: Path,
+                         cancel: asyncio.Event) -> list[Path]:  # fmt: skip
+        """(63.3д) The pictures - what VACE drew for a new format, at its own smaller size - brought to the new
+        frame's `size` by «Быстрое увеличение» and not stretched: Real-ESRGAN makes each four times larger, ffmpeg
+        brings a piece to the size at once (`EDGE_PIECE` frames: those of four times are not kept). Into
+        <work>/edges, numbered from 1 in their order - where each lies now."""
+        whole = work / "edges"
+        await asyncio.to_thread(whole.mkdir)
+        for first in range(0, len(pictures), EDGE_PIECE):
+            if cancel.is_set():
+                raise EnhanceError(tr("остановлено"))
+            chosen = pictures[first : first + EDGE_PIECE]
+            piece, out = work / "piece", work / "piece-out"
+            try:
+                await asyncio.to_thread(_linked, chosen, piece)
+                await asyncio.to_thread(out.mkdir)
+                await self.run("sharp", sharp_args(piece, out), cancel)
+                came = len(await asyncio.to_thread(os.listdir, out))
+                if came != len(chosen):
+                    raise EngineError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=came,
+                                         wanted=len(chosen)))  # fmt: skip
+                await self._stage(cancel, lambda halt, out=out, at=first + 1: video.scaled_frames(
+                    ffmpeg, out, whole, width=size[0], height=size[1], start=at, cancel=halt))  # fmt: skip
+            finally:
+                await asyncio.to_thread(engines.remove_tree, piece)
+                await asyncio.to_thread(engines.remove_tree, out)
+        return [whole / (FRAMES % (n + 1)) for n in range(len(pictures))]
 
     async def _camera(self, frames: Path, work: Path, count: int, camera: dict[str, Any], cancel: asyncio.Event,
                       told: Callable[[float], Awaitable[None]] | None) -> Path:  # fmt: skip
@@ -1029,7 +1144,8 @@ class Enhance:
         plan = {"dit": str(files["wan_video_dit.py"]), "flow": str(files["flow_match.py"]),
                 "paths": str(files["camera_extrinsics.json"]), "ckpt": str(files["step20000.ckpt"]),
                 "vace": str(torch_engines.vace_dir(models)), "encoder": str(torch_engines.encoder_file(models)),
-                "frames": [str(p) for p in pictures], "move": CAMERAS[camera["move"]], "prompt": camera["words"],
+                "frames": [str(p) for p in pictures], "move": CAMERAS[camera["move"]],
+                "amount": float(camera.get("amount") or 1.0), "prompt": camera["words"],
                 "negative": NEGATIVE, "steps": CAMERA_STEPS, "cfg": GUIDANCE, "seed": SEED, "out": str(filmed),
                 "progress": str(progress)}  # fmt: skip
         await asyncio.to_thread((work / "camera.json").write_bytes, json.dumps(plan).encode())
@@ -1079,7 +1195,7 @@ class Enhance:
         at = min(count - 1, max(0, round(select["share"] * (count - 1))))
         out = work / "selected"
         await self.run("select", torch_engines.select_args(self.models, frames, out, at=at, x=select["x"],
-                                                           y=select["y"]), cancel)  # fmt: skip
+                                                           y=select["y"], more=select.get("more")), cancel)  # fmt: skip
         came = len(await asyncio.to_thread(os.listdir, out)) if await asyncio.to_thread(out.is_dir) else 0
         if came != count:
             raise EngineError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=came,

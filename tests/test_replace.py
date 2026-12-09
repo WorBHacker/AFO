@@ -3,6 +3,7 @@ plan of hub/enhance.py, the engine on PyTorch run in its folder in a Windows job
 stand-ins of uv, of the engines' scripts (tests/fake_torch_engine.py) and of RIFE (tests/fake_enhance.py) - real
 processes."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -235,6 +236,60 @@ def test_an_object_is_drawn_anew_shot_by_shot_and_faster_at_16_a_second(drawn, t
     assert hub.rife() == [96, 48, 99, 51]  # every frame drawn: RIFE not asked
 
 
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_an_object_is_replaced_by_the_look_of_a_sample_picture(drawn, tmp_path, monkeypatch):
+    """63.3г (DirectorIssues Д2, problem 33): «Заменить предмет» drew by words alone - what was picked but not named
+    came out anyhow. A sample picture of this computer goes with the words: the hub looks at it (a picture, not too
+    large), copies it beside the job - the person's file may go meanwhile - and gives it to VACE as its reference;
+    the copy goes with the job's end, and with a stop. Not a picture, no such file, a sample for the background or
+    the edges - refused at once; no sample - asked as before."""
+    from PySide6.QtGui import QColor, QImage
+
+    hub = drawn  # noqa: F811
+    media = hub.app.state.visual.media
+    source_id = a_video_job(hub)
+    sample = tmp_path / "mug.png"
+    picture = QImage(40, 30, QImage.Format.Format_RGB32)
+    picture.fill(QColor(200, 30, 30))
+    assert picture.save(str(sample), "PNG")
+    (tmp_path / "notes.png").write_bytes(b"this is no picture")
+    draw = {"kind": "object", "words": "a red mug", "fast": False, "share": 0.5, "x": 0.25, "y": 0.75}
+    for wrong, said in (({**draw, "sample": str(tmp_path / "notes.png")}, "не картинка"),
+                        ({**draw, "sample": str(tmp_path / "nothing.png")}, "не картинка"),
+                        ({**draw, "kind": "background", "sample": str(sample)}, "нет такого")):  # fmt: skip
+        refused = hub.post("/v1/visual/improve", json={"from_job": source_id, "draw": wrong})
+        assert refused.status_code == 422 and said in refused.json()["detail"], refused.text
+    assert not list(media.glob("*/sample-*"))  # nothing copied for what was refused
+
+    monkeypatch.setenv("FAKE_ENGINE_STEP_S", "0.05")
+    asked = hub.post("/v1/visual/improve", json={"from_job": source_id, "draw": {**draw, "sample": str(sample)}})
+    assert asked.status_code == 200, asked.text
+    job = asked.json()["job"]
+    kept = job["enhance"]["draw"].get("sample")
+    assert kept and Path(kept).name == f"sample-{job['id']}.png" and (media / kept).read_bytes() == sample.read_bytes()
+    sample.unlink()  # the person's own file gone meanwhile: the job has its copy
+    done = wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=60)
+    assert done["status"] == "done", done
+    plan = hub.plans()[-2]
+    assert plan["mode"] == "object" and Path(plan["sample"]) == media / kept  # what VACE is given as its reference
+    assert not (media / kept).exists()  # the copy went with the job's end
+
+    plain = hub.post("/v1/visual/improve", json={"from_job": source_id, "draw": draw}).json()["job"]
+    assert "sample" not in plain["enhance"]["draw"]
+    assert wait_job(hub, plain["id"], "done", "failed", "cancelled", timeout=60)["status"] == "done"
+    assert hub.plans()[-2].get("sample") is None  # no sample: as before
+
+    assert picture.save(str(sample), "PNG")
+    monkeypatch.setenv("FAKE_ENGINE_STEP_S", "5")
+    stopping = hub.post("/v1/visual/improve", json={"from_job": source_id,
+                                                    "draw": {**draw, "sample": str(sample)}}).json()["job"]  # fmt: skip
+    wait_job(hub, stopping["id"], "running")
+    time.sleep(1.0)
+    assert hub.post(f"/v1/visual/jobs/{stopping['id']}/cancel").status_code == 200
+    assert wait_job(hub, stopping["id"], "cancelled", "failed", "done", timeout=30)["status"] == "cancelled"
+    assert not list(media.glob("*/sample-*")) and not [p for p in media.rglob("*") if p.name.startswith(".")]
+
+
 def test_the_engines_put_in_before_stay_put_in_beside_the_depth():
     """59.2: «Глубина кадра» is a part of its own, on the libraries of «Замена и дорисовка»: the engines put in
     before keep their fingerprints (taken on the code of 57.5) - not taken for missing, their gigabytes not fetched
@@ -287,6 +342,36 @@ def test_the_whole_video_is_drawn_anew_by_its_depth(drawn, tmp_path, monkeypatch
     shown = described(hub.app.state.visual.media / done["file"])
     assert shown["size"] == (64, 64) and shown["fps"] == 24 and shown["sound"] and abs(shown["seconds"] - 3) < 0.1
     assert not [p for p in hub.app.state.visual.media.rglob("*") if p.name.startswith(".")]
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_the_depth_a_video_is_drawn_anew_by_is_shown_before_it_is_made(drawn, tmp_path, monkeypatch):
+    """63.3е (DirectorIssues К2, problem 41): «Перерисовать всё» draws by the shapes already in the frame, and what
+    shapes the model takes was seen only in the finished video. The hub shows it beforehand: the depth of one frame
+    of the video - the frame by its number, as the frame to click on is - by «Глубина кадра» on the processor, a JPEG;
+    no job of the queue, nothing left of the look. The part not here, no such video - refused."""
+    hub = drawn  # noqa: F811
+    source_id = a_video_job(hub, side=96)
+    where = {"from_job": source_id, "share": 0.5}
+    refused = hub.get("/v1/visual/improve/depth", params=where)
+    assert refused.status_code == 422 and "«Глубина кадра» не установлено" in refused.json()["detail"], refused.text
+    assert hub.post("/v1/enhance/parts/depth").status_code == 200
+    deadline = time.monotonic() + 60
+    while next(p for p in hub.get("/v1/enhance").json()["parts"] if p["id"] == "depth")["state"] != "ready":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert hub.get("/v1/visual/improve/depth", params=where | {"from_job": "nothing"}).status_code == 404
+    assert hub.get("/v1/visual/improve/depth", params=where | {"share": 1.5}).status_code == 422
+
+    seen = hub.get("/v1/visual/improve/depth", params=where)
+    assert seen.status_code == 200 and seen.headers["content-type"] == "image/jpeg", seen.text
+    assert seen.content[:3] == b"\xff\xd8\xff"
+    (plan,) = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("depth-*.json")]
+    assert plan["device"] == "cpu" and len(plan["frames"]) == 1  # one frame, on the processor: the card not taken
+    assert Path(plan["model"]) == torch_engines.depth_dir(models_home())
+    assert not Path(plan["frames"][0]).exists() and not Path(plan["out"]).parent.exists()  # nothing left of the look
+    assert [j["id"] for j in hub.get("/v1/visual/jobs").json()["jobs"]] == [source_id]  # no job of the queue
+    assert hub.get("/v1/visual/improve/depth", params={"film": "nothing", "share": 0.5}).status_code == 404
 
 
 def a_wide_job(hub, frames, *, width=96, height=64, cut=False):  # noqa: F811
@@ -380,6 +465,144 @@ def test_a_video_is_filmed_anew_by_another_cameras_move(drawn, tmp_path, monkeyp
         make(hub, source, tmp_path / "stopped.mp4", fps=24, stop_after=2.0, camera=camera)
     assert time.monotonic() - began < 20
     assert not (tmp_path / "stopped.mp4").exists() and not list(tmp_path.glob(".*.work"))
+
+
+def _camera_script():
+    """hub/torch_scripts/camera.py as a module (as `_replace_script`): its PyTorch is imported only where it films."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("camera_script", torch_engines.SCRIPTS / "camera.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_a_cameras_move_goes_as_far_as_asked(drawn, tmp_path, monkeypatch):
+    """63.3з (DirectorIssues М2, problem 43): a move went its whole way always - and the farther the camera goes, the
+    more of the frame is made up. `amount` - how far of its way the move goes, over the whole video: ReCamMaster is
+    given the cameras of that part of its own path (each fourth of its 81 frames - of a half of the way, each
+    second of the first 41); the whole way, unless said - as before. An amount that is none - refused."""
+    hub = drawn  # noqa: F811
+    assert hub.post("/v1/enhance/parts/camera").status_code == 200
+    deadline = time.monotonic() + 60
+    while next(p for p in hub.get("/v1/enhance").json()["parts"] if p["id"] == "camera")["state"] != "ready":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    source_id = a_wide_job(hub, 81)
+    for amount in (0, 0.05, 1.5, "far"):
+        refused = hub.post("/v1/visual/improve", json={"from_job": source_id,
+                                                       "camera": {"move": "arc_left", "amount": amount}})  # fmt: skip
+        assert refused.status_code == 422, (amount, refused.text)
+    half = hub.post("/v1/visual/improve", json={"from_job": source_id, "camera": {"move": "arc_left", "amount": 0.5}})
+    assert half.status_code == 200, half.text
+    job = half.json()["job"]
+    assert job["enhance"]["camera"] == {"move": "arc_left", "words": "a man talks in a kitchen", "amount": 0.5}
+    assert wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=60)["status"] == "done"
+    whole = hub.post("/v1/visual/improve", json={"from_job": source_id, "camera": {"move": "arc_left", "amount": 1}})
+    job = whole.json()["job"]
+    assert job["enhance"]["camera"] == {"move": "arc_left", "words": "a man talks in a kitchen"}  # the whole way
+    assert wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=60)["status"] == "done"
+    plans = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(tmp_path.glob("camera-*.json"))]
+    assert [(p["move"], p.get("amount")) for p in plans] == [(9, 0.5), (9, 1.0)]
+    script = _camera_script()  # which cameras of the path the engine takes for an amount
+    assert script.path_frames(1.0) == list(range(81))[::4]  # as it was: frames 0, 4 ... 80 of the path
+    assert script.path_frames(0.5) == list(range(0, 41, 2)) and script.path_frames(0.25) == list(range(21))
+    assert all(len(script.path_frames(a)) == 21 and script.path_frames(a)[0] == 0 for a in (0.1, 0.33, 0.75, 1.0))
+    assert script.path_frames(0.75)[-1] == 60
+
+
+def sharp_here(hub, monkeypatch):  # noqa: F811
+    """«Быстрое увеличение» on the disk - the stand-in of tests/fake_enhance.py, as `drawn` puts RIFE."""
+    sharp = enhance.folder(hub.app.state.enhance.tools, "sharp")
+    (sharp / "models").mkdir(parents=True)
+    (sharp / "realesrgan-ncnn-vulkan.exe").write_bytes(b"MZ realesrgan")
+    (sharp / "models" / f"{enhance.SHARP_MODEL}.param").write_bytes(b"param")
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_a_video_filmed_anew_by_a_camera_comes_back_twice_as_large_in_the_same_job(drawn, tmp_path, monkeypatch):
+    """63.3ж (DirectorIssues Л2, problem 42): ReCamMaster's frame is 832 × 480 - a larger video came back smaller,
+    and its size was a second job's. «Камера» with «×2 быстро» is one job: filmed anew, its own count of frames back,
+    then each frame enlarged - the new video 1664 × 960, its length and sound its own."""
+    hub = drawn  # noqa: F811
+    sharp_here(hub, monkeypatch)
+    assert hub.post("/v1/enhance/parts/camera").status_code == 200
+    deadline = time.monotonic() + 60
+    while next(p for p in hub.get("/v1/enhance").json()["parts"] if p["id"] == "camera")["state"] != "ready":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    source_id = a_wide_job(hub, 30, width=192, height=108)
+    asked = hub.post("/v1/visual/improve", json={"from_job": source_id, "camera": {"move": "zoom_out"},
+                                                 "size": "sharp"})  # fmt: skip
+    assert asked.status_code == 200, asked.text
+    job = asked.json()["job"]
+    assert (job["width"], job["height"]) == (1664, 960) and job["enhance"]["size"] == "sharp"
+    done = wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=120)
+    assert done["status"] == "done" and done["frames"] == 30, done
+    (plan,) = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("camera-*.json")]
+    assert plan["move"] == 6 and Path(plan["frames"][0]).parent.name == "given"  # RIFE's 81 of its 30 first
+    programs = [json.loads(line)["program"] for line in (tmp_path / "programs.jsonl").read_text("utf-8").splitlines()]
+    assert programs == ["rife-ncnn-vulkan.exe", "realesrgan-ncnn-vulkan.exe"]  # enlarged after the camera, at once
+    shown = described(hub.app.state.visual.media / done["file"])
+    assert shown["size"] == (1664, 960) and shown["sound"] and abs(shown["seconds"] - 30 / 24) < 0.1
+    assert not [p for p in hub.app.state.visual.media.rglob("*") if p.name.startswith(".")]
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_edges_drawn_smaller_than_the_new_frame_are_enlarged_and_not_stretched(drawn, tmp_path, monkeypatch):
+    """63.3д (DirectorIssues Е2, problem 35): VACE draws the edges at its own size (480 × 832 for 9:16), and for a
+    larger frame they were stretched to it - softer than the video in the middle. With «Быстрое увеличение» here the
+    drawn frames go through it first - four times larger, a piece at a time, then down to the new frame's size - and
+    are pasted at that size; without it, or when the new frame is no larger than VACE's - as before, nothing asked."""
+    hub = drawn  # noqa: F811
+    monkeypatch.setattr(enhance, "EDGE_PIECE", 10, raising=False)
+    wide_id, small_id = a_wide_job(hub, 24, width=512, height=288), a_video_job(hub)
+    tall = {"kind": "edges", "canvas": "9:16", "fast": False}
+
+    def asked_of(program):
+        log = tmp_path / "programs.jsonl"
+        lines = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+        return [a["args"] for a in map(json.loads, lines) if a["program"] == program]
+
+    def drawn_edges(source_id):
+        job = hub.post("/v1/visual/improve", json={"from_job": source_id, "draw": tall}).json()["job"]
+        done = wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=120)
+        assert done["status"] == "done", done
+        return done, hub.plans()[-1]
+
+    done, composed = drawn_edges(wide_id)  # the part not here: stretched, as before
+    assert composed["canvas"] == [512, 888, 0, 300] and asked_of("realesrgan-ncnn-vulkan.exe") == []
+    assert {Path(f["drawn"]).parent.name for f in composed["frames"]} == {"drawn"}
+
+    sharp_here(hub, monkeypatch)
+    done, composed = drawn_edges(wide_id)
+    enlarged = asked_of("realesrgan-ncnn-vulkan.exe")
+    assert [a[a.index("-s") + 1] for a in enlarged] == ["4", "4", "4"]  # 24 frames, ten a piece
+    assert {Path(f["drawn"]).parent.name for f in composed["frames"]} == {"edges"}  # pasted at the frame's size
+    assert [Path(f["drawn"]).name for f in composed["frames"]] == [f"{n:06d}.png" for n in range(1, 25)]
+    shown = described(hub.app.state.visual.media / done["file"])
+    assert shown["size"] == (512, 888) and abs(shown["seconds"] - 1.0) < 0.1 and shown["sound"]
+    assert not [p for p in hub.app.state.visual.media.rglob("*") if p.name.startswith(".")]
+
+    done, composed = drawn_edges(small_id)  # 64 × 110: smaller than VACE's own frame - nothing to enlarge
+    assert len(asked_of("realesrgan-ncnn-vulkan.exe")) == 3
+    assert {Path(f["drawn"]).parent.name for f in composed["frames"]} == {"drawn"}
+
+    # the pieces themselves: each picture at the new frame's size, numbered as the frames are
+    pictures = tmp_path / "pictures"
+    frames_of(hub.app.state.visual.media / f"2026-11/{small_id}.mp4", pictures)
+    given = [str(p) for p in sorted(pictures.iterdir(), key=lambda p: int(p.stem))[:23]]
+    work = tmp_path / "work"
+    work.mkdir()
+
+    async def sharpened():
+        return await hub.app.state.enhance._sharpened(given, work, (96, 160), Path(FFMPEG), asyncio.Event())
+
+    made = hub.portal.call(sharpened)
+    assert [p.name for p in made] == [f"{n:06d}.png" for n in range(1, 24)] and all(p.is_file() for p in made)
+    assert {enhance.png_size(p) for p in made} == {(96, 160)}
+    assert sorted(p.name for p in work.iterdir()) == ["edges"]  # the frames of four times are not kept
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
