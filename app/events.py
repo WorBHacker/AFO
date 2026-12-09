@@ -36,6 +36,7 @@ TOPICS = [
     "film.*",  # «Режиссёр»: a film and its scenes as they change (50.9)
     "sound.*",  # a film's added sound: the engine's parts as they are fetched (53.6)
     "enhance.*",  # «Улучшить ролик»: its parts as they are fetched (54.6)
+    "fetch.*",  # a file by its link: how far it has come, done, failed (63.5)
     "setup.*",
     "release.*",  # AFO's own updates (10.4d)
     "tune.*",  # launch settings by measurement (15.2)
