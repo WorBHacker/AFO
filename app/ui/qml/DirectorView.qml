@@ -206,6 +206,12 @@ Item {
                     enabled: !Films.busy
                     onClicked: { voiceMenu.anchor = voiceChip; voiceMenu.open() }
                 }
+                AudioPlayer {  // (63.2б) the voice heard at once: the clip it reads by, some ten seconds of it
+                    objectName: "filmVoiceSample"
+                    visible: Films.voiceSample !== ""
+                    width: soundSheet.availableWidth
+                    source: Films.voiceSample
+                }
                 Note {
                     width: soundSheet.availableWidth
                     text: qsTr("Текст диктора пишет режиссёр вместе со сценарием — по реплике на сцену, на языке идеи. У готового сценария впишите реплики сами («Изменить» у сцены) или перепишите сценарий.")
@@ -245,6 +251,36 @@ Item {
                     width: soundSheet.availableWidth
                     height: 48
                     placeholder: qsTr("Какая музыка, по-английски: calm warm piano, slow. Пусто — режиссёр предложит сам вместе со сценарием")
+                }
+                Row {  // (63.2б) the music made now and heard, before the film is joined
+                    visible: Films.music === "made"
+                    spacing: Theme.gap.lg
+                    PlainButton {
+                        id: tuneButton
+                        objectName: "filmTune"
+                        anchors.verticalCenter: parent.verticalCenter
+                        enabled: Films.tuneMaking || Films.canTune
+                        kind: Films.tuneMaking ? "danger" : "plain"
+                        iconName: Films.tuneMaking ? "stop" : "play"
+                        text: Films.tuneMaking ? qsTr("Стоп") : qsTr("Сделать и послушать")
+                        onClicked: Films.tuneMaking ? Films.stop() : Films.tune(musicWords.text)
+                    }
+                    Text {
+                        objectName: "filmTuneNote"
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, soundSheet.availableWidth - tuneButton.width - parent.spacing)
+                        elide: Text.ElideRight
+                        text: Films.tuneNote
+                        color: Theme.p.faint
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.sm
+                    }
+                }
+                AudioPlayer {
+                    objectName: "filmTunePlayer"
+                    visible: Films.music === "made" && Films.tuneSource !== ""
+                    width: soundSheet.availableWidth
+                    source: Films.tuneSource
                 }
                 Row {
                     visible: Films.music === "file"

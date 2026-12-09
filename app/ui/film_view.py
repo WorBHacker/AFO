@@ -116,6 +116,8 @@ class FilmView(QObject):
         self._voice, self._music, self._music_words, self._music_path = "", "", "", ""
         self._music_db, self._effects_db = 0.0, 0.0  # (63.2а) the mix's levels of a film not begun yet
         self._tempo = 1.0  # (63.2в) the narrator's pace of a film not begun yet
+        # (63.2б) the films' music made to be heard before the join: film -> (the words it is made by, its file)
+        self._tunes: dict[str, tuple[str, str]] = {}
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts, as the hub has them (/v1/sound)
         self._parts: list[dict[str, Any]] = []
         self._shown = 0  # the scene in the player; 0 - the joined film
@@ -409,6 +411,83 @@ class FilmView(QObject):
             return tr("как обычно")
         return tr("громче на {db} дБ", db=whole) if whole > 0 else tr("тише на {db} дБ", db=-whole)
 
+    # ---- (63.2б) heard before the join: the narrator's voice, the music ----
+
+    @Property(str, notify=changed)
+    def voiceSample(self) -> str:
+        """The narrator's voice to be heard at once: the clip the voice reads by - the hub's own file, some ten
+        seconds of that very voice; "" - no narrator, or a voice this program has no clip of."""
+        if not self.voice:
+            return ""
+        from hub.audio_cpp import VOICE_CLIPS  # the program's own files; not at the window's start
+
+        clip = VOICE_CLIPS / f"{self.voice}.wav"
+        return QUrl.fromLocalFile(str(clip)).toString() if clip.is_file() else ""
+
+    def _tune(self) -> Path | None:
+        """The film's music as it was made to be heard - by the words the film has now; None - not made, made by
+        other words, or gone from the disk."""
+        words, name = self._tunes.get(self._film.get("id", ""), ("", ""))
+        path = self.app.paths.media / name if name and words == self.musicWords else None
+        return path if path is not None and path.is_file() else None
+
+    @Property(str, notify=changed)
+    def tuneSource(self) -> str:
+        path = self._tune() if self.music == "made" else None
+        return QUrl.fromLocalFile(str(path)).toString() if path is not None else ""
+
+    @Property(bool, notify=changed)
+    def tuneMaking(self) -> bool:
+        """The film's music is being made to be heard: the film is busy with that alone, and «Стоп» stops it."""
+        return self._film.get("status") == "joining" and self._film.get("making") == "music"
+
+    @Property(bool, notify=changed)
+    def canTune(self) -> bool:
+        """«Сделать и послушать» may be pressed: a film begun, with scenes - its music is as long as they are -,
+        and the part that makes music here. Its words are looked at when it is pressed: they are being typed."""
+        return (self.hasFilm and not self.busy and self.music == "made" and bool(self._scenes())
+                and self._part_ready("music"))  # fmt: skip
+
+    @Property(str, notify=changed)
+    def tuneNote(self) -> str:
+        """What stands beside «Сделать и послушать»: why it cannot be pressed, or what it does."""
+        if self.tuneMaking:
+            return tr("делаю музыку…")
+        if not self.hasFilm or not self._scenes():
+            return tr("после «Собрать сценарий»: музыка делается на длину ролика")
+        if not self._part_ready("music"):
+            return tr("нужна часть «Музыка» — «Скачать» ниже")
+        if self._tune() is not None:
+            return tr("сделана — она же пойдёт в ролик")
+        return tr("около минуты; она же пойдёт в ролик")
+
+    @Slot(str)
+    def tune(self, words: str) -> None:
+        """«Сделать и послушать»: the film's music by `words` - as they stand in the sheet, kept first when they are
+        not the film's yet - made now by the hub; made already, it is here to be played at once."""
+        words = " ".join(words.split())
+        if not self.canTune:
+            return
+        if not words:
+            self.app.flash(tr("Напишите, какая музыка нужна ролику"), error=True)
+            return
+        if said := too_long(tr("Описание музыки"), words, SOUND_WORDS):
+            self.app.flash(said, error=True, ms=6000)
+            return
+        client, film_id, kept = self.app.client, self._film["id"], self.musicWords
+
+        def ask() -> dict[str, Any]:
+            if words != kept:
+                client.update_film(film_id, {"music_words": words})
+            return client.tune_film(film_id)
+
+        def then(result: dict[str, Any]) -> None:
+            self._music_words = words
+            if result.get("tune"):
+                self._tunes[film_id] = (words, result["tune"])
+
+        self._request(ask, N_("Музыку не сделать: {error}"), then)
+
     def _pace(self) -> float:
         return float(self._film.get("voice_tempo") or 1.0) if self.hasFilm else self._tempo
 
@@ -516,6 +595,8 @@ class FilmView(QObject):
         if status == "joining":
             if film.get("waits") == "chat":  # («доделки», after П11) its sound waits for a chat's answer to end
                 return tr(WAITS_CHAT)
+            if film.get("making") == "music":  # (63.2б) its music alone, to be heard: nothing is joined
+                return tr("делаю музыку…")
             if self.voice and any(s.get("speaks") and s.get("say") for s in scenes):  # (57.4) MuseTalk: minutes
                 return tr("делаю звук, губы под голос и склеиваю ролик…")
             return tr("делаю звук и склеиваю ролик…") if self.addsSound else tr("склеиваю ролик…")
@@ -1285,6 +1366,9 @@ class FilmView(QObject):
             self._take(payload["film"])
         elif kind == "film.deleted":
             self._dropped(str(payload.get("id") or ""))
+        elif kind == "film.tune" and payload.get("id") and payload.get("file"):  # (63.2б) its music is made
+            made = next((f for f in self._films if f["id"] == payload["id"]), {})
+            self._tunes[str(payload["id"])] = (made.get("music_words") or "", str(payload["file"]))
         elif kind == "sound.changed":  # (53.6) a part's download: how far, done, stopped
             self._take_sound(payload)
             return

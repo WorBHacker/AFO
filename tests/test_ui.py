@@ -888,6 +888,12 @@ class FakeClient:
     def remove_sound(self, part):
         return self._sound_part("remove", part, state="missing", got=0)
 
+    def tune_film(self, film_id):  # (63.2б) «Сделать и послушать»: made already (`tunes`) - named; else it begins
+        self.film_calls.append(("tune", film_id))
+        made = getattr(self, "tunes", {}).get(film_id, "")
+        return (self._film(film_id) if made else self._film(film_id, status="joining", making="music")) | {
+            "tune": made}  # fmt: skip
+
     def say_again(self, film_id, n):  # (63.2в) «Озвучить заново»: the scene's line gets its next reading
         self.film_calls.append(("say", film_id, n))
         film = next(f for f in self.films_list if f["id"] == film_id)
@@ -19169,6 +19175,67 @@ def test_a_scenes_sheet_says_that_its_line_is_longer_than_the_scene(qapp):
         films.setVoice("")  # no narrator: nobody reads the line
         wait_until(lambda: not s.app.bg.busy and films.voice == "")
         assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) == ""
+
+
+def test_the_narrators_voice_and_the_films_music_are_heard_before_the_film_is_joined(qapp):
+    """63.2б (DirectorIssues: problem 16, recommendation П): the narrator's voice was chosen by its name alone, and
+    the music was heard only in the joined film. Now «Звук фильма…» has a player under the voice - the clip that
+    very voice reads by, another voice, another clip; no narrator, no player - and «Сделать и послушать» under the
+    music's words: the words as typed are kept first, the hub makes the music («Стоп» meanwhile), and when it says
+    the music is made - `film.tune` - the player of it appears; made already, it is here at once. Other words: the
+    music heard is not theirs. Real QML, mouse clicks, no screen."""
+    from pathlib import Path
+
+    with sound_sheet(qapp, voice="serena", music="made", music_words="calm piano") as s:
+        films, client, window, app = s.films, s.client, s.window, s.app
+        sheet = s.open_sound()
+        sample = s.named("filmVoiceSample")
+        assert sample.property("visible") and sample.property("source") == films.voiceSample
+        clip = Path(QUrl(films.voiceSample).toLocalFile())
+        assert clip.name == "serena.wav" and clip.is_file()  # the hub's own clip of that voice
+        films.setVoice("ryan")
+        wait_until(lambda: not app.bg.busy and films.voice == "ryan")
+        assert Path(QUrl(sample.property("source")).toLocalFile()).name == "ryan.wav"
+
+        button, note, player = s.named("filmTune"), s.named("filmTuneNote"), s.named("filmTunePlayer")
+        assert button.property("visible") and button.property("enabled") and not player.property("visible")
+        assert button.property("text") == "Сделать и послушать" and "около минуты" in note.property("text")
+        s.named("filmMusicWords").setProperty("text", "slow  jazz, a double bass")  # typed, not kept yet
+        calls = len(client.film_calls)
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("tune", "f1"))
+        assert client.film_calls[calls] == ("update", "f1", {"music_words": "slow jazz, a double bass"})
+        window.grabWindow()
+        assert films.tuneMaking and films.statusText == "делаю музыку…"
+        assert button.property("text") == "Стоп" and button.property("enabled")
+        assert note.property("text") == "делаю музыку…"
+
+        made = app.paths.media / "2026-12" / "film-f1-music-0123456789.wav"  # the hub says the music is made
+        made.parent.mkdir(parents=True, exist_ok=True)
+        made.write_bytes(b"RIFF")
+        ready = client._film("f1", status="ready", making="")["film"]
+        app.on_event({"type": "film.changed", "payload": {"film": ready}})
+        app.on_event({"type": "film.tune", "payload": {"id": "f1", "file": "2026-12/film-f1-music-0123456789.wav"}})
+        window.grabWindow()
+        assert not films.tuneMaking and player.property("visible")
+        assert Path(QUrl(player.property("source")).toLocalFile()) == made
+        assert button.property("text") == "Сделать и послушать" and "она же пойдёт в ролик" in note.property("text")
+
+        client.tunes = {"f1": "2026-12/film-f1-music-0123456789.wav"}  # pressed again: it is there, named at once
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("tune", "f1"))
+        assert not films.tuneMaking and player.property("visible")
+        films.setMusicWords("quiet piano")  # other words: what was heard is not their music
+        wait_until(lambda: not app.bg.busy and films.musicWords == "quiet piano")
+        window.grabWindow()
+        assert films.tuneSource == "" and not player.property("visible")
+
+        films.setVoice("")
+        wait_until(lambda: not app.bg.busy and films.voice == "")
+        window.grabWindow()
+        assert films.voiceSample == "" and not sample.property("visible")
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened"))
 
 
 def test_a_scenes_line_is_read_anew_by_a_click_and_the_narrator_has_a_pace(qapp):

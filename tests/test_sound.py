@@ -943,6 +943,57 @@ def test_a_scenes_line_is_read_anew_and_the_narrator_has_a_pace(stand, monkeypat
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_music_is_made_and_heard_before_the_film_is_joined(stand, monkeypatch, tmp_path):
+    """63.2б (DirectorIssues: problem 16, recommendation П): the film's music could be heard only in the joined
+    film. Now «Сделать и послушать» makes it at once - the engine (a real process) holding the card, as long as the
+    film is by its scenes - and names its file; asked again, the file is there and nothing is made; the join takes
+    that very piece. «Стоп» stops the making and leaves nothing; the part not here, no words, no scenes - refused
+    before anything begins."""
+    from tests.test_director import _until
+    from tests.test_ffmpeg import _band
+
+    with filmed(stand, monkeypatch, tmp_path, RAIN, "effects", music="made") as f:
+        refused = f.hub.post(f"/v1/films/{f.film}/music")
+        assert refused.status_code == 422, refused.text  # the old code: no such thing to ask for
+        assert "«Музыка» не установлено" in refused.json()["detail"] and f.asked("ace_step") == []
+        install(f.hub, "music")
+
+        began = f.client.tune_film(f.film)
+        assert began["tune"] == "" and (began["film"]["status"], began["film"]["making"]) == ("joining", "music")
+        done = _until(f.hub, f.film, lambda x: x["status"] == "ready")
+        assert done["error"] == "" and done["file"] == "" and f.card.holder == "" and f.card.free.is_set()
+        made = f.asked("ace_step")
+        assert len(made) == 1 and made[0]["text"].startswith("calm piano")
+        assert made[0]["seconds"] == pytest.approx(6.1, abs=0.1)  # the film's length by its two scenes
+
+        again = f.client.tune_film(f.film)  # it is there: named at once, nothing is made
+        tune = f.media / again["tune"]
+        assert again["film"]["status"] == "ready" and again["film"]["making"] == "" and tune.is_file()
+        assert sound.seconds_of(tune) == pytest.approx(6.1, abs=0.1) and len(f.asked("ace_step")) == 1
+        joined = f.join()
+        assert joined["error"] == "" and len(f.asked("ace_step")) == 1  # the join takes the piece heard
+        assert tune.is_file() and _band(f.program, f.media / joined["file"], 660, 1.0, 2.0) > -45
+
+        f.client.update_film(f.film, {"music_words": "slow jazz"})  # other words: «Стоп» while it is made
+        monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")
+        assert f.client.tune_film(f.film)["film"]["status"] == "joining"
+        deadline = time.monotonic() + 10
+        while len(f.asked("ace_step")) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        started = time.monotonic()
+        stopped = f.client.stop_film(f.film)["film"]
+        assert time.monotonic() - started < 10 and (stopped["status"], stopped["error"]) == ("ready", "")
+        assert f.card.holder == "" and not list(f.media.glob("*/*.part.wav"))
+        assert f.client.film(f.film)["film"]["making"] == ""
+        monkeypatch.setenv("FAKE_AUDIO_SLEEP", "0")
+
+        f.client.update_film(f.film, {"music_words": ""})
+        assert f.hub.post(f"/v1/films/{f.film}/music").status_code == 422  # no words: no music to make
+        f.client.update_film(f.film, {"music": ""})
+        assert f.hub.post(f"/v1/films/{f.film}/music").status_code == 422  # the film has no made music
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_the_director_is_told_to_name_sounds_that_have_a_shape_of_their_own(stand, monkeypatch, tmp_path):
     """63.2и (DirectorIssues: problem 15, recommendation О): the model of sounds makes a distinct sound well - a
     bark, a clink, a hiss - and a low hum of «wind», «a breath», «silence». The director wrote such words freely:

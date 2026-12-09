@@ -390,6 +390,11 @@ class HubClient:
         """(63.2в) «Озвучить заново»: the scene's line gets its next reading when the film is joined."""
         return self._call("POST", f"/v1/films/{film_id}/scenes/{n}/say")
 
+    def tune_film(self, film_id: str) -> dict:
+        """(63.2б) «Сделать и послушать»: {film, tune} - the film's music's file when it is there already, else ''
+        and the film as its making begins (film.tune says when it is made)."""
+        return self._call("POST", f"/v1/films/{film_id}/music")
+
     # «Аудио» in the Studio («Стабилизация», portion 5): pieces of sound of their own (sound.piece)
 
     def sound_pieces(self, limit: int = 50) -> dict:

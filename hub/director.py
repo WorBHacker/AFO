@@ -537,12 +537,16 @@ class Director:
         self._tasks: dict[str, asyncio.Task] = {}  # the films at work in the background: written, shot, joined
         self._locks: dict[str, asyncio.Lock] = {}  # a film's change, one at a time (`one_at_a_time`)
         self._waits_chat: set[str] = set()  # («доделки», after П11) films whose sound waits for a local answer
+        self._making: dict[str, str] = {}  # (63.2б) films a piece of whose sound alone is being made: "music"
 
     def shown(self, found: dict[str, Any]) -> dict[str, Any]:
         """A film as the window is told it and reads it: its row and («доделки», after П11) `waits` - "chat" while its
         sound waits for a local chat's answer to end before the models are unloaded; "" - nothing. It said «делаю
-        звук и склеиваю ролик…» all the while."""
-        return found | {"waits": "chat" if found.get("id") in self._waits_chat else ""}
+        звук и склеиваю ролик…» all the while. (63.2б) `making` - "music" while its music alone is made to be heard
+        (`tune`): the film is «joining» then, and nothing is joined."""
+        film_id = found.get("id")
+        return found | {"waits": "chat" if film_id in self._waits_chat else "",
+                        "making": self._making.get(film_id, "")}  # fmt: skip
 
     async def start(self) -> int:
         """Films a stopped hub left being written, shot or joined are ready again - the scenes not filmed are
@@ -1322,6 +1326,72 @@ class Director:
 
         await self._db.acall(write)
         return await self._changed(film_id)
+
+    async def _length(self, found: dict[str, Any]) -> float:
+        """(63.2б) How long the film is as its scenes stand, before it is joined - what its music is made for: a
+        scene filmed is as long as its clip, one not filmed yet as its frames at the video model's rate; less the
+        film's fades, as it was joined last. The join counts the same way by the clips alone (`_added_sound`)."""
+        fps = int((await self.video_model(found))["clip"]["fps"])
+        jobs = await self._db.acall(lambda conn: [
+            visual.job(conn, s["job_id"]) if s["job_id"] and s["status"] == "done" else None
+            for s in found["scenes"]])  # fmt: skip
+        lengths = [job["frames"] / job["fps"] if job is not None else scene["frames"] / fps
+                   for scene, job in zip(found["scenes"], jobs, strict=True)]  # fmt: skip
+        return sum(lengths) - (len(lengths) - 1) * float(found["fade"] or 0.0)
+
+    @one_at_a_time
+    async def tune(self, film_id: str) -> tuple[dict[str, Any], str]:
+        """«Сделать и послушать» (63.2б; DirectorIssues: problem 16, recommendation П): the film's music by its
+        description, made now - before the film is joined, where it could only be heard. (The film, the music's
+        file relative to data/media): the piece is there already - named at once; else '' and the film as its
+        making begins - in the background, «joining» with `making` "music", stopped by the film's «Стоп»; when it
+        is made, `film.tune` {id, file} says so. The piece is the one the join takes (`_pieces`: the same words,
+        the same length to a second) - a film whose length changes since has its music made anew then. No made
+        music, no words for it, no scenes to tell its length by, the part not here - refused before anything
+        begins."""
+        found = await self._film(film_id)
+        if found["music"] != "made" or not found["music_words"]:
+            raise DirectorError(tr("напишите, какая музыка нужна фильму: «Звук фильма» → «Музыка»"), 422)
+        if not found["scenes"]:
+            raise DirectorError(tr("сначала соберите сценарий — музыка делается на длину ролика"), 422)
+        seconds = await self._length(found)
+        path = await asyncio.to_thread(self._piece, film_id, "music", found["music_words"], round(seconds))
+        if await asyncio.to_thread(path.is_file):
+            return self.shown(found), path.relative_to(self.media).as_posix()
+        if not await self._sound.ready("music"):
+            raise DirectorError(tr("«{part}» не установлено: «Звук фильма» → «Скачать»",
+                                   part=tr(audio_cpp.PARTS["music"]["name"])), 422)  # fmt: skip
+        self._stops[film_id] = asyncio.Event()
+        self._sound.persons()  # the person's own: the card given away is theirs again (Б2)
+        self._making[film_id] = "music"
+        began = await self._changed(film_id, status="joining", error="")
+        self._tasks[film_id] = asyncio.create_task(
+            self._background(film_id, self._tune(film_id, path, found["music_words"], seconds))
+        )
+        return began, ""
+
+    async def _tune(self, film_id: str, path: Path, words: str, seconds: float) -> None:
+        """(63.2б) The film's music made into `path`, the card held for it; the film is ready again whatever came
+        of it - a failure in its words, «Стоп» without any."""
+        stop, error = self._stops[film_id], ""
+
+        async def waits(chat: bool) -> None:  # as a join's sound says what it waits for («доделки», after П11)
+            (self._waits_chat.add if chat else self._waits_chat.discard)(film_id)
+            await self._changed(film_id)
+
+        try:
+            async with self._sound.working(stop, waits):
+                await self._sound.music(path, stop, words=words, seconds=seconds)
+        except SoundError as exc:
+            error = "" if stop.is_set() else str(exc)
+        finally:
+            self._stops.pop(film_id, None)
+            self._making.pop(film_id, None)
+            self._waits_chat.discard(film_id)
+            await self._changed(film_id, status="ready", error=error)
+        if not error and await asyncio.to_thread(path.is_file):
+            await self._bus.publish("film.tune", {"id": film_id, "file": path.relative_to(self.media).as_posix()},
+                                    persist=False)  # fmt: skip
 
     async def _speaking(self, found: dict[str, Any], jobs: list[dict[str, Any]], starts: list[float],
                         lengths: list[float]) -> list[tuple[Any, ...]]:  # fmt: skip
