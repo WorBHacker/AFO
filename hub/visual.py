@@ -637,7 +637,9 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
     size, steps, cfg, cpu_id - its block on the processor's build, or "", sampler, high_steps - a pair's high half's
     (--high-noise-steps, 0 - sd.cpp splits `steps` at --moe-boundary), flow_shift, clip - a video family's own (48.3;
     one installed before - TI2V-5B's), modes - how it films (48.5; one installed before - by words), sound - whether
-    it films with sound (52.3): its audio VAE is among its files}."""
+    it films with sound (52.3): its audio VAE is among its files, made - the steps and the guidance it is made for
+    (63.4в): those its install's flags say, and only those - `steps` and `cfg` are what the engine is asked when the
+    flags say none, not the model's own}."""
     out = []
     for row in conn.execute("SELECT model_id, name, plan, files FROM model_installs WHERE status = 'done' "
                             "ORDER BY name"):  # fmt: skip
@@ -645,9 +647,11 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
         if plan.get("engine") != "sd" or plan.get("kind", "image") != kind:
             continue
         flags = [str(f) for f in plan.get("flags") or []]
+        steps, cfg = int(_flag(flags, "--steps", 4)), _flag(flags, "--cfg-scale", 1.0)
+        made = ({"steps": steps} if "--steps" in flags else {}) | ({"cfg": cfg} if "--cfg-scale" in flags else {})
         out.append({"model_id": row["model_id"], "name": row["name"], "tier": plan.get("tier", "main"),
-                    "size": int(plan.get("size") or 512), "steps": int(_flag(flags, "--steps", 4)),
-                    "cfg": _flag(flags, "--cfg-scale", 1.0), "cpu_id": plan.get("cpu") or "",
+                    "size": int(plan.get("size") or 512), "steps": steps, "cfg": cfg, "made": made,
+                    "cpu_id": plan.get("cpu") or "",
                     "sampler": _text_flag(flags, "--sampling-method", "default"),
                     "high_steps": int(_flag(flags, "--high-noise-steps", 0)),  # a pair's high half's (48's review)
                     "flow_shift": _flag(flags, "--flow-shift", 0.0), "clip": clip_of(plan.get("clip")),

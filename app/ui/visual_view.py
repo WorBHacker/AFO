@@ -69,6 +69,10 @@ STRENGTHS = [("little", N_("Чуть"), 0.3), ("some", N_("Заметно"), 0.6
 _TIER = {"fast": ("main", "light", "quality"), "quality": ("quality", "main", "light")}
 TUNING = ("steps", "cfg", "negative", "seed")  # a model's own settings («Стабилизация», portion 5), the hub's OWN_KEYS
 SEEDS = 2**31  # a seed: 0 up to this, not it
+# (63.4в) a model's own settings far from what it is made for: twice the steps or half of them; guidance this far
+# from its own - as far as the director's look may take a scene's (hub/director.py, CFG_ROOM)
+STEPS_FAR = 2
+GUIDANCE_FAR = 2.0
 NEGATIVE = 2000  # the hub's longest negative
 PROMPT = 4000  # the hub's longest description of a picture or a video (hub/api/visual.py)
 SOUND_WORDS = 600  # the hub's longest «что слышно» (hub.visual.SOUND_WORDS)
@@ -999,7 +1003,8 @@ class VisualView(QObject):
     @Property("QVariantMap", notify=changed)
     def tuning(self) -> dict:
         """«Настройки модели»: its own steps, guidance («сила подсказки»), negative and seed as text - "" for those
-        not set; beside them what it was installed with; `own` - whether any is set («Как было» then)."""
+        not set; beside them what it was installed with; `own` - whether any is set («Как было» then). (63.4в)
+        `madeFor` - the values it is made for, in words; `far` - which of the person's own are far from them."""
         model = self._tuned_model()
         if model is None:
             return {}
@@ -1009,7 +1014,8 @@ class VisualView(QObject):
                 "negative": str(own.get("negative") or ""),
                 "seed": str(own["seed"]) if own.get("seed") is not None else "",
                 "stepsHint": str(model.get("steps") or ""),
-                "cfgHint": f"{float(model.get('cfg') or 1.0):g}"}  # fmt: skip
+                "cfgHint": f"{float(model.get('cfg') or 1.0):g}",
+                "madeFor": made_for(model), "far": far_from(model, own)}  # fmt: skip
 
     @Slot(str, str)
     def setTuning(self, key: str, text: str) -> None:
@@ -1629,6 +1635,42 @@ class VisualView(QObject):
         if self._took(payload.get("job") or {}):
             self.changed.emit()
             self.jobsChanged.emit()
+
+
+def made_for(model: dict[str, Any]) -> str:
+    """(63.4в; DirectorIssues, problem 45) The values a picture or video model is made for, in a line under its own
+    settings - the hub's `made`: what its install says, and nothing where it says nothing."""
+    made, values = model.get("made") or {}, []
+    if made.get("steps"):
+        values.append(tr("шаги — {steps}", steps=made["steps"]))
+    if made.get("cfg") is not None:
+        values.append(tr("сила подсказки — {cfg}", cfg=decimal(f"{made['cfg']:g}")))
+    return tr("Модель сделана для этих значений: {values}.", values=", ".join(values)) if values else ""
+
+
+def far_from(model: dict[str, Any], own: dict[str, Any]) -> str:
+    """(63.4в) What the person's own settings of a model are far from, a sentence each; "" - near enough, or the
+    model says nothing of what it is made for. Steps: STEPS_FAR times more or fewer. Guidance: above 1 for a model
+    made for 1 - the fast, distilled ones: the engine counts each step twice then, with the description and without -,
+    else more than GUIDANCE_FAR away. What comes of it is said as what may happen: nobody tried each model."""
+    made, said = model.get("made") or {}, []
+    steps, wanted = own.get("steps"), made.get("steps")
+    if steps and wanted and steps >= wanted * STEPS_FAR:
+        said.append(tr("Шагов {own}, а модель сделана для {made}: работа пойдёт дольше, а лучше может не стать.",
+                       own=steps, made=wanted))  # fmt: skip
+    elif steps and wanted and steps * STEPS_FAR <= wanted:
+        said.append(tr("Шагов {own}, а модель сделана для {made}: результат может выйти недорисованным.",
+                       own=steps, made=wanted))  # fmt: skip
+    cfg, guidance = own.get("cfg"), made.get("cfg")
+    if cfg is not None and guidance is not None:
+        mine, its = decimal(f"{float(cfg):g}"), decimal(f"{float(guidance):g}")
+        if guidance <= 1.0 < cfg:
+            said.append(tr("Сила подсказки {own}, а модель сделана для {made}: каждый шаг будет считаться дважды, а "
+                           "результат может испортиться.", own=mine, made=its))  # fmt: skip
+        elif abs(cfg - guidance) > GUIDANCE_FAR:
+            said.append(tr("Сила подсказки {own} далеко от {made}, для которой модель сделана: результат может "
+                           "испортиться.", own=mine, made=its))  # fmt: skip
+    return " ".join(said)
 
 
 def _tuning_value(key: str, text: str) -> int | float | str:

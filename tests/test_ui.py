@@ -13101,6 +13101,80 @@ def test_a_models_own_settings_are_set_in_the_studio_and_put_back(qapp):
         quick.close()
 
 
+def test_a_models_settings_say_what_it_is_made_for_and_warn_far_from_it(qapp):
+    """63.4в (DirectorIssues, problem 45; С2): «Настройки модели» said nothing of what a model is made for - the
+    numbers of its install stood faint in the empty fields - and took any value without a word: a fast model of four
+    steps given guidance 7 counts every step twice and may spoil the picture. Under the fields it says the values
+    the model is made for (the hub's `made`: what its install says, nothing made up), and - in the colour of a
+    warning - when the person's own are far from them: twice the steps or half of them, guidance above 1 for a model
+    made for 1, or more than 2 away. A model whose install names none says none and warns of nothing. Real QML."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QColor
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        models = client.visual_models
+
+        def with_made():  # the hub's list, as it says what a model is made for
+            listed = models()
+            for model in listed["models"]:
+                model["made"] = {"steps": model["steps"], "cfg": model["cfg"]}
+            return listed
+
+        client.visual_models = with_made
+        client.visual_owns["flux2-klein-4b"] = {"cfg": 7.0}
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        click(window, item_named(studio, "visualTuneToggle"))
+        window.grabWindow()
+        tune = item_named(studio, "visualTune")
+        said = [str(item.property("text") or "") for item in items_below(tune) if item.isVisible()]
+        made = "Модель сделана для этих значений: шаги — 4, сила подсказки — 1."
+        assert made in said, said
+        far = next((item for item in items_below(tune) if item.isVisible()
+                    and str(item.property("text") or "").startswith("Сила подсказки 7")), None)  # fmt: skip
+        assert far is not None, said
+        assert QColor(far.property("color")) == QColor(app.theme.p["warn"])
+        assert far.objectName() == "visualTuneFar" and far.property("height") > 0
+        click(window, item_named(studio, "visualTuneReset"))  # «Как было»: nothing to warn of
+        wait_until(lambda: not app.bg.busy and view.tuning["own"] is False)
+        assert not far.property("visible") and view.tuning["far"] == "" and quick.warnings == []
+    finally:
+        quick.close()
+
+    from app.ui.visual_view import far_from, made_for  # the rule itself, case by case
+
+    fast, slow = {"made": {"steps": 4, "cfg": 1.0}}, {"made": {"steps": 20, "cfg": 3.0}}
+    assert made_for({"made": {"cfg": 3.5}}) == "Модель сделана для этих значений: сила подсказки — 3,5."
+    assert made_for({"made": {}}) == made_for({"steps": 4, "cfg": 1.0}) == ""  # none named: none made up
+    assert far_from(fast, {}) == far_from(fast, {"steps": 6, "cfg": 1.0, "seed": 3}) == ""
+    assert far_from(fast, {"steps": 8}) == (
+        "Шагов 8, а модель сделана для 4: работа пойдёт дольше, а лучше может не стать.")  # fmt: skip
+    assert far_from(slow, {"steps": 10}) == (
+        "Шагов 10, а модель сделана для 20: результат может выйти недорисованным.")  # fmt: skip
+    assert far_from(fast, {"cfg": 2.5}) == (
+        "Сила подсказки 2,5, а модель сделана для 1: каждый шаг будет считаться дважды, а результат может "
+        "испортиться.")  # fmt: skip
+    assert far_from(slow, {"cfg": 5.0}) == far_from(slow, {"cfg": 1.5}) == ""  # within 2 of its own
+    assert far_from(slow, {"cfg": 6.5}) == (
+        "Сила подсказки 6,5 далеко от 3, для которой модель сделана: результат может испортиться.")  # fmt: skip
+    assert far_from(slow, {"steps": 60, "cfg": 9}).count("модель сделана") == 2  # both said, a sentence each
+    assert far_from({"made": {}}, {"steps": 60, "cfg": 9}) == ""  # nothing is known of it: nothing to be far from
+
+
 def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_path):
     """«Стабилизация», portion 5 (the user's complaint 15 of 2026-11-27, «Нет в Студии "Аудио"»): the Studio's switch
     has «Аудио»; there - what to make (a voice by a text, music, a sound), the voice or the length, the part it needs

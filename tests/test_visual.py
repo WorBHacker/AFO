@@ -1233,6 +1233,21 @@ def test_a_models_own_settings_draw_and_film_until_as_it_was(hub):
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_model_says_the_values_it_is_made_for_and_none_it_was_given_none_of(hub):
+    """63.4в (DirectorIssues, problem 45; С2): the Studio's «Настройки модели» showed what a model was installed with
+    as faint numbers in empty fields, and nothing said that these are what the model is made for. The hub names
+    them (`made`) - only those its install's flags say: a model installed with no steps said has none made up for
+    it (`steps` 4 is the engine's question when nothing is said, not the model's own)."""
+    _install(hub)  # --cfg-scale 1 --steps 4
+    _install(hub, "tiny", {**DRAW_PLAN, "set": "tiny", "tier": "light", "flags": ["--cfg-scale", "3.5"]})
+    _install(hub, "bare", {**DRAW_PLAN, "set": "bare", "tier": "light", "flags": []})
+    _install(hub, "clip", CLIP_PLAN)
+    listed = hub.get("/v1/visual/models").json()
+    assert {m["model_id"]: m.get("made") for m in listed["models"]} == {
+        "draw": {"steps": 4, "cfg": 1.0}, "tiny": {"cfg": 3.5}, "bare": {}}  # fmt: skip
+    assert listed["videos"][0].get("made") == {"steps": 4, "cfg": 1.0}
+
+
 def test_a_video_goes_on_from_the_last_frame_of_another(hub, monkeypatch):
     """50.3, for the director's «продолжение»: a video named as another's source (`from_job`) begins with that
     video's last frame - taken by a real ffmpeg, kept beside the clip and taken once; before, a video as a source

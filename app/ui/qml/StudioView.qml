@@ -493,6 +493,20 @@ Item {
                             placeholderText: qsTr("Пусто — каждый раз новое")
                             inputMethodHints: Qt.ImhDigitsOnly
                         }
+                        // (63.4в) what the model is made for - what its install says -, and the person's own
+                        // values far from that, in the colour of a warning: said, not forbidden
+                        Note {
+                            objectName: "visualTuneMade"
+                            visible: text !== ""
+                            text: Visual.tuning.madeFor || ""
+                            color: Theme.p.faint
+                        }
+                        Note {
+                            objectName: "visualTuneFar"
+                            visible: text !== ""
+                            text: Visual.tuning.far || ""
+                            color: Theme.p.warn
+                        }
                         PlainButton {
                             objectName: "visualTuneReset"
                             visible: Visual.tuning.own === true
