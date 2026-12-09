@@ -136,6 +136,9 @@ WORDS_MAX = 500
 CAMERAS = {"pan_right": 1, "pan_left": 2, "tilt_up": 3, "tilt_down": 4, "zoom_in": 5, "zoom_out": 6, "rise": 7,
            "sink": 8, "arc_left": 9, "arc_right": 10}  # fmt: skip
 CAMERA_SIZE, CAMERA_FRAMES, CAMERA_STEPS = (832, 480), 81, 25
+# (63.3з) how far of its way a move goes, over the whole video: the less it moves, the less of the frame is made up
+# (DirectorIssues, problem 43). The cameras are the path's own, of its first part (hub/torch_scripts/camera.py)
+CAMERA_AMOUNT = (0.1, 1.0)
 CAMERA_STEP_S = 90.0  # a step at most, for the time out (59.1: 44 s)
 VOICE_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")  # (57) a voice's file, as a film's music
 VOICE_BYTES = 200 << 20
@@ -448,17 +451,19 @@ def drawing(raw: Any) -> dict[str, Any] | None:
 
 
 def camera_of(raw: Any) -> dict[str, Any] | None:
-    """(59) «Камера»: {move: one of `CAMERAS`, words: what is in the video - unless said, its own words}; None - not
+    """(59) «Камера»: {move: one of `CAMERAS`, words: what is in the video - unless said, its own words; (63.3з)
+    amount: how far of its way the move goes, `CAMERA_AMOUNT` - named only when not the whole way}; None - not
     asked. Anything else - refused."""
     if raw is None:
         return None
     try:
         move, words = str(raw["move"]), str(raw.get("words") or "").strip()
-    except TypeError, KeyError, AttributeError:
+        amount = 1.0 if raw.get("amount") is None else round(float(raw["amount"]), 2)
+    except TypeError, KeyError, AttributeError, ValueError:
         raise EnhanceError(tr("нет такого улучшения"), 422) from None
-    if move not in CAMERAS or len(words) > WORDS_MAX:
+    if move not in CAMERAS or len(words) > WORDS_MAX or not CAMERA_AMOUNT[0] <= amount <= CAMERA_AMOUNT[1]:
         raise EnhanceError(tr("нет такого улучшения"), 422)
-    return {"move": move, "words": words}
+    return {"move": move, "words": words} | ({"amount": amount} if amount < 1.0 else {})
 
 
 def camera_moments(count: int) -> list[int]:
@@ -1033,7 +1038,8 @@ class Enhance:
         plan = {"dit": str(files["wan_video_dit.py"]), "flow": str(files["flow_match.py"]),
                 "paths": str(files["camera_extrinsics.json"]), "ckpt": str(files["step20000.ckpt"]),
                 "vace": str(torch_engines.vace_dir(models)), "encoder": str(torch_engines.encoder_file(models)),
-                "frames": [str(p) for p in pictures], "move": CAMERAS[camera["move"]], "prompt": camera["words"],
+                "frames": [str(p) for p in pictures], "move": CAMERAS[camera["move"]],
+                "amount": float(camera.get("amount") or 1.0), "prompt": camera["words"],
                 "negative": NEGATIVE, "steps": CAMERA_STEPS, "cfg": GUIDANCE, "seed": SEED, "out": str(filmed),
                 "progress": str(progress)}  # fmt: skip
         await asyncio.to_thread((work / "camera.json").write_bytes, json.dumps(plan).encode())

@@ -382,6 +382,51 @@ def test_a_video_is_filmed_anew_by_another_cameras_move(drawn, tmp_path, monkeyp
     assert not (tmp_path / "stopped.mp4").exists() and not list(tmp_path.glob(".*.work"))
 
 
+def _camera_script():
+    """hub/torch_scripts/camera.py as a module (as `_replace_script`): its PyTorch is imported only where it films."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("camera_script", torch_engines.SCRIPTS / "camera.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_a_cameras_move_goes_as_far_as_asked(drawn, tmp_path, monkeypatch):
+    """63.3з (DirectorIssues М2, problem 43): a move went its whole way always - and the farther the camera goes, the
+    more of the frame is made up. `amount` - how far of its way the move goes, over the whole video: ReCamMaster is
+    given the cameras of that part of its own path (each fourth of its 81 frames - of a half of the way, each
+    second of the first 41); the whole way, unless said - as before. An amount that is none - refused."""
+    hub = drawn  # noqa: F811
+    assert hub.post("/v1/enhance/parts/camera").status_code == 200
+    deadline = time.monotonic() + 60
+    while next(p for p in hub.get("/v1/enhance").json()["parts"] if p["id"] == "camera")["state"] != "ready":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    source_id = a_wide_job(hub, 81)
+    for amount in (0, 0.05, 1.5, "far"):
+        refused = hub.post("/v1/visual/improve", json={"from_job": source_id,
+                                                       "camera": {"move": "arc_left", "amount": amount}})  # fmt: skip
+        assert refused.status_code == 422, (amount, refused.text)
+    half = hub.post("/v1/visual/improve", json={"from_job": source_id, "camera": {"move": "arc_left", "amount": 0.5}})
+    assert half.status_code == 200, half.text
+    job = half.json()["job"]
+    assert job["enhance"]["camera"] == {"move": "arc_left", "words": "a man talks in a kitchen", "amount": 0.5}
+    assert wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=60)["status"] == "done"
+    whole = hub.post("/v1/visual/improve", json={"from_job": source_id, "camera": {"move": "arc_left", "amount": 1}})
+    job = whole.json()["job"]
+    assert job["enhance"]["camera"] == {"move": "arc_left", "words": "a man talks in a kitchen"}  # the whole way
+    assert wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=60)["status"] == "done"
+    plans = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(tmp_path.glob("camera-*.json"))]
+    assert [(p["move"], p.get("amount")) for p in plans] == [(9, 0.5), (9, 1.0)]
+    script = _camera_script()  # which cameras of the path the engine takes for an amount
+    assert script.path_frames(1.0) == list(range(81))[::4]  # as it was: frames 0, 4 ... 80 of the path
+    assert script.path_frames(0.5) == list(range(0, 41, 2)) and script.path_frames(0.25) == list(range(21))
+    assert all(len(script.path_frames(a)) == 21 and script.path_frames(a)[0] == 0 for a in (0.1, 0.33, 0.75, 1.0))
+    assert script.path_frames(0.75)[-1] == 60
+
+
 def sharp_here(hub, monkeypatch):  # noqa: F811
     """«Быстрое увеличение» on the disk - the stand-in of tests/fake_enhance.py, as `drawn` puts RIFE."""
     sharp = enhance.folder(hub.app.state.enhance.tools, "sharp")

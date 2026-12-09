@@ -20305,6 +20305,52 @@ def test_a_larger_video_filmed_by_a_camera_is_enlarged_back_by_the_same_job_by_c
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_how_far_a_cameras_move_goes_is_chosen_by_a_click(qapp):
+    """63.3з (DirectorIssues М2, problem 43): «Камера» - a move chosen, «Насколько» asks how far of its way it goes:
+    «Полностью» (as it was), three quarters, a half, a quarter - the less the camera moves, the less is made up, and
+    the sheet says so. The job asks for the amount only when it is not the whole way. No move - nothing asked; each
+    time anew. Real QML, mouse clicks, no screen."""
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        opened("wide")
+        go, far = named("improveGo"), named("improveCameraAmount")
+        assert not far.property("visible") and not named("improveCameraAmountNote").property("visible")
+        click(window, item_saying(named("improveCamera"), "Облёт влево"))
+        wait_until(lambda: improve.camera == "arc_left")
+        window.grabWindow()
+        assert far.property("visible") and improve.cameraAmount == "1"
+        assert "тем меньше" in named("improveCameraAmountNote").property("text")
+        click(window, item_saying(far, "Вполовину"))
+        wait_until(lambda: improve.cameraAmount == "0.5")
+        window.grabWindow()
+        assert go.property("enabled"), named("improveNeed").property("text")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        assert client.visual_calls[-1] == ("improve", {"from_job": "wide", "size": None, "motion": None,
+                                                       "camera": {"move": "arc_left", "amount": 0.5}})  # fmt: skip
+
+        opened("wide")
+        assert improve.cameraAmount == "1" and not far.property("visible")  # each time anew
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in")
+        window.grabWindow()
+        click(window, item_saying(far, "На четверть"))
+        wait_until(lambda: improve.cameraAmount == "0.25")
+        click(window, item_saying(far, "Полностью"))
+        wait_until(lambda: improve.cameraAmount == "1")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and len([c for c in client.visual_calls if c[0] == "improve"]) == 2)
+        assert client.visual_calls[-1][1]["camera"] == {"move": "zoom_in"}  # the whole way: as before
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_model_whose_licence_forbids_commercial_use_is_fetched_after_a_warning_by_clicks(qapp):
     """62 (the user's word 2026-11-21): the hub refuses a download whose licence forbids commercial use unless the
     person agreed (code «licence»); the window then asks - over the sheet it was asked from - what the licence is,

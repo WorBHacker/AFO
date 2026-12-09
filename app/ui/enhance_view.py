@@ -45,6 +45,9 @@ CAMERAS = [("", N_("Как есть")), ("pan_right", N_("Панорама вп�
            ("tilt_up", N_("Наклон вверх")), ("tilt_down", N_("Наклон вниз")), ("zoom_in", N_("Наезд")),
            ("zoom_out", N_("Отъезд")), ("rise", N_("Подъём")), ("sink", N_("Спуск")), ("arc_left", N_("Облёт влево")),
            ("arc_right", N_("Облёт вправо"))]  # fmt: skip
+# (63.3з) how far of its way a move goes: the less the camera moves, the less of the frame is made up
+CAMERA_AMOUNTS = [("1", N_("Полностью")), ("0.75", N_("На три четверти")), ("0.5", N_("Вполовину")),
+                  ("0.25", N_("На четверть"))]  # fmt: skip
 CAMERA_FRAMES, CAMERA_MIN = 81, 21
 CAMERA_SIZE = (832, 480)  # its only frame: a larger video comes back smaller - or (63.3ж) enlarged by the same job
 # (56 probe) the models loaded ≈ 20 s, then ≈ 0.23 s a frame: the face's points 0.15, the mouth and its pasting 0.08
@@ -129,6 +132,7 @@ class EnhanceView(QObject):
         self._camera, self._wide = "", True
         # (63.3ж) the video's own frame (0 × 0 - not known: a film's); whether «×2 быстро» was set by the camera
         self._side, self._camera_size = (0, 0), False
+        self._amount = "1"  # (63.3з) how far of its way the camera's move goes: one of CAMERA_AMOUNTS
 
     def _drawing(self) -> bool:
         return self._subject in DRAWN or bool(self._canvas)
@@ -153,6 +157,14 @@ class EnhanceView(QObject):
     @Property(str, notify=changed)
     def camera(self) -> str:
         return self._camera
+
+    @Property(list, notify=changed)
+    def cameraAmounts(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in CAMERA_AMOUNTS]
+
+    @Property(str, notify=changed)
+    def cameraAmount(self) -> str:
+        return self._amount
 
     @Property(bool, notify=changed)
     def canCamera(self) -> bool:
@@ -457,7 +469,7 @@ class EnhanceView(QObject):
     def _open(self, target: dict[str, str], title: str, *, fps: int = 24, frames: int = 0,
               sound: bool | None = None, wide: bool = True, side: tuple[int, int] = (0, 0)) -> None:  # fmt: skip
         self._target, self._title, self._size, self._motion = target, title, "", ""
-        self._stretch, self._side, self._camera_size = False, side, False
+        self._stretch, self._side, self._camera_size, self._amount = False, side, False, "1"
         self._subject, self._moment, self._point, self._frame, self._frame_note = "", 0.0, None, 0, ""
         self._canvas, self._words, self._fast, self._fps, self._frames = "", "", True, fps, frames
         self._lips, self._voice, self._sound = "", "", sound
@@ -553,6 +565,12 @@ class EnhanceView(QObject):
                 self._size, self._camera_size = "sharp", True
         elif self._camera_size:
             self._size, self._camera_size = "", False
+        self._take(self._state)
+
+    @Slot(str)
+    def setCameraAmount(self, amount: str) -> None:
+        """(63.3з) How far of its way the move goes: «Полностью» | three quarters | a half | a quarter."""
+        self._amount = amount if amount in {k for k, _n in CAMERA_AMOUNTS} else "1"
         self._take(self._state)
 
     @Slot(str)
@@ -665,8 +683,8 @@ class EnhanceView(QObject):
             spec["draw"] = {"kind": self._subject, "words": self._words.strip(), "fast": self._fast, **clicked}
         elif self._canvas:
             spec["draw"] = {"kind": "edges", "canvas": self._canvas, "words": self._words.strip(), "fast": self._fast}
-        if self._camera:  # (59) its words - the video's own, the hub's
-            spec["camera"] = {"move": self._camera}
+        if self._camera:  # (59) its words - the video's own, the hub's; (63.3з) how far - unless the whole way
+            spec["camera"] = {"move": self._camera} | ({"amount": float(self._amount)} if self._amount != "1" else {})
         if self._lips == "clip":  # (57)
             spec["lips"] = {"voice": "clip"}
         elif self._lips == "file":

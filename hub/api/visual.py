@@ -166,11 +166,12 @@ class Lips(BaseModel):
 
 class Camera(BaseModel):
     """(59) «Камера»: the video filmed anew along one of ReCamMaster's moves; `words` - what is in it (unless said,
-    its own)."""
+    its own); (63.3з) `amount` - how far of its way the move goes, 0.1 to 1 (none: the whole way)."""
 
     move: Literal["pan_right", "pan_left", "tilt_up", "tilt_down", "zoom_in", "zoom_out", "rise", "sink", "arc_left",
                   "arc_right"]  # fmt: skip
     words: str = Field(default="", max_length=500)
+    amount: float | None = Field(default=None, ge=0.1, le=1.0)
 
 
 class Improve(BaseModel):

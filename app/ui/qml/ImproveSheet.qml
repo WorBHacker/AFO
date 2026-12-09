@@ -149,6 +149,23 @@ Popup {
                 value: Improve.camera
                 onPicked: (id) => Improve.setCamera(id)
             }
+            // (63.3з) how far of its way the move goes: the less the camera moves, the less is made up
+            Label {
+                visible: Improve.camera !== ""
+                text: qsTr("Насколько")
+            }
+            Segmented {
+                objectName: sheet.prefix + "CameraAmount"
+                visible: Improve.camera !== ""
+                options: Improve.cameraAmounts
+                value: Improve.cameraAmount
+                onPicked: (id) => Improve.setCameraAmount(id)
+            }
+            Note {
+                objectName: sheet.prefix + "CameraAmountNote"
+                visible: Improve.camera !== ""
+                text: qsTr("Сколько своего пути пройдёт камера за весь ролик. Чем меньше движение, тем меньше придётся дорисовывать того, чего не было в кадре.")
+            }
             Label { text: qsTr("Предмет") }
             Segmented {
                 objectName: sheet.prefix + "Subject"
