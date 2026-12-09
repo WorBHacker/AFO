@@ -20108,13 +20108,13 @@ def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp
         # hub at once, as it takes an improvement
         after = item_named(director, "filmAfter")
         assert after.property("visible") and after.property("value") == "" and films.after == ""
-        assert [c["name"] for c in films.afterChoices] == ["Как есть", "Больше ×2", "60 к/с", "×2 и 60 к/с"]
+        assert [c["name"] for c in films.afterChoices] == ["Как есть", "Больше ×2", "60 к/с", "Оба"]
         click(window, item_saying(after, "60 к/с"))
         wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [
             ("update", "f1", {"after": {"motion": "fps60"}})])  # fmt: skip
         window.grabWindow()
         assert films.after == "fps60" and after.property("value") == "fps60"
-        click(window, item_saying(after, "×2 и 60 к/с"))
+        click(window, item_saying(after, "Оба"))
         wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [
             ("update", "f1", {"after": {"size": "sharp", "motion": "fps60"}})])  # fmt: skip
         assert films.after == "both"

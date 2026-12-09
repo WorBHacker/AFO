@@ -53,7 +53,8 @@ SCENE_LENGTHS = [("2", N_("2 с")), ("3", N_("3 с")), ("4", N_("4 с")), ("5", 
 JOINTS = [("cut", N_("Встык")), ("fade", N_("Плавно"))]
 RETAKES = [("yes", N_("Переснимать брак")), ("no", N_("Только отмечать"))]  # (63.1г) what the look does with a bad take
 # (63.1к) what is done with the joined film by itself: «Улучшить ролик» with these - the hub's `after`
-AFTERS = [("", N_("Как есть")), ("sharp", N_("Больше ×2")), ("fps60", N_("60 к/с")), ("both", N_("×2 и 60 к/с"))]
+# the names are short: the four stand in one row of the navigator
+AFTERS = [("", N_("Как есть")), ("sharp", N_("Больше ×2")), ("fps60", N_("60 к/с")), ("both", N_("Оба"))]
 AFTER = {"": {}, "sharp": {"size": "sharp"}, "fps60": {"motion": "fps60"},
          "both": {"size": "sharp", "motion": "fps60"}}  # fmt: skip
 MUSICS = [("", N_("Нет")), ("made", N_("По описанию")), ("file", N_("Свой файл"))]  # (53.6) the film's music
