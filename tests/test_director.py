@@ -110,6 +110,20 @@ def test_a_storyboard_is_read_made_to_fit_or_asked_again():
     assert len(late["scenes"]) == 4 and "15" in late["notes"][0] and "30" in late["notes"][0]
 
 
+def test_the_director_is_told_to_come_back_to_the_photo_after_a_chain_of_scenes():
+    """63.1е (DirectorIssues, problem 6): in a film of scenes each going on from the one before the colours greyed
+    and darkened - the scene «к фото» brought them back, and nothing told the director to write one. Now the
+    storyboard's rules say it: after two «продолжение» in a row the next scene ends on the product's photo, or begins
+    with it. Only of a film that can film so: with a photo, by a model that films «к фото»."""
+    told = director.question("Ролик о лампе", 30, "wide", ["text", "picture", "frames"], True)[0]
+    assert 'After 2 "continue" scenes in a row make the next scene "frames"' in told  # the old code: no such rule
+    assert "the colours come back" in told and told.index("Colours drift") < told.index("Answer with the JSON")
+    for modes, photo in ((["text", "picture", "frames"], False), (["text", "picture"], True), (["text"], False)):
+        assert "Colours drift" not in director.question("Ролик о лампе", 30, "wide", modes, photo)[0], (modes, photo)
+    with_music = director.question("Ролик", 30, "wide", ["text", "picture", "frames"], True, music=True)[0]
+    assert with_music.index("Colours drift") < with_music.index("names the film's music")
+
+
 def test_the_director_writes_a_films_storyboard_from_the_idea_and_the_photo(hub):  # noqa: F811
     """50.6: «Собрать сценарий» - the model of the role «Режиссёр» gets the idea, the length and the product's photo
     and answers with the scenes; they are kept with the film, the question's cost with them; an answer that is no

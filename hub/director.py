@@ -98,7 +98,7 @@ the camera follows, tracks or holds on the subject.
 - "words": one short sentence saying what happens in the scene, in the language of the idea - the user reads it.
 {sound}{say}- Keep the product the same from scene to scene: the same thing, the same colours, the same place \
 unless the idea moves it.
-{music}
+{chain}{music}
 Answer with the JSON object only: {form}"""  # i18n: keep
 MODE_WORDS = {
     "picture": '- "picture": the scene begins with the product\'s photo as its first frame - the product itself, as '
@@ -124,6 +124,13 @@ MUSIC_RULE = ('\nThe storyboard also names the film\'s music - "music": English,
               "instruments, the mood, the tempo; no vocals.\n")  # fmt: skip
 FORM = ('{{"scenes": [{{"mode": {modes}, "seconds": <number>, "words": "...", "prompt": "..."{sound}{say}}}, ...]'
         "{music}}} - {seconds} seconds in all")  # fmt: skip
+# (63.1е; DirectorIssues, problem 6) asked of a film with a photo whose video model films «к фото»: a chain of scenes
+# each going on from the one before greys and darkens - the photo brings the colours back
+CHAIN = 2  # scenes in a row that go on from the one before
+CHAIN_RULE = ('- Colours drift along a chain of "continue" scenes: each begins with the last frame of the one before, '
+              'and the picture greys and darkens step by step. After {count} "continue" scenes in a row make the next '
+              'scene "frames" - it ends on the product\'s photo, and the colours come back to it - or begin it with '
+              'the photo ("picture").\n')  # fmt: skip
 MUSIC = ("", "made", "file")  # films.music: none, made by its description, the user's own file
 MUSIC_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")
 MUSIC_BYTES = 200 << 20
@@ -324,6 +331,7 @@ def question(idea: str, seconds: int, shape: str, modes: list[str], photo: bool,
                        sound=', "sound": "..."' if sound else "", say=', "say": "..."' if say else "",
                        music=', "music": "..."' if music else "")  # fmt: skip
     system = SYSTEM.format(modes="\n".join(MODE_WORDS[m] for m in can), low=SCENE_S[0], high=SCENE_S[1], form=form,
+                           chain=CHAIN_RULE.format(count=CHAIN) if "continue" in can and "frames" in can else "",
                            sound=SOUND_RULE if sound else "",
                            say=SAY_RULE.format(cps=SAY_CPS, three=3 * SAY_CPS) if say else "",
                            music=MUSIC_RULE if music else "")  # fmt: skip
