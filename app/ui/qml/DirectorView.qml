@@ -211,6 +211,18 @@ Item {
                     text: qsTr("Текст диктора пишет режиссёр вместе со сценарием — по реплике на сцену, на языке идеи. У готового сценария впишите реплики сами («Изменить» у сцены) или перепишите сценарий.")
                     color: Theme.p.faint
                 }
+                // (63.2в) the narrator's pace: its lines go slower or faster than the voice reads, its pitch the same
+                Label { text: qsTr("Темп диктора"); visible: tempoSwitch.visible }
+                Segmented {
+                    id: tempoSwitch
+                    objectName: "filmTempo"
+                    visible: Films.voice !== ""
+                    width: soundSheet.availableWidth
+                    enabled: !Films.busy
+                    options: Films.tempos
+                    value: Films.tempo
+                    onPicked: (id) => Films.setTempo(id)
+                }
                 Label { text: qsTr("Музыка") }
                 Segmented {
                     objectName: "filmMusic"
@@ -379,6 +391,7 @@ Item {
         property string mode: ""
         property string length: ""
         property var modes: []
+        property string said: ""  // (63.2в) the scene's line as the hub keeps it
 
         function openFor(card) {
             n = card.n
@@ -389,6 +402,7 @@ Item {
             scenePrompt.text = card.prompt
             sceneSound.text = card.sound
             sceneSay.text = card.say
+            said = card.say
             sceneSpeaks.checked = card.speaks
             open()
         }
@@ -458,6 +472,13 @@ Item {
                 text: sceneSheet.opened ? Films.sayNote(sceneSheet.n, sceneSay.text, sceneSheet.length,
                                                         sceneSpeaks.checked) : ""
                 color: Theme.p.warn
+            }
+            PlainButton {  // (63.2в) the line as it is kept, read once more - another reading at the next join
+                objectName: "sceneSayAgain"
+                visible: sceneSay.visible && sceneSheet.said !== ""
+                enabled: !Films.busy && sceneSay.text.trim() === sceneSheet.said
+                text: qsTr("Озвучить заново")
+                onClicked: Films.sayAgain(sceneSheet.n)
             }
             OnOff {  // 57.4: the line said by the person in the frame - «Губы под голос» when the film is joined
                 id: sceneSpeaks

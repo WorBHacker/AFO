@@ -884,6 +884,64 @@ def test_a_made_sound_that_is_not_right_after_three_takes_is_left_out_of_the_fil
         assert _band(f.program, f.media / third["file"], 1760, 0.5, 2.0) > -45  # and it is in the film
 
 
+TALK = {"scenes": [{"mode": "text", "seconds": 3, "words": "Чай", "prompt": "tea is poured", "sound": "",
+                    "say": "Горячий чай в любую погоду."},
+                   {"mode": "text", "seconds": 3, "words": "Лес", "prompt": "a forest", "sound": "",
+                    "say": ""}]}  # fmt: skip
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_scenes_line_is_read_anew_and_the_narrator_has_a_pace(stand, monkeypatch, tmp_path):
+    """63.2в (DirectorIssues: problem 17, recommendation Р): a line that came out with another colour than its
+    neighbours could not be read once more - the same words gave the same file - and the narrator's pace could not
+    be set. Now «Озвучить заново» gives a scene's line its next reading (the engine's stand-in is asked by other
+    seeds; the reading before is not kept), the clip staying; and the film has the narrator's pace - a line is
+    brought to it by a real ffmpeg, shorter or longer, its pitch as it was. A scene without a line has nothing to
+    read anew."""
+    from app.hub_client import HubError
+    from tests.test_ffmpeg import _band
+
+    line = TALK["scenes"][0]["say"]
+
+    def said(f):
+        return [(a["text"], a["seed"]) for a in f.asked("qwen3_tts")]
+
+    def pieces(f):
+        return sorted(f.media.glob(f"*/film-{f.film}-say-*.wav"))
+
+    with filmed(stand, monkeypatch, tmp_path, TALK, "voice", voice="serena") as f:
+        first = f.join()
+        assert first["error"] == "" and said(f) == [(line, "7")] and len(pieces(f)) == 1
+        read, long = pieces(f)[0].name, sound.seconds_of(pieces(f)[0])
+        assert long == pytest.approx(len(line) / 12, abs=0.05)
+
+        again = f.hub.post(f"/v1/films/{f.film}/scenes/1/say")
+        assert again.status_code == 200, again.text  # the old code: no such thing to ask for
+        film = again.json()["film"]
+        assert film["file"] == "" and film["scenes"][0]["say_take"] == 1
+        assert [s["status"] for s in film["scenes"]] == ["done", "done"]  # the clips stay
+        second = f.join()
+        assert second["error"] == "" and said(f) == [(line, "7"), (line, "10")]  # another reading: its own seeds
+        assert len(pieces(f)) == 1 and pieces(f)[0].name != read  # the reading before is not the film's
+        f.join(second["file"])
+        assert len(said(f)) == 2  # joined again: read once
+        assert f.hub.post(f"/v1/films/{f.film}/scenes/2/say").status_code == 422  # no line: nothing to read
+
+        fast = f.client.update_film(f.film, {"voice_tempo": 1.25})["film"]
+        assert fast["file"] == "" and fast["voice_tempo"] == 1.25
+        third = f.join()
+        assert third["error"] == "" and said(f)[2:] == [(line, "10")]  # the same reading, at another pace
+        assert len(pieces(f)) == 1 and not list(f.media.glob("*/*.read.wav"))
+        assert sound.seconds_of(pieces(f)[0]) == pytest.approx(long / 1.25, abs=0.05)
+        film = f.media / third["file"]
+        assert _band(f.program, film, 220, 0.3, 1.2) > -30  # the voice's pitch is its own: a pace, not a speed
+        assert _band(f.program, film, 220, 2.05, 0.3) < -42  # and the line ends sooner: at 1.95 s, not at 2.4
+        with pytest.raises(HubError):
+            f.client.update_film(f.film, {"voice_tempo": 3})
+        f.client.update_film(f.film, {"voice": ""})
+        assert f.hub.post(f"/v1/films/{f.film}/scenes/1/say").status_code == 422  # no narrator: nobody reads
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_the_director_is_told_to_name_sounds_that_have_a_shape_of_their_own(stand, monkeypatch, tmp_path):
     """63.2и (DirectorIssues: problem 15, recommendation О): the model of sounds makes a distinct sound well - a

@@ -141,12 +141,14 @@ HEAR_TIMEOUT_S = 60.0  # one answer of it
 SHAPES = ("wide", "tall", "square")
 MODES = ("text", "picture", "continue", "frames")  # how a scene begins: film_scenes.mode
 LEVEL_DB = (-12.0, 12.0)  # (63.2а) how far the film's music and its scenes' sounds may go from their usual level
+TEMPO = (0.8, 1.25)  # (63.2в) the narrator's pace, of the voice's own: slower than this drags, faster gabbles
 FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "status", "error", "file", "fade",
                "tokens", "cost_usd", "checks", "checking", "sound", "voice", "music", "music_words",
                "music_file",
-               "music_db", "effects_db")  # fmt: skip
+               "music_db", "effects_db", "voice_tempo")  # fmt: skip
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
-                "reason", "sound_words", "say", "heard", "speaks", "lips", "before")  # fmt: skip
+                "reason", "sound_words", "say", "heard", "speaks", "lips", "before",
+                "say_take")  # fmt: skip
 # («мелочи» С9) what of a scene's take before a new one is kept in its row (`before`, JSON) and given back
 BEFORE = ("status", "job_id", "heard", "tries", "verdict", "reason")
 UNLOOKED = {"cfg": None, "tries": 0, "verdict": "", "reason": ""}  # a scene the look has said nothing of (51.1)
@@ -694,16 +696,19 @@ class Director:
 
     # the film's fields that change how its joined file sounds, and nothing of its scenes: another value of one
     # forgets the joined file alone (`change`)
-    HEARD = ("voice", "music", "music_words", "music_db", "effects_db")
+    HEARD = ("voice", "music", "music_words", "music_db", "effects_db", "voice_tempo")
 
     @staticmethod
     def _mixed(spec: dict[str, Any]) -> dict[str, Any]:
         """How the film's added sound is mixed, as a request names it (63.2а) - a film begun alone has it: the
-        levels of its music and of its scenes' sounds, dB from the usual, within LEVEL_DB."""
+        levels of its music and of its scenes' sounds, dB from the usual, within LEVEL_DB; (63.2в) the narrator's
+        pace, within TEMPO."""
         fields: dict[str, Any] = {}
         for name in ("music_db", "effects_db"):
             if spec.get(name) is not None:
                 fields[name] = round(min(LEVEL_DB[1], max(LEVEL_DB[0], float(spec[name]))), 1)
+        if spec.get("voice_tempo") is not None:
+            fields["voice_tempo"] = round(min(TEMPO[1], max(TEMPO[0], float(spec["voice_tempo"]))), 2)
         return fields
 
     @staticmethod
@@ -1270,9 +1275,11 @@ class Director:
         fades. What cannot be made is refused here, before anything begins."""
         starts = [sum(lengths[:k]) - k * fade for k in range(len(lengths))]
         plan: dict[str, Any] = {"seconds": sum(lengths) - (len(lengths) - 1) * fade, "lines": [], "effects": [],
-                                "music": None, "voice": found["voice"]}  # fmt: skip
-        if found["voice"]:
-            plan["lines"] = [(starts[k], s["say"]) for k, s in enumerate(found["scenes"]) if s["say"]]
+                                "music": None, "voice": found["voice"],
+                                "tempo": float(found.get("voice_tempo") or 1.0)}  # fmt: skip
+        if found["voice"]:  # (63.2в) each with which reading of it the scene has
+            plan["lines"] = [(starts[k], s["say"], int(s.get("say_take") or 0))
+                             for k, s in enumerate(found["scenes"]) if s["say"]]  # fmt: skip
         plan["lips"] = await self._speaking(found, jobs, starts, lengths)
         if found["music"] == "made":
             if not found["music_words"]:
@@ -1295,6 +1302,26 @@ class Director:
             plan["own"] = [(starts[k], s, lengths[k], job) for k, (s, job) in enumerate(
                 zip(found["scenes"], jobs, strict=True)) if s["sound_words"] and job.get("sound")]  # fmt: skip
         return plan if plan["lines"] or plan["effects"] or plan["music"] or plan["own"] else None
+
+    @one_at_a_time
+    async def say_again(self, film_id: str, n: int) -> dict[str, Any]:
+        """«Озвучить заново» (63.2в; DirectorIssues: problem 17, recommendation Р): scene `n`'s line gets its next
+        reading - the same words by the same voice, read by other seeds (`Sound.speak`: `take`) - when the film is
+        joined next. The joined file is of the reading before: forgotten; the scene's clip stays. A scene with no
+        line, a film with no narrator - there is nothing to read."""
+        found = await self._film(film_id)
+        scene = next((s for s in found["scenes"] if s["n"] == n), None)
+        if scene is None:
+            raise DirectorError(tr("нет такой сцены"), 404)
+        if not found["voice"] or not scene["say"]:
+            raise DirectorError(tr("у сцены нет реплики диктора — озвучивать нечего"), 422)
+
+        def write(conn: sqlite3.Connection) -> None:
+            update_scene(conn, film_id, n, say_take=int(scene.get("say_take") or 0) + 1)
+            update_film(conn, film_id, file="")
+
+        await self._db.acall(write)
+        return await self._changed(film_id)
 
     async def _speaking(self, found: dict[str, Any], jobs: list[dict[str, Any]], starts: list[float],
                         lengths: list[float]) -> list[tuple[Any, ...]]:  # fmt: skip
@@ -1396,9 +1423,35 @@ class Director:
                 todo.append((path, make))
             return path
 
-        # "clip": read by the voice's clip (53.8) - a line read before that, by the model's own voices, is not kept
-        said = [(place("say", lambda p, t=text: self._sound.speak(p, stop, text=t, voice=plan["voice"]),
-                       "clip", plan["voice"], text), at) for at, text in plan["lines"]]  # fmt: skip
+        tempo = float(plan.get("tempo") or 1.0)
+
+        def read(text: str, take: int) -> Callable[[Path], Awaitable[Path]]:
+            """What reads a line into its file. (63.2в) `take` - which reading of it this is; a narrator of another
+            pace than the voice's own has the line read as the voice reads and brought to the pace by ffmpeg - its
+            pitch stays, its length changes: everything after goes by the file's own length."""
+
+            async def make(path: Path) -> Path:
+                if tempo == 1.0:
+                    return await self._sound.speak(path, stop, text=text, voice=plan["voice"], take=take)
+                own = path.with_name(f"{path.stem}.read{path.suffix}")
+                try:
+                    await self._sound.speak(own, stop, text=text, voice=plan["voice"], take=take)
+                    await self._studio.with_ffmpeg(path, lambda program: ffmpeg.paced(program, own, path, tempo))
+                finally:
+                    with contextlib.suppress(OSError):
+                        await asyncio.to_thread(own.unlink, True)
+                return path
+
+            return make
+
+        def named(text: str, take: int) -> tuple[Any, ...]:
+            """What a line's file is named by. "clip": read by the voice's clip (53.8) - a line read before that, by
+            the model's own voices, is not kept. The first reading at the voice's own pace is named as it always
+            was: a film joined before keeps its lines."""
+            first = ("clip", plan["voice"], text)
+            return first if not take and tempo == 1.0 else (*first, take, tempo)
+
+        said = [(place("say", read(text, take), *named(text, take)), at) for at, text, take in plan["lines"]]
         sounds = [{"scene": scene, "at": at, "seconds": length, "takes": [],
                    # (63.2д) made in place of the scene's own sound, which was not right (`_own`): the better of
                    # the two is the film's (`_replaced`) - such a one is never left out as wrong by itself

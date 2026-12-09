@@ -386,6 +386,10 @@ class HubClient:
     def remove_sound(self, part: str) -> dict:
         return self._call("DELETE", f"/v1/sound/parts/{part}", timeout=60)
 
+    def say_again(self, film_id: str, n: int) -> dict:
+        """(63.2в) «Озвучить заново»: the scene's line gets its next reading when the film is joined."""
+        return self._call("POST", f"/v1/films/{film_id}/scenes/{n}/say")
+
     # «Аудио» in the Studio («Стабилизация», portion 5): pieces of sound of their own (sound.piece)
 
     def sound_pieces(self, limit: int = 50) -> dict:

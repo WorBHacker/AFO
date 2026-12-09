@@ -42,6 +42,8 @@ SCENE_LENGTHS = [("2", N_("2 с")), ("3", N_("3 с")), ("4", N_("4 с")), ("5", 
 JOINTS = [("cut", N_("Встык")), ("fade", N_("Плавно"))]
 MUSICS = [("", N_("Нет")), ("made", N_("По описанию")), ("file", N_("Свой файл"))]  # (53.6) the film's music
 LEVEL_DB = (-12.0, 12.0)  # (63.2а) how far a level of the film's mix goes from the usual, dB: as the hub's
+# (63.2в) the narrator's pace, of the voice's own: the hub keeps the number (films.voice_tempo)
+TEMPOS = [("0.9", N_("Медленнее")), ("1", N_("Как читает")), ("1.1", N_("Быстрее"))]
 SAY_CPS = 12.0  # (63.2г) characters a second the narrator's voices read: the hub's audio_cpp.SPEECH_CPS
 SAY_OVER_S = 0.5  # a line read this much longer than its scene goes is said in the scene's sheet
 FADE_S = 0.5  # «Плавно»: a cross-fade at each joint
@@ -113,6 +115,7 @@ class FilmView(QObject):
         # description, the user's own file (a path: sent once the film is begun)
         self._voice, self._music, self._music_words, self._music_path = "", "", "", ""
         self._music_db, self._effects_db = 0.0, 0.0  # (63.2а) the mix's levels of a film not begun yet
+        self._tempo = 1.0  # (63.2в) the narrator's pace of a film not begun yet
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts, as the hub has them (/v1/sound)
         self._parts: list[dict[str, Any]] = []
         self._shown = 0  # the scene in the player; 0 - the joined film
@@ -406,6 +409,18 @@ class FilmView(QObject):
             return tr("как обычно")
         return tr("громче на {db} дБ", db=whole) if whole > 0 else tr("тише на {db} дБ", db=-whole)
 
+    def _pace(self) -> float:
+        return float(self._film.get("voice_tempo") or 1.0) if self.hasFilm else self._tempo
+
+    @Property(list, notify=changed)
+    def tempos(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in TEMPOS]
+
+    @Property(str, notify=changed)
+    def tempo(self) -> str:
+        """(63.2в) The narrator's pace, as its switch names it: the choice nearest to the film's own."""
+        return min(TEMPOS, key=lambda choice: abs(float(choice[0]) - self._pace()))[0]
+
     @Slot(int, str, str, bool, result=str)
     def sayNote(self, n: int, say: str, length: str, speaks: bool) -> str:
         """(63.2г; DirectorIssues: problems 21 and 37) What a scene's sheet says of a line too long for its scene,
@@ -419,7 +434,7 @@ class FilmView(QObject):
         if scene is None or not text or not self.voice:
             return ""
         have = float(length) if length else (scene["frames"] - 1) / self._fps()
-        need = len(text) / SAY_CPS
+        need = len(text) / SAY_CPS / self._pace()
         if need <= have + SAY_OVER_S:
             return ""
         if n == scenes[-1]["n"]:
@@ -787,6 +802,7 @@ class FilmView(QObject):
         self._voice, self._music = film.get("voice") or "", film.get("music") or ""
         self._music_words, self._music_path = film.get("music_words") or "", ""
         self._music_db, self._effects_db = float(film.get("music_db") or 0.0), float(film.get("effects_db") or 0.0)
+        self._tempo = float(film.get("voice_tempo") or 1.0)
         if not film.get("file"):  # not joined yet: its latest scene filmed plays
             filmed = [s["n"] for s in self._scenes() if s["status"] == "done" and self._clip(s) is not None]
             self._shown = filmed[-1] if filmed else 0
@@ -969,6 +985,25 @@ class FilmView(QObject):
     def setEffectsDb(self, db: float) -> None:
         self._level("effects_db", db, N_("Громкость звуков не изменить: {error}"))
 
+    @Slot(str)
+    def setTempo(self, tempo: str) -> None:
+        """(63.2в) «Темп диктора»: the lines go slower or faster than the voice reads them, its pitch the same."""
+        if tempo not in {k for k, _n in TEMPOS} or tempo == self.tempo or self.busy:
+            return
+        self._tempo = float(tempo)
+        self._added({"voice_tempo": self._tempo}, N_("Темп диктора не изменить: {error}"))
+
+    @Slot(int)
+    def sayAgain(self, n: int) -> None:
+        """(63.2в) «Озвучить заново»: the scene's line as the hub has it gets another reading when the film is
+        joined next - said in a line, the scene's sheet stays open."""
+        if self.busy or not self.hasFilm:
+            return
+        film_id = self._film["id"]
+        self._request(lambda: self.app.client.say_again(film_id, n), N_("Реплику не озвучить заново: {error}"),
+                      lambda _r: self.app.flash(tr("Реплика сцены {n} прозвучит по-новому — нажмите «Собрать ролик»",
+                                                   n=n), ms=5000))  # fmt: skip
+
     def _sound_part(self, call, failed: str) -> None:
         self.app._call(call, self._take_sound, lambda e: self.app.show_error(tr(failed, error=e)))
 
@@ -1050,6 +1085,8 @@ class FilmView(QObject):
         own = self._music_path if self._music == "file" else ""
         # (63.2а) the mix's levels moved before the film is begun: the hub takes them of a film begun
         mixed = {k: v for k, v in (("music_db", self._music_db), ("effects_db", self._effects_db)) if v}
+        if self._tempo != 1.0:  # (63.2в) the narrator's pace, the same way
+            mixed["voice_tempo"] = self._tempo
 
         def ask() -> dict[str, Any]:
             if not film.get("id"):

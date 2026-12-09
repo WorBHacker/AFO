@@ -12,6 +12,9 @@ begun: id, scene, job), film.deleted (id).
 the line read while it goes; `music` - '' | made | file, `music_words` - what music is made, `music_path` (PATCH) -
 the user's own file. They are made and mixed in when the film is joined; POST /<id>/stop stops their making.
 (57.4) A scene's `speaks` - the person in its frame says its line: the clip goes through «Губы под голос» then.
+(63.2) PATCH /<id>: `music_db`, `effects_db` - how loud the music and the scenes' sounds are in the joined film, dB
+from the usual; `voice_tempo` - the narrator's pace. POST /<id>/scenes/<n>/say - «Озвучить заново»: the scene's line
+gets its next reading (`say_take`) when the film is joined.
 
 (Stage 51) `checks` - the film's switch, at its beginning and in PATCH: each scene filmed is looked at by the
 director's model, one that is not good is filmed anew. The film says the scene looked at now (`checking`), a scene -
@@ -93,6 +96,7 @@ class Change(Photo):
     # (63.2а) how loud the music and the scenes' sounds are in the joined film, dB from the usual
     music_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
     effects_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
+    voice_tempo: float | None = Field(default=None, ge=d.TEMPO[0], le=d.TEMPO[1])  # (63.2в) the narrator's pace
 
 
 class Scene(BaseModel):
@@ -168,6 +172,15 @@ async def scene(request: Request, film_id: str, n: int, body: Scene,
                 client: Annotated[Client, Depends(require_app)]) -> dict:  # fmt: skip
     try:
         return {"film": await _director(request).edit_scene(film_id, n, body.model_dump(exclude_unset=True))}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/scenes/{n}/say")
+async def say_again(request: Request, film_id: str, n: int, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(63.2в) «Озвучить заново»: the scene's line is read anew - another reading - when the film is joined next."""
+    try:
+        return {"film": await _director(request).say_again(film_id, n)}
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
 

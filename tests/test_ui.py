@@ -864,7 +864,7 @@ class FakeClient:
         self.film_calls.append(("update", film_id, fields))
         kept = {k: v for k, v in fields.items() if k in ("idea", "seconds", "shape", "fade", "checks", "sound",
                                                          "voice", "music", "music_words", "director",
-                                                         "music_db", "effects_db")}  # fmt: skip
+                                                         "music_db", "effects_db", "voice_tempo")}  # fmt: skip
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
@@ -887,6 +887,13 @@ class FakeClient:
 
     def remove_sound(self, part):
         return self._sound_part("remove", part, state="missing", got=0)
+
+    def say_again(self, film_id, n):  # (63.2в) «Озвучить заново»: the scene's line gets its next reading
+        self.film_calls.append(("say", film_id, n))
+        film = next(f for f in self.films_list if f["id"] == film_id)
+        scene = next(s for s in film["scenes"] if s["n"] == n)
+        scene["say_take"] = scene.get("say_take", 0) + 1
+        return self._film(film_id, file="")
 
     def sound_pieces(self, limit=50):
         return {"pieces": copy.deepcopy(self.piece_list[:limit])}
@@ -19162,6 +19169,62 @@ def test_a_scenes_sheet_says_that_its_line_is_longer_than_the_scene(qapp):
         films.setVoice("")  # no narrator: nobody reads the line
         wait_until(lambda: not s.app.bg.busy and films.voice == "")
         assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) == ""
+
+
+def test_a_scenes_line_is_read_anew_by_a_click_and_the_narrator_has_a_pace(qapp):
+    """63.2в (DirectorIssues: problem 17, recommendation Р): a scene's sheet has «Озвучить заново» - for the line
+    as it is kept (typed over and not saved, the button waits; a scene with no line has none): a click asks the hub
+    for the line's next reading and says what to do next, the sheet staying open; «Звук фильма…» has the narrator's
+    pace - three choices, sent at once, and the note of a line too long for its scene counts by it; a film without
+    a narrator shows neither. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QObject
+
+    scenes = film_scenes("done", "done", "done", "done", s1={"say": "Тёплый свет для дома на долгие-долгие годы"})
+    with sound_sheet(qapp, voice="serena", voice_tempo=1.0, scenes=scenes) as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = window.findChild(QObject, "sceneSheet")
+        click(window, item_named(s.director, "filmEdit_1"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        again, line = window.findChild(QObject, "sceneSayAgain"), window.findChild(QObject, "sceneSay")
+        assert again.property("visible") and again.property("enabled")
+        line.setProperty("text", "Совсем другой текст")  # not saved yet: there is nothing of it to read anew
+        window.grabWindow()
+        assert not again.property("enabled")
+        line.setProperty("text", "Тёплый свет для дома на долгие-долгие годы")
+        window.grabWindow()
+        click(window, again)
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("say", "f1", 1))
+        assert sheet.property("opened") and "прозвучит по-новому" in s.app.flashText
+        note = window.findChild(QObject, "sceneSayNote")
+        assert not note.property("visible")  # 42 letters in 4 s: read in 3.5
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+        click(window, item_named(s.director, "filmEdit_2"))  # a scene with no line
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        assert not again.property("visible")
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+
+        sound = s.open_sound()
+        pace = s.named("filmTempo")
+        assert pace.property("visible") and films.tempo == "1"
+        assert [o["name"] for o in films.tempos] == ["Медленнее", "Как читает", "Быстрее"]
+        click(window, item_saying(pace, "Медленнее"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"voice_tempo": 0.9}))
+        assert films.tempo == "0.9"
+        # the same line at the slower pace: 3.9 s read - still within the scene's 4 s and a half more
+        assert films.sayNote(1, "Тёплый свет для дома на долгие-долгие годы", "", False) == ""
+        assert "около 5,5 с" in films.sayNote(1, "Тёплый свет для дома на долгие-долгие годы и ещё дольше нас", "",
+                                              False)  # fmt: skip
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sound.property("opened"))
+        films.setVoice("")
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        s.open_sound()
+        assert not pace.property("visible")  # no narrator: no pace to choose
+        click(window, s.named("soundDone"))
 
 
 def test_the_films_read_anew_do_not_undo_what_an_event_said(app):

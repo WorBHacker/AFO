@@ -319,6 +319,14 @@ def voice_track(program: Path, source: Path, target: Path, *, seconds: float, ra
              N_("ffmpeg не взял голос: {said}"), cancel=cancel)  # fmt: skip
 
 
+def paced(program: Path, source: Path, target: Path, tempo: float) -> None:
+    """(63.2в, blocking) A voice's line at another pace: `tempo` times as fast - shorter or longer by as much, its
+    pitch as it was (`atempo`; a speed changed by the sample rate would make another voice of it). A WAV as the
+    source is: its rate, its channels."""
+    _written(program, ["-i", str(source), "-vn", "-af", f"atempo={tempo:.3f}", "-c:a", "pcm_s16le", "-f", "wav"],
+             target, N_("ffmpeg не изменил темп диктора: {said}"))  # fmt: skip
+
+
 def seconds_long(program: Path, source: Path, *, cancel: threading.Event | None = None) -> float | None:
     """(57, blocking) How long a video or a sound is, in seconds, as ffmpeg says it; None - it cannot tell. (С8)
     `cancel` - the work's «Стоп»."""
