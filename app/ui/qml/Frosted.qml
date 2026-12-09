@@ -29,6 +29,7 @@ Rectangle {
         sourceComponent: LiveGlass {
             radius: frosted.radius
             words: frosted.popup && frosted.popup.contentItem ? [frosted.popup.contentItem] : []
+            scope: frosted.parent  // the dialog: its content too (Д14)
         }
     }
     Rectangle {

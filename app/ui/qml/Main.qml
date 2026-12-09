@@ -14,9 +14,7 @@ Window {
     minimumHeight: 560
     visible: !StartHidden  // started in the tray (43.1): the window comes when asked
     title: "AFO"
-    // with Windows' glass under the side panel (Design.md, Д7.4) the window is see-through there: Windows draws what
-    // lies behind it blurred; everything else covers it
-    color: Theme.windowsGlass ? "transparent" : Theme.p.window
+    color: Theme.p.window
     flags: Qt.Window | Qt.FramelessWindowHint
 
     readonly property bool maximized: visibility === Window.Maximized
@@ -48,41 +46,37 @@ Window {
         anchors.fill: parent
 
         // the ground (Design.md, Д1.2): plum with soft spots, one picture for the theme and the window's size
-        // (ground.py); a resize stretches the last one and asks for a new one once it is over. The title bar and the
-        // side panel's glass show it; the work area covers it. Over Windows' glass (Д7.4) none of it lies under the
-        // side panel: Windows' own glass is there
-        Item {
-            id: groundArea
-            objectName: "groundArea"
-            x: Theme.windowsGlass ? sidebar.width : 0
-            width: parent.width - x
-            height: parent.height
-            clip: Theme.windowsGlass
-            Image {
-                id: ground
-                objectName: "ground"
-                x: -groundArea.x
-                width: root.width
-                height: root.height
-                property size madeFor
-                source: madeFor.width > 0 ? "image://ground/" + (Theme.dark ? "dark" : "light") : ""
-                sourceSize: madeFor
-                cache: false
-                smooth: true
-                Component.onCompleted: madeFor = Qt.size(root.width, root.height)
-                Timer {
-                    id: regrow
-                    interval: 300
-                    onTriggered: ground.madeFor = Qt.size(root.width, root.height)
-                }
+        // (ground.py); a resize stretches the last one and asks for a new one once it is over. The title bar, the
+        // margins round the side panel and its glass show it; the work area covers it
+        Image {
+            id: ground
+            objectName: "ground"
+            anchors.fill: parent
+            property size madeFor
+            source: madeFor.width > 0 ? "image://ground/" + (Theme.dark ? "dark" : "light") : ""
+            sourceSize: madeFor
+            cache: false
+            smooth: true
+            Component.onCompleted: madeFor = Qt.size(root.width, root.height)
+            Timer {
+                id: regrow
+                interval: 300
+                onTriggered: ground.madeFor = Qt.size(root.width, root.height)
             }
         }
 
+        // the side panel floats over the ground, a margin in from the window's edges (Design.md, Д14, the user's
+        // choice 2026-12-10): drawn by graphics, liquid glass over the ground - as the menus and the input
         Sidebar {
             id: sidebar
             objectName: "sidebar"
-            width: Math.max(App.sidebarMin, Math.min(App.sidebarWidth, root.width - 480))  // the main area keeps 480px
-            height: parent.height
+            readonly property real margin: Theme.gap.md
+            x: margin
+            y: margin
+            // the main area keeps 480px
+            width: Math.max(App.sidebarMin, Math.min(App.sidebarWidth, root.width - 480 - 2 * margin))
+            height: parent.height - 2 * margin
+            lies: ground
             onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
             onSettingsRequested: settingsWindow.showSettings()
             onChatMenuRequested: (chatId, at) => chatMenu.openFor(chatId, at)
@@ -95,7 +89,8 @@ Window {
             id: sidebarGrip
             objectName: "sidebarGrip"
             z: 3
-            x: sidebar.width - 4
+            x: sidebar.x + sidebar.width - 4
+            y: sidebar.y
             width: 8
             height: sidebar.height
             hoverEnabled: true
@@ -121,8 +116,8 @@ Window {
 
         Item {
             id: main
-            x: sidebar.width
-            width: parent.width - sidebar.width
+            x: sidebar.x + sidebar.width + sidebar.margin
+            width: parent.width - x
             height: parent.height
             // the bars over a chat's composer: what the conversation and the approval card leave them
             readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
@@ -200,7 +195,8 @@ Window {
                 width: parent.width
                 height: parent.height - titleBar.height
                 // its form stands in the navigator's empty room (Д4.1), in the Studio's own points
-                side: Qt.rect(-sidebar.width, sidebar.roomTop - y, sidebar.width, sidebar.roomBottom - sidebar.roomTop)
+                side: Qt.rect(sidebar.x - main.x, sidebar.y + sidebar.roomTop - y, sidebar.width,
+                              sidebar.roomBottom - sidebar.roomTop)
             }
             ProjectView {
                 visible: App.mode === "projects" && !App.showProjectChat

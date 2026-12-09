@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QSurfaceFormat, QWindow
+from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 from shiboken6 import Shiboken
@@ -50,29 +50,15 @@ def use_software_rendering() -> None:
     os.environ.setdefault(VIDEO_DECODING_ENV, ",")
 
 
-DWMWA_USE_IMMERSIVE_DARK_MODE = 20  # the system backdrop's own tint: dark or light
-DWMWA_WINDOW_CORNER_PREFERENCE = 33
-DWMWA_SYSTEMBACKDROP_TYPE = 38
-DWMSBT_TRANSIENTWINDOW = 3  # Acrylic: what lies behind the window, blurred (Mica shows only the wallpaper's colour)
-
-
-def dwm_attribute(window: QWindow, attribute: int, value: int) -> int:
-    """DwmSetWindowAttribute with an int: its HRESULT, 0 when done."""
-    number = ctypes.c_int(value)
-    return ctypes.windll.dwmapi.DwmSetWindowAttribute(int(window.winId()), attribute, ctypes.byref(number),
-                                                      ctypes.sizeof(number))  # fmt: skip
-
-
-def native_frame_touches(window: QWindow, *, glass: bool = False, dark: bool = True) -> None:
-    """A frameless window on Windows 11 still gets the system's rounded corners and its shadow. `glass` (Design.md,
-    Д7.4): Windows' Acrylic behind the whole window - it shows where the window is see-through, under the side panel -,
-    tinted dark or light as the theme."""
+def native_frame_touches(window: QWindow) -> None:
+    """A frameless window on Windows 11 still gets the system's rounded corners and its shadow."""
     if sys.platform != "win32":
         return
     try:
         hwnd = int(window.winId())
         dwm = ctypes.windll.dwmapi
-        refused = dwm_attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, 2)  # DWMWCP_ROUND
+        round_corners = ctypes.c_int(2)  # DWMWCP_ROUND
+        refused = dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(round_corners), ctypes.sizeof(round_corners))
 
         class Margins(ctypes.Structure):
             _fields_ = [
@@ -82,28 +68,11 @@ def native_frame_touches(window: QWindow, *, glass: bool = False, dark: bool = T
                 ("bottom", ctypes.c_int),
             ]
 
-        if glass:  # the frame extended over all of it: Windows' glass under every see-through point
-            for name, said in (
-                ("dark", dwm_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(dark))),
-                ("frame", dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(-1, -1, -1, -1)))),
-                ("backdrop", dwm_attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)),
-            ):
-                if said:
-                    log.info("DWM refused the glass's %s: 0x%08x", name, said & 0xFFFFFFFF)
-        else:
-            refused = refused or dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(0, 0, 0, 1)))  # shadow
+        refused = refused or dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(0, 0, 0, 1)))  # the shadow
         if refused:  # an HRESULT: Windows 10 has no rounded corners, for one
             log.info("DWM refused a window touch: 0x%08x", refused & 0xFFFFFFFF)
     except (OSError, AttributeError) as exc:
         log.info("no DWM window touches (%s)", exc)
-
-
-def see_through_surface() -> None:
-    """Windows' glass under the side panel (Д7.4): the window's surface keeps its alpha - Qt then shows it through
-    DirectComposition. Set before the window is made."""
-    surface = QSurfaceFormat.defaultFormat()
-    surface.setAlphaBufferSize(8)
-    QSurfaceFormat.setDefaultFormat(surface)
 
 
 def restore_geometry(window: QWindow, settings: QSettings, *, show: bool = True) -> bool:
@@ -213,8 +182,6 @@ class QuickApp:
         context.setContextProperty("Scenes", self.controller.scenes)  # their clock and «Уютные сценки» (Д5)
         context.setContextProperty("Live", self.live)  # the clock of the living elements (Д10)
         context.setContextProperty("StartHidden", hidden)
-        if self.theme.windowsGlass:  # Windows' glass under the side panel (Д7.4): a see-through window
-            see_through_surface()
         self.engine.load(str(QML_DIR / "Main.qml"))
         roots = self.engine.rootObjects()
         if not roots:
@@ -224,12 +191,8 @@ class QuickApp:
         if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics (Design.md, Д6.6): hidden in the tray,
             self.window.setPersistentGraphics(False)  # the window gives its video memory back - device, swap chain,
             self.window.setPersistentSceneGraph(False)  # textures - and takes it again when shown
-        glass = self.theme.windowsGlass
-        native_frame_touches(self.window, glass=glass, dark=self.theme.dark)
-        if glass:  # Windows' glass is tinted as the theme: dark or light, changed with it
-            self.theme.changed.connect(self._glass_tint)
-        # Windows' snapping to edges and corners, Win+arrows; with the glass, Windows hears the window is active
-        self.snap = snap.install(app, self.window, activation=glass)
+        native_frame_touches(self.window)
+        self.snap = snap.install(app, self.window)  # Windows' snapping to edges and corners, Win+arrows
         self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End (D41)
         self._maximize = restore_geometry(self.window, self.settings, show=not hidden) and hidden
         self.controller.transfer_view.use_window(self.maximized, self.maximize)  # «окно во весь экран» (Н66)
@@ -293,11 +256,6 @@ class QuickApp:
         self._maximize = on
         if not on:
             self.window.setWindowStates(self.window.windowStates() & ~Qt.WindowState.WindowMaximized)
-
-    def _glass_tint(self) -> None:
-        """Windows' glass under the side panel (Д7.4) dark or light, as the theme is now."""
-        if self.window is not None and Shiboken.isValid(self.window):
-            dwm_attribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(self.theme.dark))
 
     def _shown(self) -> None:
         """The window hidden: in the tray (the cross, 43.2) - AFO goes on; closed - AFO quits: after «Выход» everything

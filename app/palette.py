@@ -73,10 +73,6 @@ class Palette:
     # the glass over it still read at 4.5:1 (Д1.2б, Д1.9)
     spot_rows: str
     glass: str  # the side panel over that ground: the ground shows through (Д1.3)
-    # the side panel over Windows 11's own glass (Acrylic: what lies behind the window, blurred; Д7.4 «заметнее»): the
-    # most see-through that lets every word of the panel - its faint ones drawn as muted - read at 4.5:1 over any
-    # colour behind the window, on a row under the mouse and under the light too (test_ui_bounds)
-    nav_glass: str
     glass_edge: str  # the glass's light edge at its top
     frost_dim: str  # a dialog's frozen glass (Д1.4): the window under it, blurred, first dimmed with this
     frost: str  # then tinted with the popup's colour - its words read over white as over black
@@ -135,7 +131,6 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     spot="rgba(177, 163, 212, 0.14)",  # Pantone 15-3817 #B1A3D4
     spot_rows="rgba(177, 163, 212, 0.11)",
     glass="rgba(33, 29, 41, 0.45)",
-    nav_glass="rgba(33, 29, 41, 0.81)",  # 19 % of the desktop shows through (0.79 leaves muted 4.4 over green)
     glass_edge="rgba(243, 237, 226, 0.06)",
     frost_dim="rgba(0, 0, 0, 0.8)",
     frost="rgba(37, 31, 46, 0.78)",
@@ -189,9 +184,6 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     spot="rgba(177, 163, 212, 0.32)",  # Pantone 15-3817 #B1A3D4
     spot_rows="rgba(177, 163, 212, 0.22)",
     glass="rgba(238, 232, 224, 0.45)",
-    # 20 %; white, not the glass's cream: over a dark desktop the cream leaves links and the accent on a row under the
-    # mouse below 4.5 at any tint
-    nav_glass="rgba(255, 255, 255, 0.8)",
     glass_edge="rgba(255, 255, 255, 0.7)",
     frost_dim="rgba(255, 255, 255, 0.65)",
     frost="rgba(255, 253, 249, 0.72)",
