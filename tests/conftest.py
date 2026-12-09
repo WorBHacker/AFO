@@ -72,17 +72,11 @@ def isolation(folder: Path) -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
-def isolated_data_dir(tmp_path, monkeypatch, request):
-    """Every test gets the environment of `isolation`. On a Mac the window moves whatever the Mac asks: «Как в
-    системе» follows its «Уменьшить движение» (Design.md, Д8), and CI's Mac has it on - the tests of moves would see
-    every move 0 ms; a test of that setting itself (`system_motion`) reads the Mac's own."""
+def isolated_data_dir(tmp_path, monkeypatch):
+    """Every test gets the environment of `isolation`."""
     env = isolation(tmp_path)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    if sys.platform == "darwin" and "system_motion" not in request.keywords:
-        from app.ui import mac_window
-
-        monkeypatch.setattr(mac_window, "reduce_motion", lambda: False)
     yield Path(env[DATA_DIR_ENV])
     drop_key(env[GPU_PREFS_KEY_ENV])
 

@@ -53,8 +53,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q -m 'not stress'"  # the stress stand runs on its own: pytest -m stress (tests/stress, D46)
-markers = ["stress: the stress stand - big synthetic data, numbers at the end (tests/stress)",
-           "system_motion: reads the system's own ask for less motion (on a Mac the tests' window else moves)"]
+markers = ["stress: the stress stand - big synthetic data, numbers at the end (tests/stress)"]
 # a test that stands still (ВО89: a whole run stood for five hours on one, 2026-12-01): after 10 minutes every
 # thread's stack is written, the test's name in the main one, and the run ends at once - what it started may be left
 faulthandler_timeout = 600

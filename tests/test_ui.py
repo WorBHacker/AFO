@@ -2649,7 +2649,6 @@ def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
         assert made.property(f"{kind}_{name}") == value, (kind, name)
 
 
-@pytest.mark.system_motion  # this computer's own setting, not the tests' moving window (conftest)
 def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
     """Design.md, Д1.5: a hover or a press 120 ms, a menu or a sheet 200, a window 320. Where the person asks for
     less motion - Windows' «Анимация в Windows» off, or app.ini's ui/motion «off» - nothing moves: a menu and a sheet
