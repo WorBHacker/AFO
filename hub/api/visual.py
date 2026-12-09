@@ -257,6 +257,18 @@ async def improve_outline(request: Request, client: Annotated[Client, Depends(re
     return Response(data, media_type="image/jpeg")
 
 
+@router.get("/improve/depth")
+async def improve_depth(request: Request, client: Annotated[Client, Depends(require_app)], share: Share,
+                        from_job: str = "", film: str = "") -> Response:  # fmt: skip
+    """(63.3е) What «Перерисовать всё» draws by, before the video is made: the depth of the frame of /improve/frame -
+    gray, near bright -, a JPEG. «Глубина кадра» at that one frame, on the processor: the card not taken."""
+    try:
+        data = await _visual(request).depth({"from_job": from_job[:64], "film": film[:64]}, share)
+    except v.VisualError as exc:
+        raise _refusal(exc) from exc
+    return Response(data, media_type="image/jpeg")
+
+
 @router.get("/jobs")
 async def jobs(request: Request, client: Annotated[Client, Depends(require_app)], limit: int = 50) -> dict:
     found = await request.app.state.db.acall(lambda conn: v.jobs(conn, max(1, min(limit, 500))))

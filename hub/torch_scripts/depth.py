@@ -7,9 +7,11 @@ python -I depth.py --depth <plan.json>
 
 `--check`: PyTorch, transformers and the card - a line of JSON, exit 3 when the card is not seen.
 
-`--depth`: {model (the repository's folder), frames: [a picture's path, ...], out, progress}: each picture's depth
-into `out` numbered from 1, at the picture's size - gray, near bright, each frame from its own nearest to its own
-farthest (as VACE's own depth annotator gives it); `progress` - a file: frames done / all of them.
+`--depth`: {model (the repository's folder), frames: [a picture's path, ...], out, progress, device}: each picture's
+depth into `out` numbered from 1, at the picture's size - gray, near bright, each frame from its own nearest to its
+own farthest (as VACE's own depth annotator gives it); `progress` - a file: frames done / all of them. `device`
+(63.3е) «cpu» - on the processor whatever the card: the hub's look at one frame before a video is made, the card not
+looked at; none - the card when there is one.
 
 What 59.1 measured (RTX 5080, 832 × 480): 0.07 s a frame on the card, 0.3 GiB of it; 0.3-0.4 s on the processor.
 """
@@ -49,7 +51,8 @@ def depth(plan: dict) -> int:
     out = Path(plan["out"])
     out.mkdir(parents=True, exist_ok=True)
     frames = plan["frames"]
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    # (63.3е) a look at one frame is asked for the processor: the card is not looked at then (0.3-0.4 s a frame)
+    device = plan.get("device") or ("cuda" if torch.cuda.is_available() else "cpu")
     processor = AutoImageProcessor.from_pretrained(plan["model"])
     model = AutoModelForDepthEstimation.from_pretrained(plan["model"]).to(device).eval()
     told(plan["progress"], 0, len(frames))

@@ -344,6 +344,36 @@ def test_the_whole_video_is_drawn_anew_by_its_depth(drawn, tmp_path, monkeypatch
     assert not [p for p in hub.app.state.visual.media.rglob("*") if p.name.startswith(".")]
 
 
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_the_depth_a_video_is_drawn_anew_by_is_shown_before_it_is_made(drawn, tmp_path, monkeypatch):
+    """63.3е (DirectorIssues К2, problem 41): «Перерисовать всё» draws by the shapes already in the frame, and what
+    shapes the model takes was seen only in the finished video. The hub shows it beforehand: the depth of one frame
+    of the video - the frame by its number, as the frame to click on is - by «Глубина кадра» on the processor, a JPEG;
+    no job of the queue, nothing left of the look. The part not here, no such video - refused."""
+    hub = drawn  # noqa: F811
+    source_id = a_video_job(hub, side=96)
+    where = {"from_job": source_id, "share": 0.5}
+    refused = hub.get("/v1/visual/improve/depth", params=where)
+    assert refused.status_code == 422 and "«Глубина кадра» не установлено" in refused.json()["detail"], refused.text
+    assert hub.post("/v1/enhance/parts/depth").status_code == 200
+    deadline = time.monotonic() + 60
+    while next(p for p in hub.get("/v1/enhance").json()["parts"] if p["id"] == "depth")["state"] != "ready":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert hub.get("/v1/visual/improve/depth", params=where | {"from_job": "nothing"}).status_code == 404
+    assert hub.get("/v1/visual/improve/depth", params=where | {"share": 1.5}).status_code == 422
+
+    seen = hub.get("/v1/visual/improve/depth", params=where)
+    assert seen.status_code == 200 and seen.headers["content-type"] == "image/jpeg", seen.text
+    assert seen.content[:3] == b"\xff\xd8\xff"
+    (plan,) = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("depth-*.json")]
+    assert plan["device"] == "cpu" and len(plan["frames"]) == 1  # one frame, on the processor: the card not taken
+    assert Path(plan["model"]) == torch_engines.depth_dir(models_home())
+    assert not Path(plan["frames"][0]).exists() and not Path(plan["out"]).parent.exists()  # nothing left of the look
+    assert [j["id"] for j in hub.get("/v1/visual/jobs").json()["jobs"]] == [source_id]  # no job of the queue
+    assert hub.get("/v1/visual/improve/depth", params={"film": "nothing", "share": 0.5}).status_code == 404
+
+
 def a_wide_job(hub, frames, *, width=96, height=64, cut=False):  # noqa: F811
     """(59) A video the Studio filmed: one shot of `frames` frames, 24 a second, a tone all along - as it lies in
     data/media, its row in the queue's table; `cut` - its last 24 frames red, a shot of their own."""

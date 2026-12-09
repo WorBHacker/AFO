@@ -1176,6 +1176,17 @@ class Visual:
         return await self._looked(source, share, lambda frame, into, cancel: engine.outline(
             frame, into, cancel, x=x, y=y, more=further))  # fmt: skip
 
+    async def depth(self, spec: dict[str, Any], share: float) -> bytes:
+        """(63.3е; DirectorIssues, problem 41) What «Перерисовать всё» draws by, shown before the video is made: the
+        depth of the frame at `share` of the video's length - gray, near bright - as a JPEG of `frame`'s size.
+        «Глубина кадра» looks at that one frame on the processor (`Enhance.depth_of`), as `outline` does: no job of
+        the queue, the card not taken."""
+        source = await self._improved(spec)
+        if self.enhance is None or not await self.enhance.ready("depth"):
+            raise VisualError(tr("«{part}» не установлено: «Улучшить ролик» → «Скачать»",
+                                 part=tr(enhance.PARTS["depth"]["name"])), 422)  # fmt: skip
+        return await self._looked(source, share, self.enhance.depth_of)
+
     async def _looked(self, source: Path, share: float,
                       look: Callable[[Path, Path, asyncio.Event], Awaitable[Path]]) -> bytes:  # fmt: skip
         """(63.3б) A look at one frame of a video before it is improved: the frame at `share` of its length - by

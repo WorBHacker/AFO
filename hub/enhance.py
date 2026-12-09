@@ -843,6 +843,21 @@ class Enhance:
             raise EnhanceError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=0, wanted=1), 502)
         return made
 
+    async def depth_of(self, frame: Path, into: Path, cancel: asyncio.Event) -> Path:
+        """(63.3е) What «Перерисовать всё» will draw by, before a video is made: the depth of `frame` (a PNG) - gray,
+        near bright - by «Глубина кадра», on the processor (59.1: 0.3-0.4 s a frame): the card is not taken for it.
+        Into `into` (made here); the picture's file. `cancel` kills the engine."""
+        out = into / "depth"
+        await asyncio.to_thread(into.mkdir, parents=True, exist_ok=True)
+        plan = {"model": str(torch_engines.depth_dir(self.models)), "frames": [str(frame)], "out": str(out),
+                "progress": str(into / "depth.txt"), "device": "cpu"}  # fmt: skip
+        await asyncio.to_thread((into / "depth.json").write_bytes, json.dumps(plan).encode())
+        await self.run("depth", ["--depth", str(into / "depth.json")], cancel, timeout=LOOK_TIMEOUT_S)
+        made = out / (FRAMES % 1)
+        if not await asyncio.to_thread(made.is_file):
+            raise EnhanceError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=0, wanted=1), 502)
+        return made
+
     async def _stage[T](self, cancel: asyncio.Event, work: Callable[[threading.Event], T]) -> T:
         """An ffmpeg stage of `make` (`work(halt)`, blocking) in a thread; `cancel` kills its ffmpeg (the Studio's
         audit, Б9): the stages - the video taken apart into frames, its cuts found, the frames scaled, the voice

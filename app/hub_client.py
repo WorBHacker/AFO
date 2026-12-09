@@ -306,6 +306,12 @@ class HubClient:
                            **({"more": further} if further else {})})  # fmt: skip
         return self._raw("GET", f"/v1/visual/improve/outline?{query}", timeout=900)
 
+    def improve_depth(self, target: dict, share: float) -> bytes:
+        """(63.3е) What «Перерисовать всё» draws by, before the video is made: the depth of that frame - gray, near
+        bright -, a JPEG. The hub's «Глубина кадра» looks at the one frame on the processor."""
+        query = urlencode({**target, "share": f"{share:.4f}"})
+        return self._raw("GET", f"/v1/visual/improve/depth?{query}", timeout=900)
+
     def enhance(self) -> dict:
         """The parts that improve a video (54.2): RIFE, Real-ESRGAN, RelayVSR - ready, loading, missing,
         unavailable (why)."""

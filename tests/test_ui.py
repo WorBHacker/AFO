@@ -426,6 +426,7 @@ class FakeClient:
         self.frame_calls, self.frame = [], PICTURE  # (56) the frames asked to click the object on
         # (63.3б) the looks at what a click picks: the picture given (none - the frame itself), or what is refused
         self.outline_calls, self.outline, self.outline_error, self.outline_more = [], b"", "", []
+        self.depth_calls, self.depth, self.depth_error = [], b"", ""  # (63.3е) the looks at a frame's depth
         self.enhance_state = {"parts": [
             {"id": "smooth", "name": "Плавность", "about": "RIFE 4.26: 60 кадров в секунду и замедление в 2 и 4 раза",
              "size": 33555661, "state": "ready", "why": ""},
@@ -793,6 +794,12 @@ class FakeClient:
     def improve_frame(self, target, share):  # (56) the frame «Только предмет» is clicked on
         self.frame_calls.append((target, share))
         return self.frame
+
+    def improve_depth(self, target, share):  # (63.3е) a frame's depth: what «Перерисовать всё» draws by
+        self.depth_calls.append((target, share))
+        if self.depth_error:
+            raise HubError(self.depth_error)
+        return self.depth or self.frame
 
     def improve_outline(self, target, share, x, y, more=()):  # (63.3б) what the click picks, shown on that frame
         self.outline_calls.append((target, share, x, y))
@@ -20619,6 +20626,102 @@ def test_an_object_is_replaced_by_a_sample_picture_chosen_in_the_sheet(qapp, tmp
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_what_the_whole_video_is_drawn_anew_by_is_shown_before_it_is_made_by_clicks(qapp):
+    """63.3е (DirectorIssues К2, problem 41): «Улучшить…» → «Перерисовать всё» - under the words a line says what the
+    words can do: what is in the frame becomes something else, what is not there does not appear. With «Глубина
+    кадра» here the sheet asks the hub for the depth of a frame from the video's middle and shows it, with a line
+    saying how to read it; without the part nothing is asked - and it is asked by itself once the part is here. The
+    hub's refusal is said in the picture's place. Back to «Только предмет» - the frame to click on is asked anew, the
+    depth is not shown as it. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    def picture(colour):
+        image = QImage(320, 180, QImage.Format.Format_RGB32)
+        image.fill(QColor(*colour))
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "JPG")
+        return bytes(data)
+
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        client.frame, client.depth = picture((30, 120, 200)), picture((128, 128, 128))
+        client.enhance_state["parts"] += [
+            {"id": part, "name": name, "licence": "Apache-2.0", "state": state, "why": "", "about": "",
+             "size": 140_000_000, "disk": 220_000_000, "got": 0, "total": 140_000_000, "error": ""}
+            for part, name, state in (("depth", "Глубина кадра", "missing"),
+                                      ("select", "Выделение предмета", "ready"))]  # fmt: skip
+        opened("wide")
+        block, hint = named("improveDepth"), named("improveDepthHint")
+
+        def slot():  # the colour of what the provider's slot holds now, in its middle
+            image = QImage()
+            image.loadFromData(app.visual_view.provider.pick)
+            colour = image.pixelColor(image.width() // 2, image.height() // 2)
+            return colour.red(), colour.green(), colour.blue()
+
+        assert not named("improveMotionHint").property("visible")
+        click(window, item_saying(named("improveSubject"), "Перерисовать всё"))
+        wait_until(lambda: improve.subject == "motion" and not app.bg.busy)
+        window.grabWindow()
+        said = named("improveMotionHint")
+        assert said.property("visible") and "чего в кадре нет" in said.property("text")
+        assert client.depth_calls == [] and not block.property("visible")  # the part is not here: nothing asked
+
+        hub_state = client.enhance()
+        next(p for p in hub_state["parts"] if p["id"] == "depth")["state"] = "ready"
+        client.enhance_state = hub_state
+        app.on_event({"type": "enhance.changed", "payload": hub_state})  # put in meanwhile: asked by itself
+        wait_until(lambda: improve.depthFrame and not app.bg.busy)
+        window.grabWindow()
+        assert client.depth_calls == [({"from_job": "wide"}, 0.5)]  # a frame from the video's middle
+        assert block.property("visible") and named("improveDepthFrame").property("paintedWidth") > 0
+        assert hint.property("visible") and "светлое — близко" in hint.property("text")
+        assert max(slot()) < 150 and named("improveDepthNote").property("text") == ""
+        assert not named("improvePick").property("visible") and client.frame_calls == []  # nothing to click
+
+        click(window, item_saying(named("improveSubject"), "Только предмет"))  # the frame to click on: asked anew
+        wait_until(lambda: improve.subject == "select" and improve.frame and not app.bg.busy)
+        window.grabWindow()
+        assert len(client.frame_calls) == 1 and slot()[2] > 150  # the frame itself, not the depth, is shown as it
+        assert not block.property("visible") and not hint.property("visible") and improve.depthFrame == ""
+        improve.pick(0.5, 0.5)
+        wait_until(lambda: improve.picked and not app.bg.busy)
+
+        client.depth_error = "«Глубина кадра» не справилось: нет памяти"
+        click(window, item_saying(named("improveSubject"), "Перерисовать всё"))  # again: asked anew, refused
+        wait_until(lambda: improve.subject == "motion" and len(client.depth_calls) == 2 and not app.bg.busy)
+        window.grabWindow()
+        assert not improve.picked and improve.frame == ""  # the click went with its frame
+        assert block.property("visible") and improve.depthFrame == "" and not hint.property("visible")
+        note = named("improveDepthNote").property("text")
+        assert note == "Не показать глубину кадра: «Глубина кадра» не справилось: нет памяти"
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+
+        # 63.3ж, found here: a camera's move taken off by another choice takes the size it brought with it
+        sharp = next(p for p in client.enhance_state["parts"] if p["id"] == "sharp")
+        sharp["state"] = "ready"
+        improve._open({"from_job": "wide"}, "Ролик", side=(1280, 704))
+        wait_until(lambda: not app.bg.busy)
+        improve.setCamera("zoom_in")
+        assert (improve.camera, improve.size) == ("zoom_in", "sharp")
+        improve.setFormat("9:16")
+        assert (improve.camera, improve.size) == ("", "")
+        improve.setCamera("zoom_in")
+        improve.setSize("detail")  # the person's own size stays
+        improve.setLips("clip")
+        assert (improve.camera, improve.size) == ("", "detail")
     finally:
         quick.close()
 

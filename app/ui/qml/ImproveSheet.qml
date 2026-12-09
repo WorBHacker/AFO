@@ -287,6 +287,42 @@ Popup {
                 visible: Improve.clicks && Improve.outlined
                 text: qsTr("Светлым на кадре осталось то, что выделится на всём ролике. Не то — щёлкните по-другому.")
             }
+            // (63.3е) «Перерисовать всё»: what it draws by - the depth of a frame from the video's middle, shown
+            // before the video is made
+            Rectangle {
+                objectName: sheet.prefix + "Depth"
+                visible: Improve.depthFrame !== "" || Improve.depthNote !== ""
+                width: sheet.availableWidth
+                height: 180
+                radius: Theme.radius.md
+                color: Theme.p.code_bg
+                border.color: Theme.p.hairline
+                Image {
+                    objectName: sheet.prefix + "DepthFrame"
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    fillMode: Image.PreserveAspectFit
+                    source: Improve.depthFrame
+                    cache: false
+                }
+                Text {
+                    objectName: sheet.prefix + "DepthNote"
+                    anchors.centerIn: parent
+                    width: parent.width - 24
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    visible: text !== ""
+                    text: Improve.depthNote
+                    color: Theme.p.text_soft
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+            }
+            Note {
+                objectName: sheet.prefix + "DepthHint"
+                visible: Improve.depthFrame !== ""
+                text: qsTr("Так модель видит кадр из середины ролика: светлое — близко, тёмное — далеко. По этим очертаниям она и нарисует новый ролик.")
+            }
             // (58) the edges drawn to another format - for the whole frame only
             Label {
                 visible: Improve.subject === ""
@@ -308,6 +344,11 @@ Popup {
                 placeholderText: Improve.wordsHint
                 text: Improve.words
                 onTextEdited: Improve.setWords(text)
+            }
+            Note {  // (63.3е) what the words of «Перерисовать всё» can do, and what they cannot
+                objectName: sheet.prefix + "MotionHint"
+                visible: Improve.subject === "motion"
+                text: qsTr("Опишите, чем станет то, что уже есть в кадре: рука, чайник, кружка… Модель рисует по очертаниям — чего в кадре нет, того в новом ролике не появится.")
             }
             // (63.3г) «Заменить предмет»: a sample picture of what it becomes - beside the words
             Flow {
