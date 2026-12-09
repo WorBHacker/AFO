@@ -27,6 +27,7 @@ from common.plain_errors import plain
 from ..hub_client import HubError
 from .enhance_view import improvement
 from .install_view import gb, part_loading
+from .link_files import LinkFiles, coming
 from .models import ITEM_ROLES, RowModel
 from .visual_view import (
     CARD_FLASH_MS,
@@ -57,6 +58,9 @@ AFTER = {"": {}, "sharp": {"size": "sharp"}, "fps60": {"motion": "fps60"},
          "both": {"size": "sharp", "motion": "fps60"}}  # fmt: skip
 MUSICS = [("", N_("Нет")), ("made", N_("По описанию")), ("file", N_("Свой файл"))]  # (53.6) the film's music
 FADE_S = 0.5  # «Плавно»: a cross-fade at each joint
+# (63.5) what of a film comes by a link: what the hub fetches it as (its limit), the words while it comes and when not
+LINKED = {"photo": ("picture", N_("Скачиваю фото"), N_("Фото по ссылке не скачалось: {why}")),
+          "music": ("music", N_("Скачиваю музыку"), N_("Музыка по ссылке не скачалась: {why}"))}  # fmt: skip
 BUSY = ("writing", "filming", "joining")
 
 
@@ -89,6 +93,7 @@ class FilmView(QObject):
     # «Режиссёр» (some 140 getters a letter, its scenes' cards built anew). Every `changed` rings it too: a film
     # opened brings its own idea, and `canWrite` reads the film's state and who writes the script
     formChanged = Signal()
+    linkChanged = Signal()  # (63.5) «По ссылке…» alone: how far its file has come - not read at each letter typed
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -116,6 +121,7 @@ class FilmView(QObject):
         self._length = "15"
         self._shape = "wide"
         self._photo: dict[str, str] = {}  # a photo chosen, not sent yet: {png: base64, shown: url}
+        self._linking: dict[str, str] = {}  # (63.5) «По ссылке…»: what the hub is fetching - {key, what, text}
         self._no_photo = False  # the film's photo taken away, not sent yet
         self._joint = "cut"
         self._checks = True  # «Проверять сцены» of a film not begun yet; one begun has its own
@@ -1071,6 +1077,45 @@ class FilmView(QObject):
     def clearPhoto(self) -> None:
         self._photo, self._no_photo = {}, True
         self.changed.emit()
+
+    @Property(str, notify=linkChanged)
+    def linkComing(self) -> str:
+        """«По ссылке…» (63.5): what the hub is fetching for the film - «Скачиваю фото: 1,2 МБ из 3 МБ»; '' - none."""
+        return self._linking.get("text", "")
+
+    @Slot(str, str)
+    def byLink(self, what: str, link: str) -> None:
+        """«По ссылке…» (63.5): the product's photo (`what` "photo") or the film's own music ("music") from a cloud
+        by its share link, or by any address of a file. The hub fetches it (hub/fetched.py: within a picture's limit,
+        or music's) and it is taken as one chosen from the disk - `choosePhoto`, `chooseMusic`. One at a time. The
+        fetched file stays where the hub put it: the photo shown is that file until the film keeps its own, the
+        music's path goes to the hub once the film is begun; the hub's cleaning of old copies takes it in its time."""
+        link = link.strip()
+        if what not in LINKED or not link or self._linking or self.busy:
+            return
+        kind, going, _failed = LINKED[what]
+        self._linking = {"key": LinkFiles.new_key(), "what": what, "text": tr(going)}
+        self.linkChanged.emit()
+        self.app.links.start(self._linking["key"], link, kind, self._link_fetched)
+
+    def _link_fetched(self, fetch: dict[str, Any]) -> None:
+        key, what = self._linking.get("key"), self._linking.get("what", "")
+        if not key or fetch.get("id") != key:
+            return
+        _kind, going, failed = LINKED[what]
+        if fetch.get("state") == "loading":
+            self._linking["text"] = coming(tr(going), fetch)
+            self.linkChanged.emit()
+            return
+        self._linking = {}
+        self.linkChanged.emit()
+        if fetch.get("state") != "done":
+            self.app.links.drop(key)  # the hub forgets it
+            self.app.show_error(tr(failed, why=fetch.get("error", "")))
+        elif what == "photo":
+            self.choosePhoto(fetch["path"])
+        else:
+            self.chooseMusic(fetch["path"])
 
     @Slot(str)
     def pick(self, film_id: str) -> None:

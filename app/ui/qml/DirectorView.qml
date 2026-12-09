@@ -566,6 +566,23 @@ Item {
                         text: qsTr("Выбрать фото…")
                         onClicked: photoDialog.open()
                     }
+                    PlainButton {  // (63.5) the photo from a cloud by its share link, or by any address of a picture
+                        objectName: "filmPhotoLinkButton"
+                        visible: !Films.hasPhoto
+                        kind: "quiet"
+                        iconName: "link"
+                        maxWidth: parent.width
+                        busy: Films.linkComing !== ""
+                        enabled: !busy
+                        text: busy ? Films.linkComing : qsTr("Фото по ссылке…")
+                        onClicked: filmPhotoLink.openUp()
+                        LinkDialog {
+                            id: filmPhotoLink
+                            objectName: "filmPhotoLink"
+                            heading: qsTr("Фото товара по ссылке")
+                            onTaken: (link) => Films.byLink("photo", link)
+                        }
+                    }
                     Row {
                         objectName: "filmPhotoShown"
                         visible: Films.hasPhoto

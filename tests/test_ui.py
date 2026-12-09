@@ -13011,6 +13011,79 @@ def test_the_studios_sample_comes_by_a_link(qapp, tmp_path):
         quick.close()
 
 
+def test_a_films_photo_and_music_come_by_a_link(qapp, tmp_path):
+    """63.5: «Фото по ссылке…» of «Режиссёр» - the product's photo from a cloud by its share link: the hub fetches it
+    within a picture's limit, the button says how far, and it is the film's photo as one chosen from the disk. The
+    film's own music the same way, within music's limit: a file of this computer the hub then copies beside the film.
+    One at a time; one that did not come says why. The fetched file stays: the photo shown is that file until the
+    film keeps its own, the music's path goes to the hub with «Собрать сценарий»."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.controller import file_size
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films, root = app.film_view, window.contentItem()
+        app.visual_view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        wait_until(lambda: not app.bg.busy and films.available)
+        click(window, item_saying(item_named(window.findChild(QObject, "studioView"), "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.kind == "director")
+
+        def asked() -> list:  # the fetches the window asked the hub for, in order
+            return [call for call in client.fetch_calls if call[0] == "link"]
+
+        by_link(quick, "filmPhotoLink", "https://www.dropbox.com/s/abc123/lamp.png?dl=0")
+        wait_until(lambda: not app.bg.busy and asked())
+        (_call, link, kind, key), button = asked()[0], item_named(root, "filmPhotoLinkButton")
+        assert (link, kind) == ("https://www.dropbox.com/s/abc123/lamp.png?dl=0", "picture")
+        assert films.linkComing == "Скачиваю фото" and button.property("text") == films.linkComing
+        assert button.property("busy") and not button.property("enabled")
+        send(app, "fetch.changed", {"fetch": fetching(key, name="lamp.png", got=1 << 20, total=2 << 20)})
+        assert films.linkComing == f"Скачиваю фото: {file_size(1 << 20)} из {file_size(2 << 20)}"
+        films.byLink("music", "https://example.com/song.mp3")  # one at a time: the photo is still on its way
+        (tmp_path / "lamp.png").write_bytes(PICTURE)
+        send(app, "fetch.changed", {"fetch": fetching(key, "done", path=str(tmp_path / "lamp.png"), picture=True)})
+        wait_until(lambda: not app.bg.busy and films.hasPhoto)  # made a PNG off the window's thread (Б12)
+        assert films.linkComing == "" and len(asked()) == 1
+        assert films.photoSource == QUrl.fromLocalFile(str(tmp_path / "lamp.png")).toString()
+        wait_until(lambda: item_named(root, "filmPhotoShown").property("visible"))
+        assert ("drop", key) not in client.fetch_calls  # the photo shown is that file, until the film keeps its own
+
+        films.byLink("music", "https://disk.yandex.ru/d/AbCdEf123456/song.mp3")  # the film's own music
+        wait_until(lambda: not app.bg.busy and len(asked()) == 2)
+        _call, link, kind, key = asked()[1]
+        assert kind == "music" and films.linkComing == "Скачиваю музыку"  # music's limit: 200 MB, not a picture's
+        (tmp_path / "song.mp3").write_bytes(b"ID3 music")
+        send(app, "fetch.changed", {"fetch": fetching(key, "done", path=str(tmp_path / "song.mp3"))})
+        assert films.music == "file" and films.hasMusicFile and films.musicFileName == "song.mp3"
+        assert films.linkComing == ""
+
+        films.byLink("music", "https://example.com/gone.mp3")  # one that did not come: why, in words
+        wait_until(lambda: not app.bg.busy and len(asked()) == 3)
+        gone = fetching(asked()[2][3], "failed", error="файла по ссылке нет — проверьте ссылку")
+        send(app, "fetch.changed", {"fetch": gone})
+        assert app.flashText == "Музыка по ссылке не скачалась: файла по ссылке нет — проверьте ссылку"
+        assert films.musicFileName == "song.mp3" and films.linkComing == ""  # the one taken before stays
+        films.byLink("film", "https://example.com/x")  # nothing of a film comes so: not asked
+        wait_until(lambda: not app.bg.busy)
+        assert len(asked()) == 3 and quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_text_longer_than_the_hub_takes_is_said_before_it_is_sent(app):
     """The Studio's audit, Б12: the hub takes a description of 4000 characters, «что слышно» of 600, a text to read
     of 2000 - the window had no limit, sent a longer one and showed the hub's refusal as it came («Не нарисовать:
