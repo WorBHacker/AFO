@@ -38,6 +38,80 @@ def pytest_configure(config):
     _failures["head"] = f"=== {datetime.now():%Y-%m-%d %H:%M:%S}, pid {os.getpid()}: pytest {args} ===\n"
 
 
+TEST_KEYS_ENV = "LOCALCHAT_TEST_KEYS"  # where the tests' own registry keys lie, when not in TEST_KEYS (a test's own)
+TEST_KEYS = r"Software\AFO-tests"  # under HKCU: a key of its own for each test (`isolation`), gone with it (`drop_key`)
+STALE_KEY_S = 24 * 3600.0  # a key there not written for so long is nobody's: no run of the tests goes on for a day
+
+
+def keys_root() -> str:
+    """Where this run's tests keep their registry keys: TEST_KEYS, or the place a test of the cleaning names - only
+    one that begins as TEST_KEYS does: nothing else in the registry is ever the tests' to take away."""
+    named = os.environ.get(TEST_KEYS_ENV) or TEST_KEYS
+    return named if named.lower().startswith(TEST_KEYS.lower()) and ".." not in named else TEST_KEYS
+
+
+def _key_written(key) -> float:
+    """When a registry key was last written, as time.time() counts: Windows keeps it in 100 ns since 1601."""
+    import winreg
+
+    return winreg.QueryInfoKey(key)[2] / 1e7 - 11_644_473_600
+
+
+def _tree_written(path: str) -> tuple[float, list[str]]:
+    """A key with the keys below it: when the latest of them was written (a value written in a key below is not the
+    key's own write), and their paths, the deepest first - as they are deleted. OSError - it cannot be read."""
+    import winreg
+
+    latest, below = 0.0, []
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+        latest = _key_written(key)
+        children = [winreg.EnumKey(key, i) for i in range(winreg.QueryInfoKey(key)[0])]
+    for child in children:
+        written, paths = _tree_written(rf"{path}\{child}")
+        latest, below = max(latest, written), below + paths
+    return latest, [*below, path]
+
+
+def sweep_stale_keys(root: str | None = None, *, older_s: float = STALE_KEY_S, now: float | None = None) -> list[str]:
+    """(DirectorIssues, problem 158; Х4) The tests' registry keys nobody took away: a test stopped or killed leaves
+    its copy of Windows' «Графика» - the person's programs by name - under `root`, and they piled up (eleven by
+    2026-12-07). A key there with nothing written into it for `older_s` is no running test's: gone, with the keys
+    below it; a younger one may be a test's that runs now, in this run or in another - left. Which went. Nothing but
+    what lies under `root` is looked at; without Windows - nothing to do."""
+    if sys.platform != "win32":
+        return []
+    import time
+    import winreg
+
+    root = root or keys_root()
+    if not root.lower().startswith(TEST_KEYS.lower()) or ".." in root:
+        return []  # not the tests' place: never looked at
+    now = time.time() if now is None else now
+    gone = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, root) as top:
+            names = [winreg.EnumKey(top, i) for i in range(winreg.QueryInfoKey(top)[0])]
+    except OSError:
+        return []
+    for name in names:
+        with contextlib.suppress(OSError):  # taken away meanwhile by its own test, or held: the next run's
+            written, paths = _tree_written(rf"{root}\{name}")
+            if now - written < older_s:
+                continue
+            for path in paths:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+            gone.append(name)
+    with contextlib.suppress(OSError):  # the tests' place itself, once empty
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, root)
+    return gone
+
+
+def pytest_sessionstart(session):
+    """A run of the tests begins by taking away what the runs before it left in the registry (problem 158)."""
+    with contextlib.suppress(Exception):  # no run fails for the cleaning
+        sweep_stale_keys()
+
+
 def pytest_runtest_logreport(report):
     """Each failure - an ERROR of a setup or a teardown too - written the moment it happens, not only in the summary at
     the run's end: a run that dies (an access violation, faulthandler's exit after 10 minutes) keeps what failed
@@ -67,7 +141,7 @@ def isolation(folder: Path) -> dict[str, str]:
         HOME_ENV: str(folder / "localchat-home"),
         MODELS_ENV: str(folder / "localchat-model"),  # nor models into the checkout's `model` folder
         # nor Windows' «Графика» setting of the person's programs (43.5): a key of its own, gone afterwards (drop_key)
-        GPU_PREFS_KEY_ENV: rf"Software\AFO-tests\{uuid.uuid4().hex}\UserGpuPreferences",
+        GPU_PREFS_KEY_ENV: rf"{keys_root()}\{uuid.uuid4().hex}\UserGpuPreferences",
     }
 
 
