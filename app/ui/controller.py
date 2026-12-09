@@ -70,7 +70,7 @@ from .schedule_view import SchedulesView
 from .setup_view import SetupView
 from .tasks_view import TasksView
 from .terminals import Terminals
-from .theme import MOTIONS, Theme
+from .theme import MOTIONS, Theme, glass_share
 from .transfer_view import TransferView
 from .translator import LANGUAGE_KEY
 from .visual_view import VisualView
@@ -2851,6 +2851,13 @@ class Controller(QObject):
         if motion in MOTIONS:
             self.settings.setValue("ui/motion", motion)
             self.theme.setMotion(motion)
+
+    @Slot(int)
+    def setGlass(self, share: int) -> None:
+        """«Настройки → Вид → Прозрачность стекла» (Design.md, Д13): kept in app.ini, the glass follows at once."""
+        share = glass_share(share)
+        self.settings.setValue("ui/glass", share)
+        self.theme.setGlass(share)
 
     @Slot(bool)
     def setScenes(self, on: bool) -> None:

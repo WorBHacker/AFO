@@ -29,7 +29,7 @@ from .icons import IconProvider
 from .live import Live, LiveProvider
 from .notify import Notifier
 from .scenes import SceneProvider
-from .theme import Theme
+from .theme import GLASS_DEFAULT, Theme
 from .tray import TrayMenu
 
 if TYPE_CHECKING:
@@ -150,7 +150,9 @@ class QuickApp:
         self.single = None  # this AFO's ear for a second start (app/single.py), set by `python -m app`
         self.settings = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
         self.theme = Theme(
-            str(self.settings.value("ui/theme", "system")), str(self.settings.value("ui/motion", "system"))
+            str(self.settings.value("ui/theme", "system")),
+            str(self.settings.value("ui/motion", "system")),
+            glass=self.settings.value("ui/glass", GLASS_DEFAULT),
         )
         self.controller = Controller(paths, self.settings, self.theme)
         video_surface.register()  # a video's picture, drawn by the CPU (48.12.7)

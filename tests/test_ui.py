@@ -14697,6 +14697,61 @@ def test_cozy_scenes_are_a_setting_of_the_look_and_off_the_plain_marks_stand_in_
         quick.close()
 
 
+def test_liquid_glass_has_a_slider_of_its_see_through_in_the_look_kept_and_carried(qapp, tmp_path):
+    """Design.md, Д13 (the user's word, 2026-12-09: «в настройках нужно добавить ползунок»): «Настройки → Вид →
+    Прозрачность стекла», 10–60 % by 5, kept in app.ini's ui/glass - the glass follows at once, the window is not
+    opened again; a hand-made value is held in the bounds and on the steps, none - 35 %. Drawn by the processor (here,
+    and the user's «Авто») there is no live glass: the slider rests and its row says why. «Перенос настроек» carries
+    it."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from app.ui.theme import Theme
+
+    held = [Theme(glass=value).glass for value in (None, "", "abc", "47", "99", "3", 20)]
+    assert held == [35, 35, 35, 45, 60, 10, 20]
+    paths = data_paths().ensure()
+    ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    ini.setValue("ui/glass", "50")
+    ini.sync()
+    quick = QuickApp(qapp, paths, connect=False)
+    app = quick.controller
+    try:
+        window = quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        assert quick.theme.glass == 50
+        app.openUi("settings-look")
+        settings = window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: settings.property("opened"))
+        slider = window.findChild(QObject, "glass")
+        assert slider is not None and slider.isVisible() and slider.property("value") == 50
+        assert not slider.property("enabled")  # the processor: no live glass to change
+        hint = item_named(settings.property("contentItem"), "glassHint")
+        assert hint.property("text") == "Только когда окно рисует видеокарта"
+        assert (slider.property("from"), slider.property("to"), slider.property("stepSize")) == (10, 60, 5)
+        app.setGlass(23)  # as the slider says it, on its step
+        assert quick.theme.glass == 25 and app.settings.value("ui/glass") == 25 and slider.property("value") == 25
+
+        from app.ui.transfer_view import window_part
+
+        transfer = app.transfer_view
+        target = tmp_path / "all.json"
+        transfer.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        assert json.loads(target.read_text(encoding="utf-8"))["window"]["ui/glass"] == "25"
+        part = window_part({"ui/glass": "40"}, transfer._window_now(), app.models)
+        assert [(i["what"], i["action"], i["detail"]) for i in part["items"]] == [("прозрачность стекла", "change",
+                                                                                   "40 %")]  # fmt: skip
+        transfer._apply_window({"ui/glass": "40"}, part)
+        assert quick.theme.glass == 40 and app.settings.value("ui/glass") == 40 and slider.property("value") == 40
+        QMetaObject.invokeMethod(settings, "close")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_what_draws_the_window_is_a_setting_of_the_look_and_another_way_opens_it_again(qapp, tmp_path, monkeypatch):
     """Design.md, Д6.4: «Настройки → Вид → Отрисовка» - «Авто», «Процессор», «Встроенная графика», «Видеокарта»;
     the row says what draws now and why. A way that draws otherwise than now is kept in app.ini and the window opens

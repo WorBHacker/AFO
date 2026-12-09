@@ -80,6 +80,10 @@ class Palette:
     glass_edge: str  # the glass's light edge at its top
     frost_dim: str  # a dialog's frozen glass (Д1.4): the window under it, blurred, first dimmed with this
     frost: str  # then tinted with the popup's colour - its words read over white as over black
+    # liquid glass (Design.md, Д13): drawn by graphics it is see-through by the person's share, but where words lie on
+    # it its brightness - in linear light - is pulled into this band: every colour of words (faint drawn as muted)
+    # reads at 4.5:1 there over any colour under it, on a row under the mouse and on a row of choices (test_ui_bounds)
+    liquid_band: tuple[float, float]
     # text
     text: str
     text_soft: str  # long-form answer text
@@ -135,6 +139,7 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     glass_edge="rgba(243, 237, 226, 0.06)",
     frost_dim="rgba(0, 0, 0, 0.8)",
     frost="rgba(37, 31, 46, 0.78)",
+    liquid_band=(0.0, 0.033),  # no brighter than 52 of 255 (0.035 is the edge: muted on a row under the mouse, 4.5)
     text="#f3ede2",
     text_soft="#ddd6cb",
     muted="#ada5b8",
@@ -190,6 +195,7 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     glass_edge="rgba(255, 255, 255, 0.7)",
     frost_dim="rgba(255, 255, 255, 0.65)",
     frost="rgba(255, 253, 249, 0.72)",
+    liquid_band=(0.8, 1.0),  # no darker than 231 of 255 (0.793 is the edge)
     text="#231f29",
     text_soft="#35303d",
     muted="#5a5364",

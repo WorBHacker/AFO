@@ -495,6 +495,152 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     assert said["warnings"] == []
 
 
+LIQUID = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
+from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QSettings, Qt, Slot
+from app.ui import graphics
+found = graphics.found_adapters()
+warp = next(i for i, a in enumerate(found) if a["software"])
+graphics.use(graphics.Drawing("integrated", warp, found[warp]["name"], "the test"))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from PySide6.QtTest import QTest
+from PySide6.QtQuick import QQuickItem
+from app.ui.main import QuickApp
+from common.paths import data_paths
+paths = data_paths().ensure()
+ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+ini.setValue("ui/theme", "dark")
+ini.setValue("ui/motion", "on")  # the light that follows the mouse
+ini.setValue("ui/glass", "60")
+ini.sync()
+quick = QuickApp(app, paths, connect=False, hidden=True)
+window = quick.window
+window.setFlags(window.flags() | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+window.setOpacity(0.0)  # seen by nobody, drawn all the same
+window.resize(1200, 800)
+
+
+class Frames(QObject):
+    n = 0
+    @Slot()
+    def seen(self):
+        self.n += 1
+
+
+def settle(seconds, until=lambda: False):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not until():
+        app.processEvents()
+        time.sleep(0.01)
+
+
+def named(name):
+    return next(o for o in window.findChildren(QObject) if o.objectName() == name)
+
+
+frames = Frames()
+window.frameSwapped.connect(frames.seen)
+window.show()
+settle(30, lambda: frames.n > 0)  # a window on graphics is not grabbed before its first frame: that waits for ever
+work, side = named("workArea"), named("sidebar")
+own = work.property("color")
+for part in (work, side):  # white under the settings window: the brightest that can lie under its glass
+    part.setProperty("color", "#ffffff")
+win = named("settingsWindow")
+quick.controller.openUi("settings-look")
+settle(2, lambda: win.property("opened"))
+settle(1.2)  # its spring, the lens settling
+glass = win.property("background").findChild(QObject, "liveGlass")
+composer = named("composer").findChild(QObject, "liveGlass")
+lying = composer.property("words").toVariant() if composer is not None else []
+said = {"api": window.rendererInterface().graphicsApi().name, "glass": glass is not None,
+        "mask": glass is not None and glass.findChild(QObject, "liquidWords") is not None,
+        "composer_words": len(lying or [])}
+x0, y0, w, h = (win.property(k) for k in ("x", "y", "width", "height"))
+shot = window.grabWindow()
+# every word on the settings window over the white: its ink, and the glass round it - the median of the half of its
+# box's points farthest from the ink
+def drawn(item):
+    yield item
+    for child in item.childItems():
+        yield from drawn(child)
+
+
+words = []
+for item in drawn(win.property("contentItem")):
+    if not item.inherits("QQuickText") or not item.isVisible() or not item.property("text"):
+        continue
+    wide = min(item.width(), item.property("contentWidth"))  # the window's words begin at their left
+    box = item.mapRectToScene(QRectF(0, 0, wide, item.height())).toAlignedRect()
+    if box.left() < x0 + 4 or box.right() > x0 + w - 4 or box.top() < y0 + 4 or box.bottom() > y0 + h - 4:
+        continue
+    if box.width() < 4 or box.height() < 4:
+        continue
+    ink = item.property("color")
+    points = []
+    for y in range(box.top(), box.bottom() + 1):
+        for x in range(box.left(), box.right() + 1):
+            c = shot.pixelColor(x, y)
+            points.append((abs(c.red() - ink.red()) + abs(c.green() - ink.green()) + abs(c.blue() - ink.blue()),
+                           c.red(), c.green(), c.blue()))
+    far = sorted(points)[len(points) // 2:]
+    ground = [sorted(p[i] for p in far)[len(far) // 2] for i in (1, 2, 3)]
+    words.append([item.property("text")[:40], ink.name(), "#%02x%02x%02x" % tuple(ground)])
+said["words"] = words
+# where nothing lies - under the page's last card, well in from the edge: 60 % of the white and 10 %
+spot = QPoint(int(x0 + w - 40), int(y0 + h - 20))
+said["free"] = []
+for share in (60, 10):
+    quick.controller.setGlass(share)
+    settle(0.4)
+    c = window.grabWindow().pixelColor(spot)
+    said["free"].append(c.red() + c.green() + c.blue())
+# the rim's light by the mouse: the right edge, away from the light up and to the left, with the mouse beside it and
+# with the mouse at the far side - over the work area's own dark colour
+work.setProperty("color", own)
+said["rim"] = []
+for x in (x0 + w - 30, x0 + 30):
+    QTest.mouseMove(window, QPoint(int(x), int(y0 + h / 2)))
+    settle(0.6)
+    shot = window.grabWindow()
+    at_y = int(y0 + h / 2 + 40)
+    said["rim"].append(max(sum(shot.pixelColor(int(x0 + w) - i, at_y).getRgb()[:3]) for i in range(1, 5)))
+said["warnings"] = quick.warnings
+print(json.dumps(said))
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Direct3D: Windows")
+def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
+    """Design.md, Д13 (the user's word, 2026-12-09: «нет отражения, нет изгибания света… как у Mac»; «не настолько
+    прозрачным, чтобы текста не было видно… где-то 30–40 %», a slider): drawn by graphics, the settings window over a
+    white work area - the brightest that can lie under its dark glass. At 60 % every word on it reads at 4.5:1 against
+    the glass round it: where words lie the glass holds its brightness in the band. Where nothing lies it shows the
+    slider's share of what is under it - at 60 % far brighter over the white than at 10 %. With the mouse beside its
+    right edge, away from the light up and to the left, the rim there lights up. The menus', windows' and the input's
+    glass each knows what lies on it (its words' mask; the input - its files, its text, its buttons). On the old code:
+    the glass as dense at 60 % as ever, no mask, the rim the same wherever the mouse is."""
+    from tests.test_ui_bounds import contrast
+
+    done = subprocess.run([sys.executable, "-c", LIQUID], cwd=PROJECT_ROOT, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    assert said["api"] == "Direct3D11" and said["glass"] and said["mask"] and said["composer_words"] == 3, said
+    assert len(said["words"]) >= 10, said
+    for text, ink, ground in said["words"]:
+        assert contrast(ink, ground) >= 4.5, (text, ink, ground, round(contrast(ink, ground), 2))
+    sixty, ten = said["free"]
+    assert sixty - ten >= 200, said["free"]  # about +110 of 255 a channel
+    near, far = said["rim"]
+    assert near - far >= 40, said["rim"]
+    assert said["warnings"] == []
+
+
 def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
     """Design.md, Д7.1: what only graphics draws comes by Theme.effects alone - drawn by the processor (the tests', and
     the user's «Авто»), no item of the live glass or the light exists, not even hidden, under any kind of popup; none

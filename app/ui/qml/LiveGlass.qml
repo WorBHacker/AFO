@@ -1,17 +1,20 @@
 import QtQuick
 import QtQuick.Effects
 
-// Live glass (Design.md, Д7.2, Д11): what lies under an item, blurred as it changes, then dimmed and tinted as the
-// frozen glass is (frost_dim, frost - a word on it reads at 4.5:1 over white as over black). Made only in a window
-// drawn by graphics (Theme.effects), by a Loader of its owner while the owner is seen: the processor has no live blur -
-// its dialogs stand on the frozen picture (Frosted.qml), its menus on their colour. `source`: what lies under it - by
-// default the window's content (Main.qml's `windowContent`: the ground, the navigator, the work), never the popups'
-// layer, which would look at itself; the input's card - the conversation under it. `base`: what shows where the source
-// has nothing; `edge`: a hairline round it, drawn over the glass (an owner's own border is under it). It is liquid
-// glass (Д11, the user's choice of 2026-12-09, Т15): the blur goes through shaders/liquid.frag - bent near the edge
-// as a thick lens, tinted - and shaders/rim.frag lays the light its rim catches over the tint. Their .qsb are
-// compiled once and kept with them:
-//     pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -o <name>.frag.qsb <name>.frag
+// Live glass (Design.md, Д7.2, Д11, Д13): what lies under an item, as it changes, seen through liquid glass. Made only
+// in a window drawn by graphics (Theme.effects), by a Loader of its owner while the owner is seen: the processor has no
+// live blur - its dialogs stand on the frozen picture (Frosted.qml), its menus on their colour. `source`: what lies
+// under it - by default the window's content (Main.qml's `windowContent`: the ground, the navigator, the work), never
+// the popups' layer, which would look at itself; the input's card - the conversation under it. `base`: what shows where
+// the source has nothing; `edge`: a hairline round it, drawn over the glass (an owner's own border is under it).
+// `words`: the items that lie on the glass - its rows, its content - where they are the glass is as dense as their
+// words need (palette.liquid_band); none given, it is so everywhere but its edge. Elsewhere `Theme.glass` % of what
+// lies under it shows through (the person's «Прозрачность стекла»). shaders/liquid.frag bends what lies under it near
+// the edge as a thick lens - the sharp picture there, the blurred one inside - and tints it; shaders/rim.frag lays the
+// light its rim catches over the tint, brighter by the mouse. Coming, the lens bends harder for a moment and settles
+// (Theme.move: none with less motion). Their .qsb are compiled once and kept with them - Direct3D's part ready made
+// (-c: fxc.exe of the Windows SDK on PATH), so that no window compiles it as it first shows the glass:
+//     pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -c -o <name>.frag.qsb <name>.frag
 Item {
     id: glass
     objectName: "liveGlass"
@@ -19,7 +22,18 @@ Item {
     property real radius: 0
     property color base: Theme.p.window
     property color edge: "transparent"
+    property var words: []
     readonly property Item under: source || content(Window.contentItem)
+    // coming: 1, settling to 0 - the lens bends harder meanwhile
+    property real wobble: 1
+    NumberAnimation on wobble {
+        objectName: "liquidWobble"
+        to: 0
+        duration: Theme.move.gather
+        easing.type: Easing.OutElastic
+        easing.amplitude: 1
+        easing.period: 0.45
+    }
 
     function premultiplied(colour) {
         const c = Qt.color(colour)
@@ -52,13 +66,49 @@ Item {
         radius: glass.radius
         color: glass.base
     }
-    // the part of the source under the glass, at half its points: it is blurred all the same
+    // the part of the source under the glass, at half its points: the lens takes it sharp near the edge, blurred inside
     ShaderEffectSource {
         id: taken
+        objectName: "liquidTaken"
         anchors.fill: parent
         sourceItem: glass.under
         sourceRect: glass.place
         textureSize: Qt.size(Math.max(1, Math.round(width / 2)), Math.max(1, Math.round(height / 2)))
+        visible: false
+    }
+    // what lies on the glass, each where it is on it, at a quarter of its points: only where it is matters
+    Item {
+        id: lying
+        width: glass.width
+        height: glass.height
+        Repeater {
+            model: glass.words
+            ShaderEffectSource {
+                required property Item modelData
+                // its place on the glass, again when it or what it stands in moves or grows
+                readonly property rect at: {
+                    for (let item = modelData; item; item = item.parent)
+                        item.x + item.y + item.width + item.height
+                    glass.width + glass.height
+                    const from = modelData.mapToItem(glass, 0, 0)
+                    return Qt.rect(from.x, from.y, modelData.width, modelData.height)
+                }
+                x: at.x
+                y: at.y
+                width: at.width
+                height: at.height
+                sourceItem: modelData
+                textureSize: Qt.size(Math.max(1, Math.round(width / 4)), Math.max(1, Math.round(height / 4)))
+            }
+        }
+    }
+    ShaderEffectSource {
+        id: wordsMask
+        objectName: "liquidWords"
+        anchors.fill: parent
+        sourceItem: lying
+        hideSource: true
+        textureSize: Qt.size(Math.max(1, Math.round(width / 4)), Math.max(1, Math.round(height / 4)))
         visible: false
     }
     MultiEffect {
@@ -67,25 +117,39 @@ Item {
         source: taken
         autoPaddingEnabled: false
         blurEnabled: true
-        blurMax: 32
-        blur: 1
+        blurMax: 16
+        blur: 0.8
         layer.enabled: true // the lens cuts the corners itself
         layer.effect: ShaderEffect {
             objectName: "liquidLens"
             readonly property size extent: Qt.size(width, height)
             readonly property real radius: glass.radius
-            readonly property real rim: Theme.gap.xl4 // the lens bends this far in from the edge
-            readonly property real bend: Theme.gap.xl // a point at the very edge comes from this far in
-            // the tint, drawn by the lens: whole from `clear` points in - no word stands nearer the edge (the nearest,
-            // a field's or a menu row's, 10 points in) - thinner at the very edge, where the bending shows
+            // the lens bends this far in; the point at the very edge is taken from this far in
+            readonly property real rim: (Theme.gap.xl5 + Theme.gap.lg) * (1 + 0.5 * glass.wobble)
+            readonly property real bend: Theme.gap.xl5 * (1 + 1.2 * glass.wobble)
+            // clearer this far in from the edge: no word stands nearer it (the nearest, a field's or a menu row's, 10
+            // points in)
             readonly property real clear: Theme.gap.md
-            readonly property real edge_tint: 0.35
+            readonly property real share: Theme.glass / 100
+            readonly property real guarded: glass.words.length ? 0 : 1
+            readonly property point band: Qt.point(Theme.glassBand[0], Theme.glassBand[1])
+            // a word's surroundings: the band holds this far round it
+            readonly property vector2d halo: Qt.vector2d(Theme.gap.md / Math.max(1, width),
+                                                         Theme.gap.md / Math.max(1, height))
             readonly property vector4d dim: glass.premultiplied(Theme.p.frost_dim)
             readonly property vector4d frost: glass.premultiplied(Theme.p.frost)
+            readonly property vector4d ground: glass.premultiplied(glass.base)
+            readonly property var sharp: taken
+            readonly property var words: wordsMask
             fragmentShader: "shaders/liquid.frag.qsb"
         }
     }
-    // the light the glass's rim catches: over the tint, within a few points of the edge, where no word stands
+    // the light the glass's rim catches: over the tint, within a few points of the edge, where no word stands; by the
+    // mouse over it a brighter one that follows it (none with less motion)
+    HoverHandler {
+        id: hover
+        objectName: "liquidHover"
+    }
     ShaderEffect {
         objectName: "liquidRim"
         anchors.fill: parent
@@ -94,6 +158,11 @@ Item {
         readonly property real glow: Theme.gap.md
         readonly property real strength: Theme.p.dark ? 0.32 : 0.9
         readonly property color light: "#ffffff"
+        readonly property point pointer: hover.point.position
+        property real lit: hover.hovered && !Theme.still ? 1 : 0
+        Behavior on lit { NumberAnimation { duration: Theme.move.normal } }
+        readonly property real tinted: 0.45
+        readonly property var seen: taken
         fragmentShader: "shaders/rim.frag.qsb"
     }
     Rectangle {

@@ -448,14 +448,19 @@ Item {
         }
     }
 
-    // the card's ground drawn by graphics: the conversation under it, blurred as it scrolls (Д7.2)
+    // the card's ground drawn by graphics: the conversation under it, seen through liquid glass as it scrolls (Д7.2,
+    // Д13) - as dense as words need where the files, the text and the buttons lie
     Loader {
         active: Theme.effects && composer.visible && !!composer.conversation
         x: card.x
         y: card.y
         width: card.width
         height: card.height
-        sourceComponent: LiveGlass { radius: Theme.radius.lg; source: composer.conversation }
+        sourceComponent: LiveGlass {
+            radius: Theme.radius.lg
+            source: composer.conversation
+            words: [attached, input, controls]
+        }
     }
     Rectangle {
         id: card

@@ -20,6 +20,7 @@ from common.i18n import N_, tr
 
 from .. import presenter
 from .autonomy import AUTONOMY, LEVEL_KEY
+from .theme import glass_share
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -47,7 +48,8 @@ LAYOUT_KEYS = {"ui/sidebarWidth": N_("ширина боковой панели")
                "ui/sidebarWidth/studio": N_("ширина боковой панели в «Студии»"),
                "projects/chatsHeight": N_("высота «Чаты проекта»"),
                "terminals/height": N_("высота панели терминалов"), "terminals/open": N_("панель терминалов открыта"),
-               "quick/maximized": N_("окно во весь экран")}  # fmt: skip
+               "quick/maximized": N_("окно во весь экран"),
+               "ui/glass": N_("прозрачность стекла")}  # Design.md, Д13  # fmt: skip
 FLAGS = ("terminals/open", "quick/maximized")
 # the window's own yes/no settings (the settings' audit, Н58: they did not go to another computer), each with what
 # it is when app.ini has nothing; in the file «true»/«false», whatever form app.ini keeps it in
@@ -73,6 +75,9 @@ def layout_value(key: str, value: Any) -> tuple[str, str] | None:
         return (text, tr("да") if text == "true" else tr("нет")) if text in ("true", "false") else None
     if not text.isdigit():
         return None
+    if key == "ui/glass":  # a share, in its bounds and on its steps (app/ui/theme.py)
+        text = str(glass_share(text))
+        return text, f"{text} %"
     return text, tr("по размеру чатов") if key == "projects/chatsHeight" and text == "0" else text
 
 
@@ -199,6 +204,7 @@ class TransferView(QObject):
             "quick/maximized": self.app.settings.value("quick/maximized", False)
             if self._maximized is None
             else self._maximized(),
+            "ui/glass": self.app.theme.glass,
         }  # as the window has it now
         for key, value in layout.items():
             if (shown := layout_value(key, value)) is not None:
@@ -413,6 +419,8 @@ class TransferView(QObject):
                 self.app.setTheme(value)
             elif key == "ui/motion":
                 self.app.setMotion(value)
+            elif key == "ui/glass":
+                self.app.setGlass(int(value))
             elif key == "ui/render":  # kept, not drawn otherwise now: a loaded file does not reopen the window
                 self.app.keep_render(value)
             elif key == "chat/priority":
