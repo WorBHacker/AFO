@@ -1,16 +1,22 @@
 """What drawing the window costs, measured on the screen of this computer (Design.md, Д6.1): the window on the tests'
 fake hub, drawn each way in a process of its own (the drawing is chosen before the first window), goes through its
-states - standing with the 1000-message chat open, scrolling it, a 960×960 clip playing over it, the living elements
-of Д10 each alone over it (Д10.8: the orb of a video being made, the same under the mouse, the dots of a wait, the
-glowing figure, the button with its work inside), hidden in the tray - and shown again from there (how long its first
-frame took).
+states - standing with the 1000-message chat open, scrolling it, the settings window open over it while it scrolls
+on under it and the mouse going over the navigator (Д7.6: the live glass blurring again at each frame, the glass's
+light following the mouse), a 960×960 clip playing over it, the living elements of Д10 each alone over it (Д10.8: the
+orb of a video being made, the same under the mouse, the dots of a wait, the glowing figure, the button with its work
+inside), hidden in the tray - and shown again from there (how long its first frame took).
+
+A way ending in «-plain» (intel-plain, card-plain) is the same drawing without the extras of graphics (Д7: the live
+glass, the light, the spring - `Theme.effects` off, as before Д7): what the extras cost is the difference. It skips
+the clip and the living elements - the same in both, and a clip wants the extras' VideoOutput on graphics (Д6.8).
 
 From outside, by Windows' counters (as hub/gpu_prefs reads them): the window's and dwm's video memory on each adapter
 (its own and shared), how busy each engine of each adapter is kept by them, the window's private memory and CPU. The
 window itself tells: how long its first frame took; scrolling - how long a step of 100 px waits for the frame that
 shows it, and how many steps went; a timer of its thread every 20 ms - how late it comes (the thread held up).
 
-    python -m tests.stress.render <result.json> [ways]    ways: cpu intel card card12 (default: cpu intel card)
+    python -m tests.stress.render <result.json> [ways]    ways: cpu intel card card12 intel-plain card-plain
+                                                          (default: cpu intel card)
 
 The window appears on the screen for about a minute each way. The person's GPU is read before (nvidia-smi): a game
 on the card makes the numbers wrong. Windows only; ffmpeg makes the clip (silent)."""
@@ -45,7 +51,7 @@ def window(way: str, clip: str) -> None:
     sys.path[:0] = [str(REPO), str(REPO / "tests")]
     os.chdir(REPO)
     began = time.perf_counter()
-    from PySide6.QtCore import QEventLoop, QObject, QPoint, QTimer, QUrl, Slot
+    from PySide6.QtCore import QEventLoop, QMetaObject, QObject, QPoint, QTimer, QUrl, Slot
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlComponent
     from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
@@ -121,11 +127,22 @@ def window(way: str, clip: str) -> None:
         for child in item.childItems():
             yield from walk(child)
 
+    base, plain = way.split("-")[0], way.endswith("-plain")
     apis = QSGRendererInterface.GraphicsApi
-    api = {"cpu": apis.Software, "card12": apis.Direct3D12}.get(way, apis.Direct3D11)
-    if way != "cpu":  # test_ui (imported above) asked for Software: that set the scene graph's backend to "software",
+    api = {"cpu": apis.Software, "card12": apis.Direct3D12}.get(base, apis.Direct3D11)
+    if base != "cpu":  # test_ui (imported above) asked for Software: that set the scene graph's backend to "software",
         QQuickWindow.setSceneGraphBackend("")  # and asking for another API after it does not undo it
     QQuickWindow.setGraphicsApi(api)
+    if plain:  # graphics without its extras (Д7): Theme.effects is read once, by the QML the window loads after it
+        from app.ui import theme
+
+        with_extras = theme.Theme.__init__
+
+        def without_extras(self, *args, **kwargs):
+            with_extras(self, *args, **kwargs)
+            self._effects = False
+
+        theme.Theme.__init__ = without_extras
     frames = Frames()
     made = time.perf_counter()
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
@@ -178,30 +195,61 @@ def window(way: str, clip: str) -> None:
             state["at"] = 0.0
             QTimer.singleShot(0, step)
 
-    frames.hook = came
-    say(phase="scroll", at="begin")
+    def scrolled(phase: str, **extra) -> None:
+        took.clear()
+        frames.hook = came
+        say(phase=phase, at="begin")
+        late.start()
+        state["on"] = True
+        step()
+        wait(PHASE_S)
+        state["on"] = False
+        frames.hook = None
+        took.sort()
+        lateness = late.stop()
+        say(phase=phase, at="end", steps=len(took), step_median_ms=round(took[len(took) // 2], 1) if took else -1,
+            step_p90_ms=round(took[int(len(took) * 0.9)], 1) if took else -1,
+            step_max_ms=round(took[-1], 1) if took else -1, **extra, **lateness)  # fmt: skip
+        chat.setProperty("contentY", 0.0)
+        state["top"] = 0.0
+        wait(1.0)
+
+    scrolled("scroll")
+
+    # 2б. the settings window open over the chat, the chat running on under it (Д7.6): drawn by graphics, its live
+    # glass (Д7.2) blurs again what changes under it at each frame - its dearest case; the processor's (and a «-plain»
+    # way's) stands on the frozen picture taken once (Frost.take)
+    settings = shown.findChild(QObject, "settingsWindow")
+    QMetaObject.invokeMethod(settings, "open")
+    wait(1.5)
+    live = sum(1 for i in walk(shown.contentItem()) if i.objectName() == "liveBlur" and i.isVisible())
+    scrolled("glass", live_blurs=live)
+    QMetaObject.invokeMethod(settings, "close")
+    wait(1.0)
+
+    # 2в. the mouse going over the navigator (Д7.6): drawn by graphics, the glass's light follows it (Д7.2)
+    QTest.mouseMove(shown, QPoint(40, 300))
+    wait(0.5)
+    before = len(frames.at)
+    say(phase="light", at="begin")
     late.start()
-    state["on"] = True
-    step()
-    wait(PHASE_S)
-    state["on"] = False
-    frames.hook = None
-    took.sort()
-    lateness = late.stop()
-    say(phase="scroll", at="end", steps=len(took), step_median_ms=round(took[len(took) // 2], 1) if took else -1,
-        step_p90_ms=round(took[int(len(took) * 0.9)], 1) if took else -1,
-        step_max_ms=round(took[-1], 1) if took else -1, **lateness)  # fmt: skip
-    chat.setProperty("contentY", 0.0)
+    for n in range(int(PHASE_S * 60)):
+        QTest.mouseMove(shown, QPoint(30 + n * 7 % 200, 120 + n * 11 % 560))
+        wait(1 / 60)
+    lights = sum(1 for i in walk(shown.contentItem()) if i.objectName() == "glassLightSpot" and i.opacity() > 0)
+    say(phase="light", at="end", frames_per_s=round((len(frames.at) - before) / PHASE_S, 1), lights=lights,
+        **late.stop())  # fmt: skip
+    QTest.mouseMove(shown, QPoint(WIDTH - 40, HEIGHT // 2))
     wait(1.0)
 
     # 3. a video: 960×960, 24 frames a second, decoded by the CPU, over the chat
     component = QQmlComponent(quick.engine)
     component.setData(f"import QtQuick\nVideoPlayer {{ width: {CLIP}; height: {CLIP}; z: 1000 }}".encode(),
                       QUrl.fromLocalFile(str(REPO / "app" / "ui" / "qml" / "Measured.qml")))  # fmt: skip
-    player = component.create(quick.engine.rootContext())
-    if player is None:
+    player = None if plain else component.create(quick.engine.rootContext())
+    if player is None and not plain:
         say(event="error", what="the video player did not load: " + component.errorString())
-    else:
+    elif player is not None:
         player.setParentItem(shown.contentItem())
         player.setProperty("x", (WIDTH - CLIP) / 2)
         player.setProperty("y", (HEIGHT - CLIP) / 2)
@@ -228,7 +276,7 @@ def window(way: str, clip: str) -> None:
         ("figure", "GlowFigure { width: 360; height: 360 }"),
         ("button", 'ProgressButton { phase: "going"; word: "Скачать"; goingWord: "Скачивается" }'),
     )
-    for name, source in elements:
+    for name, source in () if plain else elements:
         component = QQmlComponent(quick.engine)
         component.setData(f"import QtQuick\n{source}".encode(),
                           QUrl.fromLocalFile(str(REPO / "app" / "ui" / "qml" / "Measured.qml")))  # fmt: skip
@@ -318,6 +366,7 @@ def memory(pids: set[int]) -> dict:
 
 def adapter_env(way: str, adapters: list[dict]) -> dict[str, str]:
     """The environment that puts Direct3D on the adapter of `way`: Qt takes DXGI's adapter 0 unless told its index."""
+    way = way.split("-")[0]  # «-plain»: the same adapter
     if way == "cpu":
         return {}
     vendor = 0x8086 if way == "intel" else 0x10DE

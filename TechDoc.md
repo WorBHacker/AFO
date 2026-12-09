@@ -723,7 +723,8 @@
 - `tests/stress/__init__.py` — пакет стенда
 - `tests/stress/conftest.py` — настройка стенда и пределы
 - `tests/stress/render.py` — замер отрисовки окна на экране: процессор, встроенная графика, видеокарта (Design.md,
-  Д6.1) — `python -m tests.stress.render <файл.json> [способы]`, не тест
+  Д6.1); способы `intel-plain`, `card-plain` — та же графика без украшений (Д7.6) — `python -m tests.stress.render
+  <файл.json> [способы]`, не тест
 - `tests/stress/stand.py` — общие части стенда
 - `tests/stress/test_chat.py` — длинный чат: 1000 сообщений
 - `tests/stress/test_editor_typing.py` — редактор на файле 1 МБ
