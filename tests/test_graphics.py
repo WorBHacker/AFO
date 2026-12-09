@@ -607,6 +607,24 @@ for x in (x0 + w - 30, x0 + 30):
     shot = window.grabWindow()
     at_y = int(y0 + h / 2 + 40)
     said["rim"].append(max(sum(shot.pixelColor(int(x0 + w) - i, at_y).getRgb()[:3]) for i in range(1, 5)))
+# its lens at rest: how far in it bends and how far a point at the very edge is taken from
+lens = next(i for i in drawn(window.contentItem()) if i.objectName() == "liquidLens" and abs(i.width() - w) < 1)
+said["lens"] = [lens.property("rim"), lens.property("bend")]
+# black and white lines under its bottom edge, along it - no colour under the glass: none may come out at its edge
+from PySide6.QtCore import QUrl
+from PySide6.QtQml import QQmlComponent
+lines = QQmlComponent(quick.engine)
+lines.setData(b"import QtQuick\\nColumn { Repeater { model: 500; Rectangle { width: 4000; height: 2;"
+              b" color: index % 2 ? '#ffffff' : '#000000' } } }", QUrl())
+drawn_lines = lines.create()
+drawn_lines.setParentItem(work)
+drawn_lines.setZ(1000)
+settle(0.6)
+shot = window.grabWindow()
+middle, bottom = int(x0 + w / 2), int(y0 + h)
+said["edge_colour"] = max(max(c) - min(c) for c in (shot.pixelColor(x, y).getRgb()[:3]
+                                                   for x in range(middle - 150, middle + 150)
+                                                   for y in range(bottom - 24, bottom - 3)))
 said["warnings"] = quick.warnings
 print(json.dumps(said))
 sys.stdout.flush()
@@ -622,8 +640,11 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     the glass round it: where words lie the glass holds its brightness in the band. Where nothing lies it shows the
     slider's share of what is under it - at 60 % far brighter over the white than at 10 %. With the mouse beside its
     right edge, away from the light up and to the left, the rim there lights up. The menus', windows' and the input's
-    glass each knows what lies on it (its words' mask; the input - its files, its text, its buttons). On the old code:
-    the glass as dense at 60 % as ever, no mask, the rim the same wherever the mouse is."""
+    glass each knows what lies on it (its words' mask; the input - its files, its text, its buttons). Its edge bends
+    gently and brings no colour out of what lies under it (the user, 2026-12-10: «искажение очень сильное… текст
+    искажается радужно»): black and white lines under its bottom edge stay black, white and grey there. On the old
+    code: the glass as dense at 60 % as ever, no mask, the rim the same wherever the mouse is, the edge turning what is
+    under it over and into a rainbow."""
     from tests.test_ui_bounds import contrast
 
     done = subprocess.run([sys.executable, "-c", LIQUID], cwd=PROJECT_ROOT, capture_output=True, text=True,
@@ -638,6 +659,9 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     assert sixty - ten >= 200, said["free"]  # about +110 of 255 a channel
     near, far = said["rim"]
     assert near - far >= 40, said["rim"]
+    rim, bend = said["lens"]  # at most 1.8 times larger at the very edge, never turned over (Д13.7)
+    assert 2 * bend / rim <= 0.45, said["lens"]
+    assert said["edge_colour"] <= 30, said["edge_colour"]  # no rainbow out of black and white
     assert said["warnings"] == []
 
 

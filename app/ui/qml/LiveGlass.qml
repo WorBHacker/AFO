@@ -112,6 +112,7 @@ Item {
         visible: false
     }
     MultiEffect {
+        id: blurred
         objectName: "liveBlur"
         anchors.fill: parent
         source: taken
@@ -124,9 +125,11 @@ Item {
             objectName: "liquidLens"
             readonly property size extent: Qt.size(width, height)
             readonly property real radius: glass.radius
-            // the lens bends this far in; the point at the very edge is taken from this far in
-            readonly property real rim: (Theme.gap.xl5 + Theme.gap.lg) * (1 + 0.5 * glass.wobble)
-            readonly property real bend: Theme.gap.xl5 * (1 + 1.2 * glass.wobble)
+            // the lens bends this far in; the point at the very edge is taken from this far in - gently, at most 1.7
+            // times larger at the very edge: 28 points turned a word under the edge over and into a rainbow (the user,
+            // 2026-12-10, Д13.7)
+            readonly property real rim: (Theme.gap.xl5 + Theme.gap.lg) * (1 + 0.3 * glass.wobble)
+            readonly property real bend: Theme.gap.md * (1 + 0.8 * glass.wobble)
             // clearer this far in from the edge: no word stands nearer it (the nearest, a field's or a menu row's, 10
             // points in)
             readonly property real clear: Theme.gap.md
@@ -162,7 +165,8 @@ Item {
         property real lit: hover.hovered && !Theme.still ? 1 : 0
         Behavior on lit { NumberAnimation { duration: Theme.move.normal } }
         readonly property real tinted: 0.45
-        readonly property var seen: taken
+        // its colour from the blurred picture: from the sharp one the rim drew the words under it again, in colour
+        readonly property var seen: blurred
         fragmentShader: "shaders/rim.frag.qsb"
     }
     Rectangle {
