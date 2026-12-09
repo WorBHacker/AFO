@@ -1375,21 +1375,21 @@ class Director:
         self._sound.persons()  # the person's own: the card given away is theirs again (Б2)
         self._making[film_id] = "music"
         began = await self._changed(film_id, status="joining", error="")
-        self._tasks[film_id] = asyncio.create_task(
-            self._background(film_id, self._tune(film_id, path, found["music_words"], seconds))
-        )
+        self._tasks[film_id] = asyncio.create_task(self._background(film_id, self._tune(found, path, seconds)))
         return began, ""
 
-    async def _tune(self, film_id: str, path: Path, words: str, seconds: float) -> None:
+    async def _tune(self, found: dict[str, Any], path: Path, seconds: float) -> None:
         """(63.2б) The film's music made into `path`, the card held for it; the film is ready again whatever came
         of it - a failure in its words, «Стоп» without any."""
-        stop, error = self._stops[film_id], ""
+        film_id, error = found["id"], ""
+        stop = self._stops[film_id]
 
         async def waits(chat: bool) -> None:  # as a join's sound says what it waits for («доделки», after П11)
             (self._waits_chat.add if chat else self._waits_chat.discard)(film_id)
             await self._changed(film_id)
 
-        try:
+        try:  # (63.2к) its words in English for the engine, asked before the card is taken - as the join asks
+            words = await self._english(found, found["music_words"], "music", {"spent": 0.0, "off": ""}, stop)
             async with self._sound.working(stop, waits):
                 await self._sound.music(path, stop, words=words, seconds=seconds)
         except SoundError as exc:
@@ -1540,15 +1540,29 @@ class Director:
                    # one file between them, and the joining failed at the second
                    "path": self._piece(film_id, "fx", scene["n"], scene["sound_words"], round(length, 2))}
                   for at, scene, length in plan["effects"]]  # fmt: skip
+        # (63.2к) the joining's questions to the director's model about its sounds - whether one fits, what a
+        # description is in English: one purse (HEAR_USD), one «it does not answer»
+        hears: dict[str, Any] = {"spent": 0.0, "off": ""}
+        english: dict[str, str] = {}
+
+        async def worded(text: str, kind: str) -> str:
+            """(63.2к) A description as the engine of sound is given it - in English: asked once a joining, and only
+            of a piece that is to be made now. The piece stays named by the person's own words."""
+            if text not in english:
+                english[text] = await self._english(found, text, kind, hears, stop)
+            return english[text]
+
         music = plan["music"]
         if isinstance(music, str):
-            music = place("music", lambda p: self._sound.music(p, stop, words=plan["music"], seconds=seconds),
-                          plan["music"], round(seconds))  # fmt: skip
+            key = (plan["music"], round(seconds))
+            tune = music if self._piece(film_id, "music", *key).is_file() else await worded(music, "music")
+            music = place("music", lambda p: self._sound.music(p, stop, words=tune, seconds=seconds), *key)
         bed = None  # (63.2ж) the surroundings' sound, as long as the film: named by its words and that length
         if plan.get("bed"):
-            bed = place("bed", lambda p: self._bed(p, stop, words=plan["bed"], seconds=seconds),
-                        plan["bed"], round(seconds))  # fmt: skip
-        await self._takes(found, sounds, todo, stop)
+            key = (plan["bed"], round(seconds))
+            air = plan["bed"] if self._piece(film_id, "bed", *key).is_file() else await worded(plan["bed"], "sound")
+            bed = place("bed", lambda p: self._bed(p, stop, words=air, seconds=seconds), *key)
+        await self._takes(found, sounds, todo, stop, hears, worded)
         lines, free, note = [], 0.0, ""
         spoken = []  # (63.2з) each line as it is said: when it begins, how long its reading is, its words
         for (path, at), (_at, text, _take) in zip(said, plan["lines"], strict=True):
@@ -1675,9 +1689,43 @@ class Director:
         made["effects"] = [fx for fx in made["effects"] if fx[1] not in out]
         return mute
 
+    async def _english(self, found: dict[str, Any], text: str, kind: str, hears: dict[str, Any],
+                       stop: asyncio.Event) -> str:  # fmt: skip
+        """(63.2к; DirectorIssues: problem 44, recommendation П2) A description of music or of a sound (`kind`) as
+        the engine of sound is given it. The models of sound were taught on English, and a description written in
+        Russian went to them as it was: now the director's model - the film's, else the role's - puts it into
+        English first (`hearing.english_question`). Asked as a sound's fitness is asked (`_fits`): of the joining's
+        purse, a model on this computer thinking less, «Выгрузить» stopping the film. The words as they are - when
+        they are English already by their letters, there is no model, the purse is spent, or it does not answer:
+        the film is made all the same, as before; a model that did not answer in time is not asked again in this
+        joining."""
+        if not hearing.foreign(text) or hears["off"] or stop.is_set():
+            return text
+        chosen = found["director"] or await self._db.acall(role_model)
+        if not chosen or hears["spent"] >= HEAR_USD:
+            return text
+        system, prompt, form = hearing.english_question(text, kind)
+        local = self._judge.local(chosen)
+        asking = self._studio.asking(stop.set) if local else contextlib.nullcontext()
+        shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}
+        try:
+            with asking:
+                said = await self._judge.complete(
+                    chosen, system, prompt, hearing.english_reader(visual.SOUND_WORDS), conversation_id=None,
+                    meta={"purpose": "director", "film_id": found["id"]}, form=form, timeout_s=HEAR_TIMEOUT_S,
+                    cancel=stop, **shorter)  # fmt: skip
+        except JudgeError as exc:
+            await self._paid(found["id"], hears, exc.tokens, exc.cost_usd)
+            if exc.kind != "form":  # it did not answer at all: the rest of this joining goes without it
+                hears["off"] = str(exc)
+            log.warning("film %s: a description goes to the engine of sound as it is written: %s", found["id"], exc)
+            return text
+        await self._paid(found["id"], hears, said["tokens"], said["cost_usd"])
+        return said["english"]
+
     async def _takes(self, found: dict[str, Any], sounds: list[dict[str, Any]],
-                     todo: list[tuple[Path, Callable[[Path], Awaitable[Path]]]],
-                     stop: asyncio.Event) -> None:  # fmt: skip
+                     todo: list[tuple[Path, Callable[[Path], Awaitable[Path]]]], stop: asyncio.Event,
+                     hears: dict[str, Any], worded: Callable[[str, str], Awaitable[str]]) -> None:  # fmt: skip
         """The pieces to be made (`todo`) and the scenes' sounds (`sounds`: scene, seconds, path) - made, the card
         held for all of a round in a row. (53.13) With the listener here a scene's sound is heard once made: what
         sounds in it, where its energy lies, whether that is what the scene asks for (`_verdict`). One that is not
@@ -1686,7 +1734,6 @@ class Director:
         director's model is asked between the rounds, the card given: its answer may come from the card."""
         film_id = found["id"]
         listens = bool(sounds) and await self._sound.ready("listener")
-        hears = {"spent": 0.0, "off": ""}
 
         def take(fx: dict[str, Any], n: int) -> Path:
             return fx["path"].with_name(f"{fx['path'].stem}.take{n}{fx['path'].suffix}")
@@ -1709,6 +1756,8 @@ class Director:
                     await asyncio.to_thread(os.replace, fx["path"], take(fx, 0))
             for n in range(FX_TAKES if listens else 1):
                 making = [fx for fx in going if not take(fx, n).is_file()]
+                for fx in making:  # (63.2к) in English for the engine - asked before the card is taken
+                    fx["words"] = await worded(fx["scene"]["sound_words"], "sound")
                 if making or todo:
                     async with self._sound.working(stop, waits):
                         for path, make in todo:
@@ -1719,8 +1768,7 @@ class Director:
                         for fx in making:
                             if stop.is_set():
                                 raise SoundError(tr("остановлено"))
-                            scene = fx["scene"]
-                            await self._sound.effect(take(fx, n), stop, words=scene["sound_words"],
+                            await self._sound.effect(take(fx, n), stop, words=fx["words"],
                                                      seconds=fx["seconds"], take=n)  # fmt: skip
                 again = []
                 for fx in going:

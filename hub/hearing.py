@@ -111,6 +111,47 @@ def question(scene: dict[str, Any], labels: Labels) -> tuple[str, str, str]:
     return SYSTEM.format(form=form), prompt, form
 
 
+# (63.2к; DirectorIssues: problem 44, recommendation П2) the models of sound were taught on English: a description
+# written in another language is put into English before the engine gets it
+ENGLISH_SYSTEM = """You put a short description of a sound or of music into English, for a model that makes sound \
+from English words. Keep what it says and how long it is: a phrase or a sentence - what is heard and how. No \
+quotes, no notes of your own. What is in English already comes back as it is.
+
+Answer with the JSON object only: {form}"""  # i18n: keep
+ENGLISH_FORM = '{"english": "<the description in English>"}'
+ENGLISH_KINDS = {"music": "music: its genre, instruments, mood, tempo", "sound": "a sound: what is heard in a scene"}
+
+
+def foreign(text: str) -> bool:
+    """Whether a description is not English, as far as its letters tell: it has letters past the Latin ones -
+    Cyrillic, Greek, Chinese... A language written in Latin letters is taken as it is."""
+    return any(ch.isalpha() and ord(ch) > 0x24F for ch in text)
+
+
+def english_question(text: str, kind: str) -> tuple[str, str, str]:
+    """What the director's model is asked to put a description into English: (system, prompt, form). `kind` -
+    "music" or "sound"."""
+    prompt = (f"<description of=\"{ENGLISH_KINDS.get(kind, ENGLISH_KINDS['sound'])}\">\n{text}\n</description>\n"
+              "Put it into English. Answer with the JSON only.")  # fmt: skip
+    return ENGLISH_SYSTEM.format(form=ENGLISH_FORM), prompt, ENGLISH_FORM
+
+
+def english_reader(limit: int) -> Callable[[str], dict[str, Any] | None]:
+    """What reads that answer: {english} - `limit` characters at most; None - no such thing in it, or it is not in
+    English still: asked again."""
+
+    def read(answer: str) -> dict[str, Any] | None:
+        start, end = answer.find("{"), answer.rfind("}")
+        try:
+            data = json.loads(answer[start : end + 1]) if 0 <= start < end else None
+        except json.JSONDecodeError:
+            data = None
+        said = " ".join(str(data.get("english") or "").split())[:limit] if isinstance(data, dict) else ""
+        return {"english": said} if said and not foreign(said) else None
+
+    return read
+
+
 def reader() -> Callable[[str], dict[str, Any] | None]:
     """What reads the answer: {fits, heard, why}; None - not a verdict, asked again."""
 

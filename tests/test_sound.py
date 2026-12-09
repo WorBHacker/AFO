@@ -1099,6 +1099,52 @@ def test_a_film_has_one_sound_of_its_surroundings_under_all_its_scenes(stand, mo
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_description_not_in_english_is_put_into_english_for_the_engine_of_sound(stand, monkeypatch, tmp_path):
+    """63.2к (DirectorIssues: problem 44, recommendation П2): the models of sound were taught on English, and a
+    description the person wrote in Russian - the music's, a scene's sound's, the background's - went to them as it
+    was. Now the director's model puts it into English before the engine gets it - asked once, only when the piece
+    is to be made, before the card is taken; the film keeps the person's own words, and its pieces are named by
+    them: joined again, nobody is asked. English words are not asked about; a model that does not answer leaves
+    the words as they are, and the film is joined all the same. What real sound gains by it is not measured here."""
+    from hub import director, hearing
+    from tests.test_director import _until
+
+    assert hearing.foreign("дождь по крыше") and not hearing.foreign("calm piano, café") and not hearing.foreign("")
+    read = hearing.english_reader(600)
+    assert read('{"english": " calm  piano "}') == {"english": "calm piano"}
+    assert read('{"english": "спокойное пианино"}') is None and read("calm piano") is None  # not English, not JSON
+
+    answers = ({"english": "calm piano"}, {"english": "street noise"}, {"english": "rain on a roof"})
+    with filmed(stand, monkeypatch, tmp_path, RAIN, "music", "effects", music="made", answers=answers) as f:
+        f.client.update_film(f.film, {"music_words": "спокойное пианино", "bed_words": "шум улицы"})
+        f.client.update_scene(f.film, 1, {"sound_words": "дождь по крыше"})
+        f.client.shoot_film(f.film)
+        _until(f.hub, f.film, lambda x: x["status"] == "ready" and all(s["status"] == "done" for s in x["scenes"]))
+        first = f.join()
+        assert first["error"] == "" and first["file"]
+        assert f.asked("ace_step")[0]["text"].startswith("calm piano")  # the old code: «спокойное пианино»
+        assert [a["text"] for a in f.asked("moss_soundeffect")] == ["street noise", "rain on a roof"]
+        asked = [json.dumps(q["messages"], ensure_ascii=False) for q in f.cloud.asked[1:]]
+        assert len(asked) == 3 and "спокойное пианино" in asked[0] and "music: its genre" in asked[0]
+        assert "шум улицы" in asked[1] and "дождь по крыше" in asked[2] and "a sound: what is heard" in asked[2]
+        assert (first["music_words"], first["bed_words"]) == ("спокойное пианино", "шум улицы")  # the person's own
+        assert first["scenes"][0]["sound_words"] == "дождь по крыше" and first["tokens"] > 0
+        engine = len(f.hub.asked())
+        f.join(first["file"])  # joined again: the pieces are there by the person's words - nobody is asked
+        assert (len(f.hub.asked()), len(f.cloud.asked)) == (engine, 4)
+
+        f.client.update_film(f.film, {"music_words": "slow jazz, a double bass"})  # English: not asked about
+        f.join()
+        assert len(f.cloud.asked) == 4 and f.asked("ace_step")[-1]["text"].startswith("slow jazz, a double bass")
+
+        monkeypatch.setattr(director, "HEAR_TIMEOUT_S", 0.5)  # the model is silent: the words as they are
+        f.client.update_film(f.film, {"music_words": "тихий джаз"})
+        silent = f.join()
+        assert silent["error"] == "" and silent["file"] and len(f.cloud.asked) == 5
+        assert f.asked("ace_step")[-1]["text"].startswith("тихий джаз")
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_the_director_is_told_to_name_sounds_that_have_a_shape_of_their_own(stand, monkeypatch, tmp_path):
     """63.2и (DirectorIssues: problem 15, recommendation О): the model of sounds makes a distinct sound well - a
     bark, a clink, a hiss - and a low hum of «wind», «a breath», «silence». The director wrote such words freely:
