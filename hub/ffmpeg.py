@@ -485,6 +485,11 @@ BED_DOWN_DB = 6.0
 BED_SLOPE_S = 0.4
 BED_PAUSE_S = 1.5
 MUSIC_FADES_S = (0.5, 1.5)  # music comes in and goes out
+# (63.2ж) the sound of the surroundings under the whole film: quieter than a scene's own sound - it is the air of the
+# place, not what happens in it; it comes in and goes out; a longer film than the piece has it go round, cross-faded
+BED_DB = -26.0
+BED_FADES_S = (0.5, 1.0)
+BED_CROSS_S = 1.0
 EFFECT_FADE_S = 0.15  # a scene's made sound comes in and goes out: no click at a cut
 
 
@@ -552,6 +557,26 @@ def sound_of(program: Path, source: Path, target: Path) -> None:
                        "-f", "wav"], target, N_("ffmpeg не взял звук клипа: {said}"))  # fmt: skip
 
 
+def looped(program: Path, source: Path, target: Path, *, seconds: float,
+           cancel: threading.Event | None = None) -> None:  # fmt: skip
+    """(63.2ж, blocking) A sound as long as `seconds`, of a shorter piece that goes round: each round comes in over
+    the end of the one before (BED_CROSS_S) - a noise cut and begun again clicks -, the last cut where the length is
+    reached. A WAV as the piece is."""
+    long = seconds_long(program, source, cancel=cancel)
+    if not long or long <= BED_CROSS_S + 0.1:
+        raise EngineError(tr("ffmpeg не продлил фон на весь ролик: {said}", said=tr("кусок слишком короткий")))
+    rounds = max(1, math.ceil((seconds - BED_CROSS_S) / (long - BED_CROSS_S)))
+    args, graph, last = [], [], "0:a"
+    for n in range(rounds):
+        args += ["-i", str(source)]
+        if n:
+            graph.append(f"[{last}][{n}:a]acrossfade=d={BED_CROSS_S}:c1=tri:c2=tri[x{n}]")
+            last = f"x{n}"
+    graph.append(f"[{last}]atrim=duration={seconds:.3f}[out]")
+    _written(program, [*args, "-filter_complex", ";".join(graph), "-map", "[out]", "-c:a", "pcm_s16le", "-f", "wav"],
+             target, N_("ffmpeg не продлил фон на весь ролик: {said}"), cancel=cancel)  # fmt: skip
+
+
 def _level(now: float | None, wanted: float) -> str:
     """The filter that brings a track of this mean volume to the one wanted; one that is silence, or unread, is left
     as it is."""
@@ -599,7 +624,8 @@ def _silenced(stretches: list[tuple[float, float]]) -> str:
 def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: list[tuple[Path, float]] | None = None,
         music: Path | None = None, effects: list[tuple[Path, float, float]] | None = None,
         own_music: bool = False, mute: list[tuple[float, float]] | None = None, music_db: float = 0.0,
-        effects_db: float = 0.0, cancel: threading.Event | None = None) -> None:  # fmt: skip
+        effects_db: float = 0.0, ambience: Path | None = None,
+        cancel: threading.Event | None = None) -> None:  # fmt: skip
     """The joined film with its added sound (53.5, blocking): the picture as it is - copied, not coded anew - and
     one sound track of `seconds`: the film's own sound (its scenes', when they have one), the scenes' made sounds
     (`effects`: file, the second it begins at, how long it is), music under the whole film (`music`: a shorter one
@@ -611,6 +637,8 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
     away: the scenes whose sound, as the video model filmed it, was not right - a made one is in `effects`.
     (63.2а) `music_db`, `effects_db` - the person's own levels, dB from the kind's usual one: the music's, and the
     scenes' sounds' - the made ones and the film's own, which is taken as it was filmed and moved by as much.
+    (63.2ж) `ambience` - the sound of the surroundings, as long as the film: under every scene at BED_DB, moved
+    with the scenes' sounds, down under the narrator as the rest is.
 
     Every sound is cut to its length where it is read (`-t` before its `-i`), and a track is made as long as the
     film by mixing it with silence of that length - nothing in the graph throws a sound's end away. Cut inside the
@@ -634,6 +662,14 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
                      f"afade=t=out:st={length - EFFECT_FADE_S:.3f}:d={EFFECT_FADE_S},"
                      f"adelay={round(begins * 1000)}:all=1[e{at}]")  # fmt: skip
         bed.append(f"[e{at}]")
+        at += 1
+    if ambience is not None:
+        args += ["-t", f"{seconds:.3f}", "-i", str(ambience)]
+        level = _level(loudness(program, ambience, EFFECT_CUT, cancel=cancel), BED_DB + effects_db)
+        come, go = BED_FADES_S
+        graph.append(f"[{at}:a]{EFFECT_CUT},{SOUND},{level},afade=t=in:d={come},"
+                     f"afade=t=out:st={max(0.0, seconds - go):.3f}:d={go}[ambience]")  # fmt: skip
+        bed.append("[ambience]")
         at += 1
     if music is not None:
         cut = "" if own_music else MUSIC_CUT

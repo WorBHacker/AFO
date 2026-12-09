@@ -159,6 +159,7 @@ Item {
 
         function openUp() {
             musicWords.text = Films.musicWords
+            bedWords.text = Films.bedWords
             open()
         }
 
@@ -170,7 +171,10 @@ Item {
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
-        onClosed: Films.setMusicWords(musicWords.text)
+        onClosed: {
+            Films.setMusicWords(musicWords.text)
+            Films.setBedWords(bedWords.text)
+        }
         Overlay.modal: Rectangle { color: Theme.p.scrim }
         background: Rectangle {
             radius: Theme.radius.xl
@@ -319,6 +323,21 @@ Item {
                 Note {
                     width: soundSheet.availableWidth
                     text: qsTr("Музыка идёт под всем роликом и становится тише, пока говорит диктор. Свой файл короче ролика повторяется.")
+                    color: Theme.p.faint
+                }
+                // (63.2ж) one sound of the surroundings under the whole film, as the music is
+                Label { text: qsTr("Фон") }
+                Area {
+                    id: bedWords
+                    edit.objectName: "filmBedWords"
+                    enabled: !Films.busy
+                    width: soundSheet.availableWidth
+                    height: 48
+                    placeholder: qsTr("Что слышно вокруг весь ролик, по-английски: steady rain on a street. Пусто — без фона")
+                }
+                Note {
+                    width: soundSheet.availableWidth
+                    text: qsTr("Один звук места — дождь, улица, лес — идёт под всеми сценами, чтобы он не пропадал от сцены к сцене. Нужна часть «Звуки сцен».")
                     color: Theme.p.faint
                 }
                 // (63.2а) how loud the music and the scenes' sounds are in the joined film

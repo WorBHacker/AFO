@@ -865,7 +865,7 @@ class FakeClient:
         kept = {k: v for k, v in fields.items() if k in ("idea", "seconds", "shape", "fade", "checks", "sound",
                                                          "voice", "music", "music_words", "director",
                                                          "music_db", "effects_db", "voice_tempo",
-                                                         "subtitles")}  # fmt: skip
+                                                         "subtitles", "bed_words")}  # fmt: skip
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
@@ -19293,6 +19293,33 @@ def test_a_scenes_line_is_read_anew_by_a_click_and_the_narrator_has_a_pace(qapp)
         s.open_sound()
         assert not pace.property("visible")  # no narrator: no pace to choose
         click(window, s.named("soundDone"))
+
+
+def test_the_films_sound_of_its_surroundings_is_written_in_the_sound_sheet(qapp):
+    """63.2ж (DirectorIssues: problem 11, recommendation Х): «Звук фильма…» has «Фон» - what is heard around under
+    the whole film, in words: kept when the sheet closes, as the music's words are, shown again when it is opened;
+    a film with a background alone makes sound at the join; words longer than the hub keeps are said, not sent.
+    Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, bed_words="") as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = s.open_sound()
+        words = s.named("filmBedWords")
+        assert words.property("visible") and words.property("text") == "" and not films.bedWords
+        words.setProperty("text", "steady rain  on a street")
+        calls = len(client.film_calls)
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened") and not s.app.bg.busy and len(client.film_calls) > calls)
+        assert client.film_calls[-1] == ("update", "f1", {"bed_words": "steady rain on a street"})
+        assert films.bedWords == "steady rain on a street" and films.addsSound
+        s.open_sound()
+        assert words.property("text") == "steady rain on a street"
+        calls = len(client.film_calls)
+        films.setBedWords("rain " * 150)
+        wait_until(lambda: "длиннее 600 знаков" in s.app.flashText)
+        assert len(client.film_calls) == calls and films.bedWords == "steady rain on a street"
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened") and not s.app.bg.busy)
+        assert len(client.film_calls) == calls  # nothing typed: nothing sent
 
 
 def test_the_narrators_subtitles_are_switched_in_the_sound_sheet(qapp):

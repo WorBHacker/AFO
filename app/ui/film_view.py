@@ -117,6 +117,7 @@ class FilmView(QObject):
         self._music_db, self._effects_db = 0.0, 0.0  # (63.2а) the mix's levels of a film not begun yet
         self._tempo = 1.0  # (63.2в) the narrator's pace of a film not begun yet
         self._subtitles = False  # (63.2з) the narrator's lines as subtitles, of a film not begun yet
+        self._bed_words = ""  # (63.2ж) the sound of the surroundings under the whole film, the same way
         # (63.2б) the films' music made to be heard before the join: film -> (the words it is made by, its file)
         self._tunes: dict[str, tuple[str, str]] = {}
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts, as the hub has them (/v1/sound)
@@ -501,6 +502,11 @@ class FilmView(QObject):
         """(63.2в) The narrator's pace, as its switch names it: the choice nearest to the film's own."""
         return min(TEMPOS, key=lambda choice: abs(float(choice[0]) - self._pace()))[0]
 
+    @Property(str, notify=formChanged)
+    def bedWords(self) -> str:
+        """(63.2ж) «Фон»: what is heard around, under the whole film - its description; "" - none."""
+        return self._film.get("bed_words") or "" if self.hasFilm else self._bed_words
+
     @Property(bool, notify=changed)
     def subtitles(self) -> bool:
         """(63.2з) «Субтитры»: the narrator's lines are drawn into the joined film's picture as they are said."""
@@ -536,7 +542,7 @@ class FilmView(QObject):
         """«Собрать ролик» makes sound too - a voice, music, the sounds of scenes filmed without: it takes longer,
         and it can be stopped."""
         made = self.sound and self._part_ready("effects") and not self._films_sound()
-        return bool(self.voice or self.music) or made
+        return bool(self.voice or self.music or self.bedWords) or made
 
     def _parts_now(self) -> list[dict[str, Any]]:
         """The parts of the engine of sound: what each is for, whether it is here, how far its download is."""
@@ -891,6 +897,7 @@ class FilmView(QObject):
         self._music_db, self._effects_db = float(film.get("music_db") or 0.0), float(film.get("effects_db") or 0.0)
         self._tempo = float(film.get("voice_tempo") or 1.0)
         self._subtitles = bool(film.get("subtitles"))
+        self._bed_words = film.get("bed_words") or ""
         if not film.get("file"):  # not joined yet: its latest scene filmed plays
             filmed = [s["n"] for s in self._scenes() if s["status"] == "done" and self._clip(s) is not None]
             self._shown = filmed[-1] if filmed else 0
@@ -1081,6 +1088,22 @@ class FilmView(QObject):
         self._tempo = float(tempo)
         self._added({"voice_tempo": self._tempo}, N_("Темп диктора не изменить: {error}"))
 
+    @Slot(str)
+    def setBedWords(self, words: str) -> None:
+        """(63.2ж) «Фон»: the sound of the surroundings under the whole film, in words - kept when the sheet closes,
+        made when the film is joined; "" - none."""
+        words = " ".join(words.split())
+        if words == self.bedWords or self.busy:
+            return
+        if said := too_long(tr("Описание фона"), words, SOUND_WORDS):
+            self.app.flash(said, error=True, ms=6000)
+            return
+        self._bed_words = words
+        if not self.hasFilm:  # kept for «Собрать сценарий»: the form's own, as the music's words
+            self.formChanged.emit()
+            return
+        self._added({"bed_words": words}, N_("Описание фона не сохранить: {error}"))
+
     @Slot(bool)
     def setSubtitles(self, on: bool) -> None:
         """(63.2з) «Субтитры»: drawn into the picture at the next «Собрать ролик» - the sound made stays."""
@@ -1185,6 +1208,8 @@ class FilmView(QObject):
             mixed["voice_tempo"] = self._tempo
         if self._subtitles:  # (63.2з)
             mixed["subtitles"] = True
+        if self._bed_words:  # (63.2ж)
+            mixed["bed_words"] = self._bed_words
 
         def ask() -> dict[str, Any]:
             if not film.get("id"):

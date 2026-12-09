@@ -1043,6 +1043,62 @@ def test_a_films_narrator_is_also_read_in_subtitles_drawn_into_the_picture(stand
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_film_has_one_sound_of_its_surroundings_under_all_its_scenes(stand, monkeypatch, tmp_path):
+    """63.2ж (DirectorIssues: problem 11, recommendation Х): each scene's sound is its own, and rain heard in one
+    scene was gone in the next. Now a film may have one sound of its surroundings - made once by its description,
+    as long as the film, and laid under every scene as the music is; with the listener here a take that came out as
+    a hum is made again; it is quieter than a scene's own sound, moves with the scenes' sounds' level, and is not
+    made twice. Other words - made anew; none - gone; the part not here - said before anything begins. A film
+    longer than the model makes at once has the sound go round with cross-fades (a real ffmpeg)."""
+    from app.hub_client import HubError
+    from hub import ffmpeg
+    from tests.test_ffmpeg import _band, _tone
+
+    short = _tone(shutil.which("ffmpeg"), tmp_path / "short.wav", 1760, 2.0, channels=1)
+    whole = tmp_path / "whole.wav"
+    ffmpeg.looped(Path(shutil.which("ffmpeg")), short, whole, seconds=5.0)
+    assert sound.seconds_of(whole) == pytest.approx(5.0, abs=0.01)
+    begins, ends = (_band(Path(shutil.which("ffmpeg")), whole, 1760, at, 0.5) for at in (0.5, 4.4))
+    assert begins > -45 and abs(begins - ends) < 3  # it sounds to the very end, as loud as it began
+
+    with filmed(stand, monkeypatch, tmp_path, TALK, "voice", voice="serena") as f:
+        words = "steady rain on a street"
+        with pytest.raises(HubError, match="«Звуки сцен» не установлено"):  # the old code: the words are not kept
+            f.client.update_film(f.film, {"bed_words": words})
+            f.client.join_film(f.film)
+        assert f.client.film(f.film)["film"]["status"] == "ready" and f.asked("moss_soundeffect") == []
+        install(f.hub, "effects", "listener")
+        monkeypatch.setenv("FAKE_AUDIO_DULL", "1")  # its first take comes without its top: a hum
+
+        first = f.join()
+        assert first["error"] == "" and first["bed_words"] == words
+        made = f.asked("moss_soundeffect")
+        assert [(a["text"], a["seed"]) for a in made] == [(words, "7"), (words, "8")]  # the hum is made again
+        assert made[0]["seconds"] == pytest.approx(6.1, abs=0.1) and len(f.cloud.asked) == 1  # no model is asked
+        film = f.media / first["file"]
+        under = [_band(f.program, film, 1760, at, 1.4) for at in (0.8, 3.6)]
+        assert min(under) > -50 and abs(under[0] - under[1]) < 9  # under both scenes; lower under the narrator
+        assert len(list(f.media.glob(f"*/film-{f.film}-bed-*.wav"))) == 1 and not list(f.media.glob("*/*.take*"))
+        engine = len(f.hub.asked())
+
+        f.client.update_film(f.film, {"effects_db": -9})  # it is a sound of the scenes': their level moves it
+        quieter = f.join()
+        assert len(f.hub.asked()) == engine  # not made twice
+        assert _band(f.program, f.media / quieter["file"], 1760, 3.6, 1.4) == pytest.approx(under[1] - 9, abs=1.5)
+
+        other = f.client.update_film(f.film, {"bed_words": "wind in the pines, far away"})["film"]
+        assert other["file"] == ""
+        f.join()
+        assert [a["text"] for a in f.asked("moss_soundeffect")][2:] == ["wind in the pines, far away"]
+        assert len(list(f.media.glob(f"*/film-{f.film}-bed-*.wav"))) == 1  # the one before is not the film's
+
+        f.client.update_film(f.film, {"bed_words": ""})
+        bare = f.join()
+        assert _band(f.program, f.media / bare["file"], 1760, 3.6, 1.4) < -60
+        assert not list(f.media.glob(f"*/film-{f.film}-bed-*.wav"))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_the_director_is_told_to_name_sounds_that_have_a_shape_of_their_own(stand, monkeypatch, tmp_path):
     """63.2и (DirectorIssues: problem 15, recommendation О): the model of sounds makes a distinct sound well - a
     bark, a clink, a hiss - and a low hum of «wind», «a breath», «silence». The director wrote such words freely:
