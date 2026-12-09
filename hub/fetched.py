@@ -1,8 +1,9 @@
 """A file fetched by its link (stage 63.5; the user's word of 2026-12-08: «нужна поддержка облачных файлов»). The
-person gives a link - any address of a file, a cloud's share link too -, and the hub fetches the file into the data
-folder: data/fetched/<id>/<the file's name>. From there it is a file on this computer as any other the person
-chooses: the window sends it with a message, the Studio takes it as a picture, «Режиссёр» as the product's photo or
-the film's music.
+person gives a link - any address of a file, or a cloud's share link (hub/share_links.py makes it the address its
+file comes from) -, and the hub fetches the file into the data folder: data/fetched/<id>/<the file's name>. No
+account is signed in to: the link must be one anyone who has it may open. From there it is a file on this computer
+as any other the person chooses: the window sends it with a message, the Studio takes it as a picture, «Режиссёр» as
+the product's photo or the film's music.
 
 The request goes by the web tool's rules through the web tool's own code (hub/web.py: `reach`): only http and https,
 never this computer or its local network, the name looked up once and its checked address reached, each redirect
@@ -33,7 +34,7 @@ import httpx
 
 from common.i18n import tr
 
-from . import attachments, web
+from . import attachments, share_links, web
 from .cancelling import ended
 from .events import EventBus
 
@@ -46,6 +47,7 @@ MOST = 4  # fetches going on at once
 TOTAL_S = 30 * 60.0  # one fetch, whole: a site may send a byte now and then for hours
 TICK_S = 0.2  # how often a fetch going on is told to the window
 PIECE = 1 << 20  # written to the disk a megabyte at a time, off the loop
+PAGE_BYTES = 256 << 10  # of a cloud's page or answer read: its question about a large file, where the file is
 ROOM = 200 << 20  # left free on the disk after a fetch
 ID = re.compile(r"[0-9a-f]{32}")
 PART = ".part"  # a file while it comes
@@ -170,7 +172,10 @@ class Fetched:
         going = sum(1 for f in self._fetches.values() if f["state"] == "loading")
         if going >= MOST:
             raise FetchError(tr("уже скачивается файлов: {count} — дождитесь их или уберите один", count=going))
-        fetch = {"id": fetch_id or uuid.uuid4().hex, "url": url, "kind": kind, "name": name_of("", url, ""),
+        # until the site names the file: the link's last part - a cloud's share link has none worth showing
+        cloud = share_links.direct(url).cloud
+        name = tr(share_links.CLOUDS[cloud]) if cloud else name_of("", url, "")
+        fetch = {"id": fetch_id or uuid.uuid4().hex, "url": url, "kind": kind, "name": name,
                  "got": 0, "total": 0, "state": "loading", "error": "", "path": "", "picture": False}  # fmt: skip
         self._fetches[fetch["id"]] = fetch
         self._tasks[fetch["id"]] = asyncio.create_task(self._fetch(fetch))
@@ -204,9 +209,9 @@ class Fetched:
         return tr("файл не скачался: {error}", error=exc)
 
     @staticmethod
-    def _answered(status: int, url: str) -> str:
-        """A site's refusal (its status), in the person's words."""
-        name = web.site(url)
+    def _answered(status: int, url: str, link: share_links.Link) -> str:
+        """A site's refusal (its status), in the person's words; a cloud is named as people know it."""
+        name = tr(share_links.CLOUDS[link.cloud]) if link.cloud else web.site(url)
         if status in (401, 403):
             return tr("{site} не отдаёт файл без входа — откройте доступ по ссылке «всем, у кого есть ссылка»",
                       site=name)  # fmt: skip
@@ -245,33 +250,71 @@ class Fetched:
         await self._changed(fetch)
 
     async def _load(self, fetch: dict[str, Any], folder: Path) -> None:
-        url, limit = fetch["url"], LIMITS[fetch["kind"]]
+        """The file of `fetch` into its folder. A cloud's share link goes its cloud's way (hub/share_links.py): the
+        cloud is asked where the file is (`asks`), Google's question about a large file is answered - once."""
+        limit, link = LIMITS[fetch["kind"]], share_links.direct(fetch["url"])
+        url, answer = link.url, link.cloud == "google"
         await self._changed(fetch)
-        async with web.client() as http, web.reach(http, url, "AFO") as (ended_at, response):
-            if response.status_code >= 400:
-                raise FetchError(self._answered(response.status_code, ended_at))
-            kind = response.headers.get("content-type", "")
-            name = name_of(response.headers.get("content-disposition", ""), ended_at, kind)
-            total = int(size) if (size := response.headers.get("content-length", "")).isdigit() else 0
-            if total > limit:
-                raise FetchError(self._large(limit))
-            await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
-            free = (await asyncio.to_thread(shutil.disk_usage, folder)).free
-            if free < total + ROOM:
-                raise FetchError(tr("на диске мало места: нужно {need} МБ, свободно {free} МБ",
-                                    need=megabytes(total + ROOM), free=megabytes(free)))  # fmt: skip
-            fetch |= {"name": name, "total": total}
-            target = folder / name
-            await self._body(fetch, response, target.with_name(target.name + PART), kind, limit)
+        async with web.client() as http:
+            if link.asks:
+                url = await self._where(http, url, link)
+            while True:
+                async with web.reach(http, url, "AFO") as (ended_at, response):
+                    if response.status_code >= 400:
+                        raise FetchError(self._answered(response.status_code, ended_at, link))
+                    kind = response.headers.get("content-type", "")
+                    name = name_of(response.headers.get("content-disposition", ""), ended_at, kind)
+                    if is_page(kind, b"", name):  # a cloud's page: its question about the file, or no file at all
+                        page = await self._some(response, PAGE_BYTES) if answer else b""
+                        said = share_links.confirmed(page.decode("utf-8", "replace"), ended_at) if answer else None
+                        if said is None:
+                            raise FetchError(self._page(link))
+                        url, answer = said, False
+                        continue
+                    total = int(size) if (size := response.headers.get("content-length", "")).isdigit() else 0
+                    if total > limit:
+                        raise FetchError(self._large(limit))
+                    await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+                    free = (await asyncio.to_thread(shutil.disk_usage, folder)).free
+                    if free < total + ROOM:
+                        raise FetchError(tr("на диске мало места: нужно {need} МБ, свободно {free} МБ",
+                                            need=megabytes(total + ROOM), free=megabytes(free)))  # fmt: skip
+                    fetch |= {"name": name, "total": total}
+                    target = folder / name
+                    await self._body(fetch, response, target.with_name(target.name + PART), kind, limit, link)
+                break
         await asyncio.to_thread(target.with_name(target.name + PART).replace, target)
         fetch |= {"state": "done", "path": str(target), "total": fetch["got"]}
+
+    @staticmethod
+    async def _some(response: httpx.Response, most: int) -> bytes:
+        """The beginning of an answer's body, `most` bytes of it at most."""
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) >= most:
+                break
+        return bytes(body[:most])
+
+    async def _where(self, http: httpx.AsyncClient, url: str, link: share_links.Link) -> str:
+        """Where the file is, as its cloud says when asked (`Link.asks`) - by the same rules as the fetch itself; the
+        address it names is checked as any other when the fetch goes there."""
+        async with web.reach(http, url, "AFO") as (ended_at, response):
+            if response.status_code >= 400:
+                raise FetchError(self._answered(response.status_code, ended_at, link))
+            answer = await self._some(response, PAGE_BYTES)
+        href = share_links.href_of(answer)
+        if href is None:
+            raise FetchError(tr("{cloud} не назвал адрес файла — проверьте, что ссылка ведёт на файл и открыта всем",
+                                cloud=tr(share_links.CLOUDS[link.cloud])))  # fmt: skip
+        return href
 
     @staticmethod
     def _large(limit: int) -> str:
         return tr("файл больше {size} МБ — такой большой AFO здесь не берёт", size=limit >> 20)
 
-    async def _body(self, fetch: dict[str, Any], response: httpx.Response, part: Path, kind: str,
-                    limit: int) -> None:  # fmt: skip
+    async def _body(self, fetch: dict[str, Any], response: httpx.Response, part: Path, kind: str, limit: int,
+                    link: share_links.Link) -> None:  # fmt: skip
         """The answer's body into `part`, a megabyte at a time off the loop; the window told as it comes. Looked at
         as it begins: a page is no file; counted as it comes: one that said no length is cut at the limit."""
         handle = await asyncio.to_thread(part.open, "wb")
@@ -280,7 +323,7 @@ class Fetched:
             async for chunk in response.aiter_bytes():
                 if not fetch["got"]:
                     if is_page(kind, chunk, fetch["name"]):
-                        raise FetchError(self._page())
+                        raise FetchError(self._page(link))
                     fetch["picture"] = attachments.picture_type(chunk) is not None
                 fetch["got"] += len(chunk)
                 if fetch["got"] > limit:
@@ -304,5 +347,11 @@ class Fetched:
                     await asyncio.wait({writing}, timeout=5.0)
             handle.close()
 
-    def _page(self) -> str:
+    @staticmethod
+    def _page(link: share_links.Link) -> str:
+        """A page came in place of the file: a cloud's - its file is closed to others, or the link is a folder's."""
+        if link.cloud:
+            cloud = tr(share_links.CLOUDS[link.cloud])
+            return tr("по ссылке открылась страница «{cloud}», а не файл: откройте доступ «всем, у кого есть "
+                      "ссылка» и дайте ссылку на сам файл, а не на папку", cloud=cloud)  # fmt: skip
         return tr("по ссылке открылась страница, а не файл — нужна прямая ссылка на сам файл")
