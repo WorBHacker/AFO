@@ -116,6 +116,7 @@ class FilmView(QObject):
         self._voice, self._music, self._music_words, self._music_path = "", "", "", ""
         self._music_db, self._effects_db = 0.0, 0.0  # (63.2а) the mix's levels of a film not begun yet
         self._tempo = 1.0  # (63.2в) the narrator's pace of a film not begun yet
+        self._subtitles = False  # (63.2з) the narrator's lines as subtitles, of a film not begun yet
         # (63.2б) the films' music made to be heard before the join: film -> (the words it is made by, its file)
         self._tunes: dict[str, tuple[str, str]] = {}
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts, as the hub has them (/v1/sound)
@@ -499,6 +500,11 @@ class FilmView(QObject):
     def tempo(self) -> str:
         """(63.2в) The narrator's pace, as its switch names it: the choice nearest to the film's own."""
         return min(TEMPOS, key=lambda choice: abs(float(choice[0]) - self._pace()))[0]
+
+    @Property(bool, notify=changed)
+    def subtitles(self) -> bool:
+        """(63.2з) «Субтитры»: the narrator's lines are drawn into the joined film's picture as they are said."""
+        return bool(self._film.get("subtitles")) if self.hasFilm else self._subtitles
 
     @Slot(int, str, str, bool, result=str)
     def sayNote(self, n: int, say: str, length: str, speaks: bool) -> str:
@@ -884,6 +890,7 @@ class FilmView(QObject):
         self._music_words, self._music_path = film.get("music_words") or "", ""
         self._music_db, self._effects_db = float(film.get("music_db") or 0.0), float(film.get("effects_db") or 0.0)
         self._tempo = float(film.get("voice_tempo") or 1.0)
+        self._subtitles = bool(film.get("subtitles"))
         if not film.get("file"):  # not joined yet: its latest scene filmed plays
             filmed = [s["n"] for s in self._scenes() if s["status"] == "done" and self._clip(s) is not None]
             self._shown = filmed[-1] if filmed else 0
@@ -1074,6 +1081,14 @@ class FilmView(QObject):
         self._tempo = float(tempo)
         self._added({"voice_tempo": self._tempo}, N_("Темп диктора не изменить: {error}"))
 
+    @Slot(bool)
+    def setSubtitles(self, on: bool) -> None:
+        """(63.2з) «Субтитры»: drawn into the picture at the next «Собрать ролик» - the sound made stays."""
+        if on == self.subtitles or self.busy:
+            return
+        self._subtitles = on
+        self._added({"subtitles": on}, N_("Субтитры не переключить: {error}"))
+
     @Slot(int)
     def sayAgain(self, n: int) -> None:
         """(63.2в) «Озвучить заново»: the scene's line as the hub has it gets another reading when the film is
@@ -1168,6 +1183,8 @@ class FilmView(QObject):
         mixed = {k: v for k, v in (("music_db", self._music_db), ("effects_db", self._effects_db)) if v}
         if self._tempo != 1.0:  # (63.2в) the narrator's pace, the same way
             mixed["voice_tempo"] = self._tempo
+        if self._subtitles:  # (63.2з)
+            mixed["subtitles"] = True
 
         def ask() -> dict[str, Any]:
             if not film.get("id"):

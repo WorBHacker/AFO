@@ -229,6 +229,20 @@ Item {
                     value: Films.tempo
                     onPicked: (id) => Films.setTempo(id)
                 }
+                OnOff {  // (63.2з) the narrator's lines drawn into the picture, each phrase while it is said
+                    objectName: "filmSubtitles"
+                    visible: Films.voice !== ""
+                    text: qsTr("Субтитры")
+                    enabled: !Films.busy
+                    checked: Films.subtitles
+                    onSwitched: (on) => Films.setSubtitles(on)
+                }
+                Note {
+                    visible: Films.voice !== "" && Films.subtitles
+                    width: soundSheet.availableWidth
+                    text: qsTr("Слова диктора появятся внизу кадра, пока он их говорит, — прямо в картинке ролика: их увидят в любом плеере и мессенджере. Нажмите «Собрать ролик».")
+                    color: Theme.p.faint
+                }
                 Label { text: qsTr("Музыка") }
                 Segmented {
                     objectName: "filmMusic"

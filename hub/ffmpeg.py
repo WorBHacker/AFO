@@ -109,20 +109,21 @@ class Stopped(EngineError):
 POLL_S = 0.1  # how often a stop is looked at while ffmpeg works
 
 
-def _did(command: list[str], *, timeout: float,
-         cancel: threading.Event | None = None) -> subprocess.CompletedProcess[bytes]:  # fmt: skip
+def _did(command: list[str], *, timeout: float, cancel: threading.Event | None = None,
+         cwd: Path | None = None) -> subprocess.CompletedProcess[bytes]:  # fmt: skip
     """The program run to its end (blocking), what it wrote and said kept - as `subprocess.run` gives it: OSError -
     not started; TimeoutExpired - not ended in `timeout`, killed. (The Studio's audit) `cancel` - the work's «Стоп»
     (Б6, Б9): set, ffmpeg is killed and `Stopped` is raised - nothing looked at a stop while ffmpeg worked, a
     film's «Стоп» and ✕ of «Улучшить» waited for its end, up to half an hour. And it runs in a job of Windows that
     is closed with the hub (Б10): ffmpeg outlived a hub that died, writing into data/media and holding its
-    files."""
+    files. (63.2з) `cwd` - the folder it runs in: a filter's own file is named from there, by its name alone."""
     if cancel is not None and cancel.is_set():
         raise Stopped(tr("остановлено"))
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     began = time.monotonic()
     with winjob.Job(None) as job:
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
+                                   cwd=None if cwd is None else str(cwd))  # fmt: skip
         try:
             if sys.platform == "win32":
                 with contextlib.suppress(OSError):  # ended already: nothing to take into the job
@@ -144,12 +145,13 @@ def _did(command: list[str], *, timeout: float,
 
 
 def _run(program: Path, args: list[str], failed: str, *, made: Path | None = None,
-         timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None) -> None:  # fmt: skip
+         timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None,
+         cwd: Path | None = None) -> None:  # fmt: skip
     """ffmpeg with these arguments (blocking). `failed` - the words when it does not do it, with {said}: what ffmpeg
-    said; `made` - the file it must leave; `cancel` - the work's «Стоп» (`_did`: `Stopped`)."""
+    said; `made` - the file it must leave; `cancel` - the work's «Стоп» (`_did`: `Stopped`); `cwd` - as `_did`'s."""
     command = [str(program), "-hide_banner", "-loglevel", "error", "-y", *args]
     try:
-        done = _did(command, timeout=timeout, cancel=cancel)
+        done = _did(command, timeout=timeout, cancel=cancel, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EngineError(tr("ffmpeg не запустился: {error}", error=exc)) from exc
     if done.returncode != 0 or (made is not None and not made.is_file()):
@@ -158,12 +160,13 @@ def _run(program: Path, args: list[str], failed: str, *, made: Path | None = Non
 
 
 def _written(program: Path, args: list[str], target: Path, failed: str, *,
-             timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None) -> None:  # fmt: skip
+             timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None,
+             cwd: Path | None = None) -> None:  # fmt: skip
     """One file made by ffmpeg: written beside under another name, then put in place - a player that has the old
     one open, or a reader that comes meanwhile, never sees a half of it; nothing is left when it fails."""
     part = target.with_name(target.name + ".part")
     try:
-        _run(program, [*args, str(part)], failed, made=part, timeout=timeout, cancel=cancel)
+        _run(program, [*args, str(part)], failed, made=part, timeout=timeout, cancel=cancel, cwd=cwd)
         part.replace(target)
     except (EngineError, OSError) as exc:
         part.unlink(missing_ok=True)
@@ -325,6 +328,86 @@ def paced(program: Path, source: Path, target: Path, tempo: float) -> None:
     source is: its rate, its channels."""
     _written(program, ["-i", str(source), "-vn", "-af", f"atempo={tempo:.3f}", "-c:a", "pcm_s16le", "-f", "wav"],
              target, N_("ffmpeg не изменил темп диктора: {said}"))  # fmt: skip
+
+
+CAPTION_CHARS = 28  # (63.2з) a subtitle at most: a row of a wide frame, two of a tall one
+CAPTION_FONT = "Arial"  # in Windows and macOS; where there is none, libass takes the nearest it finds
+CAPTION_SIZE = (0.065, 8)  # its letters' height: this share of the frame's shorter side, and no smaller than this
+
+
+def captions(lines: list[tuple[float, float, str]], seconds: float) -> list[tuple[float, float, str]]:
+    """(63.2з) The subtitles of a film's narrator: (begins, ends, words), in the film's seconds. `lines` - each
+    line as it is said: when it begins, how long its reading is, its text. A line is cut into phrases of
+    CAPTION_CHARS at most, at its words; each stands for its share of the line's time, by its letters - the voice
+    reads evenly enough for a phrase to come with its words (53.1: 12-14 letters a second), and what times each word
+    is another model the film's parts do not have. Nothing stands past the film's end (`seconds`)."""
+    found: list[tuple[float, float, str]] = []
+    for begins, long, text in lines:
+        rows: list[str] = []
+        for word in text.split():
+            if rows and len(rows[-1]) + 1 + len(word) <= CAPTION_CHARS:
+                rows[-1] += " " + word
+            else:
+                rows.append(word)
+        letters, at = sum(len(row) for row in rows), begins
+        for row in rows:
+            ends = at + long * len(row) / letters
+            if at < seconds - 0.05:
+                found.append((round(at, 3), round(min(ends, seconds), 3), row))
+            at = ends
+    return found
+
+
+def _ass_time(seconds: float) -> str:
+    """A time as a subtitle file says it: H:MM:SS.cc."""
+    cs = max(0, round(seconds * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _ass(cues: list[tuple[float, float, str]], width: int, height: int) -> str:
+    """The subtitles as a file libass draws (ASS): white letters with a dark edge, at the bottom in the middle, their
+    size by the frame's - a phrase longer than the frame is wide goes into two rows by itself."""
+    size = max(CAPTION_SIZE[1], round(min(width, height) * CAPTION_SIZE[0]))
+    edge = max(1.0, size / 13)
+    head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\n"
+            "ScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, "
+            "SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, "
+            "Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            f"Style: Line,{CAPTION_FONT},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,"
+            f"{edge:.1f},{edge / 3:.1f},2,{round(width * 0.05)},{round(width * 0.05)},{round(height * 0.07)},1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")  # fmt: skip
+    plain = str.maketrans({"{": "(", "}": ")", "\\": "/", "\n": " ", "\r": " "})  # what the file reads as its own
+    rows = [f"Dialogue: 0,{_ass_time(begins)},{_ass_time(ends)},Line,,0,0,0,,{words.translate(plain)}"
+            for begins, ends, words in cues]  # fmt: skip
+    return head + "\n".join(rows) + "\n"
+
+
+def size_of(program: Path, source: Path, *, cancel: threading.Event | None = None) -> tuple[int, int] | None:
+    """(63.2з, blocking) A video's width and height as ffmpeg says them; None - it cannot tell."""
+    try:
+        done = _did([str(program), "-hide_banner", "-i", str(source)], timeout=CONVERT_TIMEOUT_S, cancel=cancel)
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    found = re.search(r"Stream #\d+:\d+.*: Video: .*?\b(\d{2,5})x(\d{2,5})\b",
+                      (done.stderr or b"").decode("utf-8", "replace"))  # fmt: skip
+    return (int(found[1]), int(found[2])) if found else None
+
+
+def captioned(program: Path, source: Path, target: Path, cues: list[tuple[float, float, str]], *,
+              cancel: threading.Event | None = None) -> None:  # fmt: skip
+    """(63.2з, blocking) A film with its subtitles drawn into the picture (`cues`: `captions`) - any player and any
+    messenger shows them, which a subtitle track beside the picture does not promise. The picture is coded anew, as
+    `to_mp4` codes it; the sound is copied. The subtitles' file lies in a folder of its own and ffmpeg runs there:
+    named by its whole path, the filter would read the drive's colon and the path's quotes as its own signs."""
+    size = size_of(program, source, cancel=cancel)
+    if size is None:
+        raise EngineError(tr("ffmpeg не наложил субтитры: {said}", said=tr("размер кадра не прочитан")))
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "subs.ass").write_text(_ass(cues, *size), encoding="utf-8")
+        _written(program, ["-i", str(source), "-vf", "ass=subs.ass", "-map", "0:v", "-map", "0:a?", "-c:v",
+                           "libx264", "-pix_fmt", "yuv420p", "-g", "1", "-c:a", "copy", "-movflags", "+faststart",
+                           "-f", "mp4"], target, N_("ffmpeg не наложил субтитры: {said}"), timeout=JOIN_TIMEOUT_S,
+                 cancel=cancel, cwd=Path(folder))  # fmt: skip
 
 
 def seconds_long(program: Path, source: Path, *, cancel: threading.Event | None = None) -> float | None:

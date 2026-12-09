@@ -993,6 +993,55 @@ def test_a_films_music_is_made_and_heard_before_the_film_is_joined(stand, monkey
         assert f.hub.post(f"/v1/films/{f.film}/music").status_code == 422  # the film has no made music
 
 
+def light_points(program, video, at, tmp_path):
+    """How many points of a video's frame at this second are light - letters on the tests' dark clips."""
+    from PySide6.QtGui import QImage
+
+    from tests.test_ffmpeg import _said
+
+    frame = tmp_path / f"frame-{at}.png"
+    _said(program, "-loglevel", "error", "-y", "-ss", f"{at}", "-i", str(video), "-frames:v", "1", str(frame))
+    image = QImage(str(frame))
+    assert not image.isNull(), frame
+    return sum(image.pixelColor(x, y).red() > 100 for x in range(image.width()) for y in range(image.height()))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_narrator_is_also_read_in_subtitles_drawn_into_the_picture(stand, monkeypatch, tmp_path):
+    """63.2з (DirectorIssues: recommendation Ф): a film with a narrator may have its lines as subtitles - drawn into
+    the picture by a real ffmpeg, each phrase while it is said and not after; the switch forgets the joined file
+    alone, and nothing of the sound is made anew. A line is cut into phrases at its words, each standing for its
+    share of the line's time; what times every word is another model the film's parts do not have."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import _band, _said
+
+    cues = ffmpeg.captions([(0.15, 2.4, "Горячий чай в любую погоду, каждый день."), (5.0, 1.5, "Попробуйте.")], 6.0)
+    assert cues == [(0.15, 1.812, "Горячий чай в любую погоду,"), (1.812, 2.55, "каждый день."),
+                    (5.0, 6.0, "Попробуйте.")]  # by their letters: 27 and 12 of 39; cut at the film's end  # fmt: skip
+
+    with filmed(stand, monkeypatch, tmp_path, TALK, "voice", voice="serena") as f:
+        plain = f.join()
+        assert plain["error"] == "" and light_points(f.program, f.media / plain["file"], 1.0, tmp_path) == 0
+        made = len(f.hub.asked())
+
+        on = f.client.update_film(f.film, {"subtitles": True})["film"]
+        assert on["file"] == "" and on["subtitles"] == 1
+        drawn = f.join()
+        film = f.media / drawn["file"]
+        assert drawn["error"] == "" and len(f.hub.asked()) == made  # the line is read once: only the picture is new
+        assert light_points(f.program, film, 1.0, tmp_path) > 20  # while the line is said (0.15 - 2.4 s)
+        assert light_points(f.program, film, 2.8, tmp_path) == 0  # and not after it
+        assert light_points(f.program, film, 4.5, tmp_path) == 0  # nor in the scene the narrator is silent in
+        assert "Audio: aac" in _said(f.program, "-i", str(film)) and _band(f.program, film, 220, 0.3, 1.5) > -30
+        assert "Subtitle" not in _said(f.program, "-i", str(film))  # in the picture: no track beside it
+        assert not list(f.media.glob("*/*.mix.mp4")) and not list(f.media.glob("*/*.cut.mp4"))
+
+        off = f.client.update_film(f.film, {"subtitles": False})["film"]
+        assert off["file"] == "" and off["subtitles"] == 0
+        again = f.join()
+        assert light_points(f.program, f.media / again["file"], 1.0, tmp_path) == 0
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_the_director_is_told_to_name_sounds_that_have_a_shape_of_their_own(stand, monkeypatch, tmp_path):
     """63.2и (DirectorIssues: problem 15, recommendation О): the model of sounds makes a distinct sound well - a

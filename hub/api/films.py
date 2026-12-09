@@ -98,6 +98,7 @@ class Change(Photo):
     music_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
     effects_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
     voice_tempo: float | None = Field(default=None, ge=d.TEMPO[0], le=d.TEMPO[1])  # (63.2в) the narrator's pace
+    subtitles: bool | None = None  # (63.2з) the narrator's lines drawn into the joined film's picture
 
 
 class Scene(BaseModel):

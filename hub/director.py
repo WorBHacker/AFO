@@ -145,7 +145,7 @@ TEMPO = (0.8, 1.25)  # (63.2в) the narrator's pace, of the voice's own: slower 
 FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "status", "error", "file", "fade",
                "tokens", "cost_usd", "checks", "checking", "sound", "voice", "music", "music_words",
                "music_file",
-               "music_db", "effects_db", "voice_tempo")  # fmt: skip
+               "music_db", "effects_db", "voice_tempo", "subtitles")  # fmt: skip
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
                 "reason", "sound_words", "say", "heard", "speaks", "lips", "before",
                 "say_take")  # fmt: skip
@@ -700,7 +700,7 @@ class Director:
 
     # the film's fields that change how its joined file sounds, and nothing of its scenes: another value of one
     # forgets the joined file alone (`change`)
-    HEARD = ("voice", "music", "music_words", "music_db", "effects_db", "voice_tempo")
+    HEARD = ("voice", "music", "music_words", "music_db", "effects_db", "voice_tempo", "subtitles")
 
     @staticmethod
     def _mixed(spec: dict[str, Any]) -> dict[str, Any]:
@@ -713,6 +713,8 @@ class Director:
                 fields[name] = round(min(LEVEL_DB[1], max(LEVEL_DB[0], float(spec[name]))), 1)
         if spec.get("voice_tempo") is not None:
             fields["voice_tempo"] = round(min(TEMPO[1], max(TEMPO[0], float(spec["voice_tempo"]))), 2)
+        if spec.get("subtitles") is not None:  # (63.2з) the narrator's lines drawn into the picture
+            fields["subtitles"] = int(bool(spec["subtitles"]))
         return fields
 
     @staticmethod
@@ -1536,10 +1538,13 @@ class Director:
                           plan["music"], round(seconds))  # fmt: skip
         await self._takes(found, sounds, todo, stop)
         lines, free, note = [], 0.0, ""
-        for path, at in said:
+        spoken = []  # (63.2з) each line as it is said: when it begins, how long its reading is, its words
+        for (path, at), (_at, text, _take) in zip(said, plan["lines"], strict=True):
             begins = max(at + SAY_GAP_S[0], free)
-            free = begins + await asyncio.to_thread(seconds_of, path) + SAY_GAP_S[1]
+            long = await asyncio.to_thread(seconds_of, path)
+            free = begins + long + SAY_GAP_S[1]
             lines.append((path, begins))
+            spoken.append((begins, long, text))
         if lines and free - SAY_GAP_S[1] > seconds + 0.05:
             note = tr("диктор не уместился в фильм на {over} с — сократите его текст",
                       over=f"{free - SAY_GAP_S[1] - seconds:.1f}")  # fmt: skip
@@ -1547,7 +1552,7 @@ class Director:
         # its file is kept all the same (`kept`)
         mixed = [fx for fx in sounds if not fx["out"]]
         return {"lines": lines, "effects": [(fx["path"], fx["at"], fx["seconds"]) for fx in mixed], "music": music,
-                "note": note, "kept": [fx["path"] for fx in sounds]}  # fmt: skip
+                "note": note, "kept": [fx["path"] for fx in sounds], "spoken": spoken}  # fmt: skip
 
     async def _own_heard(self, found: dict[str, Any], scene: dict[str, Any], job: dict[str, Any],
                          hears: dict[str, Any], stop: asyncio.Event) -> dict[str, Any] | None:  # fmt: skip
@@ -1778,6 +1783,7 @@ class Director:
         cut = target.with_name(target.stem + ".cut.mp4") if added else target  # the scenes joined, before the mix
         clips, made = list(clips), None
         said: list[str] = []  # (63.2г) what the join says of the film besides its sound's own note
+        mixed = target  # (63.2з) the film with its sound mixed, before its subtitles are drawn: beside, then
         try:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
             if added:  # the pieces first: (57.4) a speaking scene's lips go where its line is said
@@ -1798,13 +1804,21 @@ class Director:
                 note = "; ".join(filter(None, [made["note"], *said]))
                 used = {p for p, *_ in (*made["lines"], *made["effects"])} | {made["music"]} | set(made["kept"])
                 mute = await self._replaced(film_id, added, made, amiss)
+                # (63.2з; DirectorIssues: recommendation Ф) the narrator's lines as subtitles: the film is mixed
+                # beside first (`mixed`), then its picture is coded anew with them drawn in
+                cues = ffmpeg.captions(made["spoken"], added["seconds"]) if found["subtitles"] else []
+                if cues:
+                    mixed = target.with_name(target.stem + ".mix.mp4")
                 if made["lines"] or made["effects"] or made["music"] or mute:
-                    await self._made(target, stop, lambda program, halt: ffmpeg.dub(
-                        program, cut, target, seconds=added["seconds"], lines=made["lines"], music=made["music"],
+                    await self._made(mixed, stop, lambda program, halt: ffmpeg.dub(
+                        program, cut, mixed, seconds=added["seconds"], lines=made["lines"], music=made["music"],
                         effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute,
                         music_db=found["music_db"], effects_db=found["effects_db"], cancel=halt))  # fmt: skip
                 else:  # (63.2д) the one sound made was left out: nothing is added, the film as it was joined
-                    await asyncio.to_thread(os.replace, cut, target)
+                    await asyncio.to_thread(os.replace, cut, mixed)
+                if cues:
+                    await self._made(target, stop, lambda program, halt: ffmpeg.captioned(
+                        program, mixed, target, cues, cancel=halt))  # fmt: skip
                 await asyncio.to_thread(self._unlink_pieces, film_id, used)
             elif added:  # the scenes' own sound was heard, and nothing is to be added: the film as it was joined
                 await asyncio.to_thread(os.replace, cut, target)
@@ -1816,9 +1830,9 @@ class Director:
             raise DirectorError(str(exc), exc.status) from None
         finally:
             self._stops.pop(film_id, None)
-            if cut != target:
+            for beside in {cut, mixed} - {target}:
                 with contextlib.suppress(OSError):
-                    await asyncio.to_thread(cut.unlink, True)
+                    await asyncio.to_thread(beside.unlink, True)
         # the ones joined before - not the film's improved videos, nor the joined video one of them is being made
         # from: the mask is theirs too (the Studio's audit, А3)
         spare = await self._db.acall(lambda conn: improved(conn, film_id))

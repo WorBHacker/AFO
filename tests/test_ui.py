@@ -864,7 +864,8 @@ class FakeClient:
         self.film_calls.append(("update", film_id, fields))
         kept = {k: v for k, v in fields.items() if k in ("idea", "seconds", "shape", "fade", "checks", "sound",
                                                          "voice", "music", "music_words", "director",
-                                                         "music_db", "effects_db", "voice_tempo")}  # fmt: skip
+                                                         "music_db", "effects_db", "voice_tempo",
+                                                         "subtitles")}  # fmt: skip
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
@@ -19292,6 +19293,39 @@ def test_a_scenes_line_is_read_anew_by_a_click_and_the_narrator_has_a_pace(qapp)
         s.open_sound()
         assert not pace.property("visible")  # no narrator: no pace to choose
         click(window, s.named("soundDone"))
+
+
+def test_the_narrators_subtitles_are_switched_in_the_sound_sheet(qapp):
+    """63.2з (DirectorIssues: recommendation Ф): «Звук фильма…» has «Субтитры» for a film with a narrator - a click
+    tells the hub at once and a note says where the words will stand; a film without a narrator has no such switch;
+    a film not begun keeps it and sends it when it is begun. Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, voice="serena", subtitles=0) as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = s.open_sound()
+        switch = s.named("filmSubtitles")
+        assert switch.property("visible") and not switch.property("checked") and not films.subtitles
+        assert item_saying(sheet.property("contentItem"), "Субтитры") is not None
+        click(window, switch)
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"subtitles": True}))
+        window.grabWindow()
+        assert films.subtitles and switch.property("checked")
+        films.setVoice("")
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        window.grabWindow()
+        assert not switch.property("visible")  # nobody speaks: nothing to write under the picture
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened"))
+
+        films.pick("")  # a film not begun
+        calls = len(client.film_calls)
+        films.setVoice("ryan")
+        films.setSubtitles(True)
+        wait_until(lambda: not s.app.bg.busy)
+        assert films.subtitles and len(client.film_calls) == calls
+        item_named(s.director, "filmIdea").setProperty("text", "Ролик о чайнике")
+        click(window, item_named(s.director, "filmWrite"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1][0] == "write")
+        assert client.film_calls[calls + 1] == ("update", client.films_list[0]["id"], {"subtitles": True})
 
 
 def test_the_films_read_anew_do_not_undo_what_an_event_said(app):
