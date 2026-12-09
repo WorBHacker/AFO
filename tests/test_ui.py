@@ -20179,6 +20179,132 @@ def test_a_video_is_filmed_anew_by_another_cameras_move_by_clicks(qapp):
         quick.close()
 
 
+def camera_stand(qapp, jobs):
+    """The window in the Studio with these done videos ((id, width, height, frames) each) and the camera's parts
+    here: (quick, client, named, opened) - `opened(job)` shows the video and opens «Улучшить…» on it."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+    from hub import ffmpeg
+
+    program = Path(shutil.which("ffmpeg"))
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    app, window = quick.controller, quick.window
+    client = FakeClient()
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX", "tier": "video", "size": 768, "steps": 8,
+                             "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    client.visual_models = lambda: {"models": [], "default": "", "videos": client.visual_videos}
+    month = app.paths.media / "2026-11"
+    month.mkdir(parents=True, exist_ok=True)
+    for job_id, *_size in jobs:
+        clip = month / f"{job_id}.webp"
+        clip.write_bytes(animated_clip(COLOURS[:4]))
+        ffmpeg.to_mp4(program, clip, clip.with_suffix(".mp4"))
+    client.visual_jobs_list = [{"id": job_id, "kind": "video", "prompt": "человек на кухне", "model_id": "ltx",
+                                "status": "done", "seconds": 64.0, "width": w, "height": h, "frames": frames,
+                                "fps": 24, "seed": 1, "error": "", "file": f"2026-11/{job_id}.webp"}
+                               for job_id, w, h, frames in jobs]  # fmt: skip
+    client.enhance_state["parts"] += [
+        {"id": part, "name": name, "licence": "Apache-2.0", "state": "ready", "why": "", "about": "",
+         "size": 3_000_000_000, "disk": 3_100_000_000, "got": 0, "total": 3_000_000_000, "error": ""}
+        for part, name in (("replace", "Замена и дорисовка"), ("camera", "Камера"))]  # fmt: skip
+    for one in client.program_list:
+        one["fresh"] = False
+    app.attach(client, start_events=False)
+    wait_until(lambda: not app.bg.busy)
+    view = app.visual_view
+    view.open("")
+    app.openUi("draw")
+    wait_until(lambda: not app.bg.busy and view.loaded and view.recent)
+    window.resize(1400, 900)
+    window.show()
+    studio = window.findChild(QObject, "studioView")
+    sheet = window.findChild(QObject, "improveSheet")
+
+    def named(name):
+        return window.findChild(QObject, name) or item_named(window.contentItem(), name)
+
+    def opened(job_id):
+        if sheet.property("opened"):
+            sheet.close()
+            wait_until(lambda: not sheet.property("opened"))
+        view.pick(job_id)
+        wait_until(lambda: view.shown_job().get("id") == job_id)
+        click(window, item_named(studio, "visualImprove"))
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        window.grabWindow()
+
+    return quick, client, named, opened
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_larger_video_filmed_by_a_camera_is_enlarged_back_by_the_same_job_by_clicks(qapp):
+    """63.3ж (DirectorIssues Л2, problem 42): ReCamMaster's frame is 832 × 480 - a larger video came back smaller, and
+    nothing said so. Now a move chosen for a larger video sets «×2 быстро» by itself when that part is here - one job
+    films it anew and enlarges it back - and the note says the new size; «Как есть» again is the person's choice, and
+    the note says the video becomes smaller; the move taken off - the size it brought goes with it. A size the person
+    chose stays. The part not here - nothing set, the note says how. A video of the camera's frame or smaller - as
+    before. Real QML, mouse clicks, no screen."""
+    quick, client, named, opened = camera_stand(qapp, [("large", 1280, 704, 81), ("small", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        sharp = next(p for p in client.enhance_state["parts"] if p["id"] == "sharp")
+        sharp["state"] = "ready"
+        opened("large")
+        go, note = named("improveGo"), named("improveNote")
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in")
+        window.grabWindow()
+        assert improve.size == "sharp"  # set by itself: the video is larger than the camera's frame
+        assert "до 1664 × 960" in note.property("text") and "тем же заданием" in note.property("text")
+        assert sorted(p["id"] for p in improve.parts if p["needed"]) == ["camera", "replace", "sharp"]
+        click(window, item_saying(named("improveSize"), "Как есть"))  # the person's choice: smaller, and said so
+        wait_until(lambda: improve.size == "")
+        window.grabWindow()
+        assert "меньше нынешнего 1280 × 704" in note.property("text") and "×2 быстро" in note.property("text")
+        click(window, item_saying(named("improveCamera"), "Отъезд"))  # another move: the person's «Как есть» stays
+        wait_until(lambda: improve.camera == "zoom_out")
+        assert improve.size == ""
+        click(window, item_saying(named("improveCamera"), "Как есть"))
+        wait_until(lambda: improve.camera == "")
+        click(window, item_saying(named("improveCamera"), "Наезд"))  # asked anew: set again
+        wait_until(lambda: improve.camera == "zoom_in" and improve.size == "sharp")
+        click(window, item_saying(named("improveCamera"), "Как есть"))  # the move off: the size it brought too
+        wait_until(lambda: improve.camera == "")
+        assert improve.size == ""
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in" and improve.size == "sharp")
+        window.grabWindow()
+        assert go.property("enabled"), named("improveNeed").property("text")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        assert client.visual_calls[-1] == ("improve", {"from_job": "large", "size": "sharp", "motion": None,
+                                                       "camera": {"move": "zoom_in"}})  # fmt: skip
+
+        sharp["state"] = "missing"  # the part not here: nothing is set that would ask for a download
+        opened("large")
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in")
+        window.grabWindow()
+        assert improve.size == "" and "меньше нынешнего 1280 × 704" in note.property("text")
+        assert go.property("enabled")
+
+        sharp["state"] = "ready"
+        opened("small")  # not larger than the camera's frame: as before
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in")
+        window.grabWindow()
+        assert improve.size == "" and "Кадр станет 832 × 480, длина и звук останутся." in note.property("text")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_model_whose_licence_forbids_commercial_use_is_fetched_after_a_warning_by_clicks(qapp):
     """62 (the user's word 2026-11-21): the hub refuses a download whose licence forbids commercial use unless the
     person agreed (code «licence»); the window then asks - over the sheet it was asked from - what the licence is,

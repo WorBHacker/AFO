@@ -46,6 +46,7 @@ CAMERAS = [("", N_("Как есть")), ("pan_right", N_("Панорама вп�
            ("zoom_out", N_("Отъезд")), ("rise", N_("Подъём")), ("sink", N_("Спуск")), ("arc_left", N_("Облёт влево")),
            ("arc_right", N_("Облёт вправо"))]  # fmt: skip
 CAMERA_FRAMES, CAMERA_MIN = 81, 21
+CAMERA_SIZE = (832, 480)  # its only frame: a larger video comes back smaller - or (63.3ж) enlarged by the same job
 # (56 probe) the models loaded ≈ 20 s, then ≈ 0.23 s a frame: the face's points 0.15, the mouth and its pasting 0.08
 LIPS_LOAD_S, LIPS_FRAME_S = 20.0, 0.25
 
@@ -126,6 +127,8 @@ class EnhanceView(QObject):
         self._lips, self._voice, self._sound = "", "", None
         # (59) «Камера»: "" | a move; whether the video is wide (its frame is ReCamMaster's 832 × 480)
         self._camera, self._wide = "", True
+        # (63.3ж) the video's own frame (0 × 0 - not known: a film's); whether «×2 быстро» was set by the camera
+        self._side, self._camera_size = (0, 0), False
 
     def _drawing(self) -> bool:
         return self._subject in DRAWN or bool(self._canvas)
@@ -136,6 +139,10 @@ class EnhanceView(QObject):
 
     def _chosen(self) -> bool:
         return bool(self._size or self._motion or self._subject or self._canvas or self._lips or self._camera)
+
+    def _larger(self) -> bool:
+        """(63.3ж) The video has more in its frame than the camera's 832 × 480: filmed anew it comes back smaller."""
+        return self._side[0] * self._side[1] > CAMERA_SIZE[0] * CAMERA_SIZE[1]
 
     # ================= for QML =================
 
@@ -344,9 +351,17 @@ class EnhanceView(QObject):
         """What the choice does, besides the new video beside the source."""
         notes = []
         if self._camera:  # (59.1: the room around the man drawn as it would be; 832 × 480, 81 frames)
-            notes.append(tr("Ролик переснимется: камера пойдёт по-новому, а то, чего не было в кадре, дорисуется. "
-                            "Кадр станет 832 × 480, длина и звук останутся. Около {minutes} мин.",
-                            minutes=CAMERA_MIN))  # fmt: skip
+            notes.append(tr("Ролик переснимется: камера пойдёт по-новому, а то, чего не было в кадре, дорисуется."))
+            if self._size:  # (63.3ж) enlarged back by the same job
+                notes.append(tr("Кадр станет 832 × 480 и тем же заданием увеличится вдвое — до 1664 × 960; длина и "
+                                "звук останутся."))  # fmt: skip
+            elif self._larger():
+                notes.append(tr("Кадр станет 832 × 480 — меньше нынешнего {width} × {height}: выберите «×2 быстро» "
+                                "в «Размере», и ролик увеличится обратно тем же заданием. Длина и звук останутся.",
+                                width=self._side[0], height=self._side[1]))  # fmt: skip
+            else:
+                notes.append(tr("Кадр станет 832 × 480, длина и звук останутся."))
+            notes.append(tr("Около {minutes} мин.", minutes=CAMERA_MIN))
         if self._lips:
             if self._lips == "clip":
                 notes.append(tr("Рот человека в кадре задвигается под голос — звук ролика."))
@@ -440,9 +455,9 @@ class EnhanceView(QObject):
     # ================= what the person does =================
 
     def _open(self, target: dict[str, str], title: str, *, fps: int = 24, frames: int = 0,
-              sound: bool | None = None, wide: bool = True) -> None:  # fmt: skip
+              sound: bool | None = None, wide: bool = True, side: tuple[int, int] = (0, 0)) -> None:  # fmt: skip
         self._target, self._title, self._size, self._motion = target, title, "", ""
-        self._stretch = False
+        self._stretch, self._side, self._camera_size = False, side, False
         self._subject, self._moment, self._point, self._frame, self._frame_note = "", 0.0, None, 0, ""
         self._canvas, self._words, self._fast, self._fps, self._frames = "", "", True, fps, frames
         self._lips, self._voice, self._sound = "", "", sound
@@ -457,9 +472,10 @@ class EnhanceView(QObject):
         job = self.app.visual_view.shown_job()
         if job.get("kind") == "video" and job.get("status") == "done" and job.get("id"):
             heard = bool(job.get("sound")) or bool((job.get("enhance") or {}).get("sound"))
+            side = (int(job.get("width") or 0), int(job.get("height") or 0))
             self._open({"from_job": job["id"]}, tr("Ролик: {prompt}", prompt=job.get("prompt", "")),
                        fps=int(job.get("fps") or 24), frames=int(job.get("frames") or 0), sound=heard,
-                       wide=int(job.get("width") or 0) > int(job.get("height") or 0))  # fmt: skip
+                       wide=side[0] > side[1], side=side)  # fmt: skip
 
     @Slot()
     def openFilm(self) -> None:
@@ -472,6 +488,7 @@ class EnhanceView(QObject):
     @Slot(str)
     def setSize(self, size: str) -> None:
         self._size = size if size in {k for k, _n in SIZES} else ""
+        self._camera_size = False  # (63.3ж) the person's own choice now
         self._take(self._state)
 
     @Slot(str)
@@ -524,10 +541,18 @@ class EnhanceView(QObject):
     @Slot(str)
     def setCamera(self, camera: str) -> None:
         """(59) «Как есть» | one of ReCamMaster's moves - the video filmed anew; one thing at a time with «Предмет»,
-        «Формат» and «Губы»."""
+        «Формат» and «Губы». (63.3ж) A video larger than its 832 × 480 comes back smaller: «×2 быстро» is set with
+        the move - one job films it anew and enlarges it back - when that part is here and no size is chosen; the
+        move taken off, the size it brought goes with it; a size the person chose stays theirs."""
+        before = self._camera
         self._camera = camera if camera in {k for k, _n in CAMERAS} and self.canCamera else ""
         if self._camera:
             self._subject, self._canvas, self._lips = "", "", ""
+            if (not before and not self._size and self._larger()
+                    and self._part("sharp").get("state") == "ready"):  # fmt: skip
+                self._size, self._camera_size = "sharp", True
+        elif self._camera_size:
+            self._size, self._camera_size = "", False
         self._take(self._state)
 
     @Slot(str)

@@ -382,6 +382,43 @@ def test_a_video_is_filmed_anew_by_another_cameras_move(drawn, tmp_path, monkeyp
     assert not (tmp_path / "stopped.mp4").exists() and not list(tmp_path.glob(".*.work"))
 
 
+def sharp_here(hub, monkeypatch):  # noqa: F811
+    """«Быстрое увеличение» on the disk - the stand-in of tests/fake_enhance.py, as `drawn` puts RIFE."""
+    sharp = enhance.folder(hub.app.state.enhance.tools, "sharp")
+    (sharp / "models").mkdir(parents=True)
+    (sharp / "realesrgan-ncnn-vulkan.exe").write_bytes(b"MZ realesrgan")
+    (sharp / "models" / f"{enhance.SHARP_MODEL}.param").write_bytes(b"param")
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_a_video_filmed_anew_by_a_camera_comes_back_twice_as_large_in_the_same_job(drawn, tmp_path, monkeypatch):
+    """63.3ж (DirectorIssues Л2, problem 42): ReCamMaster's frame is 832 × 480 - a larger video came back smaller,
+    and its size was a second job's. «Камера» with «×2 быстро» is one job: filmed anew, its own count of frames back,
+    then each frame enlarged - the new video 1664 × 960, its length and sound its own."""
+    hub = drawn  # noqa: F811
+    sharp_here(hub, monkeypatch)
+    assert hub.post("/v1/enhance/parts/camera").status_code == 200
+    deadline = time.monotonic() + 60
+    while next(p for p in hub.get("/v1/enhance").json()["parts"] if p["id"] == "camera")["state"] != "ready":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    source_id = a_wide_job(hub, 30, width=192, height=108)
+    asked = hub.post("/v1/visual/improve", json={"from_job": source_id, "camera": {"move": "zoom_out"},
+                                                 "size": "sharp"})  # fmt: skip
+    assert asked.status_code == 200, asked.text
+    job = asked.json()["job"]
+    assert (job["width"], job["height"]) == (1664, 960) and job["enhance"]["size"] == "sharp"
+    done = wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=120)
+    assert done["status"] == "done" and done["frames"] == 30, done
+    (plan,) = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("camera-*.json")]
+    assert plan["move"] == 6 and Path(plan["frames"][0]).parent.name == "given"  # RIFE's 81 of its 30 first
+    programs = [json.loads(line)["program"] for line in (tmp_path / "programs.jsonl").read_text("utf-8").splitlines()]
+    assert programs == ["rife-ncnn-vulkan.exe", "realesrgan-ncnn-vulkan.exe"]  # enlarged after the camera, at once
+    shown = described(hub.app.state.visual.media / done["file"])
+    assert shown["size"] == (1664, 960) and shown["sound"] and abs(shown["seconds"] - 30 / 24) < 0.1
+    assert not [p for p in hub.app.state.visual.media.rglob("*") if p.name.startswith(".")]
+
+
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
 def test_the_edges_are_drawn_to_another_format_and_a_stop_leaves_nothing(drawn, tmp_path, monkeypatch):
     """58.3-58.4: «Формат 9:16» - no object to find, the source in the middle of a taller frame, the edges drawn
