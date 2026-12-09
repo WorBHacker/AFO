@@ -19111,6 +19111,59 @@ def test_the_films_music_and_scene_sounds_have_their_levels_in_the_sound_sheet(q
         assert films.effectsDb == 4.0
 
 
+def test_a_scenes_sheet_says_that_its_line_is_longer_than_the_scene(qapp):
+    """63.2г (DirectorIssues: problems 21 and 37, recommendations Ц and З2): a line written by hand longer than its
+    scene was found out from the joined film - the last scene's cut at the film's end, a speaking scene's lips
+    standing while the voice went on. Now the scene's sheet says it as the line is typed: about how long it is read,
+    how long the scene goes, and what follows - by the scene's place and by «Говорит в кадре»; a line that has its
+    room, and a film without a narrator, say nothing. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QObject
+
+    scenes = film_scenes("done", "done", "done", "done", s1={"say": "Тёплый свет для дома"})
+    with sound_sheet(qapp, voice="serena", scenes=scenes) as s:
+        films, window = s.films, s.window
+        sheet = window.findChild(QObject, "sceneSheet")
+
+        def opened(n):
+            click(window, item_named(s.director, f"filmEdit_{n}"))
+            wait_until(lambda: sheet.property("opened"))
+            window.grabWindow()
+            return window.findChild(QObject, "sceneSay"), window.findChild(QObject, "sceneSayNote")
+
+        def closed():
+            click(window, window.findChild(QObject, "sceneCancel"))
+            wait_until(lambda: not sheet.property("opened"))
+
+        line, note = opened(1)  # 4 s: a line of 20 letters is read in under two
+        assert line.property("text") == "Тёплый свет для дома" and not note.property("visible")
+        line.setProperty("text", "Тёплый свет для дома, который остаётся с вами на долгие годы и ещё дольше")
+        window.grabWindow()
+        assert note.property("visible")
+        assert note.property("text") == (
+            "Реплика читается около 6,1 с, а сцена идёт 4 с: диктор договорит уже в следующей сцене, и её реплика "
+            "начнётся позже. Сократите реплику или сделайте сцену длиннее.")  # fmt: skip
+        click(window, window.findChild(QObject, "sceneSpeaks"))  # the person in the frame says it
+        window.grabWindow()
+        assert "губы остановятся раньше голоса" in note.property("text")
+        click(window, item_saying(window.findChild(QObject, "sceneLength"), "5 с"))  # a longer scene: still short
+        window.grabWindow()
+        assert "а сцена идёт 5 с" in note.property("text")
+        line.setProperty("text", "Тёплый свет для дома на долгие годы")
+        window.grabWindow()
+        assert not note.property("visible") and note.property("text") == ""
+        closed()
+
+        line, note = opened(4)  # the film's last scene, 3 s
+        line.setProperty("text", "Лампа, которая остаётся с вами на долгие годы и ещё дольше")
+        window.grabWindow()
+        assert note.property("visible") and "сцена последняя — ролик кончится раньше" in note.property("text")
+        closed()
+        assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) != ""
+        films.setVoice("")  # no narrator: nobody reads the line
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) == ""
+
+
 def test_the_films_read_anew_do_not_undo_what_an_event_said(app):
     """The Studio's audit, Б19: the answer of `GET /v1/films` replaced what the window knew of the films, whatever
     had come meanwhile - «пишу сценарий…» again over a script an event had brought, a film begun meanwhile gone from

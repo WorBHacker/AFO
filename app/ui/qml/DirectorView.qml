@@ -451,6 +451,14 @@ Item {
                 height: 48
                 placeholder: qsTr("Пусто — диктор в этой сцене молчит. Около 11 знаков на секунду сцены")
             }
+            Note {  // (63.2г) a line longer than its scene - said here, before the film is joined
+                objectName: "sceneSayNote"
+                visible: sceneSay.visible && text !== ""
+                width: sceneSheet.availableWidth
+                text: sceneSheet.opened ? Films.sayNote(sceneSheet.n, sceneSay.text, sceneSheet.length,
+                                                        sceneSpeaks.checked) : ""
+                color: Theme.p.warn
+            }
             OnOff {  // 57.4: the line said by the person in the frame - «Губы под голос» when the film is joined
                 id: sceneSpeaks
                 objectName: "sceneSpeaks"

@@ -55,7 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 from common.picture_sizes import SECONDS, frames_for, scene_modes
 
 from . import audio_cpp, enhance, ffmpeg, hearing, model_settings, visual
@@ -134,6 +134,7 @@ MUSIC = ("", "made", "file")  # films.music: none, made by its description, the 
 MUSIC_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")
 MUSIC_BYTES = 200 << 20
 SAY_GAP_S = (0.15, 0.25)  # a line begins this long after its scene does, and this long after the line before ends
+SAY_OVER_S = 0.3  # (63.2г) a speaking scene's line this much longer than the scene is said: the lips stop before it
 FX_TAKES = 3  # (53.13) a scene's made sound that is not right is made again, by the next seed: so many takes at most
 HEAR_USD = 0.2  # what the director's model's words on the sounds of one joining may cost
 HEAR_TIMEOUT_S = 60.0  # one answer of it
@@ -1316,16 +1317,23 @@ class Director:
         return [(k, said.index(k), found["scenes"][k], jobs[k], starts[k], lengths[k]) for k in speaking]
 
     async def _lips(self, found: dict[str, Any], plan: dict[str, Any], lines: list[tuple[Path, float]],
-                    clips: list[tuple[Path, float]], stop: asyncio.Event) -> None:  # fmt: skip
+                    clips: list[tuple[Path, float]], stop: asyncio.Event) -> list[str]:  # fmt: skip
         """(57.4) The speaking scenes' clips in `clips` in place of their own: each through «Губы под голос», a job
         of the Studio's in turn with the rest - the card is the Studio's for it. Its voice is its line where the
         film says it (`lines`: the narrator's, placed), silence around it, as long as the scene; its sound stays the
-        clip's own. One made before from the same clip and the same line is taken again."""
-        film_id = found["id"]
+        clip's own. One made before from the same clip and the same line is taken again. (63.2г; DirectorIssues:
+        problem 37, recommendation З2) What is to be said of them: a line that goes on past its scene - the voice is
+        heard in the next one, where no mouth moves to it; the film's last scene is not said here - its line is cut
+        with the film (`_pieces`: «диктор не уместился»)."""
+        film_id, notes = found["id"], []
         for k, line, scene, job, at, seconds in plan["lips"]:
             if stop.is_set():
                 raise SoundError(tr("остановлено"))
             voice, begins = lines[line]
+            over = begins + await asyncio.to_thread(seconds_of, voice) - (at + seconds)
+            if over > SAY_OVER_S and k != len(clips) - 1:
+                notes.append(tr("сцена {n}: реплика длиннее сцены на {over} с — губы остановятся раньше голоса",
+                                n=scene["n"], over=decimal(f"{over:.1f}")))  # fmt: skip
             offset = round(max(0.0, begins - at), 3)
             key = hashlib.sha256(repr((job["id"], voice.name, offset, round(seconds, 3))).encode()).hexdigest()[:16]
             kept = scene["lips"]
@@ -1341,6 +1349,7 @@ class Director:
                 raise visual.VisualError(tr("губы сцены {n} не сделаны: {error}", n=scene["n"],
                                             error=tr("видео не собрано")))  # fmt: skip
             clips[k] = (path, clips[k][1])
+        return notes
 
     async def _lipped(self, found: dict[str, Any], scene: dict[str, Any], job: dict[str, Any], voice: Path,
                       offset: float, seconds: float, stop: asyncio.Event) -> dict[str, Any]:  # fmt: skip
@@ -1645,6 +1654,7 @@ class Director:
         target, note = self.media / name, ""
         cut = target.with_name(target.stem + ".cut.mp4") if added else target  # the scenes joined, before the mix
         clips, made = list(clips), None
+        said: list[str] = []  # (63.2г) what the join says of the film besides its sound's own note
         try:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
             if added:  # the pieces first: (57.4) a speaking scene's lips go where its line is said
@@ -1655,14 +1665,14 @@ class Director:
                 if added["lines"] or added["effects"] or added["music"]:
                     made = await self._pieces(found, added, stop)
                 if added["lips"] and made is not None:
-                    await self._lips(found, added, made["lines"], clips, stop)
+                    said += await self._lips(found, added, made["lines"], clips, stop)
             stop = self._stops.get(film_id)  # the film's «Стоп» (С8: with nothing added too)
             await self._made(cut, stop, lambda program, halt: ffmpeg.join(program, clips, cut, fps=fps, fade_s=fade,
                                                                           cancel=halt))  # fmt: skip
             if stop is not None and stop.is_set():  # «Стоп» as the join ended
                 raise SoundError(tr("остановлено"))
             if added and made is not None:
-                note = made["note"]
+                note = "; ".join(filter(None, [made["note"], *said]))
                 used = {p for p, *_ in (*made["lines"], *made["effects"])} | {made["music"]} | set(made["kept"])
                 mute = await self._replaced(film_id, added, made, amiss)
                 if made["lines"] or made["effects"] or made["music"] or mute:

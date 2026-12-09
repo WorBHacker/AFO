@@ -42,6 +42,8 @@ SCENE_LENGTHS = [("2", N_("2 с")), ("3", N_("3 с")), ("4", N_("4 с")), ("5", 
 JOINTS = [("cut", N_("Встык")), ("fade", N_("Плавно"))]
 MUSICS = [("", N_("Нет")), ("made", N_("По описанию")), ("file", N_("Свой файл"))]  # (53.6) the film's music
 LEVEL_DB = (-12.0, 12.0)  # (63.2а) how far a level of the film's mix goes from the usual, dB: as the hub's
+SAY_CPS = 12.0  # (63.2г) characters a second the narrator's voices read: the hub's audio_cpp.SPEECH_CPS
+SAY_OVER_S = 0.5  # a line read this much longer than its scene goes is said in the scene's sheet
 FADE_S = 0.5  # «Плавно»: a cross-fade at each joint
 BUSY = ("writing", "filming", "joining")
 
@@ -403,6 +405,31 @@ class FilmView(QObject):
         if not whole:
             return tr("как обычно")
         return tr("громче на {db} дБ", db=whole) if whole > 0 else tr("тише на {db} дБ", db=-whole)
+
+    @Slot(int, str, str, bool, result=str)
+    def sayNote(self, n: int, say: str, length: str, speaks: bool) -> str:
+        """(63.2г; DirectorIssues: problems 21 and 37) What a scene's sheet says of a line too long for its scene,
+        before the film is joined - it was found out from the joined film, or not at all: about how long the line
+        is read, how long the scene goes (`length`: as the sheet has it, "" - as the scene is), and what follows -
+        the last scene's line is cut with the film, a speaking scene's lips stop before the voice does, any other
+        line goes on into the next scene. "" - the line has its room, or the film has no narrator."""
+        scenes = self._scenes()
+        scene = next((s for s in scenes if s["n"] == n), None)
+        text = " ".join(say.split())
+        if scene is None or not text or not self.voice:
+            return ""
+        have = float(length) if length else (scene["frames"] - 1) / self._fps()
+        need = len(text) / SAY_CPS
+        if need <= have + SAY_OVER_S:
+            return ""
+        if n == scenes[-1]["n"]:
+            then = tr("сцена последняя — ролик кончится раньше, чем прозвучит вся реплика")
+        elif speaks:
+            then = tr("губы остановятся раньше голоса")
+        else:
+            then = tr("диктор договорит уже в следующей сцене, и её реплика начнётся позже")
+        return tr("Реплика читается около {need}, а сцена идёт {have}: {then}. Сократите реплику или сделайте "
+                  "сцену длиннее.", need=length_text(need), have=length_text(have), then=then)  # fmt: skip
 
     @Property(bool, notify=changed)
     def addsSound(self) -> bool:

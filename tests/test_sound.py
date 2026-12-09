@@ -1266,6 +1266,17 @@ def test_a_scene_that_speaks_has_its_narrators_line_said_by_the_person_in_its_fr
         other = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"], timeout=60)
         assert len(lipped()) == 2 and other["scenes"][2]["lips"]["job"] != lips["job"] and other["error"] == ""
 
+        # (63.2г; DirectorIssues: problem 37, recommendation З2) a speaking scene whose line is longer than the scene:
+        # the voice goes on into the next scene, where no mouth moves to it. The film was joined with not a word
+        # of it; now the join says so - and the film is joined all the same
+        long = "Дождь не страшен, когда на вас такой дождевик, как наш."  # 4.6 s read, in a scene of 3
+        client.update_scene(film_id, 1, {"say": long, "speaks": True})
+        client.join_film(film_id)
+        over = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"], timeout=60)
+        assert "сцена 1: реплика длиннее сцены на 1,7 с — губы остановятся раньше голоса" in over["error"]
+        assert len(lipped()) == 3 and "диктор не уместился" not in over["error"]
+        client.update_scene(film_id, 1, {"say": "Дождь не страшен.", "speaks": False})
+
         child = tmp_path / "child.pid"  # «Стоп» while the lips are made: the engine and its child killed
         monkeypatch.setenv("FAKE_ENGINE_SLOW", "60")
         monkeypatch.setenv("FAKE_ENGINE_CHILD", str(child))
