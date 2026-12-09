@@ -503,8 +503,8 @@
 - `app/ui/qml/Kbd.qml` — подсказка клавиш
 - `app/ui/qml/KeysSection.qml` — раздел ключей API агента
 - `app/ui/qml/LiveGlass.qml` — живое стекло: то, что под ним, размыто, затемнено и окрашено как застывшее; только на
-  графике — под окнами по центру, меню, окнами капсулы и полем ввода (Д7.2); с `AFO_LIQUID_GLASS=1` — liquid glass
-  (Д11, проба): линза у края и свет кромки
+  графике — под окнами по центру, меню, окнами капсулы и полем ввода (Д7.2); это liquid glass (Д11, путь 1 Т15):
+  линза у края, свет кромки и тонкая обводка, если её просит владелец (`edge`)
 - `app/ui/qml/shaders/` — шейдеры liquid glass (Д11): `liquid.frag` (линза), `rim.frag` (кромка) и готовые `.qsb`;
   после правки `.frag` — `pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -o X.frag.qsb X.frag`
 - `app/ui/qml/LiveImage.qml` — кадр рисунка «живого элемента» по часам `Live` (Д10.0)
@@ -726,9 +726,8 @@
 - `tests/stress/__init__.py` — пакет стенда
 - `tests/stress/conftest.py` — настройка стенда и пределы
 - `tests/stress/render.py` — замер отрисовки окна на экране: процессор, встроенная графика, видеокарта (Design.md,
-  Д6.1); способы `intel-plain`, `card-plain` — та же графика без украшений (Д7.6), `intel-liquid`, `card-liquid` —
-  с liquid glass (Д11.3) — `python -m tests.stress.render
-  <файл.json> [способы]`, не тест
+  Д6.1); способы `intel-plain`, `card-plain` — та же графика без украшений (Д7.6); стекло графики — liquid glass
+  (Д11) — `python -m tests.stress.render <файл.json> [способы]`, не тест
 - `tests/stress/stand.py` — общие части стенда
 - `tests/stress/test_chat.py` — длинный чат: 1000 сообщений
 - `tests/stress/test_editor_typing.py` — редактор на файле 1 МБ

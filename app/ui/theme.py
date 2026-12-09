@@ -7,7 +7,6 @@ shows HTML listens to `changed` and renders again.
 
 from __future__ import annotations
 
-import os
 import re
 import sys
 from dataclasses import asdict
@@ -23,7 +22,6 @@ MODES = ["system", "light", "dark"]
 # moves (Design.md, Д1.5): "system" - as Windows says, "on", "off" - nothing moves; app.ini's ui/motion, read at the
 # start and changed from «Настройки → Вид» (Д2.3) - at once, the window is not opened again
 MOTIONS = ["system", "on", "off"]
-LIQUID_ENV = "AFO_LIQUID_GLASS"  # «1»: the live glass drawn as liquid glass (Design.md, Д11, a probe)
 SPI_GETCLIENTAREAANIMATION = 0x1042
 
 
@@ -98,8 +96,6 @@ class Theme(QObject):
         self._set_motion(motion)
         # what draws the window, chosen before it (app/ui/graphics.py): not the processor - graphics
         self._effects = QQuickWindow.sceneGraphBackend() != "software"
-        # liquid glass (Design.md, Д11) - a probe so far: asked for by AFO_LIQUID_GLASS=1, drawn by graphics only
-        self._liquid = self._effects and os.environ.get(LIQUID_ENV) == "1"
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -201,14 +197,9 @@ class Theme(QObject):
     @Property(bool, constant=True)
     def effects(self) -> bool:
         """Drawn by graphics, not by the processor (Design.md, Д7.1): what only graphics draws comes so - a video by
-        Qt's VideoOutput (Д6.8), later the live glass. One for the run: the drawing is chosen before the window."""
+        Qt's VideoOutput (Д6.8), the live glass, liquid (Д7.2, Д11). One for the run: the drawing is chosen before the
+        window."""
         return self._effects
-
-    @Property(bool, constant=True)
-    def liquid(self) -> bool:
-        """The live glass drawn as liquid glass (Design.md, Д11): bent near its edge as a thick lens, its rim catching
-        the light. Only where the live glass is (graphics); one for the run."""
-        return self._liquid
 
     @Property(str, notify=motionChanged)
     def motion(self) -> str:

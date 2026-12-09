@@ -1,16 +1,17 @@
 import QtQuick
 import QtQuick.Effects
 
-// Live glass (Design.md, Д7.2): what lies under an item, blurred as it changes, then dimmed and tinted as the frozen
-// glass is (frost_dim, frost - a word on it reads at 4.5:1 over white as over black). Made only in a window drawn by
-// graphics (Theme.effects), by a Loader of its owner while the owner is seen: the processor has no live blur - its
-// dialogs stand on the frozen picture (Frosted.qml), its menus on their colour. `source`: what lies under it - by
+// Live glass (Design.md, Д7.2, Д11): what lies under an item, blurred as it changes, then dimmed and tinted as the
+// frozen glass is (frost_dim, frost - a word on it reads at 4.5:1 over white as over black). Made only in a window
+// drawn by graphics (Theme.effects), by a Loader of its owner while the owner is seen: the processor has no live blur -
+// its dialogs stand on the frozen picture (Frosted.qml), its menus on their colour. `source`: what lies under it - by
 // default the window's content (Main.qml's `windowContent`: the ground, the navigator, the work), never the popups'
-// layer, which would look at itself; the input's card - the conversation under it. `base`: what shows where the
-// source has nothing; `edge`: a hairline round it, drawn over the glass (an owner's own border is under it).
-// Liquid glass (Design.md, Д11; Theme.liquid): the blur goes through shaders/liquid.frag - bent near the edge as a
-// thick lens - and shaders/rim.frag lays the light its rim catches over the tint. Their .qsb are compiled once and
-// kept with them: pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -o <name>.frag.qsb <name>.frag
+// layer, which would look at itself; the input's card - the conversation under it. `base`: what shows where the source
+// has nothing; `edge`: a hairline round it, drawn over the glass (an owner's own border is under it). It is liquid
+// glass (Д11, the user's choice of 2026-12-09, Т15): the blur goes through shaders/liquid.frag - bent near the edge
+// as a thick lens, tinted - and shaders/rim.frag lays the light its rim catches over the tint. Their .qsb are
+// compiled once and kept with them:
+//     pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -o <name>.frag.qsb <name>.frag
 Item {
     id: glass
     objectName: "liveGlass"
@@ -18,7 +19,6 @@ Item {
     property real radius: 0
     property color base: Theme.p.window
     property color edge: "transparent"
-    property bool liquid: Theme.liquid
     readonly property Item under: source || content(Window.contentItem)
 
     function premultiplied(colour) {
@@ -61,16 +61,6 @@ Item {
         textureSize: Qt.size(Math.max(1, Math.round(width / 2)), Math.max(1, Math.round(height / 2)))
         visible: false
     }
-    Item {
-        id: corners
-        anchors.fill: parent
-        layer.enabled: true
-        visible: false
-        Rectangle {
-            anchors.fill: parent
-            radius: glass.radius
-        }
-    }
     MultiEffect {
         objectName: "liveBlur"
         anchors.fill: parent
@@ -79,11 +69,7 @@ Item {
         blurEnabled: true
         blurMax: 32
         blur: 1
-        maskEnabled: !glass.liquid // the lens cuts the corners itself
-        maskSource: corners
-        maskThresholdMin: 0.5
-        maskSpreadAtMin: 1
-        layer.enabled: glass.liquid
+        layer.enabled: true // the lens cuts the corners itself
         layer.effect: ShaderEffect {
             objectName: "liquidLens"
             readonly property size extent: Qt.size(width, height)
@@ -99,32 +85,23 @@ Item {
             fragmentShader: "shaders/liquid.frag.qsb"
         }
     }
-    // the tint of the plain live glass (the liquid one's lens draws its own)
-    Rectangle {
+    // the light the glass's rim catches: over the tint, within a few points of the edge, where no word stands
+    ShaderEffect {
+        objectName: "liquidRim"
         anchors.fill: parent
-        radius: glass.radius
-        color: Theme.p.frost_dim
-        visible: !glass.liquid
+        readonly property size extent: Qt.size(width, height)
+        readonly property real radius: glass.radius
+        readonly property real glow: Theme.gap.md
+        readonly property real strength: Theme.p.dark ? 0.32 : 0.9
+        readonly property color light: "#ffffff"
+        fragmentShader: "shaders/rim.frag.qsb"
     }
     Rectangle {
+        objectName: "glassEdge"
         anchors.fill: parent
         radius: glass.radius
-        color: Theme.p.frost
+        color: "transparent"
         border.color: glass.edge
-        visible: !glass.liquid
-    }
-    // the light the liquid glass's rim catches: over the tint, within a few points of the edge, where no word stands
-    Loader {
-        anchors.fill: parent
-        active: glass.liquid
-        sourceComponent: ShaderEffect {
-            objectName: "liquidRim"
-            readonly property size extent: Qt.size(width, height)
-            readonly property real radius: glass.radius
-            readonly property real glow: Theme.gap.md
-            readonly property real strength: Theme.p.dark ? 0.32 : 0.9
-            readonly property color light: "#ffffff"
-            fragmentShader: "shaders/rim.frag.qsb"
-        }
+        visible: glass.edge.a > 0
     }
 }
