@@ -28,11 +28,7 @@ Item {
         height: 36
         hoverEnabled: true
         onClicked: Projects.projectList.length ? panel.projectMenuRequested(picker) : panel.addRequested()
-        background: Rectangle {
-            radius: Theme.radius.md
-            color: picker.hovered ? Theme.p.card_hover : Theme.p.card
-            border.color: Theme.p.hairline
-        }
+        background: ButtonGlass { hovered: picker.hovered; down: picker.down }  // glass, a capsule (Д15.8)
         contentItem: Item {
             Icon {
                 x: 10
@@ -113,10 +109,12 @@ Item {
                     else
                         Projects.search(searchField.text, regexToggle.checked, caseToggle.checked)
                 }
-                background: Rectangle {
-                    radius: Theme.radius.md
-                    color: toggle.checked ? Theme.p.item_selected : (toggle.hovered ? Theme.p.item_hover : "transparent")
-                    border.color: toggle.checked ? Theme.p.accent : "transparent"
+                background: ButtonGlass {
+                    quiet: true
+                    hovered: toggle.hovered
+                    down: toggle.down
+                    chosen: toggle.checked
+                    line: toggle.checked ? Theme.p.accent : "transparent"
                 }
                 contentItem: Text {
                     text: toggle.text

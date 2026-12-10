@@ -69,10 +69,12 @@ Rectangle {
         hoverEnabled: true
         focusPolicy: Qt.NoFocus  // the field keeps the focus: Enter, F3 and Esc go on working
         anchors.verticalCenter: parent.verticalCenter
-        background: Rectangle {
-            radius: Theme.radius.md
-            color: toggle.checked ? Theme.p.selection : toggle.hovered ? Theme.p.item_hover : "transparent"
-            border.color: toggle.checked ? Theme.p.accent : "transparent"
+        background: ButtonGlass {
+            quiet: true
+            hovered: toggle.hovered
+            down: toggle.down
+            chosen: toggle.checked
+            line: toggle.checked ? Theme.p.accent : "transparent"
         }
         contentItem: Text {
             text: toggle.text

@@ -44,7 +44,7 @@ Rectangle {
             implicitWidth: copyRow.implicitWidth + 16
             hoverEnabled: true
             onClicked: { App.copy(block.info.code || ""); done = true; reset.restart() }
-            background: Rectangle { radius: Theme.radius.sm; color: copy.hovered || copy.done ? Theme.p.item_hover : "transparent" }
+            background: ButtonGlass { quiet: true; hovered: copy.hovered || copy.done; down: copy.down }
             contentItem: Item {
                 Row {
                     id: copyRow

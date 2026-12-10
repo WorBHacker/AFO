@@ -839,11 +839,7 @@ Item {
                                                 implicitHeight: 20
                                                 hoverEnabled: true
                                                 onClicked: Projects.openPort(modelData)
-                                                background: Rectangle {
-                                                    radius: Theme.radius.sm
-                                                    color: port.hovered ? Theme.p.item_selected : "transparent"
-                                                    border.color: Theme.p.hairline_strong
-                                                }
+                                                background: ButtonGlass { hovered: port.hovered; down: port.down }
                                                 contentItem: Text {
                                                     id: portText
                                                     text: ":" + port.modelData

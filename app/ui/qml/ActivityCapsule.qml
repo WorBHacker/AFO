@@ -17,11 +17,10 @@ AbstractButton {
     hoverEnabled: true
     text: now.text
 
-    background: Rectangle {
-        radius: height / 2
-        color: capsule.hovered || capsule.down ? Theme.p.card_hover : Theme.p.card
-        border.color: Activity.waiting > 0 ? Theme.p.warn : Theme.p.hairline
-        clip: true
+    background: ButtonGlass {  // glass (Д15.8); someone waits for the person - its hairline says so
+        hovered: capsule.hovered
+        down: capsule.down
+        line: Activity.waiting > 0 ? Theme.p.warn : Theme.p.hairline_strong
         Rectangle {  // how far the one said is
             objectName: "activityProgress"
             visible: capsule.now.percent >= 0

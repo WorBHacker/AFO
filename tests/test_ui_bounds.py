@@ -244,6 +244,235 @@ def test_what_scrolls_goes_out_softly_where_the_processor_draws_too(quick):
     assert quick.warnings == []
 
 
+CONTROLS = """import QtQuick
+Rectangle {
+    width: 520
+    height: 72
+    color: Theme.p.window
+    property bool on: false
+    property string chosen: "a"
+    Row {
+        x: 16
+        y: 20
+        spacing: 24
+        OnOff { objectName: "switch"; text: "Звук"; checked: parent.parent.on; onSwitched: (now) => parent.parent.on = now }
+        Segmented {
+            objectName: "choice"
+            options: [{ id: "a", name: "Один" }, { id: "b", name: "Другой" }, { id: "c", name: "Третий" }]
+            value: parent.parent.chosen
+            onPicked: (id) => parent.parent.chosen = id
+        }
+    }
+}
+"""
+
+
+def controls(quick):
+    """The switch and a row of choices on a stand over the window, under the request's card."""
+    from PySide6.QtCore import QPoint, QUrl
+    from PySide6.QtQml import QQmlComponent
+
+    component = QQmlComponent(quick.engine)
+    component.setData(CONTROLS.encode(), QUrl.fromLocalFile(str(Path(T.__file__).parent.parent / "app/ui/qml/_.qml")))
+    stand = component.create(quick.engine.rootContext())
+    assert stand is not None, component.errorString()
+    stand.setParentItem(quick.window.contentItem())
+    stand.setZ(1000)
+    stand.setX(320)
+    stand.setY(440)
+    stand.made_by = component  # kept: what a component made goes with it
+    QTest.mouseMove(quick.window, QPoint(5, 5))
+    QGuiApplication.processEvents()
+    return stand
+
+
+def watched(item, names, seconds=0.6):
+    """What the item's properties were while the window went on drawing for a while."""
+    import time
+
+    seen, end = [], time.monotonic() + seconds
+    while time.monotonic() < end:
+        QGuiApplication.processEvents()
+        seen.append(tuple(item.property(name) for name in names))
+        time.sleep(0.004)
+    return seen
+
+
+def test_the_switch_is_a_light_drop_of_glass_that_swells_clears_and_runs_to_the_other_end(quick):
+    """The user, 2026-12-10: «я сказал все интерактивные кнопки долны быть стклянными» - a picture of the switch, its
+    knob dark on the lavender track - and «я загрузил json файл чтобы ты мог сделать переключение как в маке»
+    (Design.md, Д15.8). The knob is a light capsule of glass, wider than tall, the same on and off; told to go over
+    it swells past the track, clears, runs to the other end and draws in there; held down it is swollen too. With
+    less motion asked it stands at its end at once. On the old code the knob that is on is the dark of the window."""
+    from PySide6.QtCore import Qt
+
+    quick.theme.setMode("dark")
+    stand = controls(quick)
+    switch = stand.findChild(QObject, "switch")
+    knob, track = item_named(switch, "switchKnob"), item_named(switch, "switchTrack")
+
+    def light():
+        QGuiApplication.processEvents()
+        return quick.window.grabWindow().pixelColor(box(knob).center().toPoint()).lightness()
+
+    assert knob.width() > knob.height() and knob.height() < track.height(), (knob.width(), knob.height())
+    off_at, off_light = box(knob).center().x(), light()
+    assert box(track).left() < box(knob).left() and off_at < box(track).center().x()
+    still = quick.theme.property("still")
+    T.click(quick.window, switch)
+    seen = watched(knob, ("height", "swell"))
+    wait_until(lambda: knob.property("swell") == 0 and knob.property("place") == 1)
+    assert stand.property("on") and box(knob).center().x() > box(track).center().x() > off_at
+    assert box(knob).right() < box(track).right()
+    assert abs(light() - off_light) <= 12 and off_light >= 170, ("as light on as off", light(), off_light)
+    if not still:  # on its way it swelled past the track and cleared
+        assert max(height for height, _ in seen) > track.height() and max(swell for _, swell in seen) > 0.8, seen[:5]
+    else:
+        assert all(height < track.height() for height, _ in seen)
+    assert knob.height() < track.height()
+    if not still:  # held down - swollen
+        at = box(switch).center().toPoint()
+        QTest.mousePress(quick.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        wait_until(lambda: knob.property("swell") > 0.9 and knob.height() > track.height())
+        QTest.mouseRelease(quick.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        wait_until(lambda: knob.property("swell") == 0 and not stand.property("on"))
+    assert quick.warnings == []
+    stand.setParentItem(None)
+    stand.deleteLater()
+
+
+def test_a_choices_plate_is_one_and_flows_to_the_option_chosen(quick):
+    """The user, 2026-12-10: «есть кнопки который сменяют что-то как в студии вручную и режессёр но там нет анимации
+    просто переключение нужно сделать так чтобы при нажатие на другой кнопку оно плавно перетекало как вода а не
+    резкий телепортатция» (Д15.8). A row of choices has one plate; another option chosen - the same plate goes there,
+    stretched on its way from where it was towards where it goes; with less motion asked it stands there at once.
+    On the old code each option has a plate of its own that comes and goes."""
+    stand = controls(quick)
+    choice = stand.findChild(QObject, "choice")
+
+    def under(item, name):
+        return [i for i in item.findChildren(QObject) if i.objectName() == name]
+
+    def option(words):
+        return T.item_saying(choice, words).parentItem()
+
+    plates = under(choice, "segmentPlate")
+    assert len(plates) == 1 and plates[0].property("plate"), plates
+    plate = plates[0]
+
+    def on(words):
+        there, mine = box(option(words)), box(plate)
+        return abs(mine.left() - there.left() - 2) < 1 and abs(mine.right() - there.right() + 2) < 1
+
+    wait_until(lambda: on("Один"))
+    start, wide = box(plate).left(), box(plate).width()
+    still = quick.theme.property("still")
+    T.click(quick.window, option("Третий"))
+    seen = watched(plate, ("x", "width"), 0.7)
+    wait_until(lambda: on("Третий"))
+    assert stand.property("chosen") == "c" and under(choice, "segmentPlate") == [plate]
+    end_wide = box(plate).width()
+    if not still:  # on its way: somewhere between, and longer than at either end
+        assert any(x > seen[0][0] + 4 and width > max(wide, end_wide) + 8 for x, width in seen), seen[::8]
+    else:
+        assert all(width <= max(wide, end_wide) + 1 for _, width in seen)
+    assert box(plate).left() > start
+    T.click(quick.window, option("Другой"))
+    wait_until(lambda: on("Другой"))
+    assert quick.warnings == []
+    stand.setParentItem(None)
+    stand.deleteLater()
+
+
+def test_what_stands_in_the_work_area_ends_with_its_rounded_corners(quick):
+    """Д15.8, the user: «область разговора должно быть округлым». A view that paints a ground of its own to its edges
+    - a project's file, the terminal under it - stood with square corners over the sheet's round ones. Over each
+    corner lies the window's own ground there, cut round, and the sheet's hairline goes over the views: a red sheet
+    put into the work area is red inside each corner's rounding and is not seen outside it."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent
+
+    from app.ui import ground
+
+    window = quick.window
+    window.show()
+    close_popups(window)
+    frame = window.findChild(QObject, "workFrame")
+    wait_until(
+        lambda: len([c for c in frame.parentItem().childItems() if c.objectName().startswith("workCorner-")]) == 4
+    )
+    component = QQmlComponent(quick.engine)
+    component.setData(b'import QtQuick\nRectangle { color: "#ff0000"; z: 1 }', QUrl())
+    red = component.create(quick.engine.rootContext())
+    red.setParentItem(frame.parentItem())
+    for name in ("x", "y", "width", "height"):
+        red.setProperty(name, frame.property(name))
+    rect, radius = box(frame), frame.property("radius")
+    assert radius >= 12
+    wait_until(lambda: window.grabWindow().pixelColor(rect.center().toPoint()).red() == 255)
+
+    def reds():
+        shot = window.grabWindow()
+        near, far = 2, radius * 0.55  # outside the rounding; inside it, on the corner's diagonal
+        found = {}
+        for name, (sx, sy) in {"tl": (1, 1), "tr": (-1, 1), "bl": (1, -1), "br": (-1, -1)}.items():
+            cx = rect.left() if sx > 0 else rect.right() - 1
+            cy = rect.top() if sy > 0 else rect.bottom() - 1
+            outside = shot.pixelColor(round(cx + sx * near), round(cy + sy * near))
+            inside = shot.pixelColor(round(cx + sx * far), round(cy + sy * far))
+            found[name] = (outside.red() - outside.green(), inside.red() - inside.green())
+        return found
+
+    wait_until(lambda: all(outside < 40 for outside, _ in reds().values()))  # the corners' pictures come a moment later
+    for name, (outside, inside) in reds().items():
+        assert outside < 40 and inside > 200, (name, outside, inside)
+    red.setParentItem(None)
+    red.deleteLater()
+    cap = ground.corner_ground("dark", 1280, 820, 280, 52, 20, "tl")  # the sheet's top left: its inside is cut out
+    assert (cap.width(), cap.height()) == (20, 20)
+    assert cap.pixelColor(0, 0).alpha() == 255 and cap.pixelColor(19, 19).alpha() == 0
+    assert ground.corner_ground("dark", 1280, 820, 1412, 872, 20, "br").pixelColor(19, 19).alpha() == 255
+    assert quick.warnings == []
+
+
+def test_the_panels_and_the_titles_own_buttons_stand_on_glass_too(quick):
+    """The user, 2026-12-10: «я сказал все интерактивные кнопки долны быть стклянными» (Д15.8). The buttons that are no
+    PlainButton - the side panel's «Новый чат» and the project's picker, the title's search and its capsule - were
+    flat cards; they stand on the same glass as every button: a bead, lighter at its top than at its bottom, a
+    hairline round it, lit evenly under the mouse. On the old code their grounds are flat rectangles."""
+    window, app = quick.window, quick.controller
+    window.show()
+    close_popups(window)
+    root = window.contentItem()
+
+    def glass(button):
+        ground = button.property("background")
+        assert ground.property("fill") is not None and ground.property("low") is not None, button.objectName()
+        return ground
+
+    new_chat = T.item_saying(root, "Новый чат")
+    while new_chat is not None and not new_chat.inherits("QQuickAbstractButton"):
+        new_chat = new_chat.parentItem()
+    found = {
+        "new chat": new_chat,
+        "search": item_named(root, "titleSearch"),
+        "capsule": item_named(root, "activityCapsule"),
+    }
+    app.setMode("projects")
+    wait_until(lambda: not app.bg.busy and item_named(root, "projectPicker").isVisible())
+    found["picker"] = item_named(root, "projectPicker")
+    for name, button in found.items():
+        assert button is not None, name
+        ground = glass(button)
+        assert ground.property("fill") != ground.property("low"), (name, "lighter at its top")
+        assert ground.property("radius") == ground.height() / 2, (name, "a capsule")
+    picker = found["picker"]
+    QTest.mouseMove(window, box(picker).center().toPoint())
+    wait_until(lambda: picker.property("hovered"))
+    assert glass(picker).property("fill") == glass(picker).property("low") and glass(picker).property("lit")
+    assert quick.warnings == []
+
+
 def test_the_inputs_parameters_close_on_a_press_beside_them_inside_the_input_too(quick):
     """The user, 2026-12-10 (the test copy): «при открывание параметры… открывается но не закрывается при нажатие на
     другие места или кнопки кроме окно параметров но закрывается если нажать только кнопку параметры». The chat's

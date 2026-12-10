@@ -415,10 +415,11 @@ Item {
                     height: 32
                     hoverEnabled: true
                     onClicked: Autonomy.stop()
-                    background: Rectangle {
-                        radius: Theme.radius.md
-                        color: stop.hovered ? Theme.p.item_hover : "transparent"
-                        border.color: Theme.p.error_line
+                    background: ButtonGlass {
+                        hovered: stop.hovered
+                        down: stop.down
+                        line: Theme.p.error_line
+                        light: Theme.p.error
                     }
                     contentItem: Item { Icon { anchors.centerIn: parent; name: "stop"; tint: Theme.p.error } }
                     ToolTip.visible: hovered

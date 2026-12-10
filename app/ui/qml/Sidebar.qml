@@ -314,11 +314,7 @@ Glass {
         height: 36
         hoverEnabled: true
         onClicked: App.newChat()
-        background: Rectangle {
-            radius: Theme.radius.md
-            color: newChat.hovered ? Theme.p.card_hover : Theme.p.card
-            border.color: Theme.p.hairline
-        }
+        background: ButtonGlass { hovered: newChat.hovered; down: newChat.down }  // glass, a capsule (Д15.8)
         contentItem: Item {
             Row {
                 x: 12
@@ -348,10 +344,10 @@ Glass {
         height: 36
         hoverEnabled: true
         onClicked: Autonomy.newTask()
-        background: Rectangle {
-            radius: Theme.radius.md
-            color: newTask.hovered || Autonomy.selectedId === "" ? Theme.p.card_hover : Theme.p.card
-            border.color: Theme.p.hairline
+        background: ButtonGlass {  // glass, a capsule (Д15.8); a new task being written - a lit plate
+            hovered: newTask.hovered
+            down: newTask.down
+            chosen: Autonomy.selectedId === ""
         }
         contentItem: Item {
             Row {

@@ -14047,7 +14047,7 @@ def test_the_studio_with_only_video_models_films(qapp):
         assert switch.property("visible") and [m["id"] for m in view.modes] == ["picture", "video", "audio"]
         assert view.modes[0]["tip"].startswith("Модели для картинок ещё нет") and view.modes[1]["tip"] == ""
         sheet = quick.window.findChild(QObject, "installSheet")
-        picture = next(b for b in switch.childItems() if any(t.property("text") == "Картинка" for t in b.childItems()))
+        picture = item_saying(switch, "Картинка").parentItem()  # the option whose label says so
         click(quick.window, picture)
         wait_until(lambda: sheet.property("opened") and app.install_view.purpose == "image")
         assert view.mode == "video" and app.install_view.tab == "catalog"
@@ -15249,7 +15249,13 @@ def test_what_draws_the_window_is_a_setting_of_the_look_and_another_way_opens_it
 
     def options():
         segmented = quick.window.findChild(QObject, "render")
-        return {b.property("modelData")["id"]: b for b in segmented.childItems() if b.property("modelData")}
+        found, left = {}, list(segmented.childItems())  # the options lie in a row of their own inside (Д15.8)
+        while left:
+            item = left.pop(0)
+            if item.property("modelData"):
+                found[item.property("modelData")["id"]] = item
+            left += item.childItems()
+        return found
 
     restarted = []
     monkeypatch.setattr(QuickApp, "restart", lambda _self: restarted.append(True))  # a real one starts a real AFO

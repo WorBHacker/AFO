@@ -81,7 +81,8 @@ Item {
                 let chosen = null
                 for (let i = 0; i < optionList.count; i++) {
                     const one = optionList.itemAt(i)
-                    if (one && one.chosen)
+                    // by the value itself: told of a new value, the options' own `chosen` are not yet read anew
+                    if (one && one.modelData.id === segmented.value)
                         chosen = one
                 }
                 const before = option

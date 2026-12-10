@@ -63,9 +63,12 @@ Rectangle {
                         implicitWidth: Math.min(220, tabLabel.implicitWidth + 58)
                         hoverEnabled: true
                         onClicked: { Terminals.openTerminal(modelData.id); panel.focusScreen() }
-                        background: Rectangle {
-                            radius: Theme.radius.md
-                            color: tab.modelData.selected ? Theme.p.item_selected : (tab.hovered ? Theme.p.item_hover : "transparent")
+                        background: ButtonGlass {
+                            quiet: true
+                            hovered: tab.hovered
+                            down: tab.down
+                            chosen: tab.modelData.selected
+                            line: tab.modelData.selected ? Theme.p.hairline_strong : "transparent"
                         }
                         contentItem: Item {
                             Rectangle {
