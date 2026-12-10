@@ -9892,7 +9892,7 @@ def test_a_macs_window_has_its_traffic_lights_on_the_left_and_says_its_keys_with
     edges of its own; every word about keys says ⌘ - the title's search, the navigator's «новый чат», the palette's
     keys. Windows keeps its frameless window, its buttons and Ctrl. The words themselves: the modifiers in a Mac's
     order, ↩ for Enter."""
-    from PySide6.QtCore import QObject
+    from PySide6.QtCore import QObject, QPointF
 
     from app.ui.mac_window import mac_keys
     from app.ui.main import QuickApp
@@ -9911,7 +9911,8 @@ def test_a_macs_window_has_its_traffic_lights_on_the_left_and_says_its_keys_with
         assert bool(flags & Qt.WindowType.FramelessWindowHint) is not mac
         assert bool(flags & Qt.WindowType.NoTitleBarBackgroundHint) is mac
         assert window.findChild(QObject, "titleButtons").property("visible") is not mac
-        assert window.findChild(QObject, "brandRow").property("x") == (86 if mac else 16)  # after the lights (19-73)
+        # after the lights (19-73 points of the window): the panel floats a margin in (Д14), the lights do not
+        assert window.findChild(QObject, "brandRow").mapToScene(QPointF(0, 0)).x() == (86 if mac else 24)
         edges = [i for i in window.contentItem().childItems() if i.metaObject().className().startswith("Edge")]
         assert len(edges) == 8 and all(e.isVisible() is not mac for e in edges)
         window.resize(1440, 900)  # the title's search roomy enough to say its key
@@ -9934,7 +9935,7 @@ def test_a_macs_window_has_its_traffic_lights_on_the_left_and_says_its_keys_with
 MAC_TITLE = """
 import json, os, sys, time
 os.environ["QT_QPA_PLATFORM"] = "cocoa"  # AppKit's own window: the tests' Qt is offscreen
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QPointF
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication
 from app.ui import graphics, mac_window
@@ -9960,8 +9961,10 @@ actions = {a.objectName(): a for a in quick.menu_bar.findChildren(QAction) if a.
 settings = window.findChild(QObject, "settingsWindow")
 actions["macSettings"].trigger()
 pump(1.0)
+brand = window.findChild(QObject, "brandRow")
+at = brand.mapToScene(QPointF(0, 0))
 said = {"platform": app.platformName(), "lights": mac_window.lights(window),
-        "brand": window.findChild(QObject, "brandRow").property("x"),
+        "brand": [at.x(), at.y() + brand.height() / 2],  # in the window: its left edge, its middle line
         "menu": {name: [a.text(), a.menuRole().name, a.shortcut().toString()] for name, a in actions.items()},
         "settings": settings.property("opened"), "warnings": quick.warnings}
 quick.close()
@@ -9974,7 +9977,10 @@ def test_a_macs_traffic_lights_stand_in_the_middle_of_its_title_and_its_menu_ope
     """Design.md, Д8.2 (З28): the real window, AppKit's own (its own process: the tests' Qt is offscreen). The title is
     as tall as the window's own bars (52 points), so the traffic lights stand in its middle and before the navigator's
     brand row - AppKit's own title is 28 points, and the lights stood at the bars' top. AFO's menu has «Настройки…»
-    with ⌘, (Qt's Ctrl is ⌘) - it opens the settings window - and «Завершить AFO» with ⌘Q."""
+    with ⌘, (Qt's Ctrl is ⌘) - it opens the settings window - and «Завершить AFO» with ⌘Q.
+    Д15.11: the navigator floats a margin in from the window's edges (Д14), the lights are the window's - the brand
+    row keeps their line and its place after them; in the floating panel it stood 8 points lower than the lights
+    and 8 further from them."""
     import subprocess
     from pathlib import Path
 
@@ -9983,8 +9989,11 @@ def test_a_macs_traffic_lights_stand_in_the_middle_of_its_title_and_its_menu_ope
     assert done.returncode == 0, done.stderr[-3000:]
     said = json.loads(done.stdout.strip().splitlines()[-1])
     assert said["platform"] == "cocoa" and len(said["lights"]) == 3, said
+    left, line = said["brand"]
+    assert left == 86, said
     for x, y, width, height in said["lights"]:
-        assert abs(y + height / 2 - 26) <= 1 and x + width < said["brand"], said  # the middle of 52 points
+        assert abs(y + height / 2 - 26) <= 1 and x + width < left, said  # the middle of 52 points
+        assert abs(y + height / 2 - line) <= 1, said  # the logo and «AFO» on the lights' line
     assert said["menu"] == {"macSettings": ["Настройки…", "PreferencesRole", "Ctrl+,"],
                             "macQuit": ["Завершить AFO", "QuitRole", "Ctrl+Q"]}, said  # fmt: skip
     assert said["settings"] is True and said["warnings"] == [], said
@@ -15672,7 +15681,8 @@ def test_liquid_glass_has_a_slider_of_its_see_through_in_the_look_kept_and_carri
         assert slider is not None and slider.isVisible() and slider.property("value") == 50
         assert not slider.property("enabled")  # the processor: no live glass to change
         hint = item_named(settings.property("contentItem"), "glassHint")
-        assert hint.property("text") == "Только когда окно рисует видеокарта"
+        rests = "графика чипа" if sys.platform == "darwin" else "видеокарта"  # a Mac has no card (Д15.11)
+        assert hint.property("text") == "Только когда окно рисует " + rests
         assert (slider.property("from"), slider.property("to"), slider.property("stepSize")) == (10, 60, 5)
         app.setGlass(23)  # as the slider says it, on its step
         assert quick.theme.glass == 25 and app.settings.value("ui/glass") == 25 and slider.property("value") == 25
@@ -15835,6 +15845,11 @@ def test_a_macs_window_speaks_of_its_chips_graphics_not_a_card(qapp):
         drawing = next(r for r in rows_of["settingsLook"] if r[0] == "Отрисовка")
         assert drawing[1] == app.renderNow and drawing[1].startswith("Сейчас рисует: графика чипа")
         assert drawing[2].startswith("«Авто» — графика чипа (Metal), а без Metal — процессор.")
+        # Д15.11: «Прозрачность стекла» (Д13, Д15) said «Только когда окно рисует видеокарта», «Отрисовка →
+        # Видеокарта» and Windows 11's desktop under the panel - here the tests' window is the processor's
+        glass = next(r for r in rows_of["settingsLook"] if r[0] == "Прозрачность стекла")
+        assert glass[1] == "Только когда окно рисует графика чипа"
+        assert "«Отрисовка → Авто» или «Графика чипа»" in glass[2] and "Windows" not in glass[2]
         wizard = rows_of["wizardSheet"]
         assert any(r[0] == "Графика чипа" for r in wizard) and any(r[1] == "AFO подобрал его по графике чипа"
                                                                      for r in wizard)  # fmt: skip
@@ -15847,7 +15862,7 @@ def test_a_macs_window_speaks_of_its_chips_graphics_not_a_card(qapp):
         note = next(t for t in said_on(board.property("contentItem")) if t.startswith("Подзадачи без зависимостей"))
         assert "локальные — по одной, графика чипа одна." in note
 
-        words = [*version, *drawing[1:], *(w for r in wizard[:1] for w in r), note]
+        words = [*version, *drawing[1:], *glass[1:], *(w for r in wizard[:1] for w in r), note]
         card = [w for w in words if any(c in w.lower() for c in ("видеокарт", "видеопамят", "встроенн", "экран"))]
         assert card == []  # Windows' card, its memory, its integrated graphics and screens: none on a Mac
         assert quick.warnings == []

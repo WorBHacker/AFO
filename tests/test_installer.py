@@ -634,6 +634,7 @@ def test_a_macs_app_is_checked_drawn_by_metal_with_the_live_glass(tmp_path, monk
                                                                               "Metal"), metal  # fmt: skip
     assert metal["frames"] > 0 and metal["drawn"] and metal["marked"] and not metal["left"], metal
     assert metal["effects"] and metal["glass"] == ["liquidRim", "liveGlass"] and metal["seen"] >= 2, metal
+    assert len(metal["shaders"]) >= 4 and metal["unbaked"] == [] and metal["failed"] == [], metal  # Д15.11
     assert metal["colours"] > 5 and metal["warnings"] == [], metal
 
 

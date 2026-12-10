@@ -622,14 +622,19 @@ os._exit(1 if amiss else 0)
 # AFO.app's window drawn by Metal on a Mac's chip (Design.md, Д8.3): as `python -m app` starts it there - «Авто» takes
 # Metal -, in a real AppKit window seen by nobody: the mark of a window on graphics from its showing to its first frame
 # (Д6.3), the settings window opened over the chat, the live glass under it and under the input's card and the light of
-# the glass (Д7.2: QtQuick.Effects is in AFO.app and its blur builds on Metal), a picture of many colours, no QML
-# warning. A Mac with no Metal device (a virtual one) draws with the processor: nothing of Metal to check, and it says
+# the glass's rim (Д7.2, Д11: QtQuick.Effects is in AFO.app and its blur builds on Metal), a picture of many colours,
+# no QML warning. AFO's own shaders (Д11-Д15: the liquid lens, the rim's light, a button's bead, a list's fade): each
+# is baked for Metal too (`--msl 12`; a shader baked for Windows alone stays unseen until its item is shown), and none
+# the window made failed on Metal (Д15.11); a layer's shader is no child of its item - the drawn tree is walked.
+# A Mac with no Metal device (a virtual one) draws with the processor: nothing of Metal to check, and it says
 # so. The last line says it all (JSON); anything amiss - the exit code. tests/test_installer.py runs it in the tests'
 # Python. Frames are counted by a QObject of this thread: a lambda on frameSwapped is Python on Qt's render thread
 METAL_CHECK = """
 import json, os, sys, time
 os.environ["QT_QPA_PLATFORM"] = "cocoa"  # Metal draws a real AppKit window: offscreen, Qt draws with the processor
-from PySide6.QtCore import QObject, QSettings, Slot
+from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QObject, QSettings, Qt, QUrl, Slot
+from PySide6.QtGui import QShader
+from PySide6.QtQml import QQmlComponent
 from PySide6.QtQuick import QQuickItem
 from app.ui import graphics
 from common import mac_hardware
@@ -645,7 +650,7 @@ drawing = graphics.choose(QSettings(str(root / "app.ini"), QSettings.Format.IniF
 graphics.use(drawing)
 from PySide6.QtWidgets import QApplication
 app = QApplication([])  # as python -m app
-from app.ui.main import QuickApp
+from app.ui.main import QML_DIR, QuickApp
 quick = QuickApp(app, paths, connect=False, hidden=True)
 window = quick.window
 window.setOpacity(0.0)  # seen by nobody, drawn all the same
@@ -679,17 +684,42 @@ settle(1.5)
 image = window.grabWindow()
 colours = {image.pixelColor(x, y).name() for x in range(0, image.width(), 40) for y in range(0, image.height(), 40)}
 items = window.findChildren(QQuickItem)
+
+
+def below(item):
+    yield item
+    for child in item.childItems():
+        yield from below(child)
+
+
+own = sorted((QML_DIR / "shaders").glob("*.qsb"))
+unbaked = [f.name for f in own if QShader.Source.MslShader not in
+           {key.source() for key in QShader.fromSerialized(f.read_bytes()).availableShaders()}]
+maker = QQmlComponent(quick.engine)  # a shader's state is an enum Python cannot read: QML says its number
+maker.setData(b"import QtQuick; QtObject { function state(e) { return e.status + 0 } }", QUrl())
+teller = maker.create()
+states = {}  # a shader's file: the states of the items drawn through it (0 - compiled, 1 - not yet, 2 - failed)
+for o in {id(o): o for o in [*items, *below(window.contentItem())] if o.inherits("QQuickShaderEffect")}.values():
+    state = QMetaObject.invokeMethod(teller, "state", Qt.ConnectionType.DirectConnection, Q_RETURN_ARG("QVariant"),
+                                     Q_ARG("QVariant", o))
+    states.setdefault(o.property("fragmentShader").fileName(), set()).add(int(state))
 said = {"device": device["name"], "way": drawing.way, "reason": drawing.reason,
         "api": window.rendererInterface().graphicsApi().name, "frames": frames.n, "drawn": first.drawn,
         "marked": marked, "left": (root / graphics.MARK).exists(), "effects": quick.theme.effects,
         "glass": sorted({o.objectName() for o in items if o.objectName() in ("liveGlass", "liquidRim")}),
         "seen": sum(1 for o in items if o.objectName() == "liveGlass" and o.isVisible()),
+        "shaders": [f.name for f in own], "unbaked": unbaked,
+        "compiled": sorted(name for name, of in states.items() if 0 in of),
+        "failed": sorted(name for name, of in states.items() if 2 in of),
         "colours": len(colours), "warnings": quick.warnings}
 amiss = [what for what, wrong in (
     ("not Metal: " + said["api"], said["api"] != "Metal"), ("no first frame", not said["drawn"]),
     ("the mark of a window on graphics", not said["marked"] or said["left"]), ("a blank view", len(colours) <= 5),
-    ("no live glass under the settings window and the input, or no light",
+    ("no live glass under the settings window and the input, or no light of its rim",
      said["seen"] < 2 or said["glass"] != ["liquidRim", "liveGlass"]),
+    ("shaders not baked for Metal: " + ", ".join(unbaked), bool(unbaked)),
+    ("shaders that failed on Metal: " + ", ".join(said["failed"]), bool(said["failed"])),
+    ("the glass's own shaders not drawn", not {"liquid.frag.qsb", "rim.frag.qsb"} <= set(said["compiled"])),
     ("QML warnings", bool(said["warnings"]))) if wrong]
 if amiss:
     print("  metal: " + "; ".join(amiss), file=sys.stderr)

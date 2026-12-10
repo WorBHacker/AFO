@@ -887,7 +887,10 @@ def test_a_macs_window_is_drawn_by_metal_on_its_chip_with_the_live_glass():
     window with Metal on the chip - its memory is the models' own anyway -, and what only graphics draws comes: live
     glass under the settings window and under the input's card, the light of the glass's rim (Д7.2, Д11). The mark of
     a window on graphics lives from its showing to its first frame (Д6.3). The script is AFO.app's own check
-    (installer/build.py). On the old code: the processor, no glass."""
+    (installer/build.py). On the old code: the processor, no glass.
+    Д15.11: AFO's own shaders - the liquid lens, the rim's light, a button's bead, a list's fade (Д11-Д15) - are baked
+    for Metal too and drawn by it on the chip, none failed; the check that looked for the light of Д7.2, gone with
+    Д15, found no glass."""
     done = subprocess.run([sys.executable, "-c", build.METAL_CHECK], cwd=PROJECT_ROOT, capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
@@ -895,6 +898,9 @@ def test_a_macs_window_is_drawn_by_metal_on_its_chip_with_the_live_glass():
     assert (said["way"], said["reason"], said["api"]) == ("integrated", "chip", "Metal"), said
     assert said["frames"] > 0 and said["drawn"] and said["marked"] and not said["left"] and said["effects"], said
     assert said["glass"] == ["liquidRim", "liveGlass"] and said["seen"] >= 2 and said["warnings"] == [], said
+    assert said["unbaked"] == [] and said["failed"] == [], said
+    assert set(said["compiled"]) >= set(said["shaders"]) >= {"bead.frag.qsb", "fade.frag.qsb", "liquid.frag.qsb",
+                                                             "rim.frag.qsb"}, said  # fmt: skip
 
 
 MAC_GLASS = """
@@ -922,7 +928,8 @@ while time.monotonic() < end:
 said = {"glass": quick.theme.systemGlass, "under": mac_window.material_under(window),
         "alpha": window.format().alphaBufferSize(), "ground": window.findChild(QObject, "ground").property("visible"),
         "around": window.findChild(QObject, "groundAround") is not None,
-        "desk": window.findChild(QObject, "sidebar").property("desk"), "warnings": quick.warnings}
+        "desk": window.findChild(QObject, "sidebar").property("desk"), "asked": quick.glass_asked,
+        "warnings": quick.warnings}
 quick.close()
 print(json.dumps(said))
 """
@@ -937,7 +944,8 @@ def test_a_macs_own_glass_is_a_trial_asked_for_in_its_settings_file():
     Д15.11: the trial stands on Д15.1's layout, as Windows 11's glass does - the navigator floats, the ground is
     drawn round its rounded shape (GroundAround.qml), its glass is a tint over the desktop (Glass.qml's `desk`). The
     trial of before Д14 began the ground at the navigator's right edge: under the floating panel that left its
-    margin and its corners bare."""
+    margin and its corners bare. What is Windows' own keeps silent on a Mac, the trial on or off: nothing is asked
+    of DWM - its glass, its tint, the colour of its caption (Д15.1, Д15.8)."""
     for word, on in (("system", True), ("", False)):
         done = subprocess.run([sys.executable, "-c", MAC_GLASS, word], cwd=PROJECT_ROOT, capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
@@ -945,7 +953,7 @@ def test_a_macs_own_glass_is_a_trial_asked_for_in_its_settings_file():
         said = json.loads(done.stdout.strip().splitlines()[-1])
         assert said["glass"] is on and said["under"] is on and said["warnings"] == [], said
         assert (said["alpha"] > 0) is on and said["ground"] is not on, said
-        assert said["around"] is on and said["desk"] is on, said
+        assert said["around"] is on and said["desk"] is on and said["asked"] == {}, said
 
 
 def test_the_processors_window_says_once_where_its_glass_is_switched_on(qapp):  # noqa: F811

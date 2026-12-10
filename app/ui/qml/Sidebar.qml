@@ -25,9 +25,14 @@ Glass {
         height: 52
         Row {
             objectName: "brandRow"
-            // a Mac's traffic lights stand here (Д8.2: AppKit's, 19-73 points in a title of 52), but not in full screen
-            x: Qt.platform.os === "osx" && sidebar.Window.window && sidebar.Window.window.visibility !== Window.FullScreen ? 86 : 16
+            // a Mac's traffic lights stand here (Д8.2: AppKit's, 19-73 points of the window in a title of 52), but not
+            // in full screen. They are the window's, and the panel floats a margin in from its edges (Д14): the row
+            // keeps the lights' line and its place after them in the window, not in the panel (Д15.11)
+            readonly property bool lights: Qt.platform.os === "osx" && sidebar.Window.window
+                                           && sidebar.Window.window.visibility !== Window.FullScreen
+            x: lights ? 86 - sidebar.x : 16
             anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: lights ? -sidebar.y : 0
             spacing: Theme.gap.lg
             Image {  // AFO's logo (app/ui/brand.py)
                 objectName: "logo"
