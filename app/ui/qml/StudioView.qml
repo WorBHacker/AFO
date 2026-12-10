@@ -140,10 +140,30 @@ Item {
         }
     }
     DirectorView {
+        id: filmSide
         visible: studio.visible && !studio.byHand
         width: parent.width
         height: parent.height
         side: studio.form
+    }
+
+    // (Design.md, Д15.8; the user, 2026-12-10) while nothing is on the canvas - by hand, the sound's, the director's -
+    // the orb's particles lie over the whole of the Studio's centre, behind its mark and its words, and answer the
+    // mouse; they fade round the mark and the words, which stay as they are
+    StudioField {
+        objectName: "studioField"
+        z: -1
+        anchors.fill: parent
+        shown: studio.visible && (!studio.byHand ? filmSide.idle
+                                  : studio.audio ? audioStage.empty
+                                                 : Visual.hasModels && canvas.empty && !Visual.busy && Visual.failure === "")
+        // the mark and the words: their middle, half their width and a margin
+        readonly property real most: width / 2 - 24
+        calm: !studio.byHand ? Qt.rect(filmSide.idleAt.x, filmSide.idleAt.y, Math.min(filmSide.idleWide / 2 + 80, most), 120)
+              : studio.audio ? Qt.rect(width / 2, audioTop.y + audioTop.height / 2,
+                                       Math.min(audioSaid.contentWidth / 2 + 80, most), 120)
+                             : Qt.rect(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2,
+                                       Math.min(canvasWords.contentWidth / 2 + 80, most), 120)
     }
 
     // no model yet: where to get one - for pictures, for video (the fix after 0.1.15: the Studio films too); each
@@ -690,15 +710,16 @@ Item {
             x: 20
             y: 14
             width: parent.width - 40
-            visible: text !== "" && !visualOrb.visible  // the orb says it (Design.md, Д10.9): its words under it
+            // the card of the work says it, or the orb of one that did not come out (Design.md, Д10.9, Д15.8)
+            visible: text !== "" && !visualOrb.visible && !workCard.visible
             text: Visual.statusText
             elide: Text.ElideRight
             color: Visual.statusTone === "error" ? Theme.p.error : Theme.p.text_soft  // by the job's state (step О6)
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
         }
-        Rectangle {  // the work's line: in the orb while the orb is shown (Д10.1), here over a picture being drawn
-            visible: Visual.busy && !visualOrb.active
+        Rectangle {  // the work's line: the card says it while the card is shown (Д15.8)
+            visible: Visual.busy && !workCard.active
             x: 20
             y: 34
             width: parent.width - 40
@@ -717,7 +738,8 @@ Item {
         Rectangle {
             id: canvas
             objectName: "visualCanvas"
-            readonly property bool empty: Visual.pictureSource === "" && Visual.videoFile === ""
+            // nothing made is shown: none yet, or one is being made - its preview is the card's (Д15.8), not the tile's
+            readonly property bool empty: Visual.videoFile === "" && (Visual.busy || Visual.pictureSource === "")
             x: 20
             y: 46
             width: parent.width - 40
@@ -746,38 +768,70 @@ Item {
                 visible: Visual.improvingShown && Visual.videoFile !== ""
             }
             Image {
+                id: madePicture
                 objectName: "visualPicture"
                 anchors.fill: parent
                 anchors.margins: 8
-                source: Visual.pictureSource
+                source: Visual.busy ? "" : Visual.pictureSource  // one being made: its preview is under the card's dots
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
                 cache: false
                 smooth: true
                 mipmap: true
+                // it comes into sight from under the card's dots as they fade (Д15.8, the user's example): sharp, a
+                // touch larger at first
+                readonly property bool come: status === Image.Ready
+                opacity: come ? 1 : 0
+                scale: come || Theme.still ? 1 : 1.015
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: Theme.move.reveal; easing.type: Easing.BezierSpline; easing.bezierCurve: workCard.easeOut
+                    }
+                }
+                Behavior on scale {
+                    NumberAnimation {
+                        duration: Theme.move.reveal; easing.type: Easing.BezierSpline; easing.bezierCurve: workCard.easeOut
+                    }
+                }
             }
             // the empty canvas says what it waits for - or why the job on it did not come out, whole and wrapped (the
             // Studio's audit, Б19: the status line above is one line and cuts the reason)
             Column {
                 anchors.centerIn: parent
                 width: parent.width - 48
-                visible: canvas.empty || visualOrb.visible  // done: the orb fades over the picture come
+                visible: canvas.empty || visualOrb.visible || workCard.visible  // done: the card fades over the picture
                 spacing: Theme.gap.lg
-                // the work on the canvas (Design.md, Д10.1): its orb - the percent in it, the camera or the picture;
-                // gone once a picture to show has come (its first preview, or the whole)
+                // the work on the canvas (Design.md, Д15.8; the user's example, 2026-12-10): its card - a grid of dots
+                // in the frame's shape, the frame's size, its words and its percent under it, what there is of the
+                // picture under the dots in its last part. In place of the orb (Д10.1), which stays «Режиссёр»'s
+                WorkCard {
+                    id: workCard
+                    objectName: "visualCard"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    room: Math.round(Math.max(160, Math.min(420, canvas.width * 0.6, canvas.height * 0.56)))
+                    active: Visual.busy && Visual.failure === "" && canvas.empty
+                    gone: Visual.failure !== ""
+                    refining: Visual.refining
+                    preview: Visual.busy ? Visual.pictureSource : ""
+                    frameWidth: Visual.shownWidth
+                    frameHeight: Visual.shownHeight
+                    percent: Visual.percent > 0 ? Visual.percent : -1
+                    words: Visual.workWords
+                    prompt: Visual.shownPrompt
+                }
+                // it did not come out: the orb's points settled at the bottom, in the error's colour (Д10.1) - why,
+                // under it
                 WorkOrb {
                     id: visualOrb
                     objectName: "visualOrb"
                     anchors.horizontalCenter: parent.horizontalCenter
                     size: Math.round(Math.max(160, Math.min(420, canvas.width * 0.6, canvas.height * 0.62)))
-                    active: Visual.busy && Visual.failure === "" && canvas.empty
                     failed: Visual.failure !== "" && canvas.empty
-                    percent: Visual.percent > 0 ? Visual.percent : -1
                     video: Visual.shownVideo
                 }
-                Scene {  // what will be (Design.md, Д5.2): one large scene on the screen; the work's is the orb
+                Scene {  // what will be (Design.md, Д5.2): one large scene on the screen; the work's is the card
                     objectName: "visualScene"
-                    visible: canvas.empty && !visualOrb.visible
+                    visible: canvas.empty && !visualOrb.visible && !workCard.visible
                     anchors.horizontalCenter: parent.horizontalCenter
                     size: 64
                     drawing: Visual.failure !== "" ? "candle-out"
@@ -788,9 +842,10 @@ Item {
                     tint: Theme.p.faint
                     live: Visual.failure !== "" ? Theme.p.error : Theme.p.accent
                 }
-                Text {  // its waits («Загружаю модель…») have no dots: the orb over them, visualOrb, is their picture
+                Text {  // the work's words are the card's (Д15.8): these say what will be, or why it did not come out
+                    id: canvasWords
                     objectName: "visualCanvasText"
-                    visible: canvas.empty
+                    visible: canvas.empty && !workCard.visible
                     width: parent.width
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter
@@ -1107,6 +1162,7 @@ Item {
                 tint: Theme.p.faint
             }
             Text {
+                id: audioSaid
                 objectName: "audioPlaying"
                 width: parent.width
                 wrapMode: Text.Wrap

@@ -10,6 +10,7 @@ Design.md (Д0.1). Drawn offscreen with the tests' fake hub in a data folder of 
 
 tests/test_shots.py takes three of them in the ordinary run."""
 
+import base64
 import contextlib
 import os
 import shutil
@@ -150,8 +151,9 @@ class Shots:
         self.settle()
 
     def live(self) -> None:
-        """Д10's living elements in their states: the orb of a video being made - a model loading, its percent, in the
-        light theme, it did not come out - and «Режиссёр» shooting its scenes; the dots of a wait in both themes."""
+        """Д10's living elements in their states: the card of a video being made (Д15.8, the orb before it) - a model
+        loading, its percent, in the light theme -, the orb of one that did not come out and of «Режиссёр» shooting
+        its scenes, the card of a picture with its preview under the dots; the dots of a wait in both themes."""
         app, view, client = self.app, self.app.visual_view, self.app.client
         app.setMode("studio")
         view.open("Рыжая лиса бежит по снегу")
@@ -162,15 +164,15 @@ class Shots:
         job = {**client.visual_jobs_list[0], "status": "running"}
         app.on_event({"type": "visual.changed", "payload": {"job": job}})
         self.settle()
-        self.shot("V1-orb-loading")
+        self.shot("V1-card-loading")
         app.on_event({"type": "visual.progress", "payload": {"id": job["id"], "step": 9, "steps": 20,
                                                               "seconds": 40.0, "preview": ""}})  # fmt: skip
         self.settle()
-        self.shot("V2-orb-percent")
+        self.shot("V2-card-percent")
         app.setTheme("light")
         try:
             self.settle()
-            self.shot("V3-orb-light")
+            self.shot("V3-card-light")
         finally:
             app.setTheme("dark")
         app.on_event({"type": "visual.changed", "payload": {"job": {**job, "status": "failed",
@@ -192,6 +194,18 @@ class Shots:
         self.shot("V5-director-orb")
         films.setKind("hand")
         view.pickMode("picture")
+        self.settle()
+        view.draw()  # a picture being drawn, its preview come: seen under the card's dots
+        self.settle()
+        drawn = {**client.visual_jobs_list[0], "status": "running"}
+        app.on_event({"type": "visual.changed", "payload": {"job": drawn}})
+        from tests.test_ui import PICTURE
+
+        app.on_event({"type": "visual.progress", "payload": {
+            "id": drawn["id"], "step": 3, "steps": 4, "preview": base64.b64encode(PICTURE).decode()}})  # fmt: skip
+        self.settle()
+        self.shot("V11-card-preview")
+        app.on_event({"type": "visual.changed", "payload": {"job": {**drawn, "status": "cancelled"}}})
         self.settle()
         # Д10.3: the dots of a wait - «Найти новые» says «Ищу…» with them, and the line under the list
         sheet = self.quick.window.findChild(QObject, "programsSheet")

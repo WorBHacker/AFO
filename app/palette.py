@@ -288,8 +288,9 @@ FONT_SIZES = {
 GAPS = {"hair": 1, "xxs": 2, "xs": 4, "sm": 6, "md": 8, "lg": 10, "xl": 12, "xl2": 14, "xl3": 16, "xl4": 18,
         "xl5": 28}  # fmt: skip
 # ms (Д1.5): a hover or a press, a menu or a sheet, a window; (Д10.0) a word changed letter by letter, the step
-# between its letters or between rows coming one after another, particles gathering into a shape
-MOVES = {"fast": 120, "normal": 200, "slow": 320, "morph": 330, "stagger": 30, "gather": 600}
+# between its letters or between rows coming one after another, particles gathering into a shape; (Д15.8) what was
+# made coming into sight from under the dots of its making - the 0.4 s of the user's example
+MOVES = {"fast": 120, "normal": 200, "slow": 320, "morph": 330, "stagger": 30, "gather": 600, "reveal": 400}
 # SpringAnimation's spring and damping (Д10.0): "soft" - what comes and settles (the orb's particles, a fan of
 # cards), "bouncy" - what is pressed and springs back. Less motion asked: the Behavior that holds one is off
 SPRINGS = {"soft": {"spring": 3.0, "damping": 0.35}, "bouncy": {"spring": 5.0, "damping": 0.18}}

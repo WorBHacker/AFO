@@ -23268,7 +23268,9 @@ def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
         assert heavy.isdisjoint(read) and sum(read.values()) < 40, read
         window.grabWindow()
         assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 2 из 4"
-        assert item_named(studio, "visualPicture").property("source").toString().startswith("image://pictures/preview/")
+        # the preview is under the dots of the work's card (Design.md, Д15.8), not in the tile of what is made
+        assert item_named(studio, "cardPreview").property("source").toString().startswith("image://pictures/preview/")
+        assert item_named(studio, "visualPicture").property("source").toString() == ""
         assert listed(app)[f"studio-{job['id']}"]["note"] == "рисую: шаг 2 из 4"  # the capsule follows the step
         send(app, "visual.progress", {**step, "step": 3})
         assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 3 из 4" and view.percent == 75.0

@@ -164,11 +164,12 @@ def test_the_orb_is_drawn_turning_lit_filled_its_figures_and_mark_of_particles_a
     assert drawn(image(FAILED), 0, 120) == 0 and drawn(image(FAILED), 150, 200) > 200
 
 
-def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_and_its_mark(qapp):  # noqa: F811
+def test_the_director_shows_its_work_as_the_orb_and_the_studio_one_that_did_not_come_out(qapp):  # noqa: F811
     """Д10.1, the user's word («для видео и картинки… внутри сферы прогресс работы и мелком появляется иконка
-    видеокамеры»): while a video is made on the Studio's empty canvas, the orb stands in place of the scene - its
-    percent in it, the camera under it, the line over the canvas gone into it; a model loading, no percent. It did not
-    come out: the orb settles in the error's colour. Done: it goes. «Режиссёр» shooting its scenes: the film's orb."""
+    видеокамеры»): «Режиссёр» shooting its scenes - the film's orb in place of the scene: the film's percent in it, the
+    camera under it, its particles answering the mouse. The Studio's own work stands as its card now (Д15.8, the user's
+    example - the tests below): the orb is not its picture; a work that did not come out is still the orb, settled in
+    the error's colour, and why under it; stopped - the scene of what will be again."""
     from app.ui.main import QuickApp
     from tests.test_ui import FakeClient, film_scenes, item_named, send
 
@@ -197,35 +198,13 @@ def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_a
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         video = {**client.visual_jobs_list[0], "status": "running"}
         app.on_event({"type": "visual.changed", "payload": {"job": video}})
-        wait_until(lambda: orb.property("visible") and orb.property("opacity") == 1)
-        assert orb.property("active") and not scene.property("visible")
-        picture = item_named(orb, "orbImage")
-        assert orb.property("percent") == -1 and picture.property("level") == -1  # loading: no percent
-        assert more(picture)[2] == 1  # the camera, of particles
-        source = item_named(picture, "liveImage").property("source").toString()
-        assert source.startswith("image://live/orb/") and "/-1/" in source
-        app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 3, "steps": 20,
-                                                              "seconds": 30.0, "preview": ""}})  # fmt: skip
-        wait_until(lambda: picture.property("level") == 15 and more(picture)[0] == 20)  # gathered
-        app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 4, "steps": 20,
-                                                              "seconds": 40.0, "preview": ""}})  # fmt: skip
-        wait_until(lambda: picture.property("level") == 20)
-        assert orb.property("before") == 15  # its figures that stay, stay
-        window.grabWindow()
-        middle = orb.mapToScene(QPointF(orb.property("width") / 2, orb.property("height") / 2))
-        QTest.mouseMove(window, middle.toPoint())
-        wait_until(lambda: more(picture)[3] >= 0)  # the cursor over it, read at the clock's tick
-        assert abs(more(picture)[3] - 50) < 5 and abs(more(picture)[4] - 50) < 5
-        assert picture.property("fps") == app_live_fps(quick, "orb-touched")
-        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
-        wait_until(lambda: more(picture)[5] > 10)  # a press throws the particles out
-        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
-        wait_until(lambda: more(picture)[5] == 0, timeout=3)  # and they spring back
+        wait_until(lambda: item_named(root, "visualCard").property("visible"))
+        assert not orb.property("visible") and not orb.property("active") and not scene.property("visible")
 
         failed = {**video, "status": "failed", "error": "движок упал"}
         app.on_event({"type": "visual.changed", "payload": {"job": failed}})
-        wait_until(lambda: orb.property("failed") and not orb.property("active"))
-        assert orb.property("visible") and item_named(orb, "orbImage").property("level") == -2
+        wait_until(lambda: orb.property("failed") and orb.property("visible"))
+        assert not orb.property("active") and item_named(orb, "orbImage").property("level") == -2
         assert item_named(root, "visualCanvasText").property("text").endswith("движок упал")
         app.on_event({"type": "visual.changed", "payload": {"job": {**video, "status": "cancelled"}}})
         wait_until(lambda: not orb.property("visible") and scene.property("visible"))  # it went: the scene again
@@ -239,22 +218,36 @@ def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_a
                                             "scenes": film_scenes("done", "filming", "new", "new")}})  # fmt: skip
         wait_until(lambda: not app.bg.busy and films.state == "filming")
         film_orb = item_named(root, "filmOrb")
-        wait_until(lambda: film_orb.property("visible") and film_orb.property("active"))
-        assert not item_named(root, "filmScene").property("visible")
-        assert more(item_named(film_orb, "orbImage"))[2] == 1  # the camera
-        assert film_orb.property("percent") == 25 and item_named(film_orb, "orbImage").property("level") == 25
+        wait_until(lambda: film_orb.property("visible") and film_orb.property("opacity") == 1)
+        assert film_orb.property("active") and not item_named(root, "filmScene").property("visible")
+        picture = item_named(film_orb, "orbImage")
+        assert more(picture)[2] == 1  # the camera, of particles
+        assert film_orb.property("percent") == 25 and picture.property("level") == 25
+        source = item_named(picture, "liveImage").property("source").toString()
+        assert source.startswith("image://live/orb/") and "/25/" in source
+        wait_until(lambda: more(picture)[0] == 20)  # gathered
+        window.grabWindow()
+        middle = film_orb.mapToScene(QPointF(film_orb.property("width") / 2, film_orb.property("height") / 2))
+        QTest.mouseMove(window, middle.toPoint())
+        wait_until(lambda: more(picture)[3] >= 0)  # the cursor over it, read at the clock's tick
+        assert abs(more(picture)[3] - 50) < 5 and abs(more(picture)[4] - 50) < 5
+        assert picture.property("fps") == app_live_fps(quick, "orb-touched")
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
+        wait_until(lambda: more(picture)[5] > 10)  # a press throws the particles out
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
+        wait_until(lambda: more(picture)[5] == 0, timeout=3)  # and they spring back
         assert quick.warnings == []
     finally:
         app.setMotion("system")
         quick.close()
 
 
-def test_the_studios_work_is_said_once_while_the_orb_stands(qapp):  # noqa: F811
+def test_the_studios_work_is_said_once_while_its_card_stands(qapp):  # noqa: F811
     """Д10.9 (the shots of 2026-12-08, З31): a video made on the empty canvas had its progress said four times - the
-    capsule, a line over the canvas, the orb, the queue's card below with the same line. While the orb stands: no line
-    over the canvas, its step in the words under the orb; the queue's strip shows only the other jobs - the one on the
-    canvas is the orb, and the form's «Стоп» stops it. «Режиссёр» the same: its line over the scenes goes into the
-    orb's words."""
+    capsule, a line over the canvas, the orb, the queue's card below with the same line. While the work's picture
+    stands - its card (Д15.8), the orb before it: no line over the canvas, its step in the words under the card; the
+    queue's strip shows only the other jobs - the one on the canvas is the card, and the form's «Стоп» stops it.
+    «Режиссёр» the same: its line over the scenes goes into the orb's words."""
     from app.ui.main import QuickApp
     from tests.test_ui import FakeClient, film_scenes, item_named, send
 
@@ -275,18 +268,19 @@ def test_the_studios_work_is_said_once_while_the_orb_stands(qapp):  # noqa: F811
         view.setMode("video")
         window.show()
         root = window.contentItem()
-        orb, status = item_named(root, "visualOrb"), item_named(root, "visualStatus")
-        words, strip = item_named(root, "visualCanvasText"), item_named(root, "visualQueue")
+        card, status = item_named(root, "visualCard"), item_named(root, "visualStatus")
+        words, strip = item_named(card, "cardWords"), item_named(root, "visualQueue")
 
         view.draw()
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         video = {**client.visual_jobs_list[0], "status": "running"}
         app.on_event({"type": "visual.changed", "payload": {"job": video}})
-        wait_until(lambda: orb.property("visible"))
+        wait_until(lambda: card.property("visible"))
         assert words.property("text") == "Снимаю видео — это минута или больше…"  # no step yet: what it does
+        assert not item_named(root, "visualCanvasText").property("visible")  # said once: by the card
         app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 9, "steps": 20,
                                                               "seconds": 90.0, "preview": ""}})  # fmt: skip
-        wait_until(lambda: orb.property("percent") == 45)
+        wait_until(lambda: card.property("percent") == 45)
         assert view.statusText == "снимаю: шаг 9 из 20"  # the line is still there for a picture being shown
         assert not status.property("visible")
         assert words.property("text") == "Снимаю: шаг 9 из 20"
@@ -1371,6 +1365,304 @@ def test_the_living_elements_draw_their_frames_at_the_screen_s_pixels_and_the_gl
         assert glow.property("opacity") == 1
         for _ in range(10):
             qapp.processEvents()
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def lit_in(picture, x0: int, y0: int, x1: int, y1: int, over: int = 40) -> int:
+    """How many of a picture's points in a box have something drawn."""
+    return sum(picture.pixelColor(x, y).alpha() > over for y in range(y0, y1) for x in range(x0, x1))
+
+
+def test_the_field_is_the_orb_s_points_over_a_whole_canvas_drifting_and_answering_the_mouse(qapp):  # noqa: F811
+    """Design.md, Д15.8, the user's word («если в студии пусто то должно быть частицы как у орбитальный шары но оно
+    должно покрывать весь окно студии и должно быть интерактивным, но иконк не должно исчезнуть»): the drawing "field"
+    is the canvas's own shape, not a square; its points stand over the whole of it, drift, and come round; round the
+    mark and the words in the middle there are none, by the edges they fade; near the cursor they give way, a press
+    opens them wider."""
+    from app.ui.live import FIELD_LOOP, field_drift, field_turn, frame_image
+
+    wide, tall = 660, 440
+    lavender, cream = "#b8a4e3", "#f3ede2"
+
+    def image(frame=0, more=()):
+        return frame_image("field", frame, -1, (lavender, cream), wide, more, tall)
+
+    rest = image()
+    assert (rest.width(), rest.height()) == (wide, tall)  # a wide drawing: as wide and as tall as asked
+    for column in range(3):  # over the whole canvas: each ninth of it has its points
+        for row in range(3):
+            box = (column * wide // 3 + 4, row * tall // 3 + 4, (column + 1) * wide // 3 - 4, (row + 1) * tall // 3 - 4)
+            assert lit_in(rest, *box) > 12, (column, row)
+    assert bytes(image().constBits()) == bytes(rest.constBits())  # a frame is the same picture each time it is asked
+    assert bytes(image(90).constBits()) != bytes(rest.constBits())  # three seconds on: they have drifted
+    assert all(field_drift(i, FIELD_LOOP) == field_drift(i, 0) for i in range(2))  # the loop's end is its start
+    assert all(field_turn(i, FIELD_LOOP) == field_turn(i, 0) for i in range(2))
+    assert field_turn(0, 300)[0] > 0 > field_turn(1, 300)[0]  # the two discs turn against one another
+
+    # round the mark and the words - nothing; by the canvas's edge - nothing
+    calm = image(0, (-1, -1, 0, 100, 500, 500, 180, 220))
+    middle = (wide // 2 - 50, tall // 2 - 40, wide // 2 + 50, tall // 2 + 40)
+    assert lit_in(rest, *middle) > 6 and lit_in(calm, *middle) == 0
+    assert lit_in(rest, 0, 0, wide, 3) == 0 and lit_in(rest, 0, tall - 3, wide, tall) == 0
+    assert lit_in(rest, 0, 0, 3, tall) == 0 and lit_in(rest, wide - 3, 0, wide, tall) == 0
+
+    # the mouse: a point of the field under the cursor gives way - its place is clear; a press clears far more
+    at = next((x, y) for y in range(110, 200) for x in range(150, 260) if rest.pixelColor(x, y).alpha() > 120)
+    aim = (round(1000 * at[0] / wide), round(1000 * at[1] / tall))
+
+    def round_it(picture, reach):
+        return lit_in(picture, at[0] - reach, at[1] - reach, at[0] + reach, at[1] + reach)
+
+    hover, pressed = image(0, (*aim, 0, 100)), image(0, (*aim, 20, 100))
+    assert round_it(rest, 12) > 0 and round_it(hover, 12) == 0
+    assert round_it(hover, 45) > 10 and round_it(pressed, 45) == 0  # thrown wide from where the cursor is
+    far = (wide - 200, tall - 160, wide - 40, tall - 40)  # away from the cursor nothing has moved
+    assert bytes(pressed.copy(*far[:2], 160, 120).constBits()) == bytes(rest.copy(*far[:2], 160, 120).constBits())
+    # at twice the screen's pixels the same canvas: twice as wide a picture, the points where they were
+    twice = frame_image("field", 0, -1, (lavender, cream), 2 * wide, (-1, -1, 0, 200), 2 * tall)
+    assert (twice.width(), twice.height()) == (2 * wide, 2 * tall)
+    assert lit_in(twice, 2 * at[0] - 2, 2 * at[1] - 2, 2 * at[0] + 3, 2 * at[1] + 3, over=90) > 2
+
+
+def test_the_dots_of_a_picture_being_made_are_the_example_s_grid_swelling_round_a_point(qapp):  # noqa: F811
+    """Design.md, Д15.8, the user's example («Image Generation» of BeUI, MIT - its arithmetic): the drawing "dither" is
+    a grid of small faint dots ten points apart in the card's own shape; round the point the dots are larger, brighter
+    and pushed outward - the nearest the most, none past 0.38 of the card's smaller side; the point elsewhere - the
+    swell is there; the card's rounded corners cut the dots."""
+    from app.ui.live import DITHER_FAINT, DITHER_GAP, DITHER_PUSH, DITHER_REACH, dither_felt, frame_image
+
+    wide, tall = 300, 200
+    reach = DITHER_REACH * tall
+
+    def image(x=500, y=500, corner=0, density=100):
+        return frame_image("dither", 0, -1, ("#f3ede2",), wide * density // 100, (x, y, density, corner),
+                           tall * density // 100)  # fmt: skip
+
+    def light(picture, x, y, reach=3):  # the light of what is drawn round a place
+        box = [(i, j) for j in range(y - reach, y + reach) for i in range(x - reach, x + reach)]
+        return sum(picture.pixelColor(i, j).alpha() for i, j in box)
+
+    card = image()
+    assert (card.width(), card.height()) == (wide, tall)
+    assert (DITHER_GAP, DITHER_PUSH) == (10, 9) and abs(reach - 76) < 0.01
+    assert dither_felt(0, reach) == 1 and dither_felt(reach, reach) == 0 and dither_felt(2 * reach, reach) == 0
+    # far from the point: a faint dot at every tenth point, nothing between them
+    one = light(card, 20, 20)
+    assert 20 < one < 255 * DITHER_FAINT * 2.5 and light(card, 25, 25, 2) == 0
+    assert abs(light(card, 40, 180) - one) <= 2 and abs(light(card, 280, 30) - one) <= 2
+    # near it: the dot thirty points to the right of the point is pushed out - some four points - and far brighter
+    felt = dither_felt(30, reach)
+    out = round(180 + felt * felt * DITHER_PUSH)
+    assert out == 184 and light(card, out, 100) > 8 * one
+    assert light(card, 180, 100, 1) == 0  # it left its place
+    assert light(card, 150, 100) > light(card, out, 100)  # the dot at the point itself: the largest, where it was
+    # the point elsewhere: the swell is there, and the middle is as the rest
+    left = image(x=200)  # 60 points from the left edge
+    assert light(left, 60, 100, 30) > 3 * light(card, 60, 100, 30)
+    assert light(left, 240, 100, 30) < light(card, 150, 100, 30) / 3
+    # the card's corners cut the dots; twice the screen's pixels - the same card, twice as large
+    assert light(image(corner=40), 10, 10) == 0 and light(card, 10, 10) > 0
+    twice = image(density=200)
+    assert (twice.width(), twice.height()) == (2 * wide, 2 * tall)
+    assert light(twice, 2 * out, 200, 6) > 3 * light(card, out, 100)
+
+
+def test_the_empty_studio_lies_under_the_orb_s_particles_and_they_answer_the_mouse(qapp):  # noqa: F811
+    """Design.md, Д15.8, the user's word: while nothing is on the Studio's canvas - by hand, the sound's, the
+    director's - the particles lie over the whole of its centre, behind the mark and the words, which stay; they go on
+    the clock and answer the mouse (the cursor read at the clock's tick, a press thrown and sprung back); a work begun
+    - they are gone; less motion - they stand and the mouse moves nothing."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, item_named, item_saying
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.setMotion("on")
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, window, clock = app.visual_view, quick.window, quick.live
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels and view.hasVideo)
+        window.resize(1280, 860)
+        window.show()
+        window.requestActivate()  # it goes in the window the person works in: in another program - it stands
+        wait_until(window.isActive)
+        root = window.contentItem()
+        studio, field = item_named(root, "studioView"), item_named(root, "studioField")
+        wait_until(lambda: field.property("visible") and field.property("opacity") == 1)
+        picture = item_named(field, "fieldImage")
+        window.grabWindow()
+        assert (field.width(), field.height()) == (studio.width(), studio.height())  # the whole of the Studio's centre
+        assert picture.property("picture") == "field" and picture.property("going")
+        assert item_named(picture, "liveImage").property("source").toString().startswith("image://live/field/")
+        assert clock._timer.isActive() and clock._timer.interval() == round(1000 / live.RATES["field"][0])
+        # the mark and the words stand as they were, and the particles keep off them: the calm place is theirs
+        scene, words = item_named(root, "visualScene"), item_saying(studio, "Здесь появится картинка")
+        assert scene.property("visible") and words is not None
+        said = more(picture)
+        at = words.mapToItem(field, QPointF(words.width() / 2, 0))
+        assert said[:3] == [-1, -1, 0] and abs(said[4] - 1000 * at.x() / field.width()) < 2
+        assert said[6] * field.width() / 1000 > words.property("contentWidth") / 2 + 60 and said[7] > 0
+
+        # the mouse: the cursor's place at the clock's tick, oftener while it moves; a press thrown, then sprung back
+        spot = field.mapToScene(QPointF(field.width() * 0.3, field.height() * 0.25)).toPoint()
+        QTest.mouseMove(window, spot + QPoint(6, 6))
+        QTest.mouseMove(window, spot)
+        wait_until(lambda: more(picture)[0] >= 0)
+        assert abs(more(picture)[0] - 300) < 8 and abs(more(picture)[1] - 250) < 8
+        assert picture.property("fps") == app_live_fps(quick, "field-touched")
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
+        wait_until(lambda: more(picture)[2] > 10)
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
+        wait_until(lambda: more(picture)[2] == 0, timeout=3)
+        wait_until(lambda: picture.property("fps") == app_live_fps(quick, "field"), timeout=4)  # the cursor rests
+
+        view.pickMode("audio")  # the sound's empty stage, and the director's: the same particles
+        wait_until(lambda: not app.bg.busy)
+        window.grabWindow()
+        assert field.property("shown") and item_named(root, "audioScene").property("visible")
+        view.pickMode("picture")
+        app.film_view.setKind("director")
+        wait_until(lambda: not app.bg.busy and item_named(root, "filmScene").property("visible"))
+        window.grabWindow()
+        assert field.property("shown")
+        film_words = item_named(root, "filmCanvasText")
+        assert more(picture)[6] * field.width() / 1000 > film_words.property("contentWidth") / 2 + 60
+        app.film_view.setKind("hand")
+        wait_until(lambda: field.property("shown"))
+
+        app.setMotion("off")  # less motion: it stands on its frame, the mouse moves nothing
+        wait_until(lambda: not picture.property("going"))
+        QTest.mouseMove(window, spot + QPoint(20, 20))
+        for _ in range(20):
+            QApplication.processEvents()
+        assert field.property("visible") and picture.property("frame") == 0 and more(picture)[:3] == [-1, -1, 0]
+        app.setMotion("on")
+
+        view.open("рыжая лиса")  # a work begun: the canvas is the work's, the particles gone
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        wait_until(lambda: not field.property("shown") and not field.property("visible"), timeout=3)
+        assert not picture.property("going")
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_a_picture_being_made_stands_as_a_card_of_dots_with_its_size_its_words_and_what_there_is_of_it(qapp):  # noqa: F811
+    """Design.md, Д15.8, the user's example («анимация для генерации видео нужно так сделать как последний два фото»):
+    while the Studio makes a picture or a video its canvas holds the card - a grid of dots in the frame's own shape,
+    the frame's size in a chip, under it the turning mark, the work's words, its percent and the description in
+    quotes; the point the dots swell round wanders and follows the mouse. Its last part: the preview under the dots,
+    the dots fainter, «Довожу детали». Done: the card goes and the picture stands. It did not come out: the card is
+    gone at once, the Studio's own failed look in its place. The orb is «Режиссёр»'s."""
+    import base64
+
+    from app.ui.main import QuickApp
+    from tests.test_ui import PICTURE, FakeClient, item_named, item_saying, send
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.setMotion("on")
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, window, clock = app.visual_view, quick.window, quick.live
+        view.open("рыжая  лиса\nв снегу")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels and view.hasVideo)
+        window.resize(1280, 860)
+        window.show()
+        root = window.contentItem()
+        card, orb = item_named(root, "visualCard"), item_named(root, "visualOrb")
+        assert not card.property("visible") and item_named(root, "visualScene").property("visible")
+
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        job = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-10T10:00:01.000Z"}
+        send(app, "visual.changed", {"job": job})
+        wait_until(lambda: card.property("visible") and card.property("opacity") == 1, timeout=3)
+        window.grabWindow()
+        assert card.property("active") and not orb.property("visible")
+        assert not item_named(root, "visualScene").property("visible")
+        assert not item_named(root, "visualCanvasText").property("visible")  # the card says the work's words
+        assert not item_named(root, "visualStatus").property("visible")
+        tile, dots = item_named(card, "cardTile"), item_named(card, "cardDots")
+        assert tile.width() == tile.height() == card.property("room") > 150  # 1024 by 1024: a square
+        assert item_saying(card, "1024 × 1024") is not None
+        assert item_named(card, "cardWords").property("text") == "Загружаю модель…"
+        assert item_named(card, "cardPrompt").property("text") == "«рыжая лиса в снегу»"  # one line
+        assert item_named(card, "cardPercent").property("text") == ""  # no percent said yet
+        assert dots.property("picture") == "dither" and dots.property("going") and dots.property("opacity") == 1
+        assert item_named(dots, "liveImage").property("source").toString().startswith("image://live/dither/")
+        assert clock._timer.isActive() and clock._timer.interval() == round(1000 / live.RATES["dither"][0])
+        # the point wanders by itself, and follows the mouse over the card
+        began = more(dots)[:2]
+        wait_until(lambda: more(dots)[:2] != began)
+        assert all(300 < n < 700 for n in more(dots)[:2])  # round the middle
+        spot = tile.mapToScene(QPointF(tile.width() * 0.2, tile.height() * 0.8)).toPoint()
+        QTest.mouseMove(window, spot + QPoint(4, 4))
+        QTest.mouseMove(window, spot)
+        wait_until(lambda: abs(more(dots)[0] - 200) < 30 and abs(more(dots)[1] - 800) < 30, timeout=4)
+        QTest.mouseMove(window, QPoint(5, 5))
+
+        # its last part: what there is of the picture under the dots, the dots fainter
+        step = {"id": job["id"], "step": 3, "steps": 4, "preview": base64.b64encode(PICTURE).decode()}
+        send(app, "visual.progress", step)
+        wait_until(lambda: card.property("refining"))
+        preview = item_named(card, "cardPreview")
+        assert preview.property("source").toString().startswith("image://pictures/preview/")
+        assert item_named(root, "visualPicture").property("source").toString() == ""  # not the tile's: the card's
+        wait_until(lambda: preview.property("opacity") == 0.62 and dots.property("opacity") == 0.48, timeout=3)
+        assert item_named(card, "cardWords").property("text") == "Довожу детали: шаг 3 из 4"
+        assert item_named(card, "cardPercent").property("text") == "75 %"
+        assert view.statusText == "рисую: шаг 3 из 4"  # the capsule's and the queue's words are as they were
+
+        send(app, "visual.changed", {"job": {**job, "status": "done", "seconds": 4.5, "file": "2026-12/v1.png",
+                                             "updated_at": "2026-12-10T10:00:09.000Z"}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and view.done)
+        made_picture = item_named(root, "visualPicture")
+        wait_until(lambda: not card.property("visible") and made_picture.property("opacity") == 1, timeout=3)
+        assert made_picture.property("source").toString() == f"image://pictures/job/{job['id']}"
+        assert not dots.property("going")
+
+        # a video: the card in its frame's shape; with nothing to show under the dots they stay whole
+        view.setMode("video")
+        view.draw()
+        wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+        video = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-10T10:01:01.000Z"}
+        send(app, "visual.changed", {"job": video})
+        wait_until(lambda: card.property("visible") and card.property("opacity") == 1, timeout=3)
+        window.grabWindow()
+        assert abs(tile.width() / tile.height() - 832 / 480) < 0.02 and tile.width() == card.property("room")
+        assert item_saying(card, "832 × 480") is not None
+        assert item_named(card, "cardWords").property("text") == "Снимаю видео — это минута или больше…"
+        send(app, "visual.progress", {"id": video["id"], "step": 16, "steps": 20, "seconds": 80.0, "preview": ""})
+        wait_until(lambda: card.property("refining"))
+        assert item_named(card, "cardWords").property("text") == "Довожу детали: шаг 16 из 20"
+        assert item_named(card, "cardPercent").property("text") == "80 %" and dots.property("opacity") == 1
+
+        send(app, "visual.changed", {"job": {**video, "status": "failed", "error": "движок упал",
+                                             "updated_at": "2026-12-10T10:01:09.000Z"}})  # fmt: skip
+        wait_until(lambda: orb.property("failed"))
+        assert not card.property("visible")  # at once: the failed look stands in its place
+        wait_until(lambda: orb.property("visible") and item_named(root, "visualCanvasText").property("visible"))
+        assert item_named(root, "visualCanvasText").property("text").endswith("движок упал")
         assert quick.warnings == []
     finally:
         app.setMotion("system")

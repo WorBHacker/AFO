@@ -13,6 +13,11 @@ Item {
     id: director
     objectName: "directorView"
     property rect side: Qt.rect(0, 0, 0, 0)
+    // (Design.md, Д15.8) nothing on its canvas - no clip shown, no scenes being shot: the Studio's particles lie behind
+    // it then, fading round the mark and the words in the canvas's middle
+    readonly property bool idle: !video.visible && !filmOrb.visible
+    readonly property point idleAt: Qt.point(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2)
+    readonly property real idleWide: canvasWords.contentWidth  // its words' own width: the particles keep off them
     onVisibleChanged: if (visible) Films.load()
 
     component Note: Text {
@@ -1215,6 +1220,7 @@ Item {
                     tint: Theme.p.faint
                 }
                 Text {
+                    id: canvasWords
                     objectName: "filmCanvasText"
                     visible: !video.visible
                     width: parent.width
