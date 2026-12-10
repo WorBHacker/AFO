@@ -710,8 +710,10 @@ Item {
             x: 20
             y: 14
             width: parent.width - 40
-            // the card of the work says it, or the orb of one that did not come out (Design.md, Д10.9, Д15.8)
-            visible: text !== "" && !visualOrb.visible && !workCard.visible
+            // the card of the work says it, or the orb of one that did not come out (Design.md, Д10.9, Д15.8) - by
+            // what the orb is told, not by what is seen of it: it comes in over a moment, and the line with the
+            // reason cut showed for that moment (a whole run under load caught it)
+            visible: text !== "" && !visualOrb.visible && !visualOrb.failed && !workCard.visible
             text: Visual.statusText
             elide: Text.ElideRight
             color: Visual.statusTone === "error" ? Theme.p.error : Theme.p.text_soft  // by the job's state (step О6)
