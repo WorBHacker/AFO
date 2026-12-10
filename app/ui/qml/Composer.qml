@@ -874,7 +874,8 @@ Item {
                     iconName: "sliders"
                     active: composer.paramsSet > 0
                     text: composer.paramsSet > 0 ? qsTr("Параметры · %1").arg(composer.paramsSet) : qsTr("Параметры")
-                    onClicked: params.visible ? params.close() : params.open()
+                    onPressed: params.pressed()
+                    onClicked: params.toggle()
                     ToolTip.visible: hovered && !params.visible
                     ToolTip.delay: 600
                     ToolTip.text: qsTr("Глубина, права модели, цель, проект, «Нарисовать»")

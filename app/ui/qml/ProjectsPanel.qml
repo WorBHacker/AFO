@@ -12,7 +12,9 @@ import QtQuick.Shapes
 Item {
     id: panel
     // a row's piece of the rail: from `from` (the row above's place) bending to `to`, then straight down to `end`
-    // (the darker piece ends at the dot: a clip does not cut a Shape the processor draws)
+    // (the darker piece ends at the dot: a clip does not cut a Shape the processor draws). Two points wide, on whole
+    // points - a line of one point at 8 % was «не чёткий… слышком тонький» (the user, 2026-12-10); drawn by graphics
+    // its bend is smoothed by the curve renderer, the plain one left it in steps
     component RailPiece: Shape {
         id: piece
         property real from
@@ -22,21 +24,22 @@ Item {
         readonly property real bend: from === to ? 0 : 8
         width: parent ? parent.width : 0
         height: 26
+        preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeColor: piece.ink
-            strokeWidth: 1
+            strokeWidth: 2
             fillColor: "transparent"
-            startX: piece.from + 0.5
+            startX: piece.from
             startY: 0
             PathCubic {
-                x: piece.to + 0.5
+                x: piece.to
                 y: piece.bend
-                control1X: piece.from + 0.5
+                control1X: piece.from
                 control1Y: piece.bend / 2
-                control2X: piece.to + 0.5
+                control2X: piece.to
                 control2Y: piece.bend / 2
             }
-            PathLine { x: piece.to + 0.5; y: Math.max(piece.bend, piece.end) }
+            PathLine { x: piece.to; y: Math.max(piece.bend, piece.end) }
         }
     }
     signal projectMenuRequested(Item anchor)
@@ -399,11 +402,11 @@ Item {
             property bool placed: false  // set the moment after it shows: it does not fly in from the top
             z: 2
             visible: Projects.openRow >= 0
-            width: 5
+            width: 6
             height: width
             radius: width / 2
             color: Theme.p.accent
-            x: tree.rail(Projects.openDepth) - width / 2 + 0.5
+            x: tree.rail(Projects.openDepth) - width / 2
             y: Projects.openRow * 26 + 13 - height / 2
             Behavior on y {
                 enabled: railDot.placed && !Theme.still
@@ -450,7 +453,7 @@ Item {
                     objectName: "railPiece"
                     from: tree.rail(node.above < 0 ? node.depth : node.above)
                     to: tree.rail(node.depth)
-                    ink: Theme.p.hairline
+                    ink: Theme.p.hairline_strong
                 }
                 RailPiece {  // above the open file's dot: darker
                     objectName: "railDark"

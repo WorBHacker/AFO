@@ -54,65 +54,85 @@ Glass {
         x: 8
         y: 50
         width: parent.width - 16
-        height: 50
+        height: 38
         radius: Theme.radius.md
         // over the desktop (Д15.1) a track on the glass, see-through as the glass is: the window's own colour stood
         // there as a dark box
         color: sidebar.desk ? Theme.p.segment_track : Theme.p.window
         border.color: Theme.p.hairline
-        // four modes (48.7а: «Студия»), each with its name under its mark (Design.md, Д3.3: on a narrow sidebar only the
-        // chosen one said its name - the others were marks to guess)
+        // four modes (48.7а: «Студия»). The chosen one is open - its mark and its name side by side -, the others are
+        // marks that say their name under the mouse (the user, 2026-12-10: «раскрывающий… или вообще не нужно надписи
+        // просто при наведение нужно показать что за режемы»; Д3.3 had each say its name under its mark, in a block
+        // 50 high)
+        readonly property var modes: [{ id: "chats", name: qsTr("Чаты"), icon: "chat", key: "Ctrl+1" },
+                                      { id: "projects", name: qsTr("Проекты"), icon: "folder", key: "Ctrl+2" },
+                                      { id: "agent", name: qsTr("Агент"), icon: "agent", key: "Ctrl+3" },
+                                      { id: "studio", name: qsTr("Студия"), icon: "image", key: "Ctrl+4" }]
+        // the open tab is as wide as its mark and its name want, the others share the rest - never under 28 each
+        TextMetrics {
+            id: chosenName
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.md
+            font.weight: Font.DemiBold
+            text: (tabs.modes.find(m => m.id === App.mode) || tabs.modes[0]).name
+        }
+        readonly property real room: width - 6
+        readonly property real open: Math.min(Math.ceil(chosenName.advanceWidth) + 15 + Theme.gap.sm + 2 * Theme.gap.xl,
+                                              room - 3 * 28)
+        readonly property real shut: (room - open) / 3
         Row {
             x: 3
             y: 3
             Repeater {
-                model: [{ id: "chats", name: qsTr("Чаты"), icon: "chat", key: "Ctrl+1" },
-                        { id: "projects", name: qsTr("Проекты"), icon: "folder", key: "Ctrl+2" },
-                        { id: "agent", name: qsTr("Агент"), icon: "agent", key: "Ctrl+3" },
-                        { id: "studio", name: qsTr("Студия"), icon: "image", key: "Ctrl+4" }]
+                model: tabs.modes
                 delegate: AbstractButton {
                     id: tab
                     required property var modelData
                     readonly property bool chosen: App.mode === modelData.id
+                    readonly property string tip: modelData.name + " · " + modelData.key
                     objectName: "tab-" + modelData.id
-                    width: (tabs.width - 6) / 4
+                    width: chosen ? tabs.open : tabs.shut
                     height: tabs.height - 6
                     text: modelData.name
                     hoverEnabled: true
+                    clip: true
                     onClicked: App.setMode(modelData.id)
+                    // the tab opens and the one before it shuts together: the row keeps its width
+                    Behavior on width {
+                        enabled: !Theme.still
+                        NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic }
+                    }
                     background: Rectangle {
-                        radius: Theme.radius.sm
+                        radius: Theme.radius.md - 3
                         color: tab.chosen ? Theme.p.card_hover : (tab.hovered ? Theme.p.item_hover : "transparent")
                         border.color: tab.chosen ? Theme.p.hairline : "transparent"
                     }
                     contentItem: Item {
-                        Column {
+                        Row {
                             anchors.centerIn: parent
-                            width: parent.width
-                            spacing: Theme.gap.xxs
+                            spacing: Theme.gap.sm
                             Icon {
+                                objectName: "tabMark"
                                 name: tab.modelData.icon
                                 size: 15
                                 tint: tab.chosen ? Theme.p.accent : Theme.p.muted
-                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
                                 objectName: "tabName"
-                                width: parent.width - 2
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                horizontalAlignment: Text.AlignHCenter
-                                elide: Text.ElideRight
+                                visible: tab.chosen
                                 text: tab.text
-                                color: tab.chosen ? Theme.p.text : Theme.p.muted
+                                color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.xs
-                                font.weight: tab.chosen ? Font.DemiBold : Font.Normal
+                                font.pixelSize: Theme.font.md
+                                font.weight: Font.DemiBold
+                                anchors.verticalCenter: parent.verticalCenter
                             }
                         }
                     }
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 900
-                    ToolTip.text: modelData.key
+                    ToolTip.visible: hovered && !chosen
+                    ToolTip.delay: 400
+                    ToolTip.text: tip
                 }
             }
         }

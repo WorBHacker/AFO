@@ -15210,6 +15210,22 @@ def test_the_navigator_floats_a_margin_in_from_the_windows_edges(qapp):
         grip = item_named(root, "sidebarGrip")
         assert grip.x() + grip.width() / 2 == edge and grip.y() == sidebar.y()
         assert shot.pixelColor(margin // 2, 400) != shot.pixelColor(margin + 30, 400)  # the ground, then the glass
+        # the user, 2026-12-10 («линия не правльно нужно подсвечивать только край… сделать округлённым… убрать линию а
+        # сделай световым боковой части»): under the mouse that drags its width the panel's own edge is lit, round its
+        # corners - the grip has no line of its own; that one ran straight past the rounded corners
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+
+        lit = item_named(sidebar, "heldEdge")
+        corner, side = (int(edge) - 1, int(sidebar.y()) + 1), (int(edge) - 1, 400)
+        assert not lit.isVisible() and grip.childItems() == []
+        QTest.mouseMove(window, QPoint(int(edge), 400))
+        wait_until(lambda: sidebar.property("held") and lit.isVisible())
+        held = window.grabWindow()
+        assert held.pixelColor(*side) != shot.pixelColor(*side)  # the edge lit
+        assert held.pixelColor(*corner) == shot.pixelColor(*corner)  # outside the rounding nothing is drawn
+        QTest.mouseMove(window, QPoint(700, 400))
+        wait_until(lambda: not lit.isVisible())
         assert sidebar.findChild(QObject, "liveGlass") is None
         assert quick.theme.property("windowsGlass") is None
         assert QColor(window.property("color")) == QColor(app.theme.p["window"])
@@ -15640,10 +15656,13 @@ def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
 
 def test_the_sidebar_is_as_wide_as_dragged(qapp):
     """2026-10-28 (the user's word): the sidebar's right edge moves; its width is kept, within limits; a double click
-    gives the usual width back. Design.md, Д3.3: each mode its own width; the least is 232 - its four tabs each say
-    their name, under their mark, even then (before: on a narrow sidebar only the chosen tab said its name)."""
+    gives the usual width back. Design.md, Д3.3: each mode its own width; the least is 232. The mode tabs (the user,
+    2026-12-10; before, Д3.3: each its name under its mark): the chosen one open - its mark and its name side by side -,
+    the others marks that say their name under the mouse."""
     from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtTest import QTest
 
+    from app.palette import MOVES
     from app.ui.main import QuickApp
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
@@ -15666,13 +15685,37 @@ def test_the_sidebar_is_as_wide_as_dragged(qapp):
         app.setSidebarWidth(50)  # too narrow: the least it may be
         assert app.sidebarWidth == 232 and app.sidebarMin == 232
         quick.window.grabWindow()
+        # the user, 2026-12-10 («иконки чаты проекты агенты и студия не правильно… раскрывающий… при наведение нужно
+        # показать что за режемы»): the chosen mode's tab is open - its mark and its name side by side, the name whole
+        # and inside the tab, at the narrowest panel too; the others are marks, each as wide as the others, and say
+        # their name under the mouse
         tabs = item_named(quick.window.contentItem(), "modeTabs")
-        for mode, name in (("chats", "Чаты"), ("projects", "Проекты"), ("agent", "Агент"), ("studio", "Студия")):
-            tab = item_named(tabs, "tab-" + mode)
-            label = item_named(tab, "tabName")
-            assert label.isVisible() and label.property("text") == name and not label.property("truncated"), mode
-            left = label.mapToItem(tab, QPointF(0, 0)).x()
-            assert left >= 0 and left + label.property("contentWidth") <= tab.width(), mode
+        names = {"chats": "Чаты", "projects": "Проекты", "agent": "Агент", "studio": "Студия"}
+        for chosen in names:
+            app.setMode(chosen)
+            app.setSidebarWidth(50)  # the narrowest
+            QTest.qWait(2 * MOVES["normal"])  # the tab opens, the one before it shuts
+            quick.window.grabWindow()
+            widths = {}
+            for mode, name in names.items():
+                tab = item_named(tabs, "tab-" + mode)
+                label = item_named(tab, "tabName")
+                widths[mode] = tab.width()
+                assert name in tab.property("tip"), (chosen, mode, tab.property("tip"))
+                assert label.isVisible() == (mode == chosen), (chosen, mode)
+                if mode == chosen:
+                    assert label.property("text") == name and not label.property("truncated"), mode
+                    left = label.mapToItem(tab, QPointF(0, 0)).x()
+                    mark = item_named(tab, "tabMark")
+                    assert left >= mark.mapToItem(tab, QPointF(0, 0)).x() + mark.width(), mode  # beside its mark
+                    assert left + label.property("contentWidth") <= tab.width(), mode
+                    assert abs(label.mapToItem(tab, QPointF(0, label.height() / 2)).y() - tab.height() / 2) <= 1.5
+            others = [w for mode, w in widths.items() if mode != chosen]
+            assert max(others) - min(others) < 1 and widths[chosen] > max(others) + 20 and min(others) >= 28, widths
+            assert abs(sum(widths.values()) - (tabs.width() - 6)) < 1.5, widths
+        for mode, width in (("chats", 380), ("projects", 0), ("studio", 0), ("agent", 50)):  # as they were
+            app.setMode(mode)
+            app.setSidebarWidth(width)
         app.setMode("chats")
         assert app.sidebarWidth == 380  # the chats kept theirs
         app.setSidebarWidth(5000)  # too wide: the most, and the window keeps its main area

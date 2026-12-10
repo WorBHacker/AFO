@@ -6,7 +6,9 @@
 // magnified (the shots of 2026-12-10), and before that in a rainbow (the user, 2026-12-10, Д13.7). Inside, the picture
 // blurred hard: words under the glass are soft spots of colour. The glass is its own colour (frost over frost_dim over
 // the ground, `sheen` lighter at its top - seen over a flat ground too) with `share` of what lies under it showing
-// through, `vivid` times as colourful - more at the very edge. Where words lie on it (`words`: what lies on the glass,
+// through, `vivid` times as colourful - more at the very edge. Under a dialog the window is dimmed (`veil`), and what
+// the glass shows is dimmed so too: bare, the navigator's tabs under the settings window showed through as light spots,
+// brighter than the dimmed window round it (the user, 2026-12-10). Where words lie on it (`words`: what lies on the glass,
 // its alpha, looked at `halo` around) its brightness, in linear light, is eased into `band` - ever slower towards the
 // band's edges, never past them - at the glass's own hue mixed with the hue of what is under it: every colour of words
 // reads there at 4.5:1 whatever is under it (palette.liquid_band, test_ui_bounds). Further from the words, to three
@@ -32,6 +34,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 dim;        // the first tint, premultiplied
     vec4 frost;      // the second, premultiplied
     vec4 ground;     // what shows where the picture under it has nothing, opaque
+    vec4 veil;       // what dims the window behind a dialog, premultiplied: laid over the picture under the glass too
 };
 layout(binding = 1) uniform sampler2D source; // what lies under it, blurred hard
 layout(binding = 2) uniform sampler2D sharp;  // the same at a quarter of its points: soft, not blurred
@@ -132,7 +135,7 @@ void main()
     vec2 shift = -n * lens * bend / extent; // taken from further in
     vec2 at = clamp(qt_TexCoord0 + shift, 0.0, 1.0);
     vec4 seen = mix(texture(source, at), texture(sharp, at), smoothstep(0.0, 1.0, lens));
-    vec3 under = over(seen, ground).rgb;
+    vec3 under = over(veil, over(seen, ground)).rgb;
     float grey = bright(under);
     under = clamp(vec3(grey) + (under - vec3(grey)) * vivid, 0.0, 1.0);
     vec3 own = over(frost, over(dim, ground)).rgb;

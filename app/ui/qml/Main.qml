@@ -90,6 +90,9 @@ Window {
             width: Math.max(App.sidebarMin, Math.min(App.sidebarWidth, root.width - 480 - 2 * margin))
             height: parent.height - 2 * margin
             lies: ground
+            // its right edge under the mouse that drags its width: the edge is lit (Glass.qml)
+            held: sidebarGrip.containsMouse || sidebarGrip.pressed
+            heldAt: sidebarGrip.mouseY
             onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
             onSettingsRequested: settingsWindow.showSettings()
             onChatMenuRequested: (chatId, at) => chatMenu.openFor(chatId, at)
@@ -97,7 +100,9 @@ Window {
             onAddProjectRequested: folderDialog.open()
         }
 
-        // the sidebar's right edge moves left and right (2026-10-28, the user's word); a double click: the usual width
+        // the sidebar's right edge moves left and right (2026-10-28, the user's word); a double click: the usual width.
+        // Under the mouse the panel's own edge is lit (Sidebar's `held`): a straight line of the grip's own ran past
+        // the panel's rounded corners (the user, 2026-12-10)
         MouseArea {
             id: sidebarGrip
             objectName: "sidebarGrip"
@@ -115,13 +120,6 @@ Window {
                 if (pressed) App.setSidebarWidth(startWidth + (mapToItem(null, mouse.x, 0).x - startX))
             }
             onDoubleClicked: App.setSidebarWidth(0)  // the mode shown: each has its own width (Д3.3)
-            Rectangle {
-                x: 3
-                width: 2
-                height: parent.height
-                visible: sidebarGrip.containsMouse || sidebarGrip.pressed
-                color: Theme.p.accent
-            }
             ToolTip.visible: containsMouse && !pressed
             ToolTip.delay: 800
             ToolTip.text: qsTr("Потяните влево или вправо. Двойной щелчок — обычная ширина")

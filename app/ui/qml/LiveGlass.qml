@@ -14,7 +14,7 @@ import QtQuick.Effects
 // it near the edge as a thick lens - the soft picture there, the one blurred hard inside - and tints it;
 // shaders/rim.frag lays the light its rim catches over the tint, brighter by the mouse. Coming, the lens bends harder
 // for a moment and settles (Theme.move: none with less motion).
-// Д15.2 (the shots of 2026-12-10, problems 239-240): the picture is taken at a quarter of its points and blurred hard -
+// Д15.2 (the shots of 2026-12-10, problems 245-246): the picture is taken at a quarter of its points and blurred hard -
 // through the glass of Д13 the words under it could be read between its own rows, and along its edge they stood
 // sharp, cut and magnified.
 // The shaders' .qsb are compiled once and kept with them - Direct3D's part ready made (-c: fxc.exe of the Windows SDK
@@ -27,8 +27,15 @@ Item {
     property real radius: 0
     property color base: Theme.p.window
     property color edge: "transparent"
+    // what dims the window behind its owner (a dialog's Overlay.modal): what the glass shows is dimmed so too - the
+    // picture of the window's content is taken without it, and showed through brighter than the window round the
+    // dialog, as light spots (the user, 2026-12-10)
+    property color veil: "transparent"
     property var words: []
     property Item scope: null
+    // its side is held to be dragged: its rim's light stands there and runs along that side (GlassRim.qml)
+    property bool beam: false
+    property point beamAt: Qt.point(0, 0)
     readonly property Item under: source || content(Window.contentItem)
     // coming: 1, settling to 0 - the lens bends harder meanwhile
     property real wobble: 1
@@ -143,7 +150,7 @@ Item {
             readonly property real share: Theme.glass / 100
             readonly property real guarded: glass.words.length ? 0 : 1
             // what shows through is more colourful: blurred hard, colours go grey; and the glass's own light at its
-            // top - «Ночь»'s glass is all but the window's colour, over a flat ground it was not seen (problem 238).
+            // top - «Ночь»'s glass is all but the window's colour, over a flat ground it was not seen (problem 244).
             // The numbers are the palette's: its test of the words on the glass counts with them
             readonly property real vivid: Theme.glassVivid
             readonly property real sheen: Theme.glassSheen
@@ -154,6 +161,7 @@ Item {
             readonly property vector4d dim: glass.premultiplied(Theme.p.frost_dim)
             readonly property vector4d frost: glass.premultiplied(Theme.p.frost)
             readonly property vector4d ground: glass.premultiplied(glass.base)
+            readonly property vector4d veil: glass.premultiplied(glass.veil)
             readonly property var sharp: taken
             readonly property var words: wordsMask
             fragmentShader: "shaders/liquid.frag.qsb"
@@ -166,6 +174,8 @@ Item {
         radius: glass.radius
         scope: glass.scope || glass
         seen: blurred
+        beam: glass.beam
+        beamAt: glass.beamAt
     }
     Rectangle {
         objectName: "glassEdge"

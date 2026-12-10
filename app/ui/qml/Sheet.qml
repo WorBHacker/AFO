@@ -43,6 +43,7 @@ Drawer {
             sourceComponent: LiveGlass {
                 words: sheet.contentItem ? [sheet.contentItem] : []
                 scope: ground.parent
+                veil: Theme.p.scrim  // the window behind the panel is dimmed
             }
         }
         Rectangle { width: 1; height: parent.height; color: Theme.p.hairline }

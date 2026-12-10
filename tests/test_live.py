@@ -732,25 +732,32 @@ def test_the_tree_has_a_rail_with_the_open_file_s_dot_and_its_folders_come_in_ro
         path = projects.tree.rows[2]["path"]
         projects.openFile(path, False)
         wait_until(lambda: projects.openPath == path and projects.openRow == 2 and dot.isVisible())
-        wait_until(lambda: abs(dot.property("y") - (2 * 26 + 13 - 2.5)) < 0.5)
-        assert dot.property("x") == 18 - 2.5 + 0.5  # on the rail at the file's depth
+        wait_until(lambda: abs(dot.property("y") - (2 * 26 + 13 - 3)) < 0.5)
+        assert dot.property("x") == 18 - 3  # on the rail at the file's depth
         darker = [item_named(item_named(tree, "treeRow_" + r["path"]), "railDark") for r in projects.tree.rows]
         dark = [piece.property("end") if piece.property("visible") else 0 for piece in darker]
         assert dark == [26, 26, 13, 0, 0]  # the line above the dot darker, below it as it was
         shot, soft = window.grabWindow(), QColor(app.theme.p["text_soft"])
 
-        def ink(row, y):
-            place = item_named(tree, "treeRow_" + projects.tree.rows[row]["path"]).mapToScene(QPointF(18.5, y))
+        def ink(row, y, x=18):
+            place = item_named(tree, "treeRow_" + projects.tree.rows[row]["path"]).mapToScene(QPointF(x, y))
             return shot.pixelColor(int(place.x()), int(place.y()))
 
-        assert ink(1, 20) == soft and ink(2, 20).lightness() < soft.lightness() - 60  # drawn so, not only said
+        # the user, 2026-12-10 («линия у папок и файлов проекта во первых не чёткий вовторых слышком тонький»): the
+        # rail is two points wide - both of them the line's own colour, whole, not a point smeared over two - and the
+        # points beside it are the row's ground; below the dot it is seen against the ground, not a hairline of 8 %
+        assert ink(1, 20, 17) == soft and ink(1, 20, 18) == soft  # drawn so, not only said
+        assert ink(1, 20, 16) != soft and ink(1, 20, 19) != soft
+        ground = ink(2, 20, 30)
+        assert ink(2, 20, 17) == ink(2, 20, 18) and ink(2, 20, 18).lightness() < soft.lightness() - 60
+        assert abs(ink(2, 20, 18).lightness() - ground.lightness()) >= 12, (ink(2, 20, 18).name(), ground.name())
 
         other = projects.tree.rows[4]["path"]  # README.md, at the top level
         projects.openFile(other, False)  # the dot goes there on a spring, not at once
         wait_until(lambda: projects.openRow == 4)
         window.grabWindow()
-        assert dot.property("y") < 4 * 26 + 13 - 2.5 - 1
-        wait_until(lambda: abs(dot.property("y") - (4 * 26 + 13 - 2.5)) < 0.5 and dot.property("x") == 4 - 2.5 + 0.5)
+        assert dot.property("y") < 4 * 26 + 13 - 3 - 1
+        wait_until(lambda: abs(dot.property("y") - (4 * 26 + 13 - 3)) < 0.5 and dot.property("x") == 4 - 3)
         assert quick.warnings == []
     finally:
         app.setMotion("system")

@@ -1,7 +1,8 @@
 #version 440
 // Liquid glass's rim (Design.md, Д11, Д13): the light caught by a thick glass's edge - a thin bright line along the rim,
 // strongest where the edge faces the light (up and to the left), a faint one on the far side, and a soft glow a few
-// points in. With the mouse over the glass (`lit`) a brighter light stands on the rim nearest it and follows it. The
+// points in. With the mouse over the glass (`lit`) a brighter light stands on the rim nearest it and follows it; `wide` -
+// it runs far along that side (the side panel's edge under the mouse that drags its width: the user, 2026-12-10). The
 // light takes the colour of what lies under the glass there (`tinted` of it) - the edge reflects what is around it.
 // Drawn over the glass's tint, under its words: only within `glow` points of the edge, where no word stands. Compiled by
 // `pyside6-qsb` into rim.frag.qsb (LiveGlass.qml).
@@ -18,6 +19,7 @@ layout(std140, binding = 0) uniform buf {
     vec2 pointer;   // the mouse, in the glass's points
     float lit;      // 0..1: the mouse over the glass
     float tinted;   // how much of the light takes the colour under it, 0..1
+    float wide;     // 0..1: the light by the mouse runs along the edge, up and down from it - the side lit whole
 };
 layout(binding = 1) uniform sampler2D seen; // what lies under the glass
 
@@ -40,6 +42,7 @@ void main()
     float facing = dot(n, normalize(vec2(-0.55, -1.0))); // 1 where the edge faces the light
     float near = max(facing, 0.0) * (1.0 - 0.5 * lit), far = max(-facing, 0.0);
     vec2 to = p - (pointer - half_size);
+    to.y *= 1.0 - 0.85 * wide; // along the side the light reaches further: the panel's edge that is dragged
     float reach = max(48.0, 0.3 * min(extent.x, extent.y));
     float spot = lit * exp(-dot(to, to) / (2.0 * reach * reach)); // the rim nearest the mouse
     float line = 1.0 - smoothstep(0.0, 1.6, -d); // the edge's own line, 1.6 points

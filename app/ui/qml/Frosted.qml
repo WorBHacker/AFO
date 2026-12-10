@@ -17,7 +17,7 @@ Rectangle {
     }
     // opened over another window in the middle or a panel from the right (a question over the settings): its live
     // glass would show the main window under both, not the one it stands on - a hole through that one. Such a dialog
-    // keeps the popup's colour, as a menu opened there does (MenuPopup.qml; problem 241, Д15.2). Frost keeps who
+    // keeps the popup's colour, as a menu opened there does (MenuPopup.qml; problem 247, Д15.2). Frost keeps who
     // stands over the window; one on its way out no longer counts
     property bool overPopup: false
     Connections {
@@ -40,6 +40,7 @@ Rectangle {
             radius: frosted.radius
             words: frosted.popup && frosted.popup.contentItem ? [frosted.popup.contentItem] : []
             scope: frosted.parent  // the dialog: its content too (Д14)
+            veil: frosted.popup && frosted.popup.modal ? Theme.p.scrim : "transparent"  // the window behind it is dimmed
         }
     }
     Rectangle {

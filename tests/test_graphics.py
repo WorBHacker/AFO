@@ -401,6 +401,24 @@ for y, before in zip((420, 136), away):
     said["panel"].append([round(rim.property("lit"), 2) if rim else -1, edge_light(y) - before])
 QTest.mouseMove(window, QPoint(700, 300))
 settle(0.5)
+# its right edge under the mouse that drags its width (the user, 2026-12-10: «убрать линию а сделай световым боковой
+# части как светиться при наведение мышкой»): the rim's light stands on that edge and runs far along it; no line of
+# the grip's own - the corner outside the panel's rounding stays as it was
+right = left + int(side.property("width"))
+def right_light(y):
+    shot = window.grabWindow()
+    return max(sum(shot.pixelColor(right - 1 - i, y).getRgb()[:3]) for i in range(4))
+corner = lambda: window.grabWindow().pixelColor(right - 1, int(side.property("y")) + 1).getRgb()
+rest = [right_light(400), right_light(250), corner()]
+QTest.mouseMove(window, QPoint(right, 400))
+settle(0.8)
+said["held"] = {"on": bool(side.property("held")), "lit": round(rim.property("lit"), 2) if rim else -1,
+                "wide": round(rim.property("wide"), 2) if rim else -1,
+                "by": right_light(400) - rest[0], "along": right_light(250) - rest[1],
+                "corner": corner() == rest[2],
+                "lines": [c.metaObject().className() for c in named("sidebarGrip").childItems()]}
+QTest.mouseMove(window, QPoint(700, 300))
+settle(0.5)
 # the input's card (Д11): liquid glass lights its rim - its top edge against the glass 14 points in
 glassed = named("composer").findChild(QObject, "liveGlass")
 said["rims"] = sum(1 for o in window.findChildren(QObject) if o.objectName() == "liquidRim")
@@ -558,6 +576,9 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     assert said["scales"][0] <= 0.97, said
     for lit, brighter in said["panel"]:  # the rim beside the mouse: in its room, over a row
         assert lit == 1 and brighter >= 30, said["panel"]
+    held = said["held"]  # the edge that is dragged: lit by the mouse and far along the side, no line of its own
+    assert held["on"] and held["lit"] == 1 and held["wide"] == 1 and held["lines"] == [], held
+    assert held["by"] >= 30 and held["along"] >= 15 and held["corner"], held
     over_chat, chat_bottom, card_bottom = said["input"]
     assert over_chat and chat_bottom >= card_bottom, said
     assert said["rims"] >= 1 and said["rim_lit"] >= 90, said  # the rim's light: +234 of 765 at its brightest
@@ -667,6 +688,10 @@ for share in (60, 10):
     settle(0.4)
     c = window.grabWindow().pixelColor(spot)
     said["free"].append(c.red() + c.green() + c.blue())
+# and the white beside the window, dimmed as the window behind a dialog is: what the glass shows is that same dimmed
+# scene - no brighter than it (the user, 2026-12-10: «у окно настройки в верхний части есть какие-то пятна»)
+c = window.grabWindow().pixelColor(QPoint(int(x0 + w + 30), int(y0 + h - 20)))
+said["beside"] = c.red() + c.green() + c.blue()
 # the rim's light by the mouse: the right edge, away from the light up and to the left, with the mouse beside it and
 # with the mouse at the far side - over the work area's own dark colour
 work.setProperty("color", own)
@@ -752,7 +777,10 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     for text, ink, ground in said["words"]:
         assert contrast(ink, ground) >= 4.5, (text, ink, ground, round(contrast(ink, ground), 2))
     sixty, ten = said["free"]
-    assert sixty - ten >= 200, said["free"]  # about +110 of 255 a channel
+    # the white under it is seen as dimmed as it is beside the window: about +40 of 255 a channel at 60 % against 10 %,
+    # and at 60 % no brighter than the dimmed white beside the window - bare, it showed through as light spots
+    assert sixty - ten >= 100, said["free"]
+    assert sixty <= said["beside"] + 30, (said["free"], said["beside"])
     near, far = said["rim"]
     assert near - far >= 40, said["rim"]
     rim, bend = said["lens"]  # at most 1.8 times larger at the very edge, never turned over (Д13.7)

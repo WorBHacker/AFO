@@ -8,11 +8,16 @@ import QtQuick
 // mouse is followed by a HoverHandler made there: one on the glass, under the rows, lost the mouse over each of them
 // (Д14). `seen`: the picture the light takes its colour from - what lies under the glass, blurred
 // (from the sharp one the rim drew the words under it again, in colour); none: the light is white.
+// `beam`: the glass's side is held to be dragged (the side panel's edge under the mouse) - the light stands at
+// `beamAt` and runs far along that side, with less motion too: it says the edge is taken, it follows nothing (the
+// user, 2026-12-10: «убрать линию а сделай световым боковой части как светиться при наведение мышкой»).
 Item {
     id: rim
     property real radius: 0
     property Item scope: null
     property var seen: nothing
+    property bool beam: false
+    property point beamAt: Qt.point(0, 0)
     property HoverHandler follower: null
 
     function follow() {
@@ -49,10 +54,13 @@ Item {
         readonly property real glow: Theme.gap.md
         readonly property real strength: Theme.p.dark ? 0.32 : 0.9
         readonly property color light: "#ffffff"
-        readonly property point pointer: rim.follower ? rim.mapFromItem(rim.scope || rim, rim.follower.point.position)
-                                                      : Qt.point(0, 0)
-        property real lit: rim.follower && rim.follower.hovered && !Theme.still ? 1 : 0
+        readonly property point pointer: rim.beam ? rim.beamAt
+                                         : rim.follower ? rim.mapFromItem(rim.scope || rim, rim.follower.point.position)
+                                         : Qt.point(0, 0)
+        property real lit: rim.beam || (rim.follower && rim.follower.hovered && !Theme.still) ? 1 : 0
         Behavior on lit { NumberAnimation { duration: Theme.move.normal } }
+        property real wide: rim.beam ? 1 : 0
+        Behavior on wide { NumberAnimation { duration: Theme.move.normal } }
         readonly property real tinted: 0.45
         readonly property var seen: rim.seen
         fragmentShader: "shaders/rim.frag.qsb"

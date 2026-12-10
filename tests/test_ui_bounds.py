@@ -131,6 +131,42 @@ def test_buttons_are_lit_glass_lighter_at_the_top_than_at_the_bottom(quick, them
     stand.deleteLater()
 
 
+def test_the_inputs_parameters_close_on_a_press_beside_them_inside_the_input_too(quick):
+    """The user, 2026-12-10 (the test copy): «при открывание параметры… открывается но не закрывается при нажатие на
+    другие места или кнопки кроме окно параметров но закрывается если нажать только кнопку параметры». The chat's
+    «Параметры» closed on a press outside the input's card only - a press on the input's own text or on a button
+    beside the chip left it open. Now any press beside the panel closes it; the chip that opens it lies beside it too -
+    its press closes the panel and the click that ends that press does not open it again; the next click opens."""
+    from PySide6.QtCore import Qt
+
+    window = quick.window
+    window.show()
+    for popup in window.findChildren(QObject):  # the question about a new program stands over the window at first
+        if popup.inherits("QQuickPopup") and popup.property("opened"):
+            QMetaObject.invokeMethod(popup, "close")
+    panel, chip = window.findChild(QObject, "chatParamsPanel"), window.findChild(QObject, "chatParams")
+    text = window.findChild(QObject, "composerInput")
+    wait_until(lambda: chip.isVisible() and text.isVisible())
+
+    def click(item):
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         box(item).center().toPoint())  # fmt: skip
+
+    click(chip)
+    wait_until(lambda: panel.property("opened"))
+    click(text)  # the input's own text: inside the card the panel belongs to
+    wait_until(lambda: not panel.property("visible"))
+    click(chip)
+    wait_until(lambda: panel.property("opened"))
+    click(chip)  # its own chip: closed, and not opened again by the same click
+    wait_until(lambda: not panel.property("visible"))
+    QTest.qWait(300)
+    assert not panel.property("opened") and not panel.property("visible")
+    click(chip)
+    wait_until(lambda: panel.property("opened"))
+    assert quick.warnings == []
+
+
 def test_a_question_keeps_a_long_title_and_its_answers_inside_the_card(quick):
     dialog = quick.window.findChild(QObject, "confirmDialog")
     quick.controller._ask(

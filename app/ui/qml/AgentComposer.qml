@@ -106,7 +106,8 @@ Item {
         height: Math.min(implicitHeight, room)
         padding: 16
         onAboutToShow: room = Math.max(160, card.mapToItem(null, 0, 0).y - 16)
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        // a press beside it closes it, on the input's own text and buttons too (as ComposerPanel.qml)
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: Rectangle {
             radius: Theme.radius.lg
             color: Theme.p.popup
@@ -361,7 +362,8 @@ Item {
                     iconName: "dots"
                     active: composer.moreSet > 0
                     text: composer.moreSet > 0 ? qsTr("Ещё · %1").arg(composer.moreSet) : qsTr("Ещё")
-                    onClicked: more.visible ? more.close() : more.open()
+                    onPressed: more.pressed()
+                    onClicked: more.toggle()
                     ToolTip.visible: hovered && !more.visible
                     ToolTip.delay: 500
                     ToolTip.text: qsTr("Проекты, время запуска, ограничения")
