@@ -56,7 +56,9 @@ Glass {
         width: parent.width - 16
         height: 50
         radius: Theme.radius.md
-        color: Theme.p.window
+        // over the desktop (Д15.1) a track on the glass, see-through as the glass is: the window's own colour stood
+        // there as a dark box
+        color: sidebar.desk ? Theme.p.segment_track : Theme.p.window
         border.color: Theme.p.hairline
         // four modes (48.7а: «Студия»), each with its name under its mark (Design.md, Д3.3: on a narrow sidebar only the
         // chosen one said its name - the others were marks to guess)

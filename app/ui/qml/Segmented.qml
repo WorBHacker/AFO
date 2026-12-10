@@ -53,14 +53,22 @@ Flow {
                     bottomRightRadius: option.last ? Theme.radius.md : 0
                 }
                 Rectangle {  // the chosen one's plate; under the mouse - a lighter ground
+                    id: chosenPlate
                     objectName: "segmentPlate"
                     readonly property bool plate: option.chosen && !segmented.quiet
                     anchors.fill: parent
                     anchors.margins: segmented.quiet ? 0 : Theme.gap.xxs
                     radius: Theme.radius.md - (segmented.quiet ? 0 : Theme.gap.xxs)
                     color: plate ? Theme.p.segment_on : option.hovered ? Theme.p.item_hover : "transparent"
+                    // the plate is a lit glass drop on the track (Д15.3): lighter at the top than at the bottom
+                    gradient: plate ? fill : null
                     border.width: plate ? 1 : 0
                     border.color: Theme.p.hairline_strong
+                    Gradient {
+                        id: fill
+                        GradientStop { position: 0; color: Qt.lighter(chosenPlate.color, 1.1) }
+                        GradientStop { position: 1; color: Qt.darker(chosenPlate.color, 1.06) }
+                    }
                 }
             }
             contentItem: Text {

@@ -15,9 +15,18 @@ AbstractButton {
     hoverEnabled: true
     ToolTip.visible: hovered && label.truncated
     ToolTip.text: text
+    // a lit glass shape, as the window's buttons (PlainButton.qml, Д15.3): lighter at the top than at the bottom,
+    // see-through over the input's card; `color` is what its state lays on that - under the mouse or chosen, evenly
     background: Rectangle {
+        id: ground
         radius: Theme.radius.md
+        scale: chip.down && !Theme.still ? 0.96 : 1  // held down, the glass gives way (Д15.4)
         color: chip.active ? Theme.p.item_selected : (chip.hovered ? Theme.p.item_hover : "transparent")
+        readonly property color upper: Qt.tint(Theme.p.glass_button, color)
+        gradient: Gradient {
+            GradientStop { position: 0; color: ground.upper }
+            GradientStop { position: 1; color: chip.active || chip.hovered ? ground.upper : Theme.p.glass_button_low }
+        }
         border.color: chip.active ? Theme.p.hairline_strong : Theme.p.hairline
     }
     contentItem: Item {

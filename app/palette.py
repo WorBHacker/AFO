@@ -87,6 +87,11 @@ class Palette:
     # liquid glass's own light (Д15.2): this much towards white at its top, none at its bottom - the glass is seen
     # over a flat ground too; with it the glass's own colour still lies in the band
     liquid_sheen: float
+    # a glass button (Design.md, Д15.3; the user's word, 2026-12-10: «все кнопки тоже должен быть из стекла»): a lit
+    # glass shape - its see-through fill at the top and at the bottom, over whatever the button lies on. The words of
+    # a button read on both at 4.5:1 on every ground of the window, under the mouse too (test_ui_bounds)
+    glass_button: str
+    glass_button_low: str
     # text
     text: str
     text_soft: str  # long-form answer text
@@ -144,6 +149,8 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     frost="rgba(37, 31, 46, 0.78)",
     liquid_band=(0.0, 0.033),  # no brighter than 52 of 255 (0.035 is the edge: muted on a row under the mouse, 4.5)
     liquid_sheen=0.045,  # «Ночь»'s glass is all but the window's colour: over a flat ground it was not seen (238)
+    glass_button="rgba(243, 237, 226, 0.06)",  # 0.085 left a «dangerous» button's words 4.2 on liquid glass over white
+    glass_button_low="rgba(243, 237, 226, 0.02)",
     text="#f3ede2",
     text_soft="#ddd6cb",
     muted="#ada5b8",
@@ -199,6 +206,8 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     frost="rgba(255, 253, 249, 0.72)",
     liquid_band=(0.8, 1.0),  # no darker than 231 of 255 (0.793 is the edge)
     liquid_sheen=0.0,  # white already
+    glass_button="rgba(255, 255, 255, 0.85)",
+    glass_button_low="rgba(35, 31, 41, 0.04)",  # a shade: on a white card a lighter bottom would not be seen at all
     text="#231f29",
     text_soft="#35303d",
     muted="#5a5364",

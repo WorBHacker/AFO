@@ -1,7 +1,8 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// A flat square button with an icon; highlights on hover.
+// A flat square button with an icon: a mark alone at rest; under the mouse - glass lit evenly, as the window's
+// buttons there (PlainButton.qml, Д15.3).
 AbstractButton {
     id: button
     property string iconName
@@ -12,7 +13,11 @@ AbstractButton {
     implicitWidth: 30
     implicitHeight: 30
     hoverEnabled: true
-    background: Rectangle { radius: Theme.radius.md; color: button.hovered ? button.hoverColour : "transparent" }
+    background: Rectangle {
+        radius: Theme.radius.md
+        color: button.hovered ? Qt.tint(Theme.p.glass_button, button.hoverColour) : "transparent"
+        border.color: button.hovered ? Theme.p.hairline : "transparent"
+    }
     contentItem: Item {
         Icon { anchors.centerIn: parent; name: button.iconName; tint: button.hovered ? button.hoverTint : button.tint }
     }

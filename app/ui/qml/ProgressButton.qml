@@ -91,6 +91,15 @@ AbstractButton {
                                  : button.down && button.resting ? Theme.p.item_selected
                                  : button.hovered && button.resting ? Qt.tint(Theme.p.card, Theme.p.item_hover)
                                  : Theme.p.card
+            // a lit glass shape, as the window's buttons (PlainButton.qml, Д15.3): lighter at the top than at the
+            // bottom - under the mouse evenly -, its glow inside it
+            readonly property color upper: button.bright ? color : Qt.tint(color, Theme.p.glass_button)
+            gradient: Gradient {
+                GradientStop { position: 0; color: capsule.upper }
+                GradientStop { position: 1; color: button.bright ? Qt.darker(capsule.color, 1.14)
+                                                   : button.hovered || button.down ? capsule.upper
+                                                   : Qt.tint(capsule.color, Theme.p.glass_button_low) }
+            }
             border.color: button.bright ? "transparent" : Theme.p.hairline_strong
             Behavior on color { ColorAnimation { duration: Theme.move.normal } }
             Rectangle {  // the glow: grown from the left as far as the work has come, brightest at its front

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QMetaObject, QObject, QRectF
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
@@ -53,6 +53,82 @@ def open_popup(quick, popup):
     QMetaObject.invokeMethod(popup, "open")
     wait_until(lambda: popup.property("opened"))
     quick.window.grabWindow()
+
+
+BUTTONS = """import QtQuick
+Rectangle {
+    width: 760
+    height: 72
+    color: Theme.p.window
+    Row {
+        x: 16
+        y: 20
+        spacing: 16
+        PlainButton { objectName: "plain"; text: "Отмена" }
+        PlainButton { objectName: "main"; kind: "primary"; text: "Готово" }
+        PlainButton { objectName: "quiet"; kind: "quiet"; text: "Подробнее" }
+        Chip { objectName: "chip"; text: "Модель" }
+        IconButton { objectName: "icon"; iconName: "close" }
+        Segmented { options: [{ id: "a", name: "Один" }, { id: "b", name: "Другой" }]; value: "a" }
+        ProgressButton { objectName: "work"; kind: "plain"; word: "Скачать"; goingWord: "Скачивается" }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_buttons_are_lit_glass_lighter_at_the_top_than_at_the_bottom(quick, theme):
+    """Design.md, Д15.3 (the user's word, 2026-12-10: «все кнопки тоже должен быть из стекла»): a button is a lit glass
+    shape - its fill lighter at the top than at the bottom: the ordinary one and the input's chip (see-through over
+    what they lie on), the main one (lavender glass), a row of choices' chosen plate, the button with its work
+    inside. A quiet one and a mark alone are words and marks at rest - glass only under the mouse, lit evenly. Drawn
+    by the processor, as the user's «Авто»: no shader in it. On the old code every fill is one colour, top to bottom."""
+    from PySide6.QtCore import QPoint, QUrl
+    from PySide6.QtQml import QQmlComponent
+
+    quick.theme.setMode(theme)
+    component = QQmlComponent(quick.engine)
+    component.setData(BUTTONS.encode(), QUrl.fromLocalFile(str(Path(T.__file__).parent.parent / "app/ui/qml/_.qml")))
+    stand = component.create(quick.engine.rootContext())
+    assert stand is not None, component.errorString()
+    stand.setParentItem(quick.window.contentItem())
+    stand.setZ(1000)
+    stand.setX(320)
+    stand.setY(420)  # under the question about a new program, which stands at the window's top
+    QTest.mouseMove(quick.window, QPoint(5, 5))  # off every button
+    QGuiApplication.processEvents()
+
+    def ends(item, inset=9, down=3):
+        """The fill's lightness near its top and near its bottom, left of its words."""
+        shot = quick.window.grabWindow()
+        rect = box(item)
+        x = round(rect.left() + inset)
+        return (shot.pixelColor(x, round(rect.top() + down)).lightness(),
+                shot.pixelColor(x, round(rect.bottom() - down)).lightness())  # fmt: skip
+
+    around = quick.window.grabWindow().pixelColor(round(box(stand).left() + 4), round(box(stand).top() + 4)).lightness()
+    for name in ("plain", "main", "chip", "work"):
+        top, bottom = ends(stand.findChild(QObject, name))
+        assert top - bottom >= 2, (name, top, bottom)
+
+    def drawn(item):
+        yield item
+        for child in item.childItems():
+            yield from drawn(child)
+
+    plate = next(i for i in drawn(stand) if i.objectName() == "segmentPlate" and i.property("plate"))
+    top, bottom = ends(plate, inset=5)
+    assert top - bottom >= 2, ("the chosen plate", top, bottom)
+    for name in ("quiet", "icon"):  # at rest - nothing of their own
+        assert ends(stand.findChild(QObject, name), inset=3) == (around, around), name
+    icon = stand.findChild(QObject, "icon")
+    QTest.mouseMove(quick.window, box(icon).center().toPoint())
+    wait_until(lambda: icon.property("hovered"))
+    top, bottom = ends(icon, inset=3, down=11)  # beside the mark, clear of the rounded corners
+    assert top == bottom != around, ("a mark under the mouse: glass lit evenly", top, bottom, around)
+    assert quick.warnings == []
+    stand.setParentItem(None)
+    stand.deleteLater()
 
 
 def test_a_question_keeps_a_long_title_and_its_answers_inside_the_card(quick):
@@ -540,6 +616,39 @@ def test_the_side_panel_over_the_desktop_shows_it_and_its_main_words_read(palett
         return abs(white - black)
 
     assert apart(35) >= 25 and apart(60) > apart(35) > apart(10), [apart(s) for s in (10, 35, 60)]
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_a_glass_button_on_every_ground(palette):
+    """Design.md, Д15.3 (the user's word, 2026-12-10: «все кнопки тоже должен быть из стекла»): a button's see-through
+    glass - glass_button at its top, glass_button_low at its bottom - lies over whatever the button lies on: the
+    window, a panel, a menu, a card, the side panel's glass, a dialog's frozen glass and liquid glass over white or
+    black, the side panel over the desktop at the usual share. Its words - the ordinary button's, the input chip's
+    softer ones, a «dangerous» one's - read on both at 4.5:1; under the mouse the glass is lit evenly, its top's fill
+    under the row's tint (with the bottom's shade there a «dangerous» one's words fell to 4.3 in «День»), and they read
+    there too. Over the desktop the panel's rule holds (Д15.1): the main and the softer words 4.5:1, a «dangerous»
+    one's 3:1. The main button's words read on its lavender and on the darker lavender of its bottom: at rest, under
+    the mouse, held down."""
+    grounds = {"window": palette.window, "panel": palette.panel, "popup": palette.popup, "card": palette.card,
+               "glass": over(palette.glass, palette.window)}  # fmt: skip
+    for under in ("#ffffff", "#000000"):
+        grounds[f"frost over {under}"] = over(palette.frost, over(palette.frost_dim, under))
+        behind = QColor(under).getRgb()[:3]
+        grounds[f"liquid glass over {under}"] = liquid(palette, behind, 0.6)
+        grounds[f"the side panel over {under} behind the window"] = over(tinted(palette.desk_glass, 0.65),
+                                                                         acrylic(behind, palette.dark))  # fmt: skip
+    for name, ground in grounds.items():
+        fills = {"at rest, its top": over(palette.glass_button, ground),
+                 "at rest, its bottom": over(palette.glass_button_low, ground),
+                 "under the mouse": over(palette.item_hover, over(palette.glass_button, ground))}  # fmt: skip
+        for state, at in fills.items():
+            for ink in ("text", "text_soft", "error"):
+                found = contrast(getattr(palette, ink), at)
+                least = 3 if ink == "error" and name.startswith("the side panel over") else 4.5
+                assert found >= least, f"{ink} on a glass button {state} on {name}: {found:.2f}"
+    for fill in (palette.accent_fill, palette.accent_hover, darker(palette.accent_hover, 1.15)):
+        for ground in (fill, darker(fill, 1.14)):
+            assert contrast(palette.on_accent, ground) >= 4.5, (fill, ground)
 
 
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
