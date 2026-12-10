@@ -8,7 +8,8 @@ import QtQuick.Effects
 // the popups' layer, which would look at itself; the input's card - the conversation under it. `base`: what shows where
 // the source has nothing; `edge`: a hairline round it, drawn over the glass (an owner's own border is under it).
 // `words`: the items that lie on the glass - its rows, its content - where they are the glass is as dense as their
-// words need (palette.liquid_band); none given, it is so everywhere but its edge. Elsewhere `Theme.glass` % of what
+// words need (palette.liquid_band); none given, it is so everywhere but its edge. `scope`: what its rows stand in -
+// the mouse is followed there, over them too (none: the glass itself). Elsewhere `Theme.glass` % of what
 // lies under it shows through (the person's «Прозрачность стекла»). shaders/liquid.frag bends what lies under it near
 // the edge as a thick lens - the sharp picture there, the blurred one inside - and tints it; shaders/rim.frag lays the
 // light its rim catches over the tint, brighter by the mouse. Coming, the lens bends harder for a moment and settles
@@ -23,6 +24,7 @@ Item {
     property color base: Theme.p.window
     property color edge: "transparent"
     property var words: []
+    property Item scope: null
     readonly property Item under: source || content(Window.contentItem)
     // coming: 1, settling to 0 - the lens bends harder meanwhile
     property real wobble: 1
@@ -112,6 +114,7 @@ Item {
         visible: false
     }
     MultiEffect {
+        id: blurred
         objectName: "liveBlur"
         anchors.fill: parent
         source: taken
@@ -124,9 +127,11 @@ Item {
             objectName: "liquidLens"
             readonly property size extent: Qt.size(width, height)
             readonly property real radius: glass.radius
-            // the lens bends this far in; the point at the very edge is taken from this far in
-            readonly property real rim: (Theme.gap.xl5 + Theme.gap.lg) * (1 + 0.5 * glass.wobble)
-            readonly property real bend: Theme.gap.xl5 * (1 + 1.2 * glass.wobble)
+            // the lens bends this far in; the point at the very edge is taken from this far in - gently, at most 1.7
+            // times larger at the very edge: 28 points turned a word under the edge over and into a rainbow (the user,
+            // 2026-12-10, Д13.7)
+            readonly property real rim: (Theme.gap.xl5 + Theme.gap.lg) * (1 + 0.3 * glass.wobble)
+            readonly property real bend: Theme.gap.md * (1 + 0.8 * glass.wobble)
             // clearer this far in from the edge: no word stands nearer it (the nearest, a field's or a menu row's, 10
             // points in)
             readonly property real clear: Theme.gap.md
@@ -145,10 +150,21 @@ Item {
         }
     }
     // the light the glass's rim catches: over the tint, within a few points of the edge, where no word stands; by the
-    // mouse over it a brighter one that follows it (none with less motion)
-    HoverHandler {
-        id: hover
-        objectName: "liquidHover"
+    // mouse over it a brighter one that follows it (none with less motion). The mouse is followed by a HoverHandler
+    // made on `scope` - its owner, what its rows stand in: one on the glass, under the rows, lost the mouse over each
+    // of them (Д14, as GlassLight.qml)
+    property HoverHandler follower: null
+    function follow() {
+        if (follower)
+            follower.destroy()
+        follower = hoverMaker.createObject(scope || glass)
+    }
+    onScopeChanged: follow()
+    Component.onCompleted: follow()
+    Component.onDestruction: if (follower) follower.destroy()
+    Component {
+        id: hoverMaker
+        HoverHandler { objectName: "liquidHover" }
     }
     ShaderEffect {
         objectName: "liquidRim"
@@ -158,11 +174,13 @@ Item {
         readonly property real glow: Theme.gap.md
         readonly property real strength: Theme.p.dark ? 0.32 : 0.9
         readonly property color light: "#ffffff"
-        readonly property point pointer: hover.point.position
-        property real lit: hover.hovered && !Theme.still ? 1 : 0
+        readonly property point pointer: glass.follower ? glass.mapFromItem(glass.scope || glass,
+                                                                          glass.follower.point.position) : Qt.point(0, 0)
+        property real lit: glass.follower && glass.follower.hovered && !Theme.still ? 1 : 0
         Behavior on lit { NumberAnimation { duration: Theme.move.normal } }
         readonly property real tinted: 0.45
-        readonly property var seen: taken
+        // its colour from the blurred picture: from the sharp one the rim drew the words under it again, in colour
+        readonly property var seen: blurred
         fragmentShader: "shaders/rim.frag.qsb"
     }
     Rectangle {

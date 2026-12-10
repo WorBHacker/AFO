@@ -1,8 +1,9 @@
 #version 440
 // Liquid glass (Design.md, Д11, Д13): what lies under a rounded glass drawn through it as through a thick lens. Near the
-// edge each point is taken from further in - what is under the rim is drawn magnified and pushed out - and from the
-// sharp picture, not the blurred one, so the bending is seen; red and blue bend apart there (a rainbow edge). Inside,
-// the blurred picture. The glass is its own colour (frost over frost_dim over the ground) with `share` of what lies under
+// edge each point is taken from further in - what is under the rim is drawn gently magnified and pushed out - and
+// from the sharp picture's light and dark over the blurred one's colours, so the bending is seen and no colour comes
+// apart: words are drawn with coloured edges for the screen's red, green and blue dots, and magnified they went into a
+// rainbow (the user, 2026-12-10). Inside, the blurred picture. The glass is its own colour (frost over frost_dim over the ground) with `share` of what lies under
 // it showing through - more at the very edge. Where words lie on it (`words`: what lies on the glass, its alpha, looked
 // at `halo` around) its brightness, in linear light, is pulled into `band` towards the glass's own colour: every colour
 // of words reads there at 4.5:1 whatever is under it (palette.liquid_band, test_ui_bounds). Without a words' mask
@@ -97,9 +98,7 @@ void main()
     vec2 at = clamp(qt_TexCoord0 + shift, 0.0, 1.0);
     vec4 soft = texture(source, at);
     vec4 crisp = texture(sharp, at);
-    float red = texture(sharp, clamp(qt_TexCoord0 + shift * 1.3, 0.0, 1.0)).r;
-    float blue = texture(sharp, clamp(qt_TexCoord0 + shift * 0.7, 0.0, 1.0)).b;
-    crisp = vec4(min(red, crisp.a), crisp.g, min(blue, crisp.a), crisp.a);
+    crisp.rgb = clamp(soft.rgb + vec3(bright(crisp.rgb) - bright(soft.rgb)), 0.0, crisp.a);
     vec4 seen = mix(soft, crisp, smoothstep(0.0, 1.0, lens));
     vec3 under = over(seen, ground).rgb;
     vec3 own = over(frost, over(dim, ground)).rgb;

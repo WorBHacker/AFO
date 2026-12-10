@@ -14638,7 +14638,7 @@ def test_the_status_bar_is_gone_and_its_readings_are_said_once_each(qapp):
         for gone in ("statusRight", "statusModel"):
             assert window.findChild(QObject, gone) is None, gone
         sidebar = window.findChild(QQuickItem, "sidebar")
-        assert sidebar.height() == window.height()
+        assert sidebar.y() + sidebar.height() == window.height() - sidebar.x()  # to the bottom, a margin in (Д14)
         card = item_named(window.contentItem(), "loadedModelCard")
         assert card.isVisible() and item_named(card, "unloadModel").isVisible()
         assert item_named(card, "machineModel").property("text") == app.status["local"]
@@ -15178,6 +15178,46 @@ def test_liquid_glass_has_a_slider_of_its_see_through_in_the_look_kept_and_carri
         quick.close()
 
 
+def test_the_navigator_floats_a_margin_in_from_the_windows_edges(qapp):
+    """Design.md, Д14 (the user's choice, 2026-12-10: «плавающая панель»): the navigator floats over the window's
+    ground a margin in from its left, top and bottom edges, rounded as a dialog, a hairline all round; the ground shows
+    in the margin, the work begins a margin past it, the grip that moves its edge stands at its edge. Drawn by the
+    processor it is the glass's tint - no live glass (test_graphics: drawn by graphics, liquid glass). Windows' own
+    glass is gone: it would lie under nothing now, the window is opaque. On the old code: the navigator at the window's
+    edge, square, its full height."""
+    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtGui import QColor
+
+    from app.palette import GAPS, RADII
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1200, 800)
+        window.show()
+        root = window.contentItem()
+        wait_until(lambda: root.width() == 1200 and root.height() == 800)
+        shot = window.grabWindow()
+        sidebar, margin = item_named(root, "sidebar"), GAPS["md"]
+        assert (sidebar.x(), sidebar.y(), sidebar.height()) == (margin, margin, 800 - 2 * margin)
+        assert sidebar.property("radius") == RADII["xl"] and sidebar.property("framed")
+        edge = sidebar.x() + sidebar.width()
+        work = item_named(root, "workArea")
+        assert work.mapToItem(root, QPointF(0, 0)).x() == edge + margin
+        grip = item_named(root, "sidebarGrip")
+        assert grip.x() + grip.width() / 2 == edge and grip.y() == sidebar.y()
+        assert shot.pixelColor(margin // 2, 400) != shot.pixelColor(margin + 30, 400)  # the ground, then the glass
+        assert sidebar.findChild(QObject, "liveGlass") is None
+        assert quick.theme.property("windowsGlass") is None
+        assert QColor(window.property("color")) == QColor(app.theme.p["window"])
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_what_draws_the_window_is_a_setting_of_the_look_and_another_way_opens_it_again(qapp, tmp_path, monkeypatch):
     """Design.md, Д6.4: «Настройки → Вид → Отрисовка» - «Авто», «Процессор», «Встроенная графика», «Видеокарта»;
     the row says what draws now and why. A way that draws otherwise than now is kept in app.ini and the window opens
@@ -15692,14 +15732,15 @@ def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qa
         wait_until(lambda: studio.property("visible") and not app.bg.busy and app.visual_view.hasModels)
         window.grabWindow()
         root, sidebar = window.contentItem(), window.findChild(QObject, "sidebar")
-        edge = sidebar.width()
+        left = sidebar.x()  # the navigator floats a margin in (Д14)
+        edge = left + sidebar.width()
         tabs, machine = item_named(sidebar, "modeTabs"), item_named(sidebar, "loadedModelCard")
         top = tabs.mapToItem(root, QPointF(0, tabs.height())).y()
         bottom = machine.mapToItem(root, QPointF(0, 0)).y()
         for name in ("studioKind", "visualPrompt", "visualMode", "visualDraw"):
             item = item_named(studio, name)
             at = item.mapToItem(root, QPointF(0, 0))
-            assert item.isVisible() and at.x() >= 0 and at.x() + item.width() <= edge, name  # the old code: x > edge
+            assert item.isVisible() and at.x() >= left and at.x() + item.width() <= edge, name  # the old code: x > edge
             assert top <= at.y() and at.y() + item.height() <= bottom, name
         window.resize(900, 560)  # the least window: the form scrolls, «Нарисовать» stays in sight under it
         wait_until(lambda: root.width() == 900)
@@ -15721,7 +15762,7 @@ def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qa
         window.grabWindow()
         form = item_named(director, "filmForm")
         at = form.mapToItem(root, QPointF(0, 0))
-        assert at.x() == 0 and form.width() == edge and at.y() >= top
+        assert at.x() == left and form.width() == sidebar.width() and at.y() >= top
         note = item_named(director, "filmChecksNote")
         assert note.property("lineCount") == 1 and note.property("truncated")  # «Подробнее» opens the rest (Д4.6)
 

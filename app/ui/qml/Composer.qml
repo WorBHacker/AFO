@@ -460,6 +460,7 @@ Item {
             radius: Theme.radius.lg
             source: composer.conversation
             words: [attached, input, controls]
+            scope: card  // its text and buttons too (Д14)
         }
     }
     Rectangle {

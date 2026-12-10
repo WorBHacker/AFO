@@ -190,7 +190,8 @@ def test_the_window_is_built_and_drawn_by_direct3d():
     Driver: on every Windows, GitHub's too), a real window in a process of its own, as `python -m app` starts it:
     the mark from its showing to its first frame (Д6.3), the chat, the settings window, the command palette, a menu,
     the input's «Параметры», the Studio and the agent drawn (each a picture of many colours), no QML warning. Д7.5: the
-    input's card is live glass, and each popup over the chat stands on live glass of its own (Д7.2). Hidden in the tray
+    input's card is live glass, and each popup over the chat stands on live glass of its own (Д7.2); the navigator
+    floats on it in every mode (Д14). Hidden in the tray
     it keeps nothing of the graphics (Д6.6: the card's memory given back) and, shown again, draws again. The window is
     seen by nobody: no opacity, no taskbar. The script is the build's check of the program's folder
     (installer/build.py, Д6.7); here - the tests' Python."""
@@ -204,8 +205,8 @@ def test_the_window_is_built_and_drawn_by_direct3d():
     for step, width, height, colours, seen in said["looks"]:
         assert (width, height) == (1200, 800) and colours > 5, (step, colours)
         glass[step] = seen
-    assert glass == {"chats": 1, "settings": 2, "palette": 2, "menu": 2, "input": 2, "studio": 0, "agent": 0,
-                     "again": 0}, glass  # fmt: skip
+    assert glass == {"chats": 2, "settings": 3, "palette": 3, "menu": 3, "input": 3, "studio": 1, "agent": 1,
+                     "again": 1}, glass  # fmt: skip
     assert said["warnings"] == []
 
 
@@ -375,17 +376,27 @@ window.frameSwapped.connect(frames.seen)
 window.show()
 settle(30, lambda: frames.n > 0)  # a window on graphics is not grabbed before its first frame: that waits for ever
 settle(0.5)
-said = {"api": window.rendererInterface().graphicsApi().name, "drawn": frames.n > 0, "light": []}
-light = named("sidebar").findChild(QObject, "glassLight")
-dark = window.grabWindow().pixelColor(140, 420)
-for x, y in ((120, 420), (120, 128)):  # the navigator's empty room, its «Новый чат»
-    QTest.mouseMove(window, QPoint(x, y))
-    settle(0.5)
-    at = light.property("at") if light else QPointF(-1, -1)
-    said["light"].append([bool(light and light.property("shown")), round(at.x()), round(at.y())])
-    if y == 420:
-        lit = window.grabWindow().pixelColor(140, 420)  # beside the mouse: what the light makes of the glass
-        said["lit"] = lit.red() + lit.green() + lit.blue() - dark.red() - dark.green() - dark.blue()
+said = {"api": window.rendererInterface().graphicsApi().name, "drawn": frames.n > 0}
+# the navigator floats as liquid glass (Д14): the rim beside the mouse lights up - with the mouse in its empty room
+# and over a row of it, «Новый чат» (a hover of the glass's own under the rows would lose it)
+side = named("sidebar")
+rim = side.findChild(QObject, "liquidRim")
+left = int(side.property("x"))
+
+
+def edge_light(y):
+    shot = window.grabWindow()
+    return max(sum(shot.pixelColor(left + i, y).getRgb()[:3]) for i in range(4))
+
+
+QTest.mouseMove(window, QPoint(700, 300))
+settle(0.6)
+away = [edge_light(420), edge_light(136)]
+said["panel"] = []
+for y, before in zip((420, 136), away):
+    QTest.mouseMove(window, QPoint(left + 24, y))
+    settle(0.6)
+    said["panel"].append([round(rim.property("lit"), 2) if rim else -1, edge_light(y) - before])
 QTest.mouseMove(window, QPoint(700, 300))
 settle(0.5)
 # the input's card (Д11): liquid glass lights its rim - its top edge against the glass 14 points in
@@ -409,26 +420,6 @@ edge = held.findChild(QObject, "glassEdge") if held is not None else None
 said["menu_edge"] = edge is not None and edge.isVisible()  # seen only when its owner asks for a hairline
 QMetaObject.invokeMethod(menu, "close")
 settle(2, lambda: not menu.property("visible"))
-# Windows' glass under the side panel (Д7.4): the window keeps its alpha, Windows was asked for Acrylic (read back),
-# the panel lets it through, the title bar and the work area do not; Windows itself hears the window is active; the
-# glass's own tint follows the theme
-import ctypes
-from ctypes import wintypes
-hwnd = int(window.winId())
-def dwm(attribute):
-    value = ctypes.c_int(-1)
-    refused = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
-    return -1 if refused else value.value
-shot = window.grabWindow()
-said["windows_glass"] = {"on": quick.theme.windowsGlass, "alpha": window.format().alphaBufferSize(),
-                         "backdrop": dwm(38), "dark": dwm(20), "panel": shot.pixelColor(100, 420).alpha(),
-                         "work": shot.pixelColor(900, 560).alpha(), "title": shot.pixelColor(900, 20).alpha(),
-                         "faint": quick.theme.p["faint"] == quick.theme.p["muted"]}
-send = ctypes.windll.user32.SendMessageW
-send.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
-before = quick.snap.activations
-send(hwnd, 0x0086, 1, 0)  # WM_NCACTIVATE
-said["windows_glass"]["activations"] = quick.snap.activations - before
 win = named("settingsWindow")
 scales = []
 quick.controller.openUi("settings-look")
@@ -450,9 +441,6 @@ chat = card.property("under") if card else None
 said["input"] = [chat is not None and chat.inherits("QQuickListView"),
                  round(chat.mapToScene(QPointF(0, chat.height())).y()) if chat else 0,
                  round(card.mapToScene(QPointF(0, card.height())).y()) if card else 0]
-quick.theme.setMode("light")
-app.processEvents()
-said["windows_glass"]["light"] = dwm(20)
 said["warnings"] = quick.warnings
 print(json.dumps(said))
 sys.stdout.flush()
@@ -465,16 +453,14 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     """Design.md, Д7.2: drawn by graphics, the glass is live - the settings window shows the window under it blurred
     as it changes: the work area under it turned red, its glass turns red too (the frozen picture of the processor,
     taken once as it opened, stays as it was), and no picture is taken for it. It comes growing from 0.96 with a
-    spring. The input's card is glass over the conversation, which runs on under it. A soft light follows the mouse
-    over the navigator - over its rows too, where a hover of its own under them would lose it. On the old code: a
-    frozen picture, no spring, no light. Windows' own renderer draws it - on a locked screen too.
+    spring. The input's card is glass over the conversation, which runs on under it. The navigator floats as liquid
+    glass (Д14, the user's choice 2026-12-10): its rim beside the mouse lights up - over its rows too, where a hover of
+    the glass's own under them would lose it. On the old code: a frozen picture, no spring, no light. Windows' own
+    renderer draws it - on a locked screen too.
     Д11, Т15 (the user's path 1, 2026-12-09): the glass is liquid - bent at its edge, its rim catching the light: the
     input's card's top edge well brighter than the glass inside (the plain glass's hairline: +49). Its shaders load (no
     QML warning), the settings window's glass stays live under it, and a menu's keeps its hairline (the probe lost
-    it). Д7.4 «заметнее» (the user's choice, 2026-12-09): on Windows 11 the window is see-through under the side panel
-    alone (its tint, nav_glass, 0.81 of 255 in the dark theme), Windows' Acrylic is asked for and read back, its tint
-    goes dark and light with the theme, WM_NCACTIVATE reaches Windows (else it draws an inactive window's grey), faint
-    words are drawn as muted. On the old code: an opaque window, no backdrop."""
+    it)."""
     done = subprocess.run([sys.executable, "-c", LIVE], cwd=PROJECT_ROOT, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
@@ -482,16 +468,12 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     assert said["api"] == "Direct3D11" and said["drawn"], said
     assert said["red"] > 8 and said["glass"] and said["taken"] == 0, said  # live: about +19 of 255 through the tint
     assert said["scales"][0] <= 0.97, said
-    assert said["light"] == [[True, 120, 420], [True, 120, 128]] and said["lit"] >= 6, said  # seen: ~+5 a channel
+    for lit, brighter in said["panel"]:  # the rim beside the mouse: in its room, over a row
+        assert lit == 1 and brighter >= 30, said["panel"]
     over_chat, chat_bottom, card_bottom = said["input"]
     assert over_chat and chat_bottom >= card_bottom, said
     assert said["rims"] >= 1 and said["rim_lit"] >= 90, said  # the rim's light: +234 of 765 at its brightest
     assert said["menu_edge"], said
-    if sys.getwindowsversion().build >= 22621:  # Windows 11 22H2: the first with a window's system backdrop
-        glass = said["windows_glass"]
-        assert glass["on"] and glass["alpha"] == 8 and glass["backdrop"] == 3, said
-        assert abs(glass["panel"] - round(0.81 * 255)) <= 2 and glass["work"] == glass["title"] == 255, said
-        assert glass["dark"] == 1 and glass["light"] == 0 and glass["activations"] == 1 and glass["faint"], said
     assert said["warnings"] == []
 
 
@@ -607,6 +589,24 @@ for x in (x0 + w - 30, x0 + 30):
     shot = window.grabWindow()
     at_y = int(y0 + h / 2 + 40)
     said["rim"].append(max(sum(shot.pixelColor(int(x0 + w) - i, at_y).getRgb()[:3]) for i in range(1, 5)))
+# its lens at rest: how far in it bends and how far a point at the very edge is taken from
+lens = next(i for i in drawn(window.contentItem()) if i.objectName() == "liquidLens" and abs(i.width() - w) < 1)
+said["lens"] = [lens.property("rim"), lens.property("bend")]
+# black and white lines under its bottom edge, along it - no colour under the glass: none may come out at its edge
+from PySide6.QtCore import QUrl
+from PySide6.QtQml import QQmlComponent
+lines = QQmlComponent(quick.engine)
+lines.setData(b"import QtQuick\\nColumn { Repeater { model: 500; Rectangle { width: 4000; height: 2;"
+              b" color: index % 2 ? '#ffffff' : '#000000' } } }", QUrl())
+drawn_lines = lines.create()
+drawn_lines.setParentItem(work)
+drawn_lines.setZ(1000)
+settle(0.6)
+shot = window.grabWindow()
+middle, bottom = int(x0 + w / 2), int(y0 + h)
+said["edge_colour"] = max(max(c) - min(c) for c in (shot.pixelColor(x, y).getRgb()[:3]
+                                                   for x in range(middle - 150, middle + 150)
+                                                   for y in range(bottom - 24, bottom - 3)))
 said["warnings"] = quick.warnings
 print(json.dumps(said))
 sys.stdout.flush()
@@ -622,8 +622,11 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     the glass round it: where words lie the glass holds its brightness in the band. Where nothing lies it shows the
     slider's share of what is under it - at 60 % far brighter over the white than at 10 %. With the mouse beside its
     right edge, away from the light up and to the left, the rim there lights up. The menus', windows' and the input's
-    glass each knows what lies on it (its words' mask; the input - its files, its text, its buttons). On the old code:
-    the glass as dense at 60 % as ever, no mask, the rim the same wherever the mouse is."""
+    glass each knows what lies on it (its words' mask; the input - its files, its text, its buttons). Its edge bends
+    gently and brings no colour out of what lies under it (the user, 2026-12-10: «искажение очень сильное… текст
+    искажается радужно»): black and white lines under its bottom edge stay black, white and grey there. On the old
+    code: the glass as dense at 60 % as ever, no mask, the rim the same wherever the mouse is, the edge turning what is
+    under it over and into a rainbow."""
     from tests.test_ui_bounds import contrast
 
     done = subprocess.run([sys.executable, "-c", LIQUID], cwd=PROJECT_ROOT, capture_output=True, text=True,
@@ -638,6 +641,9 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     assert sixty - ten >= 200, said["free"]  # about +110 of 255 a channel
     near, far = said["rim"]
     assert near - far >= 40, said["rim"]
+    rim, bend = said["lens"]  # at most 1.8 times larger at the very edge, never turned over (Д13.7)
+    assert 2 * bend / rim <= 0.45, said["lens"]
+    assert said["edge_colour"] <= 30, said["edge_colour"]  # no rainbow out of black and white
     assert said["warnings"] == []
 
 
@@ -672,9 +678,6 @@ def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
         opened(app)
         window.grabWindow()
         assert effects() == []
-        # nor Windows' glass under the side panel (Д7.4): the processor's window is a layered one, it gets none
-        assert quick.theme.windowsGlass is False and quick.theme.p["faint"] != quick.theme.p["muted"]
-        assert window.format().alphaBufferSize() <= 0 and (quick.snap is None or not quick.snap.activation)
         for name in ("settingsWindow", "budgetsSheet", "palette", "modelMenu", "activityList", "chatParamsPanel",
                      "contextSheet"):  # fmt: skip
             popup = window.findChild(QObject, name)
