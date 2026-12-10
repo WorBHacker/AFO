@@ -11666,6 +11666,23 @@ Mac ничего не запускалось, номера строк — на `
   (`end_image`: Wan 2.1 и 2.2 FLF2V, LTX-2.3 dev) — им AFO уже снимает «к фото» и «по двум кадрам». Этап 60 ждёт
   дальше.
 - 63.8 — не делалось: настоящие модели за этап не загружались.
+- 63.9. Весь pytest (`--ignore=tests/test_computer.py`, 2026-12-10, 86 мин) — 2384 проверки: 2356 прошли, 23
+  пропущены, 5 упали, от этапа — ни одна:
+  - `test_a_video_on_a_window_drawn_by_direct3d_lets_the_window_be_grabbed_and_shown` и
+    `test_the_programs_folder_is_checked_drawn_by_direct3d_as_well` — экран был заперт (шёл `LogonUI.exe`),
+    Direct3D при нём не рисует; повторить при человеке;
+  - `test_an_unlinked_chat_takes_its_requests_messages_with_it` — проблема 200 `DirectorIssues.md`: падает через
+    раз и на прежнем коде (отдельно — один раз из пяти);
+  - `test_only_the_object_clicked_on_a_frame_is_kept_by_clicks` и
+    `test_a_long_answer_without_code_streams_a_piece_a_paragraph` — под нагрузкой общего прогона; отдельно — четыре
+    раза из четырёх, в прогоне всего `tests/test_ui.py` прошли.
+  Последний шаг (63.1к, подпись «Оба») сохранён, когда прогон уже шёл, поэтому после него заново —
+  `tests/test_i18n.py` и весь `tests/test_ui.py`: 435 прошли, 1 пропущен, 1 упал —
+  `test_some_of_a_list_is_chosen_by_one_tick_its_check_in_the_middle` (галочка листа подтверждения на полпикселя
+  не в середине); отдельно — три раза из трёх. Он и тест «щелчка по предмету» падали так же в копии другого
+  сеанса, где этапа нет (`.pytest-failures.log`). Три теста окна, зависящих от времени, — проблема 223
+  `DirectorIssues.md`, в «Стабилизацию». Карта файлов и `DirectorIssues.md` дополнены (Р340–Р375, проблемы
+  210–223, Т19–Т24). В GitHub — ничего: ждёт слова пользователя.
 
 ### Выпуски
 
