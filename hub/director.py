@@ -182,6 +182,13 @@ def heard_of(kept: str | None) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+def music_key(words: str, seconds: float) -> tuple[Any, ...]:
+    """What a film's made music is named by (`Director._piece`): its words, its length to a second - and the way
+    it is made (63.8; DirectorIssues: problem 237): a piece made before it was asked longer and cut ends early,
+    and is made anew the next time the film is joined."""
+    return words, round(seconds), "cut"
+
+
 def takes_of(kept: str | None) -> list[dict[str, Any]]:
     """A scene's takes as its row keeps them (63.1а; film_scenes.takes, JSON), the oldest first: [{job, score - the
     look's mark, None: nobody looked -, verdict, reason, prompt and cfg - what it was filmed from -, from - the clip
@@ -1769,7 +1776,7 @@ class Director:
         if not found["scenes"]:
             raise DirectorError(tr("сначала соберите сценарий — музыка делается на длину ролика"), 422)
         seconds = await self._length(found)
-        path = await asyncio.to_thread(self._piece, film_id, "music", found["music_words"], round(seconds))
+        path = await asyncio.to_thread(self._piece, film_id, "music", *music_key(found["music_words"], seconds))
         if await asyncio.to_thread(path.is_file):
             return self.shown(found), path.relative_to(self.media).as_posix()
         if not await self._sound.ready("music"):
@@ -1963,7 +1970,7 @@ class Director:
 
         music = plan["music"]
         if isinstance(music, str):
-            key = (plan["music"], round(seconds))
+            key = music_key(plan["music"], seconds)
             tune = music if self._piece(film_id, "music", *key).is_file() else await worded(music, "music")
             music = place("music", lambda p: self._sound.music(p, stop, words=tune, seconds=seconds), *key)
         bed = None  # (63.2ж) the surroundings' sound, as long as the film: named by its words and that length
