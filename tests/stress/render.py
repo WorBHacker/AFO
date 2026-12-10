@@ -230,7 +230,7 @@ def window(way: str, clip: str) -> None:
     QMetaObject.invokeMethod(settings, "close")
     wait(1.0)
 
-    # 2в. the mouse going over the navigator (Д7.6): drawn by graphics, the glass's light follows it (Д7.2)
+    # 2в. the mouse going over the navigator (Д7.6): drawn by graphics, its rim's light follows it (Д13, GlassRim.qml)
     QTest.mouseMove(shown, QPoint(40, 300))
     wait(0.5)
     before = len(frames.at)
@@ -239,7 +239,7 @@ def window(way: str, clip: str) -> None:
     for n in range(int(PHASE_S * 60)):
         QTest.mouseMove(shown, QPoint(30 + n * 7 % 200, 120 + n * 11 % 560))
         wait(1 / 60)
-    lights = sum(1 for i in walk(shown.contentItem()) if i.objectName() == "glassLightSpot" and i.opacity() > 0)
+    lights = sum(1 for i in walk(shown.contentItem()) if i.objectName() == "liquidRim" and i.property("lit") > 0)
     say(phase="light", at="end", frames_per_s=round((len(frames.at) - before) / PHASE_S, 1), lights=lights,
         **late.stop())  # fmt: skip
     QTest.mouseMove(shown, QPoint(WIDTH - 40, HEIGHT // 2))

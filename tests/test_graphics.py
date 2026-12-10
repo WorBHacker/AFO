@@ -13,7 +13,6 @@ import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QGuiApplication as QApplication
 
-from app import palette
 from app.ui import graphics
 from installer import build
 from tests.test_ui import qapp  # noqa: F401 - the qapp fixture: offscreen, the processor draws
@@ -484,6 +483,31 @@ chat = card.property("under") if card else None
 said["input"] = [chat is not None and chat.inherits("QQuickListView"),
                  round(chat.mapToScene(QPointF(0, chat.height())).y()) if chat else 0,
                  round(card.mapToScene(QPointF(0, card.height())).y()) if card else 0]
+# a question over the settings window keeps the popup's colour: its live glass would show the main window through
+# the settings (Д15.2); alone over the window it stands on live glass. And the panel from the right is liquid glass
+from PySide6.QtCore import QCoreApplication, QEvent
+ask = named("confirmDialog")
+ground = ask.property("background")
+def on_glass():  # what a Loader let go is deleted when the events are gone through: here, by hand
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    return ground.findChild(QObject, "liveGlass") is not None
+QMetaObject.invokeMethod(ask, "open")
+settle(2, lambda: ask.property("opened"))
+said["over"] = [bool(ground.property("overPopup")), on_glass()]
+QMetaObject.invokeMethod(ask, "close")
+QMetaObject.invokeMethod(win, "close")
+settle(2, lambda: not win.property("visible") and not ask.property("visible"))
+QMetaObject.invokeMethod(ask, "open")
+settle(2, lambda: ask.property("opened"))
+said["alone"] = [bool(ground.property("overPopup")), on_glass()]
+QMetaObject.invokeMethod(ask, "close")
+settle(2, lambda: not ask.property("visible"))
+sheet = named("contextSheet")
+QMetaObject.invokeMethod(sheet, "open")
+settle(2, lambda: sheet.property("opened"))
+said["sheet"] = sheet.property("background").findChild(QObject, "liveGlass") is not None
+QMetaObject.invokeMethod(sheet, "close")
+settle(2, lambda: not sheet.property("visible"))
 quick.theme.setMode("light")
 settle(0.3)
 said["desk"]["light"] = dwm(20)  # Windows' glass goes light with the theme
@@ -528,6 +552,8 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
         assert usual["margin"] == usual["corner"] == usual["work"] == usual["title"] == 255, desk
         assert desk["dark"] == 1 and desk["light"] == 0 and desk["activations"] == 1, desk
         assert desk["let_go"] == 1 and desk["behind"] == 1, desk  # behind too, an active window's glass: live
+    # Д15.2: a question over the settings window - no hole through the settings; alone - live glass; the inspector too
+    assert said["over"] == [True, False] and said["alone"] == [False, True] and said["sheet"], said
     assert said["red"] > 8 and said["glass"] and said["taken"] == 0, said  # live: about +19 of 255 through the tint
     assert said["scales"][0] <= 0.97, said
     for lit, brighter in said["panel"]:  # the rim beside the mouse: in its room, over a row
@@ -669,6 +695,29 @@ middle, bottom = int(x0 + w / 2), int(y0 + h)
 said["edge_colour"] = max(max(c) - min(c) for c in (shot.pixelColor(x, y).getRgb()[:3]
                                                    for x in range(middle - 150, middle + 150)
                                                    for y in range(bottom - 24, bottom - 3)))
+# words under the glass are not read through it (Д15.2): bars as tall as a line of words, black and white, under a
+# question's glass - where nothing lies on it and its edge is far, the glass's brightness runs on evenly
+from PySide6.QtCore import QMetaObject
+drawn_lines.setVisible(False)
+QMetaObject.invokeMethod(win, "close")
+settle(2, lambda: not win.property("visible"))
+bars = QQmlComponent(quick.engine)
+bars.setData(b"import QtQuick\\nColumn { Repeater { model: 100; Rectangle { width: 4000; height: 10;"
+             b" color: index % 2 ? '#ffffff' : '#000000' } } }", QUrl())
+drawn_bars = bars.create()
+drawn_bars.setParentItem(work)
+drawn_bars.setZ(1000)
+ask = named("confirmDialog")
+QMetaObject.invokeMethod(ask, "open")
+settle(2, lambda: ask.property("opened"))
+settle(1.2)
+shot = window.grabWindow()
+ax, ay, ah = int(ask.property("x")), int(ask.property("y")), int(ask.property("height"))
+run = [sum(shot.pixelColor(ax + 120, y).getRgb()[:3]) for y in range(ay + 44, ay + ah - 44)]
+said["bars"] = [max(run) - min(run), len(run), ah]
+said["blur"] = [ask.property("background").findChild(QObject, "liveBlur").property("blurMax"),
+                ask.property("background").findChild(QObject, "liquidTaken").property("textureSize").width(),
+                int(ask.property("width"))]
 said["warnings"] = quick.warnings
 print(json.dumps(said))
 sys.stdout.flush()
@@ -688,7 +737,10 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     gently and brings no colour out of what lies under it (the user, 2026-12-10: «искажение очень сильное… текст
     искажается радужно»): black and white lines under its bottom edge stay black, white and grey there. On the old
     code: the glass as dense at 60 % as ever, no mask, the rim the same wherever the mouse is, the edge turning what is
-    under it over and into a rainbow."""
+    under it over and into a rainbow.
+    Д15.2 (the shots of 2026-12-10: the conversation's words were read through a menu between its own rows): what lies
+    under the glass is taken at a quarter of its points and blurred hard - bars as tall as a line of words, black and
+    white, under a question's glass leave its brightness all but even (21 of 765; the glass of Д13: 61)."""
     from tests.test_ui_bounds import contrast
 
     done = subprocess.run([sys.executable, "-c", LIQUID], cwd=PROJECT_ROOT, capture_output=True, text=True,
@@ -706,7 +758,45 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     rim, bend = said["lens"]  # at most 1.8 times larger at the very edge, never turned over (Д13.7)
     assert 2 * bend / rim <= 0.45, said["lens"]
     assert said["edge_colour"] <= 30, said["edge_colour"]  # no rainbow out of black and white
+    uneven, points, _tall = said["bars"]
+    assert points >= 40 and uneven <= 35, said["bars"]  # no line of words is seen through the glass
+    blur, taken, wide = said["blur"]
+    assert blur >= 64 and taken <= wide / 4 + 1, said["blur"]
     assert said["warnings"] == []
+
+
+def test_the_processors_window_says_once_where_its_glass_is_switched_on(qapp):  # noqa: F811
+    """Design.md, Д15.5 (the user's answer to the plan's question, 2026-12-10: «Оставить и подсказать»): «Авто» stays
+    the processor where the screens hang on a card - and the glass of the panel, the windows and the menus is drawn
+    by graphics alone. So on a computer that has graphics the processor's window says once where the glass is
+    switched on, and never again (app.ini keeps it). Not where there is no graphics to switch to, not when the person
+    chose the processor themselves, not when graphics draws the window. On the old code: no word."""
+    from app.ui.main import QuickApp
+    from common.paths import data_paths
+    from tests.test_ui import FakeClient, wait_until
+
+    def said(drawing, adapters, forget=True):
+        paths = data_paths().ensure()
+        if forget:
+            (paths.root / "app.ini").unlink(missing_ok=True)
+        quick = QuickApp(qapp, paths, connect=False)
+        try:
+            app = quick.controller
+            app.use_drawing(drawing, adapters)
+            app.attach(FakeClient(), start_events=False)
+            wait_until(lambda: not app.bg.busy)
+            return app.property("flashText")
+        finally:
+            quick.close()
+
+    auto = graphics.decide("auto", USERS_PC)
+    assert auto.way == "cpu"
+    first = said(auto, USERS_PC)
+    assert "Отрисовка" in first and "Стекло" in first, first
+    assert said(auto, USERS_PC, forget=False) == ""  # once
+    assert said(graphics.decide("auto", [WARP]), [WARP]) == ""  # no graphics here
+    assert said(graphics.decide("cpu", USERS_PC), USERS_PC) == ""  # the person's own word
+    assert said(graphics.Drawing("card", 0, "RTX 5080", "the test", reason="word"), USERS_PC) == ""
 
 
 def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
@@ -723,7 +813,7 @@ def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
 
     def effects():
         return [item.objectName() or item.metaObject().className() for item in window.findChildren(QQuickItem)
-                if item.objectName() in ("liveGlass", "glassLight") or item.inherits("QQuickShaderEffectSource")
+                if item.objectName() == "liveGlass" or item.inherits("QQuickShaderEffectSource")
                 or item.inherits("QQuickMultiEffect") or item.inherits("QQuickShaderEffect")]  # fmt: skip
 
     paths = data_paths().ensure()
@@ -763,26 +853,3 @@ def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
         assert chat.mapToScene(QPointF(0, chat.height())).y() <= composer.mapToScene(QPointF(0, 0)).y() + 0.5
     finally:
         quick.close()
-
-
-@pytest.mark.parametrize("theme", [palette.DARK, palette.LIGHT], ids=["dark", "light"])
-def test_words_read_under_the_light_of_the_glass(theme):
-    """Design.md, Д7.2 and «Точки риска», 8: the light that follows the mouse over the navigator and the inspector lies
-    under their words - at its middle (the glass's light edge, at the strength GlassLight.qml gives it) every word on
-    the glass, on the glass over a spot of the ground and on the inspector's panel still reads at 4.5:1."""
-    import re
-
-    from tests.test_ui_bounds import contrast, over
-
-    source = (PROJECT_ROOT / "app/ui/qml/GlassLight.qml").read_text(encoding="utf-8")
-    strength = float(re.search(r"opacity: light\.shown \? ([\d.]+) : 0", source).group(1))
-    red, green, blue, alpha = re.fullmatch(r"rgba\((\d+), (\d+), (\d+), ([\d.]+)\)", theme.glass_edge).groups()
-    light = f"rgba({red}, {green}, {blue}, {float(alpha) * strength})"
-    spot = over(theme.spot, theme.window)
-    for name, ground in (("glass", over(theme.glass, theme.window)), ("glass on a spot", over(theme.glass, spot)),
-                         ("panel", theme.panel)):  # fmt: skip
-        lit = over(light, ground)
-        assert lit != ground, name  # it is seen
-        for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
-            found = contrast(getattr(theme, ink), lit)
-            assert found >= 4.5, f"{ink} under the light on {name}: {found:.2f}"

@@ -8,13 +8,17 @@ import QtQuick.Effects
 // the popups' layer, which would look at itself; the input's card - the conversation under it. `base`: what shows where
 // the source has nothing; `edge`: a hairline round it, drawn over the glass (an owner's own border is under it).
 // `words`: the items that lie on the glass - its rows, its content - where they are the glass is as dense as their
-// words need (palette.liquid_band); none given, it is so everywhere but its edge. `scope`: what its rows stand in -
-// the mouse is followed there, over them too (none: the glass itself). Elsewhere `Theme.glass` % of what
-// lies under it shows through (the person's «Прозрачность стекла»). shaders/liquid.frag bends what lies under it near
-// the edge as a thick lens - the sharp picture there, the blurred one inside - and tints it; shaders/rim.frag lays the
-// light its rim catches over the tint, brighter by the mouse. Coming, the lens bends harder for a moment and settles
-// (Theme.move: none with less motion). Their .qsb are compiled once and kept with them - Direct3D's part ready made
-// (-c: fxc.exe of the Windows SDK on PATH), so that no window compiles it as it first shows the glass:
+// words need (palette.liquid_band), fading out round them; none given, it is so everywhere but its edge. `scope`: what
+// its rows stand in - the mouse is followed there, over them too (none: the glass itself). Elsewhere `Theme.glass` %
+// of what lies under it shows through (the person's «Прозрачность стекла»). shaders/liquid.frag bends what lies under
+// it near the edge as a thick lens - the soft picture there, the one blurred hard inside - and tints it;
+// shaders/rim.frag lays the light its rim catches over the tint, brighter by the mouse. Coming, the lens bends harder
+// for a moment and settles (Theme.move: none with less motion).
+// Д15.2 (the shots of 2026-12-10, problems 239-240): the picture is taken at a quarter of its points and blurred hard -
+// through the glass of Д13 the words under it could be read between its own rows, and along its edge they stood
+// sharp, cut and magnified.
+// The shaders' .qsb are compiled once and kept with them - Direct3D's part ready made (-c: fxc.exe of the Windows SDK
+// on PATH), so that no window compiles it as it first shows the glass:
 //     pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -c -o <name>.frag.qsb <name>.frag
 Item {
     id: glass
@@ -68,14 +72,15 @@ Item {
         radius: glass.radius
         color: glass.base
     }
-    // the part of the source under the glass, at half its points: the lens takes it sharp near the edge, blurred inside
+    // the part of the source under the glass, at a quarter of its points - soft: a word in it is a smudge. The lens
+    // takes it so near the edge, blurred hard inside
     ShaderEffectSource {
         id: taken
         objectName: "liquidTaken"
         anchors.fill: parent
         sourceItem: glass.under
         sourceRect: glass.place
-        textureSize: Qt.size(Math.max(1, Math.round(width / 2)), Math.max(1, Math.round(height / 2)))
+        textureSize: Qt.size(Math.max(1, Math.round(width / 4)), Math.max(1, Math.round(height / 4)))
         visible: false
     }
     // what lies on the glass, each where it is on it, at a quarter of its points: only where it is matters
@@ -120,8 +125,8 @@ Item {
         source: taken
         autoPaddingEnabled: false
         blurEnabled: true
-        blurMax: 16
-        blur: 0.8
+        blurMax: 64  // hard: a line of words under the glass is a soft spot, no letter of it is left
+        blur: 1.0
         layer.enabled: true // the lens cuts the corners itself
         layer.effect: ShaderEffect {
             objectName: "liquidLens"
@@ -137,6 +142,11 @@ Item {
             readonly property real clear: Theme.gap.md
             readonly property real share: Theme.glass / 100
             readonly property real guarded: glass.words.length ? 0 : 1
+            // what shows through is more colourful: blurred hard, colours go grey; and the glass's own light at its
+            // top - «Ночь»'s glass is all but the window's colour, over a flat ground it was not seen (problem 238).
+            // The numbers are the palette's: its test of the words on the glass counts with them
+            readonly property real vivid: Theme.glassVivid
+            readonly property real sheen: Theme.glassSheen
             readonly property point band: Qt.point(Theme.glassBand[0], Theme.glassBand[1])
             // a word's surroundings: the band holds this far round it
             readonly property vector2d halo: Qt.vector2d(Theme.gap.md / Math.max(1, width),

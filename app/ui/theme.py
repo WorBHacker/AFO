@@ -258,6 +258,16 @@ class Theme(QObject):
         (palette.liquid_band)."""
         return list(palette.current().liquid_band)
 
+    @Property(float, notify=changed)
+    def glassSheen(self) -> float:
+        """Liquid glass's own light at its top (palette.liquid_sheen, Д15.2)."""
+        return palette.current().liquid_sheen
+
+    @Property(float, constant=True)
+    def glassVivid(self) -> float:
+        """How many times as colourful what shows through liquid glass is (palette.LIQUID_VIVID, Д15.2)."""
+        return palette.LIQUID_VIVID
+
     @Property("QVariantMap", constant=True)
     def glassBounds(self) -> dict:
         """The slider's: from, to, step (Д13)."""

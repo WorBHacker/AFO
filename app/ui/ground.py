@@ -18,6 +18,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, Slot
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QRadialGradient, QTransform
 from PySide6.QtQuick import QQuickImageProvider
+from shiboken6 import Shiboken
 
 from .. import palette
 from .theme import qml_colour
@@ -152,7 +153,11 @@ class GroundProvider(QQuickImageProvider):
 
 class Frost(QObject):
     """The dialogs' frozen glass: take() as a dialog is about to show - the window as it is, frozen; cut(item) once it
-    is open - its part under the item, as a picture's address. `taken` counts the windows taken."""
+    is open - its part under the item, as a picture's address. `taken` counts the windows taken.
+    And who stands over the window now (Design.md, Д15.2): a window in the middle or a panel from the right says
+    stand() as it is about to show and leave() as it begins to go - the next one that comes meanwhile hears from
+    stand() that it comes over another: its live glass would show the main window through that one, so it keeps its
+    colour. One that is on its way out no longer counts: a dialog opened by a click that closes a window is alone."""
 
     def __init__(self, provider: GroundProvider, parent=None):
         super().__init__(parent)
@@ -160,6 +165,20 @@ class Frost(QObject):
         self.window = None  # the QQuickWindow, set by QuickApp
         self.taken = 0
         self._frozen: QImage | None = None
+        self._standing: list[QObject] = []
+
+    @Slot(QObject, result=bool)
+    def stand(self, popup: QObject) -> bool:
+        """`popup` comes: whether another stands over the window already. One that went without a word - deleted, or
+        hidden - is forgotten here."""
+        others = [one for one in self._standing
+                  if one is not popup and Shiboken.isValid(one) and one.property("visible")]  # fmt: skip
+        self._standing = [*others, popup]
+        return bool(others)
+
+    @Slot(QObject)
+    def leave(self, popup: QObject) -> None:
+        self._standing = [one for one in self._standing if one is not popup]
 
     @Slot()
     def take(self) -> None:

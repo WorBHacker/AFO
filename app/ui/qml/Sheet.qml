@@ -26,16 +26,24 @@ Drawer {
     // a sheet comes in as a menu does (Д1.5), not at the style's own speed; less motion asked - at once
     enter: Transition { NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic } }
     exit: Transition { NumberAnimation { duration: Theme.move.fast; easing.type: Easing.OutCubic } }
+    // it stands over the window: a question opened over it keeps its colour (Frosted.qml, Д15.2)
+    onAboutToShow: Frost.stand(sheet)
+    onAboutToHide: Frost.leave(sheet)
 
     background: Rectangle {
         id: ground
         color: Theme.p.panel
-        // drawn by graphics (Design.md, Д7.2): the glass's soft light follows the mouse over the whole panel - its
-        // rows are the popup's, over this ground: the mouse is followed on the popup
+        // drawn by graphics: liquid glass, as the windows in the middle and the menus (Д15.2, the user's word
+        // 2026-12-10: «все всплывающие окно и тд должен имеет liquid glass») - the window under the panel seen through
+        // it as it changes, as dense as words need where the panel's content lies; its rim's light follows the mouse
+        // over the whole panel - its rows are the popup's: the mouse is followed on the popup
         Loader {
-            active: Theme.effects
+            active: Theme.effects && ground.visible
             anchors.fill: parent
-            sourceComponent: GlassLight { scope: ground.parent }
+            sourceComponent: LiveGlass {
+                words: sheet.contentItem ? [sheet.contentItem] : []
+                scope: ground.parent
+            }
         }
         Rectangle { width: 1; height: parent.height; color: Theme.p.hairline }
     }

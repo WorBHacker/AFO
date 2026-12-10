@@ -1,5 +1,6 @@
 """Long words do not break the window (stage 37): a name from the data wraps or ends in «…» inside what holds it."""
 
+import math
 import re
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
-from app.palette import DARK, LIGHT
+from app.palette import DARK, LIGHT, LIQUID_VIVID
 from common.paths import data_paths
 from tests import test_ui as T
 from tests.test_ui import FakeClient, item_named, opened, qapp, wait_until  # noqa: F401 - the qapp fixture
@@ -407,20 +408,38 @@ def encoded(value):
     return value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
 
 
-def liquid(palette, under, share, held=True):
+def brightness(colour):
+    return 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2]
+
+
+def liquid(palette, under, share, held=True, top=True):
     """What shaders/liquid.frag draws inside the glass (no nearer its edge than `clear`), over an opaque colour under
-    it (r, g, b): the glass's own colour - frost over frost_dim over the window - with `share` of what is under it;
-    `held` - where words lie: its brightness, in linear light, pulled into the palette's liquid_band towards its own
-    colour. Encoded and cut to 0-255, as the window's picture keeps it."""
+    it (r, g, b): the glass's own colour - frost over frost_dim over the window, at its `top` lighter by the palette's
+    liquid_sheen - with `share` of what is under it, LIQUID_VIVID times as colourful; `held` - where words lie: its
+    brightness, in linear light, eased into the palette's liquid_band (ever slower towards the band's edges, never past
+    them), at the glass's own hue and half the hue of what is under it. Encoded and cut to 0-255, as the window's
+    picture keeps it."""
     own = [v / 255 for v in QColor(over(palette.frost, over(palette.frost_dim, palette.window))).getRgb()[:3]]
-    glass = [linear(o + (u / 255 - o) * share) for o, u in zip(own, under, strict=True)]
+    own = [v + (1 - v) * palette.liquid_sheen * (1 if top else 0) for v in own]
+    seen = [v / 255 for v in under]
+    grey = brightness(seen)
+    seen = [min(1.0, max(0.0, grey + (v - grey) * LIQUID_VIVID)) for v in seen]
+    glass = [linear(o + (u - o) * share) for o, u in zip(own, seen, strict=True)]
     if held:
         mine = [linear(v) for v in own]
-        now, base = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] for c in (glass, mine))
-        low, high = palette.liquid_band
-        wanted = min(high, max(low, now))
-        if abs(now - base) > 1e-6:
-            glass = [m + (g - m) * (wanted - base) / (now - base) for g, m in zip(glass, mine, strict=True)]
+        now, base = brightness(glass), brightness(mine)
+        low, high = min(palette.liquid_band[0], base), max(palette.liquid_band[1], base)
+        if now > base:
+            room = max(high - base, 0.0001)
+            wanted = base + room * (1 - math.exp(-(now - base) / room))
+        else:
+            room = max(base - low, 0.0001)
+            wanted = base - room * (1 - math.exp(-(base - now) / room))
+        hue = [g - now for g in glass]
+        fits = min(1.0, wanted / max(-min(hue), 0.0001), (1 - wanted) / max(max(hue), 0.0001))
+        glass = [
+            0.5 * m * wanted / max(base, 0.0001) + 0.5 * (wanted + h * fits) for m, h in zip(mine, hue, strict=True)
+        ]
     return "#" + "".join(f"{round(encoded(v) * 255):02x}" for v in glass)
 
 
@@ -436,22 +455,23 @@ def test_words_read_on_liquid_glass_at_every_share_whatever_lies_under_it(palett
     at 10 %."""
     steps = (0, 32, 64, 96, 128, 160, 192, 224, 255)
     unders = [(r, g, b) for r in steps for g in steps for b in steps]
-    own = over(palette.frost, over(palette.frost_dim, palette.window))
     low, high = palette.liquid_band
-    weights = (0.2126, 0.7152, 0.0722)
-    assert low <= sum(w * linear(v / 255) for w, v in zip(weights, QColor(own).getRgb()[:3], strict=True)) <= high
+    for top in (True, False):  # the glass's own colour, with its light at the top and without, lies in the band
+        own = QColor(liquid(palette, QColor(palette.window).getRgb()[:3], 0, held=False, top=top)).getRgb()[:3]
+        assert low <= brightness([linear(v / 255) for v in own]) <= high, (top, own)
     for share in range(10, 61, 5):
         for under in unders:
-            ground = liquid(palette, under, share / 100)
-            for ink in ("text", "text_soft", "muted", "link", "accent", "warn", "error", "ok"):
-                rows = {"glass": ground, "a row under the mouse": over(palette.item_hover, ground),
-                        "a chosen row": over(palette.item_selected, ground)}  # fmt: skip
-                for name, at in rows.items():
-                    found = contrast(getattr(palette, ink), at)
-                    assert found >= 4.5, f"{ink} on {name} over {under} at {share} %: {found:.2f}"
-            for ink in ("text", "text_soft", "muted"):
-                found = contrast(getattr(palette, ink), over(palette.segment_track, ground))
-                assert found >= 4.5, f"{ink} on a row of choices over {under} at {share} %: {found:.2f}"
+            for top in (True, False):
+                ground = liquid(palette, under, share / 100, top=top)
+                for ink in ("text", "text_soft", "muted", "link", "accent", "warn", "error", "ok"):
+                    rows = {"glass": ground, "a row under the mouse": over(palette.item_hover, ground),
+                            "a chosen row": over(palette.item_selected, ground)}  # fmt: skip
+                    for name, at in rows.items():
+                        found = contrast(getattr(palette, ink), at)
+                        assert found >= 4.5, f"{ink} on {name} over {under} at {share} %: {found:.2f}"
+                for ink in ("text", "text_soft", "muted"):
+                    found = contrast(getattr(palette, ink), over(palette.segment_track, ground))
+                    assert found >= 4.5, f"{ink} on a row of choices over {under} at {share} %: {found:.2f}"
 
     def apart(share):
         white, black = (QColor(liquid(palette, under, share, held=False)) for under in ((255,) * 3, (0,) * 3))

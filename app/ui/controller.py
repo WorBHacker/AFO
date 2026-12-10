@@ -87,6 +87,8 @@ FLASH_MS = 6000
 BATTERY_HINT_MS = 9000  # (63.4е) «подключите зарядку» in the capsule: a sentence longer than the usual word
 MOVED_FLASH_MS = 20000  # the hub on another port (43.9): long enough to read and note the address
 FELL_FLASH_MS = 15000  # the window fell back to the processor (Design.md, Д6.3)
+GLASS_HINT_MS = 15000  # where the glass is switched on, said once (Д15.5)
+GLASS_HINT_KEY = "ui/glass_hint"  # app.ini: said on this computer - not a setting, «Перенос» does not carry it
 # «Настройки → Вид → Отрисовка» (Design.md, Д6.4): what draws the window, and why the window says it does
 RENDER_NAMES = {"auto": N_("Авто"), "cpu": N_("Процессор"), "integrated": N_("Встроенная графика"),
                 "card": N_("Видеокарта")}  # fmt: skip
@@ -740,6 +742,20 @@ class Controller(QObject):
             self.flash(tr(FELL_SAID[self.graphics_fell]), ms=FELL_FLASH_MS)
         self.graphics_fell = ""
 
+    def _tell_glass(self) -> None:
+        """Once on this computer (Design.md, Д15.5; the user's answer, 2026-12-10: «Оставить и подсказать»): the
+        processor draws the window though the computer has graphics - «Авто» leaves a card to the models -, so the
+        glass of the panel, the windows and the menus is not there at all. The window says where it is switched on.
+        Not over another word of this start, and not when the person chose the processor themselves."""
+        if self._drawing.way != "cpu" or self._drawing.reason == "word" or self._flash:
+            return
+        if self.settings.value(GLASS_HINT_KEY) or not {"integrated", "card"} & graphics.present(self._adapters):
+            return
+        self.settings.setValue(GLASS_HINT_KEY, "said")
+        self.settings.sync()
+        self.flash(tr("Стекло панели, окон и меню рисует только графика. Включить: «Настройки → Вид → Отрисовка»"),
+                   ms=GLASS_HINT_MS)  # fmt: skip
+
     @Property(str, notify=hubChanged)
     def hubTooltip(self) -> str:
         where = self.client.base_url if self.client else tr("адрес ещё не известен")
@@ -1026,6 +1042,7 @@ class Controller(QObject):
         self._set_flash("")
         self._tell_moved()
         self._tell_fell()
+        self._tell_glass()
         self.reload_all()
 
     def _on_connected(self, connected: bool) -> None:

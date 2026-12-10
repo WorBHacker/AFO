@@ -84,6 +84,9 @@ class Palette:
     # it its brightness - in linear light - is pulled into this band: every colour of words (faint drawn as muted)
     # reads at 4.5:1 there over any colour under it, on a row under the mouse and on a row of choices (test_ui_bounds)
     liquid_band: tuple[float, float]
+    # liquid glass's own light (Д15.2): this much towards white at its top, none at its bottom - the glass is seen
+    # over a flat ground too; with it the glass's own colour still lies in the band
+    liquid_sheen: float
     # text
     text: str
     text_soft: str  # long-form answer text
@@ -140,6 +143,7 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     frost_dim="rgba(0, 0, 0, 0.8)",
     frost="rgba(37, 31, 46, 0.78)",
     liquid_band=(0.0, 0.033),  # no brighter than 52 of 255 (0.035 is the edge: muted on a row under the mouse, 4.5)
+    liquid_sheen=0.045,  # «Ночь»'s glass is all but the window's colour: over a flat ground it was not seen (238)
     text="#f3ede2",
     text_soft="#ddd6cb",
     muted="#ada5b8",
@@ -194,6 +198,7 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     frost_dim="rgba(255, 255, 255, 0.65)",
     frost="rgba(255, 253, 249, 0.72)",
     liquid_band=(0.8, 1.0),  # no darker than 231 of 255 (0.793 is the edge)
+    liquid_sheen=0.0,  # white already
     text="#231f29",
     text_soft="#35303d",
     muted="#5a5364",
@@ -217,6 +222,8 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
 )
 
 PALETTES = {p.name: p for p in (DARK, LIGHT)}
+# liquid glass (Д15.2): what shows through it is this many times as colourful - blurred hard, colours go grey
+LIQUID_VIVID = 1.5
 _current = DARK
 
 

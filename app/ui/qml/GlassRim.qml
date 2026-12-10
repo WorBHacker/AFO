@@ -6,7 +6,7 @@ import QtQuick
 // window drawn by graphics: liquid glass's last layer (LiveGlass.qml), and all there is of it on a glass over the
 // desktop (Glass.qml), where the system itself draws what lies under it. `scope`: what the glass's rows stand in - the
 // mouse is followed by a HoverHandler made there: one on the glass, under the rows, lost the mouse over each of them
-// (Д14, as GlassLight.qml). `seen`: the picture the light takes its colour from - what lies under the glass, blurred
+// (Д14). `seen`: the picture the light takes its colour from - what lies under the glass, blurred
 // (from the sharp one the rim drew the words under it again, in colour); none: the light is white.
 Item {
     id: rim
