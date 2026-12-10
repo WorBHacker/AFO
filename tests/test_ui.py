@@ -23260,6 +23260,8 @@ def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         job = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-08T10:00:01.000Z"}
         send(app, "visual.changed", {"job": job})
+        # the work's card stands once the empty Studio's particles have fallen together into its place (Д15.9)
+        wait_until(lambda: item_named(studio, "visualCard").property("active"), timeout=4)
         window.grabWindow()
         preview = base64.b64encode(PICTURE).decode()
         step = {"id": job["id"], "step": 2, "steps": 4, "preview": preview}
