@@ -73,6 +73,10 @@ class Palette:
     # the glass over it still read at 4.5:1 (Д1.2б, Д1.9)
     spot_rows: str
     glass: str  # the side panel over that ground: the ground shows through (Д1.3)
+    # the side panel over the desktop (Design.md, Д15.1): its tint over the system's own glass - what lies behind the
+    # window, blurred; how much of it shows is the person's slider (Theme.glass), so no alpha here. The main words read
+    # on it at 4.5:1 at every share over any colour behind the window, the softer ones at the usual 35 % (its test)
+    desk_glass: str
     glass_edge: str  # the glass's light edge at its top
     frost_dim: str  # a dialog's frozen glass (Д1.4): the window under it, blurred, first dimmed with this
     frost: str  # then tinted with the popup's colour - its words read over white as over black
@@ -131,6 +135,7 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     spot="rgba(177, 163, 212, 0.14)",  # Pantone 15-3817 #B1A3D4
     spot_rows="rgba(177, 163, 212, 0.11)",
     glass="rgba(33, 29, 41, 0.45)",
+    desk_glass="#1b1822",  # the window's own colour: the panel's #211d29 left the main words 4.50 at 60 %, on a lit row
     glass_edge="rgba(243, 237, 226, 0.06)",
     frost_dim="rgba(0, 0, 0, 0.8)",
     frost="rgba(37, 31, 46, 0.78)",
@@ -184,6 +189,7 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     spot="rgba(177, 163, 212, 0.32)",  # Pantone 15-3817 #B1A3D4
     spot_rows="rgba(177, 163, 212, 0.22)",
     glass="rgba(238, 232, 224, 0.45)",
+    desk_glass="#ffffff",  # white, not the glass's cream: over a dark desktop that leaves links and the accent less
     glass_edge="rgba(255, 255, 255, 0.7)",
     frost_dim="rgba(255, 255, 255, 0.65)",
     frost="rgba(255, 253, 249, 0.72)",

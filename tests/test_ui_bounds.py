@@ -460,6 +460,68 @@ def test_words_read_on_liquid_glass_at_every_share_whatever_lies_under_it(palett
     assert apart(0.35) >= 255 / 3 and apart(0.6) > apart(0.35) > apart(0.1), [apart(s) for s in (0.1, 0.35, 0.6)]
 
 
+# Windows 11's Acrylic as measured on the probe's real screen shots over stripes of six colours (Design.md, Д7.4; the
+# fit is 0.6-2.6 of 255 off): under the side panel's tint shows offset + gain * (saturation * behind + (1 -
+# saturation) * behind's luminance), per channel, cut to 0-255. Its own tint follows the theme, dark or light
+ACRYLIC = {True: ((59.3, 53.1, 50.6), 0.360, 2.35), False: ((140.1, 137.7, 131.8), 0.346, 2.45)}
+
+
+def acrylic(behind, dark):
+    offset, gain, saturation = ACRYLIC[dark]
+    luminance = 0.2126 * behind[0] + 0.7152 * behind[1] + 0.0722 * behind[2]
+    channels = (min(255, max(0, round(o + gain * (saturation * v + (1 - saturation) * luminance))))
+                for o, v in zip(offset, behind, strict=True))  # fmt: skip
+    return "#" + "".join(f"{v:02x}" for v in channels)
+
+
+def tinted(colour, alpha):
+    """An opaque colour of the palette as «rgba(…)» with this alpha - the side panel's tint at a share of the slider."""
+    r, g, b = QColor(colour).getRgb()[:3]
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_the_side_panel_over_the_desktop_shows_it_and_its_main_words_read(palette):
+    """Design.md, Д15.1 (the user's word, 2026-12-10: «из-за фона внизу не видно эффекта… под этой панелью нужно убрать
+    фон приложение а сделать пустым»; their answer to the plan's question: «Да, делай»): drawn by graphics on Windows 11
+    the side panel is its tint (desk_glass) over Windows' own glass - whatever lies behind the window, blurred - and the
+    slider's share of that shows through. The rule that every colour of words reads at 4.5:1 over any colour behind the
+    window left 19 % (Д7.4, problem 197) - «эффекта не видно»; the user chose the share. So: over any colour behind (a
+    9×9×9 cube) the main words (text) read at 4.5:1 at every share of the slider, on the panel and on a row under the
+    mouse; at the usual 35 % the softer ones (text_soft) too, there and on a row of choices, and every other colour of
+    words at 3:1 at least. And the desktop shows: white and black behind the window differ on the panel by 25 steps of
+    255 at 35 %, by more at 60 % than at 10 %."""
+    steps = (0, 32, 64, 96, 128, 160, 192, 224, 255)
+    cube = [(r, g, b) for r in steps for g in steps for b in steps]
+
+    def panel(behind, share):
+        return over(tinted(palette.desk_glass, 1 - share / 100), acrylic(behind, palette.dark))
+
+    for share in range(10, 61, 5):
+        for behind in cube:
+            ground = panel(behind, share)
+            for name, at in (("the panel", ground), ("a row under the mouse", over(palette.item_hover, ground))):
+                found = contrast(palette.text, at)
+                assert found >= 4.5, f"text on {name} over {behind} at {share} %: {found:.2f}"
+    for behind in cube:
+        ground = panel(behind, 35)
+        rows = {"the panel": ground, "a row under the mouse": over(palette.item_hover, ground),
+                "a row of choices": over(palette.segment_track, ground)}  # fmt: skip
+        for name, at in rows.items():
+            found = contrast(palette.text_soft, at)
+            assert found >= 4.5, f"text_soft on {name} over {behind}: {found:.2f}"
+        for ink in ("muted", "link", "accent", "warn", "error", "ok"):
+            for name in ("the panel", "a row under the mouse"):
+                found = contrast(getattr(palette, ink), rows[name])
+                assert found >= 3, f"{ink} on {name} over {behind}: {found:.2f}"
+
+    def apart(share):
+        white, black = (QColor(panel(behind, share)).lightness() for behind in ((255,) * 3, (0,) * 3))
+        return abs(white - black)
+
+    assert apart(35) >= 25 and apart(60) > apart(35) > apart(10), [apart(s) for s in (10, 35, 60)]
+
+
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_a_row_under_the_mouse_is_seen_on_every_ground_and_its_words_read(palette):
     """Design.md, Д1.9 (З43, found 2026-12-08): the row under the mouse was one colour on every ground - in «Ночь»

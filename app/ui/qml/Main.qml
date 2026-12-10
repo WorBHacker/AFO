@@ -14,7 +14,9 @@ Window {
     minimumHeight: 560
     visible: !StartHidden  // started in the tray (43.1): the window comes when asked
     title: "AFO"
-    color: Theme.p.window
+    // with the desktop under the side panel (Design.md, Д15.1) the window is see-through under the panel's shape: the
+    // system draws what lies behind it blurred; everything else covers it
+    color: Theme.systemGlass ? "transparent" : Theme.p.window
     flags: Qt.Window | Qt.FramelessWindowHint
 
     readonly property bool maximized: visibility === Window.Maximized
@@ -47,11 +49,13 @@ Window {
 
         // the ground (Design.md, Д1.2): plum with soft spots, one picture for the theme and the window's size
         // (ground.py); a resize stretches the last one and asks for a new one once it is over. The title bar, the
-        // margins round the side panel and its glass show it; the work area covers it
+        // margins round the side panel and its glass show it; the work area covers it. With the desktop under the
+        // side panel (Д15.1) it is drawn through GroundAround: everywhere but under the panel's own shape
         Image {
             id: ground
             objectName: "ground"
             anchors.fill: parent
+            visible: !Theme.systemGlass
             property size madeFor
             source: madeFor.width > 0 ? "image://ground/" + (Theme.dark ? "dark" : "light") : ""
             sourceSize: madeFor
@@ -64,9 +68,18 @@ Window {
                 onTriggered: ground.madeFor = Qt.size(root.width, root.height)
             }
         }
+        Loader {
+            active: Theme.systemGlass
+            anchors.fill: parent
+            sourceComponent: GroundAround {
+                picture: ground
+                hole: sidebar
+            }
+        }
 
         // the side panel floats over the ground, a margin in from the window's edges (Design.md, Д14, the user's
-        // choice 2026-12-10): drawn by graphics, liquid glass over the ground - as the menus and the input
+        // choice 2026-12-10): drawn by graphics, liquid glass over the ground - as the menus and the input; on
+        // Windows 11 over the desktop - the window is empty under it (Д15.1, Glass.qml)
         Sidebar {
             id: sidebar
             objectName: "sidebar"

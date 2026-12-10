@@ -191,7 +191,7 @@ def test_the_window_is_built_and_drawn_by_direct3d():
     the mark from its showing to its first frame (Д6.3), the chat, the settings window, the command palette, a menu,
     the input's «Параметры», the Studio and the agent drawn (each a picture of many colours), no QML warning. Д7.5: the
     input's card is live glass, and each popup over the chat stands on live glass of its own (Д7.2); the navigator
-    floats on it in every mode (Д14). Hidden in the tray
+    floats on it in every mode (Д14) - or, on Windows 11 22H2+, over the desktop (Д15.1). Hidden in the tray
     it keeps nothing of the graphics (Д6.6: the card's memory given back) and, shown again, draws again. The window is
     seen by nobody: no opacity, no taskbar. The script is the build's check of the program's folder
     (installer/build.py, Д6.7); here - the tests' Python."""
@@ -205,8 +205,11 @@ def test_the_window_is_built_and_drawn_by_direct3d():
     for step, width, height, colours, seen in said["looks"]:
         assert (width, height) == (1200, 800) and colours > 5, (step, colours)
         glass[step] = seen
-    assert glass == {"chats": 2, "settings": 3, "palette": 3, "menu": 3, "input": 3, "studio": 1, "agent": 1,
-                     "again": 1}, glass  # fmt: skip
+    # the navigator: live glass over the window's ground - but on Windows 11 22H2+ it lies over the desktop, the
+    # system's own glass under it and none of the window's (Д15.1)
+    panel = 0 if sys.getwindowsversion().build >= 22621 else 1
+    assert glass == {"chats": 1 + panel, "settings": 2 + panel, "palette": 2 + panel, "menu": 2 + panel,
+                     "input": 2 + panel, "studio": panel, "agent": panel, "again": panel}, glass  # fmt: skip
     assert said["warnings"] == []
 
 
@@ -420,6 +423,46 @@ edge = held.findChild(QObject, "glassEdge") if held is not None else None
 said["menu_edge"] = edge is not None and edge.isVisible()  # seen only when its owner asks for a hairline
 QMetaObject.invokeMethod(menu, "close")
 settle(2, lambda: not menu.property("visible"))
+# the desktop under the side panel (Д15.1): the window keeps its alpha, Windows was asked for Acrylic (read back); the
+# panel's own shape lets it through by the slider's share - the margin round the floating panel, its corner outside
+# the rounding, the title bar and the work area do not; Windows itself hears the window is active
+import ctypes
+from ctypes import wintypes
+hwnd = int(window.winId())
+def dwm(attribute):
+    value = ctypes.c_int(-1)
+    refused = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
+    return -1 if refused else value.value
+sx, sy, sw, sh = (int(side.property(k)) for k in ("x", "y", "width", "height"))
+free = (sx + sw // 2, sy + sh * 3 // 5)  # between the chats and the machine: nothing lies there
+def alphas():
+    shot = window.grabWindow()
+    return {"panel": shot.pixelColor(*free).alpha(), "margin": shot.pixelColor(sx // 2, free[1]).alpha(),
+            "corner": shot.pixelColor(sx + 1, sy + 1).alpha(), "work": shot.pixelColor(900, 560).alpha(),
+            "title": shot.pixelColor(900, 20).alpha()}
+said["desk"] = {"on": quick.theme.property("systemGlass"), "alpha": window.format().alphaBufferSize(),
+                "backdrop": dwm(38), "dark": dwm(20), "usual": alphas()}
+quick.controller.setGlass(60)
+settle(0.4)
+said["desk"]["sixty"] = alphas()["panel"]
+quick.controller.setGlass(35)
+settle(0.4)
+send = ctypes.windll.user32.SendMessageW
+send.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
+before = quick.snap.activations if quick.snap is not None and hasattr(quick.snap, "activations") else -1
+send(hwnd, 0x0086, 1, 0)  # WM_NCACTIVATE
+said["desk"]["activations"] = quick.snap.activations - before if before >= 0 else 0
+# and told that it is behind now, Windows still holds it for an active one: its glass stays live
+class WindowInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("window", wintypes.RECT), ("client", wintypes.RECT),
+                ("style", wintypes.DWORD), ("ex_style", wintypes.DWORD), ("status", wintypes.DWORD),
+                ("borders_x", wintypes.UINT), ("borders_y", wintypes.UINT), ("atom", wintypes.ATOM),
+                ("version", wintypes.WORD)]
+said["desk"]["let_go"] = send(hwnd, 0x0086, 0, 0)  # 1: the change of the active window may go on
+info = WindowInfo()
+info.size = ctypes.sizeof(info)
+ctypes.windll.user32.GetWindowInfo(hwnd, ctypes.byref(info))
+said["desk"]["behind"] = info.status & 1  # WS_ACTIVECAPTION
 win = named("settingsWindow")
 scales = []
 quick.controller.openUi("settings-look")
@@ -441,6 +484,9 @@ chat = card.property("under") if card else None
 said["input"] = [chat is not None and chat.inherits("QQuickListView"),
                  round(chat.mapToScene(QPointF(0, chat.height())).y()) if chat else 0,
                  round(card.mapToScene(QPointF(0, card.height())).y()) if card else 0]
+quick.theme.setMode("light")
+settle(0.3)
+said["desk"]["light"] = dwm(20)  # Windows' glass goes light with the theme
 said["warnings"] = quick.warnings
 print(json.dumps(said))
 sys.stdout.flush()
@@ -460,12 +506,28 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     Д11, Т15 (the user's path 1, 2026-12-09): the glass is liquid - bent at its edge, its rim catching the light: the
     input's card's top edge well brighter than the glass inside (the plain glass's hairline: +49). Its shaders load (no
     QML warning), the settings window's glass stays live under it, and a menu's keeps its hairline (the probe lost
-    it)."""
+    it).
+    Д15.1 (the user's word, 2026-12-10: «под этой панелью нужно убрать фон приложение а сделать пустым… оно будет
+    реагировать на все изменение в рабочему столу»): on Windows 11 22H2+ the window is see-through under the floating
+    panel's own shape - Windows' Acrylic is asked for and read back, the panel's tint lets the slider's share through
+    (35 %: an alpha of 166; 60 %: 102), the margin round the panel, its corner outside the rounding, the title bar and
+    the work area stay opaque; WM_NCACTIVATE reaches Windows (else it draws an inactive window's grey) - and as an
+    active window's even when the window goes behind: seen live 2026-12-10, the glass of a window behind was a flat
+    grey, and held for active it shows the desktop on -; its glass goes dark and light with the theme. On the old code:
+    an opaque window, no backdrop."""
     done = subprocess.run([sys.executable, "-c", LIVE], cwd=PROJECT_ROOT, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
     said = json.loads(done.stdout.strip().splitlines()[-1])
     assert said["api"] == "Direct3D11" and said["drawn"], said
+    if sys.getwindowsversion().build >= 22621:  # Windows 11 22H2: the first with a window's system backdrop
+        desk = said["desk"]
+        assert desk["on"] and desk["alpha"] == 8 and desk["backdrop"] == 3, desk
+        usual = desk["usual"]
+        assert abs(usual["panel"] - round(0.65 * 255)) <= 3 and abs(desk["sixty"] - round(0.4 * 255)) <= 3, desk
+        assert usual["margin"] == usual["corner"] == usual["work"] == usual["title"] == 255, desk
+        assert desk["dark"] == 1 and desk["light"] == 0 and desk["activations"] == 1, desk
+        assert desk["let_go"] == 1 and desk["behind"] == 1, desk  # behind too, an active window's glass: live
     assert said["red"] > 8 and said["glass"] and said["taken"] == 0, said  # live: about +19 of 255 through the tint
     assert said["scales"][0] <= 0.97, said
     for lit, brighter in said["panel"]:  # the rim beside the mouse: in its room, over a row
@@ -678,6 +740,10 @@ def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
         opened(app)
         window.grabWindow()
         assert effects() == []
+        # nor the desktop under the side panel (Д15.1): the processor's window is a layered one, Windows gives it no
+        # glass - it stays opaque, and Qt answers its WM_NCACTIVATE as before
+        assert not quick.theme.property("systemGlass") and window.format().alphaBufferSize() <= 0
+        assert quick.snap is None or not quick.snap.activation
         for name in ("settingsWindow", "budgetsSheet", "palette", "modelMenu", "activityList", "chatParamsPanel",
                      "contextSheet"):  # fmt: skip
             popup = window.findChild(QObject, name)

@@ -49,13 +49,14 @@ SettingsPage {
             }
         }
         // liquid glass's see-through (Design.md, Д13): at once; where words lie on the glass it is as dense as they need
-        // whatever the share. Drawn by the processor there is no live glass: the slider rests and says so
+        // whatever the share. The side panel over the desktop too (Д15.1): its main words read at every share. Drawn
+        // by the processor there is no live glass: the slider rests and says so
         SettingRow {
             title: qsTr("Прозрачность стекла")
             hintName: "glassHint"
-            hint: Theme.effects ? qsTr("%1 % — сквозь меню, окна и поле ввода видно то, что под ними").arg(Theme.glass)
+            hint: Theme.effects ? qsTr("%1 % — сквозь панель, меню, окна и поле ввода видно то, что под ними").arg(Theme.glass)
                                 : qsTr("Только когда окно рисует видеокарта")
-            more: qsTr("Стекло меню, окон и поля ввода живое, когда окно рисует видеокарта («Отрисовка → Видеокарта»). За словами и значками оно само становится плотнее — ровно настолько, чтобы их было легко прочитать над любой картинкой.")
+            more: qsTr("Стекло панели, меню, окон и поля ввода живое, когда окно рисует видеокарта («Отрисовка → Видеокарта»). Сквозь левую панель в Windows 11 виден рабочий стол. Основной текст читается при любой прозрачности.")
             Slider {
                 id: glassShare
                 objectName: "glass"

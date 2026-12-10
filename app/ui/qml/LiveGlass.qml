@@ -149,39 +149,13 @@ Item {
             fragmentShader: "shaders/liquid.frag.qsb"
         }
     }
-    // the light the glass's rim catches: over the tint, within a few points of the edge, where no word stands; by the
-    // mouse over it a brighter one that follows it (none with less motion). The mouse is followed by a HoverHandler
-    // made on `scope` - its owner, what its rows stand in: one on the glass, under the rows, lost the mouse over each
-    // of them (Д14, as GlassLight.qml)
-    property HoverHandler follower: null
-    function follow() {
-        if (follower)
-            follower.destroy()
-        follower = hoverMaker.createObject(scope || glass)
-    }
-    onScopeChanged: follow()
-    Component.onCompleted: follow()
-    Component.onDestruction: if (follower) follower.destroy()
-    Component {
-        id: hoverMaker
-        HoverHandler { objectName: "liquidHover" }
-    }
-    ShaderEffect {
-        objectName: "liquidRim"
+    // the light the glass's rim catches (GlassRim.qml): over the tint, within a few points of the edge, by the mouse
+    // a brighter one; its colour from the blurred picture
+    GlassRim {
         anchors.fill: parent
-        readonly property size extent: Qt.size(width, height)
-        readonly property real radius: glass.radius
-        readonly property real glow: Theme.gap.md
-        readonly property real strength: Theme.p.dark ? 0.32 : 0.9
-        readonly property color light: "#ffffff"
-        readonly property point pointer: glass.follower ? glass.mapFromItem(glass.scope || glass,
-                                                                          glass.follower.point.position) : Qt.point(0, 0)
-        property real lit: glass.follower && glass.follower.hovered && !Theme.still ? 1 : 0
-        Behavior on lit { NumberAnimation { duration: Theme.move.normal } }
-        readonly property real tinted: 0.45
-        // its colour from the blurred picture: from the sharp one the rim drew the words under it again, in colour
-        readonly property var seen: blurred
-        fragmentShader: "shaders/rim.frag.qsb"
+        radius: glass.radius
+        scope: glass.scope || glass
+        seen: blurred
     }
     Rectangle {
         objectName: "glassEdge"

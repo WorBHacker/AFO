@@ -26,6 +26,7 @@ MOTIONS = ["system", "on", "off"]
 # once; where words lie on the glass it is as dense as they need (palette.liquid_band) whatever the share
 GLASS_MIN, GLASS_MAX, GLASS_STEP, GLASS_DEFAULT = 10, 60, 5, 35
 SPI_GETCLIENTAREAANIMATION = 0x1042
+SYSTEM_GLASS_BUILD = 22621  # Windows 11 22H2: the first that gives a window its system backdrop (DWM attribute 38)
 
 
 def system_animates() -> bool:
@@ -112,6 +113,11 @@ class Theme(QObject):
         self._set_motion(motion)
         # what draws the window, chosen before it (app/ui/graphics.py): not the processor - graphics
         self._effects = QQuickWindow.sceneGraphBackend() != "software"
+        # the system's own glass under the side panel (Design.md, Д15.1): what lies behind the window, blurred by
+        # Windows 11 itself. Drawn by graphics only - the processor's window is a layered one, and a layered window gets
+        # no system backdrop
+        self._system_glass = (self._effects and sys.platform == "win32"
+                              and sys.getwindowsversion().build >= SYSTEM_GLASS_BUILD)  # fmt: skip
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -221,6 +227,13 @@ class Theme(QObject):
         Qt's VideoOutput (Д6.8), the live glass, liquid (Д7.2, Д11). One for the run: the drawing is chosen before the
         window."""
         return self._effects
+
+    @Property(bool, constant=True)
+    def systemGlass(self) -> bool:
+        """The system's own glass under the side panel (Design.md, Д15.1; the user's word, 2026-12-10): the window is
+        see-through under the panel's shape, the system draws what lies behind the window blurred, the panel's tint
+        (desk_glass, the slider's share let through) over it. One for the run."""
+        return self._system_glass
 
     @Property(str, notify=motionChanged)
     def motion(self) -> str:
