@@ -14,6 +14,7 @@ whoever makes it - a thunder is so.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -87,6 +88,13 @@ def named(label: str) -> str:
 def heard_words(labels: Labels) -> str:
     """What the listener heard, in words, when no model names it: its two surest names, each once."""
     return ", ".join(dict.fromkeys(named(name) for name, _sure in labels[:2]))
+
+
+def in_tongue(words: str) -> bool:
+    """(63.8, the live film) Whether the model's words are in the window's language: a model on this computer
+    named one sound of four in English though told the language. Russian is known by its letters; of another
+    language nothing is asked."""
+    return language() != "ru" or bool(re.search("[а-яё]", words.lower()))  # i18n: keep
 
 
 def fault(labels: Labels, bands: dict[str, float] | None) -> str:
@@ -175,8 +183,10 @@ def verdict(labels: Labels, bands: dict[str, float] | None, said: dict[str, Any]
     its measure}. `said` - the director's model's answer; None - it was not asked or did not answer: the listener's
     own labels are the words, and only the measure can find a fault."""
     measured = fault(labels, bands)
-    heard = (said or {}).get("heard") or heard_words(labels) or tr("тишина")
+    # words of the model's that are not in the window's language are not shown: the listener's own names are
+    told = {k: v for k, v in (said or {}).items() if k in ("heard", "why") and v and in_tongue(v)}
+    heard = told.get("heard") or heard_words(labels) or tr("тишина")
     wrong = said is not None and not said["fits"]
-    bad = (said["why"] or tr("слышно не то, что в описании")) if wrong else measured
+    bad = (told.get("why") or tr("слышно не то, что в описании")) if wrong else measured
     fits = 1 if said is None else 2 if said["fits"] else 0
     return {"heard": heard, "bad": bad, "mark": 2 * fits + (not measured)}

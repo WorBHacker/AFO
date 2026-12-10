@@ -55,7 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from common.i18n import N_, decimal, tr
+from common.i18n import N_, decimal, language, tr
 from common.picture_sizes import SECONDS, frames_for, scene_modes
 
 from . import audio_cpp, enhance, ffmpeg, hearing, model_settings, visual
@@ -137,6 +137,12 @@ CHAIN_RULE = ('- Colours drift along a chain of "continue" scenes: each begins w
               'and the picture greys and darkens step by step. After {count} "continue" scenes in a row make the next '
               'scene "frames" - it ends on the product\'s photo, and the colours come back to it - or begin it with '
               'the photo ("picture").\n')  # fmt: skip
+# (63.8, the live film: a fast model that films from a picture and not to one wrote three "continue" scenes in
+# a row, and the fox grew redder with each) such a model has the one way back: a scene that begins with the photo
+CHAIN_PHOTO = ('- Colours drift along a chain of "continue" scenes: each begins with the last frame of the one '
+               'before, and the picture drifts from the product\'s colours step by step. After {count} "continue" '
+               'scenes in a row begin the next scene with the product\'s photo ("picture"): the colours come back '
+               'to it.\n')  # fmt: skip
 MUSIC = ("", "made", "file")  # films.music: none, made by its description, the user's own file
 MUSIC_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")
 MUSIC_BYTES = 200 << 20
@@ -342,8 +348,11 @@ def question(idea: str, seconds: int, shape: str, modes: list[str], photo: bool,
     form = FORM.format(modes=" | ".join(f'"{m}"' for m in can), seconds=seconds,
                        sound=', "sound": "..."' if sound else "", say=', "say": "..."' if say else "",
                        music=', "music": "..."' if music else "")  # fmt: skip
+    chain = ""  # (63.1е) only of a film that can come back to the photo: by a scene that ends on it, or begins with it
+    if "continue" in can and ("frames" in can or "picture" in can):
+        chain = (CHAIN_RULE if "frames" in can else CHAIN_PHOTO).format(count=CHAIN)
     system = SYSTEM.format(modes="\n".join(MODE_WORDS[m] for m in can), low=SCENE_S[0], high=SCENE_S[1], form=form,
-                           chain=CHAIN_RULE.format(count=CHAIN) if "continue" in can and "frames" in can else "",
+                           chain=chain,
                            sound=SOUND_RULE if sound else "",
                            say=SAY_RULE.format(cps=SAY_CPS, three=3 * SAY_CPS) if say else "",
                            music=MUSIC_RULE if music else "")  # fmt: skip
@@ -510,7 +519,7 @@ LOOK_CFG = (' You may also set "cfg", the video model\'s guidance, {low:g} to {h
             "keeps closer to the prompt, lower moves more freely.")  # fmt: skip
 LOOK_FORM = ('{{"seen": "<what changes from frame to frame: the parts, their number and places - two sentences at '
              'most>", "ok": true, "score": <0 to 10>}} - or {{"seen": "...", "ok": false, "score": <0 to 10>, '
-             '"why": {whys}, "reason": "<one short sentence, in the language of what happens in the scene>", '
+             '"why": {whys}, "reason": "<one short sentence, in {tongue}>", '
              '"prompt": "<the prompt written anew>"{cfg}}}')  # fmt: skip
 BEGINS = {"picture": "with the product's photo as its first frame",
           "continue": "with the last frame of the scene before - one unbroken shot",
@@ -530,7 +539,11 @@ def cfg_room(model: dict[str, Any], scene: dict[str, Any]) -> tuple[float, float
 def look_question(scene: dict[str, Any], *, photo: bool, cfg: tuple[float, float, float] | None,
                   frames: int = LOOK_FRAMES) -> tuple[str, str, str]:  # fmt: skip
     """What the look at a filmed scene asks (51.2): (system, prompt, form). `cfg` - `cfg_room`'s."""
-    form = LOOK_FORM.format(whys=" | ".join(f'"{why}"' for why in REASONS), cfg=', "cfg": <number>' if cfg else "")
+    # (63.8, the live film) told «in the language of what happens in the scene», a model on this computer gave
+    # the reason of three rejected takes of four in English: the window's language is named to it, as the
+    # listener's is (hearing.TONGUES, 53.16)
+    form = LOOK_FORM.format(whys=" | ".join(f'"{why}"' for why in REASONS), cfg=', "cfg": <number>' if cfg else "",
+                            tongue=hearing.TONGUES.get(language(), "English"))  # fmt: skip
     said = LOOK_CFG.format(low=cfg[0], high=cfg[1], now=cfg[2]) if cfg else ""
     system = LOOK_SYSTEM.format(frames=frames, photo=LOOK_PHOTO if photo else "", product=LOOK_PRODUCT[photo],
                                 cfg=said, form=form)  # fmt: skip
