@@ -4,7 +4,8 @@ Design.md (Д0.1). Drawn offscreen with the tests' fake hub in a data folder of 
     python -m tests.shots <folder>                   every shot (about 90), about two minutes; one run at a time
     python -m tests.shots <folder> --graphics        the same, the window drawn by Direct3D 11 as on «Видеокарта»
                                                      (Д7.5: its live glass, its light) - on Windows' own renderer, in a
-                                                     real window seen by nobody; Windows only
+                                                     real window seen by nobody; on a Mac - by Metal on its chip, as
+                                                     «Авто» draws it there (Д8.3)
     python -m tests.shots compare <before> <after>   the shots that differ, in how many points and where;
                                                      <after>/diff/ shows the changed points in magenta
 
@@ -406,6 +407,21 @@ def by_direct3d() -> tuple | None:
     return drawing, found
 
 
+def by_metal() -> tuple | None:
+    """Before the first window, on a Mac (Design.md, Д8.5): Metal on its chip, as «Авто» draws the window there
+    (Д8.3) - a real AppKit window: offscreen, Qt draws with the processor. The drawing and the adapters, as
+    `by_direct3d`; None on a Mac without Metal (a virtual one, an Intel one)."""
+    from app.ui import graphics
+
+    found = graphics.found_adapters()
+    drawing = graphics.decide("auto", found)
+    if drawing.way == "cpu":
+        return None
+    os.environ["QT_QPA_PLATFORM"] = "cocoa"
+    graphics.use(drawing)
+    return drawing, found
+
+
 class Frames(QObject):
     """The window's frames, counted on this thread: a slot of Python on frameSwapped would run on Qt's render thread
     (Design.md, «Точки риска», 4)."""
@@ -436,7 +452,7 @@ def shown(quick) -> None:
         time.sleep(0.01)
     view.frameSwapped.disconnect(frames.seen)
     if not frames.n:
-        raise RuntimeError("the window drawn by Direct3D never drew its first frame")
+        raise RuntimeError("the window drawn by graphics never drew its first frame")
 
 
 def difference(before: QImage, after: QImage) -> tuple[int, tuple[int, int, int, int], QImage]:
@@ -509,11 +525,12 @@ def main(args: list[str]) -> int:
     import tests.test_ui  # noqa: F401 - its import asks Qt for the processor (the window tests'): before the choice
     from app.ui.main import use_software_rendering
 
-    chosen = None
+    chosen, api = None, "Metal" if sys.platform == "darwin" else "Direct3D11"
     if not graphics:
         use_software_rendering()
-    elif (chosen := by_direct3d()) is None:
-        print("--graphics: no Direct3D here (Windows' own renderer is not found)")
+    elif (chosen := by_metal() if sys.platform == "darwin" else by_direct3d()) is None:
+        print("--graphics: no Metal here (this Mac's chip has none)" if sys.platform == "darwin" else
+              "--graphics: no Direct3D here (Windows' own renderer is not found)")  # fmt: skip
         return 2
     qapp = QGuiApplication.instance() or QGuiApplication([])
     with steady():
@@ -522,8 +539,8 @@ def main(args: list[str]) -> int:
             quick.controller.use_drawing(*chosen)
             shown(quick)
             drawn_by = quick.window.rendererInterface().graphicsApi().name
-            if drawn_by != "Direct3D11" or not quick.theme.property("effects"):
-                raise RuntimeError(f"--graphics: the window is drawn by {drawn_by}, not by Direct3D 11")
+            if drawn_by != api or not quick.theme.property("effects"):
+                raise RuntimeError(f"--graphics: the window is drawn by {drawn_by}, not by {api}")
         shots = Shots(quick, folder)
         shots.settle()
         shots.every()
