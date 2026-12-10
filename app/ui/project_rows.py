@@ -76,10 +76,12 @@ def tree_rows(entries: list[dict[str, Any]], depth: int, changed: dict[str, str]
 
 
 # The rail down the tree's left (Design.md, Д10.4, Д15.8): ONE line for the whole tree - a row is RAIL_ROW high, the
-# line stands at rail_x(depth), and where a row lies deeper or shallower than the row above, the line bends there over
-# the row's first RAIL_BEND points. One path, not a piece a row: pieces of a see-through line overlapped where they
+# line stands at rail_x(depth), and where a row lies deeper or shallower than the row above, the line bends there:
+# over RAIL_BEND points, half above the rows' joint and half under it (Д15.10: it bent over the row's first eight
+# points - a sharp step beside the user's example, whose line goes over slowly; a row's middle, where the dot
+# stands, stays on the straight). One path, not a piece a row: pieces of a see-through line overlapped where they
 # met, and each joint showed as a dot (the user, 2026-12-10: «у линий в папках почему есть точки»).
-RAIL_ROW, RAIL_LEFT, RAIL_STEP, RAIL_BEND = 26, 4, 14, 8
+RAIL_ROW, RAIL_LEFT, RAIL_STEP, RAIL_BEND = 26, 4, 14, 20
 
 
 def rail_x(depth: int) -> int:
@@ -110,12 +112,18 @@ def rail_at(depths: list[int], y: float) -> float:
     if not depths:
         return float(rail_x(0))
     row = max(0, min(int(y // RAIL_ROW), len(depths) - 1))
-    here, above = rail_x(depths[row]), rail_x(depths[row - 1] if row else depths[row])
+    here, half = rail_x(depths[row]), RAIL_BEND / 2
     local = y - row * RAIL_ROW
-    if above == here or local >= RAIL_BEND:
+    if local < half and row:  # the lower half of the bend at this row's top
+        a, b, into = rail_x(depths[row - 1]), here, local + half
+    elif local > RAIL_ROW - half and row + 1 < len(depths):  # the upper half of the bend at its bottom
+        a, b, into = here, rail_x(depths[row + 1]), local - (RAIL_ROW - half)
+    else:
         return float(here)
-    t = _bend_t(max(local, 0.0))
-    return above * (1 - t) ** 2 * (1 + 2 * t) + here * t * t * (3 - 2 * t)
+    if a == b:
+        return float(here)
+    t = _bend_t(max(into, 0.0))
+    return a * (1 - t) ** 2 * (1 + 2 * t) + b * t * t * (3 - 2 * t)
 
 
 def rail_path(depths: list[int], upto: float | None = None) -> str:
@@ -125,21 +133,22 @@ def rail_path(depths: list[int], upto: float | None = None) -> str:
         return ""
     end = len(depths) * RAIL_ROW if upto is None else min(upto, len(depths) * RAIL_ROW)
     out = [f"M {rail_x(depths[0])} 0"]
+    half = RAIL_BEND / 2
     for row in range(1, len(depths)):
-        top = row * RAIL_ROW
+        joint = row * RAIL_ROW
+        top = joint - half  # the bend: from half above the rows' joint to half under it
         if top >= end:
             break
         a, b = rail_x(depths[row - 1]), rail_x(depths[row])
         if a == b:
             continue
-        out.append(f"V {top}")
-        half = RAIL_BEND / 2
+        out.append(f"V {_num(top)}")
         if end >= top + RAIL_BEND:
-            out.append(f"C {a} {_num(top + half)} {b} {_num(top + half)} {b} {top + RAIL_BEND}")
+            out.append(f"C {a} {joint} {b} {joint} {b} {_num(top + RAIL_BEND)}")
             continue
         # it ends on this bend: the bend's first part (de Casteljau), to the point that high
         t = _bend_t(end - top)
-        p = [(a, top), (a, top + half), (b, top + half), (b, top + RAIL_BEND)]
+        p = [(a, top), (a, joint), (b, joint), (b, top + RAIL_BEND)]
         q = [(p[i][0] + (p[i + 1][0] - p[i][0]) * t, p[i][1] + (p[i + 1][1] - p[i][1]) * t) for i in range(3)]
         r = [(q[i][0] + (q[i + 1][0] - q[i][0]) * t, q[i][1] + (q[i + 1][1] - q[i][1]) * t) for i in range(2)]
         s = (r[0][0] + (r[1][0] - r[0][0]) * t, r[0][1] + (r[1][1] - r[0][1]) * t)

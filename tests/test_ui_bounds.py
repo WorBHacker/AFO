@@ -389,6 +389,62 @@ def test_a_choices_plate_is_one_and_flows_to_the_option_chosen(quick):
     stand.deleteLater()
 
 
+def test_the_inspector_floats_rounded_a_margin_in_from_the_windows_edges(quick):
+    """Д15.10 (the user, 2026-12-11: «тогда начни исправление мелочи» - the first of the three left after their third
+    look): the inspector on the right ran down the whole edge of the window, its corners square, beside a side panel
+    and a work area that float rounded. It floats too: a margin (the side panel's) in from the window's top, right and
+    bottom, the usual width, rounded at all four corners - past a corner's arc the dimmed window, not the panel; its
+    content keeps inside it. And where the processor lays the panel's colour over what scrolls out at its bottom
+    (EdgeShade), the colour keeps inside the rounded corners - laid square it stood past them as a wedge. On the old
+    code the panel starts at the window's very top."""
+    from app import palette
+
+    window, app = quick.window, quick.controller
+    window.resize(900, 560)  # the narrowest: the chat's context is taller than it and scrolls
+    window.show()
+    app.openChat("c1")
+    settle(quick)
+    margin, radius, normal = palette.GAPS["md"], palette.RADII["xl"], palette.WINDOWS["normal"]
+    sheets = {o.metaObject().className().split("_QML")[0]: o
+              for o in window.findChildren(QObject) if o.inherits("QQuickDrawer")}  # fmt: skip
+    assert sorted(sheets) == ["CardSheet", "ContextSheet", "GoalSheet", "ProjectSheet"]
+    panel = QColor(app.theme.p["panel"])
+
+    def off(shot, x, y):
+        seen = shot.pixelColor(int(x), int(y))
+        return max(abs(seen.red() - panel.red()), abs(seen.green() - panel.green()), abs(seen.blue() - panel.blue()))
+
+    for name, sheet in sheets.items():
+        open_popup(quick, sheet)
+        settle(quick)
+        ground, content = sheet.property("background"), sheet.property("contentItem")
+        at, inside = box(ground), box(content)
+        assert ground.objectName() == "sheetGround" and ground.property("radius") == radius, name
+        assert (at.right(), at.top(), at.bottom()) == (900 - margin, margin, 560 - margin), (name, at)
+        assert at.width() == normal and sheet.property("width") == normal + margin, name
+        assert at.left() <= inside.left() <= at.left() + 1 and (inside.right(), inside.top(), inside.bottom()) == (
+            at.right(), at.top(), at.bottom()), (name, at, inside)  # fmt: skip
+        shot = window.grabWindow()
+        left, top, right, bottom = at.left(), at.top(), at.right() - 1, at.bottom() - 1
+        for x, y, dx, dy in ((left, top, 1, 1), (right, top, -1, 1), (left, bottom, 1, -1), (right, bottom, -1, -1)):
+            assert off(shot, x + dx, y + dy) > 8, (name, "past the corner's arc: the window, dimmed", dx, dy)
+        assert off(shot, at.left() + 12, at.top() + 12) <= 4, (name, "inside it: the panel")
+        if name == "ContextSheet":  # it scrolls here: the colour over its bottom keeps inside the lower corners
+            flick = item_named(content, "sheetFlick")
+            assert flick.property("contentHeight") > flick.height() + 40 and not app.theme.effects
+            lower = item_named(flick, "edgeShadeLower")
+            assert lower.property("visible") and lower.height() > 8
+            wedge = (int(at.left()) + 3, int(at.bottom()) - 3)  # past the arc, where the colour's band would lie
+            begun = shot.pixelColor(*wedge)
+            assert off(shot, at.left() + 40, at.bottom() - 2) <= 4, "the band itself: the panel's colour at the bottom"
+            flick.setProperty("contentY", flick.property("contentHeight") - flick.height())
+            wait_until(lambda band=lower: not band.property("visible"))
+            assert window.grabWindow().pixelColor(*wedge) == begun, "no band there: the same point with none"
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda s=sheet: not s.property("visible"))
+    assert quick.warnings == []
+
+
 def test_what_stands_in_the_work_area_ends_with_its_rounded_corners(quick):
     """Д15.8, the user: «область разговора должно быть округлым». A view that paints a ground of its own to its edges
     - a project's file, the terminal under it - stood with square corners over the sheet's round ones. Over each

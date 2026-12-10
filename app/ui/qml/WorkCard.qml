@@ -85,6 +85,17 @@ Item {
                     }
                 }
             }
+            Rectangle {  // the preview's corners are rounded, as the card's (Д15.10): a frame of the card's own
+                // colour over its margin - its inner corners cut the picture's square ones (the processor
+                // rounds no picture; the card's colour is whole)
+                objectName: "cardPreviewFrame"
+                visible: underDots.opacity > 0
+                anchors.fill: parent
+                radius: tile.radius
+                color: "transparent"
+                border.width: Theme.gap.xs + 1  // the margin and a point of the picture's edge: no seam
+                border.color: tile.color
+            }
             LiveImage {
                 id: dots
                 objectName: "cardDots"

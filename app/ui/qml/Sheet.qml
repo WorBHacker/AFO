@@ -5,6 +5,10 @@ import QtQuick.Controls.Basic
 // chat or the project open: the chat's context, its goal, the project's card and settings. One width, the usual one
 // of the windows (what does not belong to the open one is a window in the middle, WindowSheet.qml). Its content is a
 // column. `backTo`: the sheet it was opened from: an arrow by the title goes back.
+// (Д15.10; the user, 2026-12-11: «начни исправление мелочи») it floats, as the side panel on the left does: a
+// margin in from the window's top, right and bottom edges, rounded at all four corners, a hairline and a soft
+// shadow round it. The drawer itself still stands at the window's edge - the margin is its own (insets), so its
+// width is the panel's and the margin.
 Drawer {
     id: sheet
     property string title
@@ -18,9 +22,16 @@ Drawer {
         flick.contentY = Math.max(0, Math.min(y - 8, flick.contentHeight - flick.height))
     }
 
+    readonly property real margin: Theme.gap.md  // the side panel's own (Main.qml)
     edge: Qt.RightEdge
-    width: Math.min(Theme.window.normal, (parent ? parent.width : 960) * 0.9)
+    width: Math.min(Theme.window.normal, (parent ? parent.width : 960) * 0.9) + margin
     height: parent ? parent.height : 600
+    topInset: margin
+    rightInset: margin
+    bottomInset: margin
+    topPadding: margin
+    rightPadding: margin
+    bottomPadding: margin
     modal: true
     Overlay.modal: Rectangle { color: Theme.p.scrim }
     // a sheet comes in as a menu does (Д1.5), not at the style's own speed; less motion asked - at once
@@ -32,6 +43,8 @@ Drawer {
 
     background: Rectangle {
         id: ground
+        objectName: "sheetGround"
+        radius: Theme.radius.xl
         color: Theme.p.panel
         // drawn by graphics: liquid glass, as the windows in the middle and the menus (Д15.2, the user's word
         // 2026-12-10: «все всплывающие окно и тд должен имеет liquid glass») - the window under the panel seen through
@@ -41,11 +54,18 @@ Drawer {
             active: Theme.effects && ground.visible
             anchors.fill: parent
             sourceComponent: LiveGlass {
+                radius: ground.radius
                 scope: ground.parent
                 veil: Theme.p.scrim  // the window behind the panel is dimmed
             }
         }
-        Rectangle { width: 1; height: parent.height; color: Theme.p.hairline }
+        Rectangle {
+            anchors.fill: parent
+            radius: ground.radius
+            color: "transparent"
+            border.color: Theme.p.hairline_strong
+        }
+        SoftShadow {}
     }
 
     contentItem: Item {
@@ -101,7 +121,8 @@ Drawer {
             // what scrolls goes out softly under the title and at the bottom (EdgeFade.qml, Д15.7)
             layer.enabled: Theme.effects
             layer.effect: EdgeFade { scrolled: flick }
-            EdgeShade { parent: flick; scrolled: flick; tone: onFrost }  // the processor's (Д15.8)
+            // the processor's (Д15.8); the panel's lower corners are its own
+            EdgeShade { parent: flick; scrolled: flick; tone: onFrost; round: ground.radius }
             ScrollBar.vertical: ThinScrollBar {}
             Column {
                 id: body

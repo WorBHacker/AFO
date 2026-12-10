@@ -15647,7 +15647,9 @@ def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
         assert {kind(o): o.property("width") for o in windows} == {
             "BudgetsSheet": normal, "FeedSheet": normal, "AgentsSheet": wide, "MemorySheet": wide,
             "ProvingSheet": wide, "SandboxSheet": wide, "TasksSheet": wide}  # fmt: skip
-        assert {o.property("width") for o in drawers} == {normal}
+        # the inspector floats a margin in from the window's edge (Д15.10): the panel itself is the usual width
+        assert {o.property("width") for o in drawers} == {normal + palette.GAPS["md"]}
+        assert {o.property("background").width() for o in drawers} == {normal}
         for name, size in (("settingsWindow", wide), ("historySheet", wide), ("improveSheet", normal),
                            ("palette", normal)):  # fmt: skip
             assert window.findChild(QObject, name).property("width") == size, name

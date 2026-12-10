@@ -8,11 +8,14 @@ import QtQuick
 // within four steps of 255), so one colour meets them: `tone` - the work area's own by default, `onPanel` on the side
 // panel, `onFrost` on a window's or a sheet's frozen glass. Inside the area it stands over:
 //     EdgeShade { parent: <the scroll area>; scrolled: <the scroll area>; tone: onPanel }
+// `round`: the area ends at the rounded lower corners of what it lies on (a window in the middle, the inspector) -
+// the colour keeps inside them (Д15.10: laid square, it stood past the corners as two dark wedges).
 Item {
     id: shade
     property Flickable scrolled: null
     property color tone: Theme.p.window
     property real reach: Theme.gap.xl3
+    property real round: 0
     readonly property color onPanel: Qt.alpha(Theme.p.glass, 1)
     // the window under a dialog, dimmed and tinted as its frozen glass is made (ground.py's frosted)
     readonly property color onFrost: Qt.tint(Qt.tint(Theme.p.window, Theme.p.frost_dim), Theme.p.frost)
@@ -33,15 +36,25 @@ Item {
             GradientStop { position: 1; color: Qt.alpha(shade.tone, 0) }
         }
     }
-    Rectangle {
+    Item {  // its lower part: the band alone is seen of a sheet as large as the area, rounded as the area ends
         objectName: "edgeShadeLower"
         visible: shade.lower > 0
         y: parent.height - height
         width: parent.width
         height: shade.lower
-        gradient: Gradient {
-            GradientStop { position: 0; color: Qt.alpha(shade.tone, 0) }
-            GradientStop { position: 1; color: shade.tone }
+        clip: shade.round > 0
+        Rectangle {
+            id: band
+            readonly property real tall: shade.round > 0 ? Math.max(shade.height, 2 * shade.round) : parent.height
+            y: parent.height - height
+            width: parent.width
+            height: tall
+            radius: shade.round
+            gradient: Gradient {
+                GradientStop { position: 0; color: Qt.alpha(shade.tone, 0) }
+                GradientStop { position: 1 - shade.lower / Math.max(1, band.tall); color: Qt.alpha(shade.tone, 0) }
+                GradientStop { position: 1; color: shade.tone }
+            }
         }
     }
 }

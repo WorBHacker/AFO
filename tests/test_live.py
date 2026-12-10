@@ -690,22 +690,29 @@ def test_every_waiting_word_of_the_window_has_its_dots():
 def test_the_trees_rail_is_one_path_that_bends_where_a_row_lies_deeper_or_shallower():
     """Д15.8 (the user, 2026-12-10: «у линий в папках почему есть точки»): the rail was a piece a row, and where two
     pieces of the see-through line met they overlapped - a dot at every joint. It is one path now, made from the
-    rows' depths: rows of one depth are one straight line, a row deeper or shallower than the one above bends it over
-    its first eight points; its strong part is the same path cut at a height - on a bend, on the curve itself. The dot
-    stands at the row of a path - or, the row hidden in a closed folder or gone, at the nearest folder seen above."""
+    rows' depths: rows of one depth are one straight line, a row deeper or shallower than the one above bends it;
+    its strong part is the same path cut at a height - on a bend, on the curve itself. The dot stands at the row of
+    a path - or, the row hidden in a closed folder or gone, at the nearest folder seen above. Д15.10 (the user,
+    2026-12-11: «начни исправление мелочи» - the bends were shorter than their example's): a bend is twenty points
+    long, half above the rows' joint and half under it - it was the row's first eight -, and a row's middle, where
+    the dot stands, is on the straight."""
     from app.ui import project_rows as rows
 
     depths = [0, 1, 1, 0]
     assert (rows.RAIL_ROW, rows.rail_x(0), rows.rail_x(1)) == (26, 4, 18)
-    assert rows.rail_path(depths) == "M 4 0 V 26 C 4 30 18 30 18 34 V 78 C 18 82 4 82 4 86 V 104"
+    assert (rows.RAIL_BEND, rows.RAIL_BEND < rows.RAIL_ROW) == (20, True)  # two bends never meet
+    assert rows.rail_path(depths) == "M 4 0 V 16 C 4 26 18 26 18 36 V 68 C 18 78 4 78 4 88 V 104"
     assert rows.rail_path([0, 0, 0]) == "M 4 0 V 78"  # no joints to show
     assert rows.rail_path([]) == "" and rows.rail_path(depths, 0) == ""
     assert rows.rail_path(depths, 13) == "M 4 0 V 13"
-    assert rows.rail_path(depths, 39) == "M 4 0 V 26 C 4 30 18 30 18 34 V 39"
-    assert rows.rail_path(depths, 30) == "M 4 0 V 26 C 4 28 7.5 29 11 30"  # half the bend: the curve's own half
+    assert rows.rail_path(depths, 39) == "M 4 0 V 16 C 4 26 18 26 18 36 V 39"
+    assert rows.rail_path(depths, 26) == "M 4 0 V 16 C 4 21 7.5 23.5 11 26"  # half the bend: the curve's own half
+    assert rows.rail_path(depths, 16) == "M 4 0 V 16"  # where a bend begins: none of it yet
     assert rows.rail_path(depths, 5000) == rows.rail_path(depths)
-    assert [rows.rail_at(depths, y) for y in (13, 39, 86, 1000)] == [4, 18, 4, 4] and rows.rail_at([], 5) == 4
-    assert rows.rail_at(depths, 30) == pytest.approx(11, abs=0.01) and 4 < rows.rail_at(depths, 28) < 11
+    assert [rows.rail_at(depths, y) for y in (13, 39, 65, 91, 1000)] == [4, 18, 18, 4, 4] and rows.rail_at([], 5) == 4
+    assert rows.rail_at(depths, 26) == pytest.approx(11, abs=0.01) and 4 < rows.rail_at(depths, 20) < 11
+    assert 11 < rows.rail_at(depths, 32) < 18 and 4 < rows.rail_at(depths, 84) < 11 < rows.rail_at(depths, 72) < 18
+    assert [rows.rail_at([0, 1, 2, 0], 26 * row + 13) for row in range(4)] == [4, 18, 32, 4]  # the dot's places
 
     tree = [{"path": "src"}, {"path": "src/app.py"}, {"path": "README.md"}]
     assert rows.rail_row(tree, "src/app.py") == 1 and rows.rail_row(tree, "README.md") == 2
@@ -790,16 +797,18 @@ def test_the_trees_rail_is_strong_down_to_the_row_clicked_last_with_one_dot_ther
         wait_until(lambda: projects.railRow == 2 and rests(2, 1))
         assert any(13 < y < 2 * 26 + 13 - 3 - 1 for y in went), went
         shot = window.grabWindow()
-        assert ink(shot, 3, 20) == soft == ink(shot, 4, 20)  # strong from the top
-        for x in (17, 18):  # at the deeper rows' place, through the rows' joint too
-            assert {ink(shot, x, y).rgba() for y in range(26 + 8, 2 * 26 + 8)} == {soft.rgba()}, x
+        assert ink(shot, 3, 10) == soft == ink(shot, 4, 10)  # strong from the top
+        for x in (17, 18):  # at the deeper rows' place (the bend ends ten points under the joint), a joint too
+            assert {ink(shot, x, y).rgba() for y in range(26 + 11, 2 * 26 + 8)} == {soft.rgba()}, x
         assert ink(shot, 16, 46) != soft and ink(shot, 19, 46) != soft  # two points wide, whole
         assert ink(shot, 3, 46) != soft and ink(shot, 4, 46) != soft  # it bent to the deeper rows' place: not here
-        ground = ink(shot, 30, 2 * 26 + 22)
-        below = ink(shot, 18, 2 * 26 + 22)  # under the dot: faint, yet seen against the row's ground
-        assert abs(below.lightness() - ink(shot, 17, 2 * 26 + 22).lightness()) <= 1
+        # under the dot the line goes on faint, yet seen against the ground - along the bend back to the shallower
+        # rows' place (Д15.10: the bend begins three points under the dot's middle); at the joint it is halfway
+        ground = ink(shot, 26, 3 * 26 + 1)
+        below = max((ink(shot, x, 3 * 26 + 1) for x in range(7, 16)), key=lambda seen: seen.lightness())
         assert below.lightness() < soft.lightness() - 60
-        assert abs(below.lightness() - ground.lightness()) >= 12, (below.name(), ground.name())
+        assert below.lightness() - ground.lightness() >= 8, (below.name(), ground.name())
+        assert ink(shot, 3, 3 * 26 + 1) == ink(shot, 18, 3 * 26 + 1) == ground  # neither place: between them
         assert lift(shot, 3, 3 * 26 + 20) >= 60 and lift(shot, 4, 3 * 26 + 20) >= 60  # and back left, faint
         assert ink(shot, 4, 3 * 26 + 20) != soft
 
@@ -1629,6 +1638,19 @@ def test_a_picture_being_made_stands_as_a_card_of_dots_with_its_size_its_words_a
         assert preview.property("source").toString().startswith("image://pictures/preview/")
         assert item_named(root, "visualPicture").property("source").toString() == ""  # not the tile's: the card's
         wait_until(lambda: preview.property("opacity") == 0.62 and dots.property("opacity") == 0.48, timeout=3)
+        # (Д15.10; the user, 2026-12-11: «начни исправление мелочи») the preview's corners are rounded, as the card's:
+        # just inside its corner the card's own colour stands, not the picture's - it stood square (the old code:
+        # the picture at all four points); further in, the picture
+        shot, tone = window.grabWindow(), QColor(app.theme.p["card"])
+        corner = tile.mapToScene(QPointF(0, 0)).toPoint()
+
+        def off(x, y):  # how far the point's colour is from the card's
+            seen = shot.pixelColor(corner.x() + x, corner.y() + y)
+            return max(abs(seen.red() - tone.red()), abs(seen.green() - tone.green()), abs(seen.blue() - tone.blue()))
+
+        assert item_named(card, "cardPreviewFrame").property("visible")
+        assert sum(off(x, y) <= 6 for x, y in ((5, 5), (6, 5), (5, 6), (6, 6))) >= 3, "the corner is the card's"
+        assert sum(off(x, y) > 12 for x, y in ((24, 24), (30, 24), (24, 30), (36, 36))) >= 3, "the picture, further in"
         assert item_named(card, "cardWords").property("text") == "Довожу детали: шаг 3 из 4"
         assert item_named(card, "cardPercent").property("text") == "75 %"
         assert view.statusText == "рисую: шаг 3 из 4"  # the capsule's and the queue's words are as they were
