@@ -255,7 +255,12 @@ Rectangle {
         x: 16
         y: 20
         spacing: 24
-        OnOff { objectName: "switch"; text: "Звук"; checked: parent.parent.on; onSwitched: (now) => parent.parent.on = now }
+        OnOff {
+            objectName: "switch"
+            text: "Звук"
+            checked: parent.parent.on
+            onSwitched: (now) => parent.parent.on = now
+        }
         Segmented {
             objectName: "choice"
             options: [{ id: "a", name: "Один" }, { id: "b", name: "Другой" }, { id: "c", name: "Третий" }]
