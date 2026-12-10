@@ -80,31 +80,48 @@ AbstractButton {
     Accessible.description: working && percent >= 0 ? qsTr("%1 %").arg(Math.round(percent)) : ""
 
     background: Item {
-        Rectangle {
+        Bead {
             id: capsule
             width: Math.min(button.capsuleWidth, button.width)
             height: parent.height
-            radius: height / 2
-            clip: true
-            color: button.bright ? (!button.enabled ? Theme.p.item_hover : button.down ? Qt.darker(Theme.p.accent_hover, 1.15)
-                                                     : button.hovered ? Theme.p.accent_hover : Theme.p.accent_fill)
+            property color tone: button.bright ? (!button.enabled ? Theme.p.item_hover : button.down ? Qt.darker(Theme.p.accent_hover, 1.15)
+                                                    : button.hovered ? Theme.p.accent_hover : Theme.p.accent_fill)
                                  : button.down && button.resting ? Theme.p.item_selected
                                  : button.hovered && button.resting ? Qt.tint(Theme.p.card, Theme.p.item_hover)
                                  : Theme.p.card
-            border.color: button.bright ? "transparent" : Theme.p.hairline_strong
-            Behavior on color { ColorAnimation { duration: Theme.move.normal } }
-            Rectangle {  // the glow: grown from the left as far as the work has come, brightest at its front
+            Behavior on tone { ColorAnimation { duration: Theme.move.normal } }
+            // a bead of glass, as the window's buttons (PlainButton.qml, Д15.3, Д15.7): lighter at the top than at
+            // the bottom - under the mouse evenly -, its glow inside it
+            fill: button.bright ? tone : Qt.tint(tone, Theme.p.glass_button)
+            low: button.bright ? Qt.darker(tone, 1.14) : button.hovered || button.down ? fill
+                                                       : Qt.tint(tone, Theme.p.glass_button_low)
+            edge: button.bright ? "transparent" : Theme.p.hairline_strong
+            lit: button.hovered
+            // the glow: from the left as far as the work has come, brightest at its front. It has the capsule's own
+            // shape and is cut straight at its front: a shape of its own, as wide as the work, stuck out past the
+            // capsule's rounded left end while the work was young (the user, 2026-12-10: «не правльное расприделение
+            // заполнение прогресси»)
+            Item {
+                id: come
                 objectName: "progressGlow"
                 visible: !button.resting
                 width: button.percent < 0 && button.working ? parent.width * 0.4 : parent.width * button.shownPercent / 100
                 height: parent.height
-                radius: parent.radius
+                clip: true
                 opacity: button.percent < 0 && button.working ? breath.value : 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: Qt.alpha(button.glowColour, 0.08) }
-                    GradientStop { position: 0.85; color: Qt.alpha(button.glowColour, 0.32) }
-                    GradientStop { position: 1.0; color: Qt.alpha(button.glowColour, 0.55) }
+                readonly property real share: capsule.width > 0 ? Math.min(1, width / capsule.width) : 0
+                Rectangle {
+                    objectName: "progressGlowShape"
+                    width: capsule.width
+                    height: capsule.height
+                    radius: height / 2
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: Qt.alpha(button.glowColour, 0.08) }
+                        GradientStop { position: 0.85 * come.share; color: Qt.alpha(button.glowColour, 0.32) }
+                        GradientStop { position: come.share; color: Qt.alpha(button.glowColour, 0.55) }
+                        GradientStop { position: Math.min(1, come.share + 0.001); color: Qt.alpha(button.glowColour, 0.55) }
+                    }
                 }
             }
             // no percent known: the glow breathes, 0.35 to 1 and back in twice Theme.move.gather - on the living

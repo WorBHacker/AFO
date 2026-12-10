@@ -5,7 +5,8 @@ image://live/<name>/<frame>[/<level>]?<colour>-<colour>…, and the one clock th
 A drawing is a function painting one frame of a square with QPainter (`draw(painter, side, frame, level, colours)`),
 its count of frames and the frame it rests on. Frames that come round again and again (the dots) are drawn once and
 taken from memory (`cached`); the orb's, a turn of twelve seconds, are not kept. The dots of a wait (Д10.3) stand
-before a word that ends in «…».
+before a word that ends in «…». A drawing may be `wide` - its frame is the place's own shape, not a square: the field
+of particles over the empty Studio, the grid of dots of a picture being made (Д15.8).
 
 The clock: an element that goes and is seen tells `Live.going(fps, True)`; the clock steps at the highest rate any
 element asks and stands when none goes - the window hidden, minimized, the element not shown, less motion asked
@@ -32,11 +33,13 @@ from PySide6.QtGui import (
     QFont,
     QFontMetricsF,
     QImage,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPolygonF,
     QRadialGradient,
+    QTransform,
 )
 from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 
@@ -51,21 +54,27 @@ class Drawing:
     still: int = 0  # the frame it rests on: not going, less motion asked
     cached: bool = False  # its frames come round again and again: drawn once
     speed: int = 10  # its own frames a second - its time; how often the window shows one is the clock's rate
+    wide: bool = False  # its frame is as wide and as tall as asked (the painter's device says how tall), not a square
 
 
 DRAWINGS: dict[str, Drawing] = {}
 # frames a second by place (Design.md, Д10.0): (the processor draws the window, graphics draw it)
 # the orb under the mouse: "orb-touched" - its particles answer the cursor, more often; "breath" - the glow of a
 # button whose work has no percent (ProgressButton)
-RATES = {"orb": (12, 30), "orb-touched": (24, 30), "figure": (10, 30), "dots": (11, 11), "breath": (12, 30)}
+# "field" - the particles over the empty Studio (Д15.8): a slow drift, a whole canvas a frame - seldom; under the
+# mouse they answer it, oftener; "dither" - the dots of a picture or a video being made
+RATES = {"orb": (12, 30), "orb-touched": (24, 30), "figure": (10, 30), "dots": (11, 11), "breath": (12, 30),
+         "field": (8, 15), "field-touched": (16, 30), "dither": (12, 30)}  # fmt: skip
 DEFAULT_RATE = (10, 30)
 
 
-def drawing(name: str, frames: int, *, still: int = 0, cached: bool = False, speed: int = 10) -> Callable[[Draw], Draw]:
+def drawing(
+    name: str, frames: int, *, still: int = 0, cached: bool = False, speed: int = 10, wide: bool = False
+) -> Callable[[Draw], Draw]:
     """Registers a function as the drawing `name`: `frames` of it at `speed` a second make its loop."""
 
     def register(draw: Draw) -> Draw:
-        DRAWINGS[name] = Drawing(draw, frames, still, cached, speed)
+        DRAWINGS[name] = Drawing(draw, frames, still, cached, speed, wide)
         return draw
 
     return register
@@ -88,10 +97,13 @@ def parse(live_id: str) -> tuple[str, int, int, tuple[str, ...], tuple[int, ...]
     return bits[0], frame, level, shades, more
 
 
-def _paint(name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...]) -> QImage:
-    image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
-    image.fill(Qt.GlobalColor.transparent)
+def _paint(
+    name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...], tall: int = 0
+) -> QImage:
     found = DRAWINGS.get(name)
+    image = QImage(side, tall if tall > 0 and found is not None and found.wide else side,
+                   QImage.Format.Format_ARGB32_Premultiplied)  # fmt: skip
+    image.fill(Qt.GlobalColor.transparent)
     if found is None:
         return image
     painter = QPainter(image)
@@ -102,17 +114,20 @@ def _paint(name: str, frame: int, level: int, colours: tuple[str, ...], side: in
 
 
 @functools.lru_cache(maxsize=1536)  # the dots: their loops (164 frames), three sizes, two themes
-def _kept(name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...]) -> QImage:
-    return _paint(name, frame, level, colours, side, more)
+def _kept(
+    name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...], tall: int = 0
+) -> QImage:
+    return _paint(name, frame, level, colours, side, more, tall)
 
 
 def frame_image(
-    name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...] = ()
+    name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...] = (), tall: int = 0
 ) -> QImage:
+    """`tall`: a wide drawing's height (`side` is its width); a square one's frame is `side` by `side`."""
     found = DRAWINGS.get(name)
     if found is not None and found.cached:
-        return _kept(name, frame % found.frames, level, colours, side, more)
-    return _paint(name, frame, level, colours, side, more)
+        return _kept(name, frame % found.frames, level, colours, side, more, tall)
+    return _paint(name, frame, level, colours, side, more, tall)
 
 
 class LiveProvider(QQuickImageProvider):
@@ -122,7 +137,8 @@ class LiveProvider(QQuickImageProvider):
     def requestImage(self, live_id: str, size: QSize, requested: QSize) -> QImage:
         name, frame, level, colours, more = parse(live_id)
         side = max(1, min(requested.width() if requested.width() > 0 else 64, 2048))
-        return frame_image(name, frame, level, colours, side, more)
+        tall = max(1, min(requested.height() if requested.height() > 0 else side, 2048))
+        return frame_image(name, frame, level, colours, side, more, tall)
 
 
 class Live(QObject):
@@ -174,6 +190,11 @@ class Live(QObject):
     def frames(self, name: str) -> int:
         return DRAWINGS[name].frames if name in DRAWINGS else 1
 
+    @Property(float, constant=True)
+    def orbRoom(self) -> float:
+        """The orb's picture in its own squares (ORB_ROOM): WorkOrb.qml lays it so, the orb in its middle."""
+        return ORB_ROOM
+
     @Slot(str, result=int)
     def still(self, name: str) -> int:
         return DRAWINGS[name].still if name in DRAWINGS else 0
@@ -185,11 +206,16 @@ class Live(QObject):
 # and the mark under it (a camera, a picture) are made of particles - the user's word: «проценты… и значок камеры нужно
 # сделать из этих маленьких частиц». A figure that changes gathers from the ball's points (`more`: how far, 0-20, and
 # the percent before); the ones that stay, stay. The particles answer the mouse: near the cursor they give way, a press
-# throws them out and they spring back. A model loading - no percent: a ring circles, the mark in it. It did not come
-# out: the points settle at the bottom. Each colour's points are drawn by one call (drawPoints with a round pen).
+# opens them wider there - where the cursor is - and they spring back (the user, 2026-12-10: «при наведение и нажатие
+# оно раскрывается не тому адрессу» - a press threw them out from the ball's middle, wherever the cursor was). A model
+# loading - no percent: a ring circles, the mark in it. It did not come out: the points settle at the bottom. Each
+# colour's points are drawn by one call (drawPoints with a round pen).
+# The picture is ORB_ROOM times the orb's own square, the orb in its middle (WorkOrb.qml lays it so): the points the
+# mouse moves fly past the orb's square and were cut at its edge - «при расширение оно как будто в рамке».
 
 ORB_TURN = 360  # frames of one turn: twelve seconds at the orb's 30 a second
-ORB_RADIUS = 0.36  # of the square: room round the ball for the points that stray and the ones the mouse throws out
+ORB_ROOM = 1.5  # the picture's side in the orb's own squares
+ORB_RADIUS = 0.36 / ORB_ROOM  # of the picture's side: 0.36 of the orb's square, as it was
 ORB_SHELL = (1800, 3600)  # points of the ball: the processor draws the window, graphics draw it
 ORB_INSIDE = (600, 1200)
 ORB_STRAYS = 60
@@ -246,7 +272,7 @@ def _strays() -> tuple[tuple[float, float, float, float], ...]:
 
 def _pitch(side: int) -> float:
     """The particles' spacing in the figures and the mark: a dot and a gap."""
-    return side / 200 * 2.7
+    return side / (200 * ORB_ROOM) * 2.7
 
 
 def _sampled(path: QPainterPath, pitch: float) -> list[tuple[float, float]]:
@@ -348,10 +374,10 @@ def orb(
     """`level`: the work's percent 0-100; LOADING - the particles circle inside; FAILED - the points settled at the
     bottom. colours: the points, the lit edge and the figures (the error's colour, failed). `more`: the figures gathered
     (0-20), the percent before (or -1), the mark ("video" 1, "image" 2, none 0), the cursor's place in hundredths of the
-    square (x, y; -1 - not over it), the press thrown (0-20)."""
+    picture (x, y; -1 - not over it), the press thrown (0-20). `side`: the picture's - ORB_ROOM of the orb's square."""
     gathered, before, mark, aim_x, aim_y, thrown = (tuple(more) + (GATHERED, -1, 0, -1, -1, 0)[len(more) :])[:6]
     dot, lit = colours[0], colours[1] if len(colours) > 1 else colours[0]
-    middle, unit = side / 2, side / 200  # the dots' widths are for an orb of 200 pixels
+    middle, unit = side / 2, side / (200 * ORB_ROOM)  # the dots' widths are for an orb of 200 pixels
     radius = side * ORB_RADIUS * (1 + 0.02 * math.sin(2 * math.pi * frame / 90))  # it breathes every three seconds
     shell = _shell(ORB_SHELL[_effects()])
     if level == FAILED:  # settled: a low heap at the bottom, dim
@@ -365,22 +391,21 @@ def orb(
         _points(painter, heap, _mixed(dot, dot, 0, 0.45), 1.2 * unit)
         return
 
-    # the mouse: near the cursor the points give way; a press throws them out from the middle
-    reach = radius * 0.5
+    # the mouse: near the cursor the points give way; a press opens them wider there, each thrown its own way off.
+    # A press with no cursor over the orb (a finger): from the ball's middle
+    thrown_by = max(0, thrown) / 20
+    reach = radius * (0.5 + 0.7 * thrown_by)
     aim = (side * aim_x / 100, side * aim_y / 100) if aim_x >= 0 and aim_y >= 0 else None
-    throw = max(0, thrown) / 20 * radius * 0.45
+    if aim is None and thrown_by:
+        aim = (middle, middle)
 
     def moved(x: float, y: float, i: int) -> QPointF:
-        if throw:
-            dx, dy = x - middle, y - middle
-            far = math.hypot(dx, dy) or 1.0
-            push = throw * (0.55 + 0.45 * ((i * 2654435761) % 997) / 997)
-            x, y = x + dx / far * push, y + dy / far * push
         if aim is not None:
             dx, dy = x - aim[0], y - aim[1]
             far = math.hypot(dx, dy)
             if far < reach:
-                push = (1 - far / reach) ** 2 * radius * 0.24
+                own = 0.55 + 0.45 * ((i * 2654435761) % 997) / 997
+                push = (1 - far / reach) ** 2 * radius * (0.24 + 0.6 * thrown_by * own)
                 far = far or 1.0
                 x, y = x + dx / far * push, y + dy / far * push
         return QPointF(x, y)
@@ -615,12 +640,22 @@ class CubeLayer:
     vertices: list[QPointF]
 
 
-def _cube(ms: float, side: int, scale: float = 1.0) -> tuple[float, QPointF, list[CubeLayer]]:
-    """The cube and its echoes at `ms`, front (0) to back; how near (0-1) and where the middle is."""
+LEAN_YAW, LEAN_PITCH, LEAN_SHIFT, LEAN_ECHO = 0.6, 0.45, 0.03, 0.12  # the cube after the mouse: radians, of the side
+
+
+def _cube(
+    ms: float, side: int, scale: float = 1.0, lean: tuple[float, float] = (0.0, 0.0), pressed: float = 0.0
+) -> tuple[float, QPointF, list[CubeLayer]]:
+    """The cube and its echoes at `ms`, front (0) to back; how near (0-1) and where the middle is. `lean`: where the
+    mouse is from the square's middle, -1..1 each way - the cube turns its front after it (the echoes each a little
+    less: they trail) and shifts a little that way; `pressed`, 0-1: held down, it comes near. The user's word,
+    2026-12-10: «у куба нет интерактивности» - their own files have none, their answer: it turns after the mouse."""
     n = _nearness(ms)
+    n += (1 - n) * min(1.0, max(0.0, pressed))
     focal = FOCAL * side * scale
     middle = QPointF(
-        side / 2 + 0.015 * side * _swing("sway_x", ms), side / 2 + 0.015 * side * _swing("sway_y", ms, 1.3)
+        side / 2 + 0.015 * side * _swing("sway_x", ms) + LEAN_SHIFT * side * lean[0],
+        side / 2 + 0.015 * side * _swing("sway_y", ms, 1.3) + LEAN_SHIFT * side * lean[1],
     )
     roll = math.radians(20) * _swing("roll", ms)
     cr, sr = math.cos(roll), math.sin(roll)
@@ -638,6 +673,9 @@ def _cube(ms: float, side: int, scale: float = 1.0) -> tuple[float, QPointF, lis
         te = ms - i * ECHO_LAG
         yaw = 0.5 * _swing("far_yaw", te) * (1 - n) + (math.pi / 4 + 0.35 * _swing("spin", te)) * n
         pitch = 0.35 * _swing("far_pitch", te, 0.8) * (1 - n) + (-CORNER_PITCH + 0.2 * _swing("tilt", te)) * n
+        trails = 1 - LEAN_ECHO * i
+        yaw -= LEAN_YAW * lean[0] * trails  # its front goes where the mouse is: right of the middle - to the right
+        pitch -= LEAN_PITCH * lean[1] * trails  # under the middle - down
         cy, sy, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
         depth = z_base * ECHO_DEPTH**i
         points = []
@@ -695,7 +733,8 @@ def figure(
     painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...], more: tuple[int, ...]
 ) -> None:
     """colours: the lines (cream in the dark theme, plum in the light), then the light's: warm, haze, cool, violet,
-    cyan (Theme.prism); without them, theirs."""
+    cyan (Theme.prism); without them, theirs. `more`: the mouse from the square's middle in hundredths, -100..100
+    across and down, and how far it is pressed, 0-20 (GlowFigure.qml) - the cube leans after it and comes near."""
     line = colours[0]
     warm, haze, cool, violet, cyan = colours[1:6] if len(colours) == 6 else tuple(QColor(c) for c in PRISM)
     dark = line.lightnessF() > 0.5  # light adds up on the dark theme's ground; on the light one it lies over it
@@ -704,7 +743,8 @@ def figure(
     )
     strength = 1.0 if dark else 0.75
     ms = frame * 1000 / FIGURE_SPEED
-    n, middle, layers = _cube(ms, side)
+    lean_x, lean_y, press = (*more, 0, 0, 0)[:3]
+    n, middle, layers = _cube(ms, side, lean=(lean_x / 100, lean_y / 100), pressed=press / 20)
 
     def tint(colour: QColor, alpha: float) -> QColor:
         return _mixed(colour, colour, 0, alpha * strength)
@@ -780,3 +820,369 @@ def figure(
     painter.setBrush(fade)
     painter.drawRect(QRectF(0, 0, side, side))
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+
+# ---- the field (Д15.8): particles over the whole of the empty Studio ------------------------------------------------
+# The user, 2026-12-10: «пока если в студии пусто то должно быть частицы как у орбитальный шары но оно должно покрывать
+# весь окно студии и должно быть интерактивным, но иконк не должно исчезнуть». The orb's own particles - its ball is a
+# Fibonacci lattice of points, and that lattice laid flat is a sunflower's - spread over the whole canvas: two such
+# discs round the mark in the middle, a far one of many small points and a near one of fewer larger ones going to the
+# light's colour, turning slowly against one another and breathing as the orb does; and, as the orb's strays, loose
+# points drifting across. They answer the mouse as the orb's do: near the cursor they give way, a press throws them
+# wider from where the cursor is, each its own way off, and they come back. Round the mark and the words in the middle
+# (`calm`) and by the canvas's edges they fade to nothing: the words stay readable, no point stands in the rounded
+# corners of the area.
+# A frame is the whole canvas, so its points are not counted one by one in Python: a disc is one ready polygon drawn
+# by one call under the frame's turn, a sheet of strays a tile that comes round, cut into cells, a polygon a cell;
+# only the points the cursor reaches are worked out one by one (a grid says which they are).
+
+FIELD_SPEED = 30  # its own frames a second
+FIELD_LOOP = 512 * FIELD_SPEED  # frames till everything has come round: eight and a half minutes
+FIELD_CELL = 160  # points: a cell's side - of a sheet's tile, of the grid that finds the points near the cursor
+FIELD_CELLS = 12  # cells across a sheet's tile, and down
+FIELD_TILE = FIELD_CELLS * FIELD_CELL  # a sheet comes round after this many points, across and down
+FIELD_EDGE = 28  # points: by the canvas's edge the particles fade
+# square points: a canvas larger than this has no more particles than one of this size - they stand farther apart (a
+# frame's cost is its points': a whole large screen of them at the small canvas's closeness was three times the work)
+FIELD_FULL = 1_400_000
+FIELD_REACH, FIELD_THROWN = 110, 190  # points: how far the cursor is felt; how much farther, pressed
+FIELD_PUSH, FIELD_FLY = 26, 96  # points: how far a particle gives way under the cursor; flies, pressed
+FIELD_SWIRL = 1.1  # radians: how far the field turns round its middle while it falls into the work's ball
+
+
+@dataclass(frozen=True)
+class Disc:
+    room: tuple[int, int]  # square points of the canvas to a particle: the processor draws the window, graphics do
+    width: float  # the dot's, in points
+    alpha: float
+    lit: float  # how far its colour goes to the light's
+    turns: int  # turns in one loop; below nothing - the other way
+    breath: int  # times it breathes in one loop
+
+
+@dataclass(frozen=True)
+class Sheet:
+    room: tuple[int, int]
+    width: float
+    alpha: float
+    lit: float
+    way: tuple[int, int]  # tiles across and down in one loop: its drift
+    breath: int
+
+
+# the far disc and the near one: at the canvas's rim a point goes some 8 points a second
+DISCS = (Disc((720, 460), 2.0, 0.55, 0.0, 1, 43), Disc((2600, 1700), 2.8, 0.8, 0.5, -1, 61))
+# the strays: few, large, bright - 8 and 12 points a second
+SHEETS = (Sheet((16000, 11000), 2.0, 0.6, 0.35, (2, -1), 31), Sheet((30000, 20000), 2.8, 0.85, 0.8, (3, -1), 17))
+Grid = dict[tuple[int, int], tuple[tuple[float, float], ...]]
+
+
+def _gridded(points: list[tuple[float, float]]) -> Grid:
+    cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for x, y in points:
+        cells.setdefault((int(x // FIELD_CELL), int(y // FIELD_CELL)), []).append((x, y))
+    return {at: tuple(found) for at, found in cells.items()}
+
+
+@functools.lru_cache(maxsize=8)
+def _disc(room: int, radius: int) -> tuple[QPolygonF, Grid]:
+    """A sunflower of points round (0, 0), one to `room` square points, out to `radius`: all of it as one polygon,
+    and by cell."""
+    step = room / math.pi  # the square of the lattice's step: point i stands at sqrt(step * i) from the middle
+    points = []
+    for i in range(int(radius * radius / step)):
+        far = math.sqrt(step * (i + 0.5))
+        points.append((far * math.cos(i * _GOLDEN), far * math.sin(i * _GOLDEN)))
+    return QPolygonF([QPointF(x, y) for x, y in points]), _gridded(points)
+
+
+@functools.lru_cache(maxsize=8)
+def _sheet(index: int, room: int) -> dict[tuple[int, int], tuple[QPolygonF, tuple[tuple[float, float], ...]]]:
+    """A sheet's strays by cell: each cell's as a ready polygon and as numbers (the same ones every run)."""
+    rnd = random.Random(1210 + index)
+    count = round(FIELD_TILE * FIELD_TILE / room)
+    cells = _gridded([(rnd.uniform(0, FIELD_TILE), rnd.uniform(0, FIELD_TILE)) for _ in range(count)])
+    return {at: (QPolygonF([QPointF(x, y) for x, y in points]), points) for at, points in cells.items()}
+
+
+def field_turn(index: int, frame: int) -> tuple[float, float]:
+    """A disc at a frame: its turn in radians and its size (it breathes); the loop's end is its start."""
+    disc, at = DISCS[index], (frame % FIELD_LOOP) / FIELD_LOOP
+    return 2 * math.pi * disc.turns * at, 1 + 0.015 * math.sin(2 * math.pi * (disc.breath * at + index / 2))
+
+
+def field_drift(index: int, frame: int) -> tuple[float, float]:
+    """Where a sheet's tile stands at a frame, in points: it comes back to its place when the loop ends."""
+    across, down = SHEETS[index].way
+    at = (frame % FIELD_LOOP) / FIELD_LOOP
+    return (across * at * FIELD_TILE) % FIELD_TILE, (down * at * FIELD_TILE) % FIELD_TILE
+
+
+def _field_radius(rim: float) -> int:
+    """How far out a disc's points go for a canvas whose farthest corner is `rim` from its middle: past it, in
+    steps (a window being resized does not make the disc anew at every point)."""
+    return math.ceil((rim * 1.02 + 8) / 128) * 128
+
+
+def _fade_out(painter: QPainter, rect: QRectF, brush: QLinearGradient | QRadialGradient) -> None:
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+    painter.fillRect(rect, brush)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+
+@drawing("field", FIELD_LOOP, speed=FIELD_SPEED, wide=True)
+def field(
+    painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...], more: tuple[int, ...]
+) -> None:
+    """colours: the points and their light (the orb's). `more`: the cursor in thousandths of the canvas (x, y; -1 -
+    not over it), the press thrown (0-20), the screen's pixels to a point in hundredths, and the calm place round the
+    mark and the words - its middle (the discs' too; 0 - the canvas's own) and its half-sizes, in thousandths of the
+    canvas (0 - none). Then the fall (Design.md, Д15.9; the user, 2026-12-11: «при нажатие на снимать его нужно
+    все частицы в поле нужно сжимать на орбитальный шар»): how far the field has fallen together, in hundredths,
+    and the ball it falls into - its middle and its radius, in thousandths of the canvas's width and height (the
+    radius - of its width). Every point goes straight to its own place in the ball, the whole field turning
+    round its middle on the way: at 100 all of it is the ball. Falling, it gives no way to the cursor and keeps
+    no calm place - the ball forms where the mark stood."""
+    aim_x, aim_y, thrown, density, calm_x, calm_y, calm_w, calm_h, fallen, ball_x, ball_y, ball_r = (
+        *more, -1, -1, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0)[:12]  # fmt: skip
+    unit = max(0.5, density / 100)
+    wide, tall = side / unit, painter.device().height() / unit  # the canvas in points
+    dot, lit = colours[0], colours[1] if len(colours) > 1 else colours[0]
+    painter.scale(unit, unit)
+    thrown_by = max(0, thrown) / 20
+    reach = FIELD_REACH + FIELD_THROWN * thrown_by
+    aim = (wide * aim_x / 1000, tall * aim_y / 1000) if aim_x >= 0 and aim_y >= 0 else None
+    mx, my = (wide * calm_x / 1000, tall * calm_y / 1000) if calm_x > 0 and calm_y > 0 else (wide / 2, tall / 2)
+    fall = min(max(fallen, 0), 100) / 100
+    if fall > 0:
+        aim = None
+    effects = _effects()
+    thin = max(10, math.ceil(10 * wide * tall / FIELD_FULL)) / 10  # a large canvas: the same count, farther apart
+
+    def pen(width: float, colour: QColor) -> None:
+        one = QPen(colour)
+        one.setWidthF(width)
+        one.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(one)
+
+    def given_way(x: float, y: float, key: int) -> QPointF:
+        """A point the cursor reaches: off from it, each its own way."""
+        dx, dy = x - aim[0], y - aim[1]
+        far = math.hypot(dx, dy)
+        own = 0.55 + 0.45 * (key * 2654435761 % 997) / 997
+        push = (1 - far / reach) ** 2 * (FIELD_PUSH + FIELD_FLY * thrown_by * own)
+        far = far or 1.0
+        return QPointF(x + dx / far * push, y + dy / far * push)
+
+    hole = None
+    if aim is not None:  # what the cursor reaches is left out of the whole polygons: drawn point by point
+        hole = QPainterPath()
+        hole.addRect(QRectF(0, 0, wide, tall))
+        hole.addEllipse(QPointF(*aim), reach, reach)
+    rim = max(math.hypot(x - mx, y - my) for x in (0, wide) for y in (0, tall))
+    into = None  # the fall: a point p goes to ball + (p - middle) * small, turned round the middle on its way
+    shrink = 1.0
+    if fall > 0:
+        bx, by = (wide * ball_x / 1000, tall * ball_y / 1000) if ball_x > 0 and ball_y > 0 else (mx, my)
+        # the discs reach past the canvas's corners (their own radius, and they breathe): all of them into the ball
+        small = max(wide * ball_r / 1000, 8.0) / (_field_radius(rim) * 1.02)
+        shrink = 1 - fall + fall * small
+        into = (
+            QTransform()
+            .translate(fall * (bx - mx * small), fall * (by - my * small))
+            .scale(shrink, shrink)
+            .translate(mx, my)
+            .rotate(math.degrees(FIELD_SWIRL * fall))
+            .translate(-mx, -my)
+        )
+    for index, disc in enumerate(DISCS):
+        polygon, grid = _disc(round(disc.room[effects] * thin), _field_radius(rim))
+        angle, size = field_turn(index, frame)
+        breath = 0.88 + 0.12 * math.sin(2 * math.pi * (disc.breath * frame / FIELD_LOOP + index / 3))
+        pen(disc.width, _mixed(dot, lit, disc.lit, disc.alpha * breath))
+        # turned by Qt, all its points at once, and drawn as they then lie: under a turned painter each dot costs more
+        turned = QTransform().translate(mx, my).rotate(math.degrees(angle)).scale(size, size).map(polygon)
+        if into is not None:
+            turned = into.map(turned)
+        if hole is not None:
+            painter.save()
+            painter.setClipPath(hole)
+            painter.drawPoints(turned)
+            painter.restore()
+        else:
+            painter.drawPoints(turned)
+        if aim is None:
+            continue
+        cos_a, sin_a = math.cos(angle), math.sin(angle)
+        ax, ay = (aim[0] - mx) / size, (aim[1] - my) / size  # the cursor in the disc's own places
+        ax, ay = ax * cos_a + ay * sin_a, ay * cos_a - ax * sin_a
+        span = reach / size
+        moved = []
+        for c in range(int((ax - span) // FIELD_CELL), int((ax + span) // FIELD_CELL) + 1):
+            for r in range(int((ay - span) // FIELD_CELL), int((ay + span) // FIELD_CELL) + 1):
+                for k, (x, y) in enumerate(grid.get((c, r), ())):
+                    if (x - ax) ** 2 + (y - ay) ** 2 < span * span:
+                        px, py = mx + size * (x * cos_a - y * sin_a), my + size * (x * sin_a + y * cos_a)
+                        moved.append(given_way(px, py, (c * 131 + r) * 97 + k))
+        if moved:
+            painter.drawPoints(QPolygonF(moved))
+
+    for index, sheet in enumerate(SHEETS):
+        cells = _sheet(index, round(sheet.room[effects] * thin))
+        ox, oy = field_drift(index, frame)
+        breath = 0.86 + 0.14 * math.sin(2 * math.pi * (sheet.breath * frame / FIELD_LOOP + index / 3))
+        pen(sheet.width / shrink, _mixed(dot, lit, sheet.lit, sheet.alpha * breath))  # a dot keeps its size
+        moved = []
+        if into is not None:
+            painter.save()
+            painter.setTransform(into, True)
+            # a cell at the canvas's edge holds strays past it: they were not seen, and would fall beside the ball
+            painter.setClipRect(QRectF(0, 0, wide, tall))
+        # the tile lies at (ox, oy) and comes round: its copies up and to the left cover the canvas's start
+        for tx in (ox - FIELD_TILE, ox):
+            if tx >= wide or tx + FIELD_TILE <= 0:
+                continue
+            for ty in (oy - FIELD_TILE, oy):
+                if ty >= tall or ty + FIELD_TILE <= 0:
+                    continue
+                first_c, last_c = max(0, int(-tx // FIELD_CELL)), min(FIELD_CELLS - 1, int((wide - tx) // FIELD_CELL))
+                first_r, last_r = max(0, int(-ty // FIELD_CELL)), min(FIELD_CELLS - 1, int((tall - ty) // FIELD_CELL))
+                painter.save()
+                painter.translate(tx, ty)
+                for c in range(first_c, last_c + 1):
+                    left = tx + c * FIELD_CELL
+                    near_x = aim is not None and left - reach < aim[0] < left + FIELD_CELL + reach
+                    for r in range(first_r, last_r + 1):
+                        found = cells.get((c, r))
+                        if found is None:
+                            continue
+                        top = ty + r * FIELD_CELL
+                        if not (near_x and top - reach < aim[1] < top + FIELD_CELL + reach):
+                            painter.drawPoints(found[0])  # nobody's cursor near: the cell as it is
+                            continue
+                        for k, (x, y) in enumerate(found[1]):  # under the cursor: each gives way
+                            x, y = x + tx, y + ty
+                            near = (x - aim[0]) ** 2 + (y - aim[1]) ** 2 < reach * reach
+                            moved.append(given_way(x, y, (c * FIELD_CELLS + r) * 97 + k) if near else QPointF(x, y))
+                painter.restore()
+        if moved:
+            painter.drawPoints(QPolygonF(moved))
+        if into is not None:
+            painter.restore()
+
+    # round the mark and the words, and by the canvas's edges, they fade to nothing; falling, the calm place goes
+    if calm_w > 0 and calm_h > 0 and fall < 1:
+        rx, ry = wide * calm_w / 1000, tall * calm_h / 1000
+        painter.save()
+        painter.translate(mx, my)
+        painter.scale(1, ry / rx)
+        calm = QRadialGradient(QPointF(0, 0), rx)
+        for at, alpha in ((0, 240), (0.5, 225), (1, 0)):
+            calm.setColorAt(at, QColor(0, 0, 0, round(alpha * (1 - fall) ** 2)))
+        _fade_out(painter, QRectF(-rx, -rx, 2 * rx, 2 * rx), calm)
+        painter.restore()
+    edge = min(FIELD_EDGE, wide / 4, tall / 4)
+    for rect, start, end in (
+        (QRectF(0, 0, wide, edge), QPointF(0, 0), QPointF(0, edge)),
+        (QRectF(0, tall - edge, wide, edge), QPointF(0, tall), QPointF(0, tall - edge)),
+        (QRectF(0, 0, edge, tall), QPointF(0, 0), QPointF(edge, 0)),
+        (QRectF(wide - edge, 0, edge, tall), QPointF(wide, 0), QPointF(wide - edge, 0)),
+    ):
+        fade = QLinearGradient(start, end)
+        fade.setColorAt(0, QColor(0, 0, 0, 255))
+        fade.setColorAt(1, QColor(0, 0, 0, 0))
+        _fade_out(painter, rect, fade)
+
+
+# ---- the dots of a picture or a video being made (Д15.8) ------------------------------------------------------------
+# The user, 2026-12-10: «я загрузил txt файл там есть анимация для генерации видео нужно так сделать как последний два
+# фото» - their example, the «Image Generation» of BeUI. Its field of dots is drawn here by its own arithmetic:
+#
+#   Image Generation from BeUI by Saurabh Chauhan
+#   Copyright (c) 2026 Saurabh Chauhan. Licensed under MIT:
+#   https://github.com/starc007/ui-components/blob/main/LICENSE (the text: app/ui/LICENSE-BeUI.txt)
+#
+# A grid of small faint dots a step of ten points apart, in the middle of the card; round one point - it wanders by
+# itself and follows the mouse (WorkCard.qml moves it, at the clock's tick) - the dots swell, grow bright and are
+# pushed outward: nearest the point the most, to nothing at 0.38 of the card's smaller side. A dot nobody's point
+# reaches is drawn with all the others by one call; those within reach by their brightness, a call a step of it.
+
+DITHER_GAP = 10  # points between the dots
+DITHER_REACH = 0.38  # of the card's smaller side: how far the point is felt
+DITHER_PUSH = 9  # points: how far the nearest dots are pushed out
+DITHER_DOT, DITHER_SWELL = 0.65, 0.85  # points: a dot's radius, and what the point adds to it
+DITHER_FAINT, DITHER_LIT = 0.17, 0.72  # a dot's opacity, and what the point adds to it
+DITHER_STEPS = 12  # steps of brightness the dots within reach are drawn by
+
+
+@functools.lru_cache(maxsize=16)
+def _dither_grid(wide: int, tall: int) -> tuple[float, float, int, int, QPolygonF]:
+    """The grid of a card of `wide` by `tall` points: where it starts, its columns and rows, every dot of it."""
+    columns, rows = math.ceil(wide / DITHER_GAP) + 1, math.ceil(tall / DITHER_GAP) + 1
+    left, top = (wide - (columns - 1) * DITHER_GAP) / 2, (tall - (rows - 1) * DITHER_GAP) / 2
+    places = [(left + c * DITHER_GAP, top + r * DITHER_GAP) for r in range(rows) for c in range(columns)]
+    dots = QPolygonF([QPointF(x, y) for x, y in places])
+    return left, top, columns, rows, dots
+
+
+def dither_felt(distance: float, reach: float) -> float:
+    """How much a dot at `distance` feels the point, 0-1: it is pushed out by the square of it times DITHER_PUSH, its
+    radius grows by it times DITHER_SWELL, its opacity by it times DITHER_LIT."""
+    near = max(0.0, 1 - distance / reach)
+    return near * near * (3 - 2 * near)
+
+
+@drawing("dither", 1, wide=True)
+def dither(
+    painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...], more: tuple[int, ...]
+) -> None:
+    """colours: the dots'. `more`: the point in thousandths of the card (x, y), the screen's pixels to a point in
+    hundredths, the card's corners' radius in points (its dots are cut by them)."""
+    aim_x, aim_y, density, corner = (*more, 500, 500, 100, 0)[:4]
+    unit = max(0.5, density / 100)
+    wide, tall = side / unit, painter.device().height() / unit
+    painter.scale(unit, unit)
+    left, top, columns, rows, dots = _dither_grid(round(wide), round(tall))
+    px, py = wide * aim_x / 1000, tall * aim_y / 1000
+    reach = min(wide, tall) * DITHER_REACH
+    shape = QPainterPath()
+    shape.addRoundedRect(QRectF(0, 0, wide, tall), max(0, corner), max(0, corner))
+    painter.setClipPath(shape)
+    colour = colours[0]
+
+    def pen(radius: float, alpha: float) -> None:
+        one = QPen(_mixed(colour, colour, 0, alpha))
+        one.setWidthF(2 * radius)
+        one.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(one)
+
+    # the dots the point does not reach: all of them by one call, the point's round left out
+    rest = QPainterPath()
+    rest.addRect(QRectF(0, 0, wide, tall))
+    rest.addEllipse(QPointF(px, py), reach, reach)
+    painter.save()
+    painter.setClipPath(rest, Qt.ClipOperation.IntersectClip)
+    pen(DITHER_DOT, DITHER_FAINT)
+    painter.drawPoints(dots)
+    painter.restore()
+
+    # those within reach: each pushed out from the point, larger and brighter the nearer
+    steps: dict[int, list[QPointF]] = {}
+    first_c = max(0, int((px - reach - left) // DITHER_GAP))
+    last_c = min(columns - 1, int((px + reach - left) // DITHER_GAP) + 1)
+    first_r = max(0, int((py - reach - top) // DITHER_GAP))
+    last_r = min(rows - 1, int((py + reach - top) // DITHER_GAP) + 1)
+    for r in range(first_r, last_r + 1):
+        dy = top + r * DITHER_GAP - py
+        for c in range(first_c, last_c + 1):
+            dx = left + c * DITHER_GAP - px
+            distance = math.hypot(dx, dy)
+            if distance >= reach:
+                continue
+            felt = dither_felt(distance, reach)
+            out = 1 + felt * felt * DITHER_PUSH / distance if distance > 0 else 1
+            steps.setdefault(round(felt * DITHER_STEPS), []).append(QPointF(px + dx * out, py + dy * out))
+    for step, points in sorted(steps.items()):
+        felt = step / DITHER_STEPS
+        pen(DITHER_DOT + felt * DITHER_SWELL, DITHER_FAINT + felt * DITHER_LIT)
+        painter.drawPoints(QPolygonF(points))

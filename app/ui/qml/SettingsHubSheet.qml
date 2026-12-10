@@ -120,13 +120,15 @@ SettingsPage {
             }
         }
     }
-    // the hub's bounds (hub/retention.py DAYS, MAX_GB), said before a refusal says them (Н48)
+    // the hub's bounds (hub/retention.py DAYS, MAX_GB), said before a refusal says them (Н48) - each with what it
+    // bounds, the days in years too: «можно: от 7 до 3650 дней, от 0,1 до 1000 ГБ» read as a slip of the pen for 365
+    // (the user, 2026-12-10: «не правильное информация… помоему там было 365 а не 3650»; it was 3650 from the first day)
     Text {
         objectName: "retentionBounds"
         width: parent.width
         leftPadding: 4
         wrapMode: Text.Wrap
-        text: qsTr("можно: от 7 до 3650 дней, от 0,1 до 1000 ГБ")
+        text: qsTr("Срок: от 7 до 3650 дней (до 10 лет). Предел: от 0,1 до 1000 ГБ")
         color: Theme.p.faint
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm

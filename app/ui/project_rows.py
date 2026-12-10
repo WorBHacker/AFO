@@ -75,6 +75,102 @@ def tree_rows(entries: list[dict[str, Any]], depth: int, changed: dict[str, str]
     ]
 
 
+# The rail down the tree's left (Design.md, Д10.4, Д15.8): ONE line for the whole tree - a row is RAIL_ROW high, the
+# line stands at rail_x(depth), and where a row lies deeper or shallower than the row above, the line bends there:
+# over RAIL_BEND points, half above the rows' joint and half under it (Д15.10: it bent over the row's first eight
+# points - a sharp step beside the user's example, whose line goes over slowly; a row's middle, where the dot
+# stands, stays on the straight). One path, not a piece a row: pieces of a see-through line overlapped where they
+# met, and each joint showed as a dot (the user, 2026-12-10: «у линий в папках почему есть точки»).
+RAIL_ROW, RAIL_LEFT, RAIL_STEP, RAIL_BEND = 26, 4, 14, 20
+
+
+def rail_x(depth: int) -> int:
+    """The rail's place at a depth: left of the row's chevron."""
+    return RAIL_LEFT + depth * RAIL_STEP
+
+
+def _bend_t(local: float) -> float:
+    """How far along a bend (0-1) the line is `local` points under the bend's top: the bend goes down by
+    RAIL_BEND * (1.5t - 1.5t² + t³) - a cubic whose two middle points stand at half its height."""
+    low, high = 0.0, 1.0
+    for _ in range(24):
+        t = (low + high) / 2
+        if RAIL_BEND * (1.5 * t - 1.5 * t * t + t**3) < local:
+            low = t
+        else:
+            high = t
+    return (low + high) / 2
+
+
+def _num(value: float) -> str:
+    """A number of the path: whole where it is whole (the processor draws the line on whole points)."""
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+def rail_at(depths: list[int], y: float) -> float:
+    """Where the rail stands (x) at the height `y` of the tree: on a bend - on the curve itself."""
+    if not depths:
+        return float(rail_x(0))
+    row = max(0, min(int(y // RAIL_ROW), len(depths) - 1))
+    here, half = rail_x(depths[row]), RAIL_BEND / 2
+    local = y - row * RAIL_ROW
+    if local < half and row:  # the lower half of the bend at this row's top
+        a, b, into = rail_x(depths[row - 1]), here, local + half
+    elif local > RAIL_ROW - half and row + 1 < len(depths):  # the upper half of the bend at its bottom
+        a, b, into = here, rail_x(depths[row + 1]), local - (RAIL_ROW - half)
+    else:
+        return float(here)
+    if a == b:
+        return float(here)
+    t = _bend_t(max(into, 0.0))
+    return a * (1 - t) ** 2 * (1 + 2 * t) + b * t * t * (3 - 2 * t)
+
+
+def rail_path(depths: list[int], upto: float | None = None) -> str:
+    """The rail as one SVG path from the tree's top to its last row's bottom - or, with `upto`, to that height only
+    (the strong part: it ends where the dot is, on a bend too). Rows of one depth are one straight line."""
+    if not depths or (upto is not None and upto <= 0):
+        return ""
+    end = len(depths) * RAIL_ROW if upto is None else min(upto, len(depths) * RAIL_ROW)
+    out = [f"M {rail_x(depths[0])} 0"]
+    half = RAIL_BEND / 2
+    for row in range(1, len(depths)):
+        joint = row * RAIL_ROW
+        top = joint - half  # the bend: from half above the rows' joint to half under it
+        if top >= end:
+            break
+        a, b = rail_x(depths[row - 1]), rail_x(depths[row])
+        if a == b:
+            continue
+        out.append(f"V {_num(top)}")
+        if end >= top + RAIL_BEND:
+            out.append(f"C {a} {joint} {b} {joint} {b} {_num(top + RAIL_BEND)}")
+            continue
+        # it ends on this bend: the bend's first part (de Casteljau), to the point that high
+        t = _bend_t(end - top)
+        p = [(a, top), (a, joint), (b, joint), (b, top + RAIL_BEND)]
+        q = [(p[i][0] + (p[i + 1][0] - p[i][0]) * t, p[i][1] + (p[i + 1][1] - p[i][1]) * t) for i in range(3)]
+        r = [(q[i][0] + (q[i + 1][0] - q[i][0]) * t, q[i][1] + (q[i + 1][1] - q[i][1]) * t) for i in range(2)]
+        s = (r[0][0] + (r[1][0] - r[0][0]) * t, r[0][1] + (r[1][1] - r[0][1]) * t)
+        out.append("C " + " ".join(f"{_num(x)} {_num(y)}" for x, y in (q[0], r[0], s)))
+        return " ".join(out)
+    out.append(f"V {_num(end)}")
+    return " ".join(out)
+
+
+def rail_row(rows: list[dict[str, Any]], path: str) -> int:
+    """The tree's row the rail's dot stands at for `path` - the row itself, or, hidden in a closed folder, the nearest
+    folder above it that is seen; -1 - neither is in the tree (nothing was clicked; the file is gone)."""
+    if not path:
+        return -1
+    seen = {row["path"]: index for index, row in enumerate(rows)}
+    while path:
+        if path in seen:
+            return seen[path]
+        path = path.rpartition("/")[0]
+    return -1
+
+
 def size_text(size: int) -> str:
     if size < 1024:
         return tr("{size} Б", size=size)

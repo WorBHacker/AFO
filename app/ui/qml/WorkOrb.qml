@@ -5,8 +5,10 @@ import QtQuick
 // the work's percent and the mark under it - a camera, or a picture - are made of its particles (the user's word),
 // and a figure that changes gathers anew from the ball. A model loading - no percent yet: a ring circles round the
 // mark. It did not come out: the points settle at the bottom in the error's colour. Done: it shrinks and fades as the
-// picture comes. The particles answer the mouse: near the cursor they give way, a press throws them out and they
-// spring back. Less motion: it stands, the percent and the mark in it; the mouse moves nothing.
+// picture comes. The particles answer the mouse: near the cursor they give way, a press opens them wider there and
+// they spring back. Its picture is larger than its own square (Live.orbRoom, the orb in its middle): the particles
+// the mouse moves fly past the square - they were cut at its edge, as by a frame (the user, 2026-12-10). Less motion:
+// it stands, the percent and the mark in it; the mouse moves nothing.
 Item {
     id: orb
     property real percent: -1  // the work's, 0-100; -1 - none yet (a model loads)
@@ -19,8 +21,8 @@ Item {
     readonly property int figure: percent < 0 ? -1 : Math.round(percent)  // the percent its particles say
     property int before: -1  // the one they said before: its figures that stay, stay
     property real gather: 1  // how far a new figure has come together from the ball's points, 0-1
-    property point aim: Qt.point(-1, -1)  // the cursor over it, in hundredths of its square; read at the clock's tick
-    property real thrown: press.pressed ? 1 : 0  // a press throws the particles out; let go, they spring back
+    property point aim: Qt.point(-1, -1)  // the cursor over it, in hundredths of its picture; read at the clock's tick
+    property real thrown: press.pressed ? 1 : 0  // a press opens the particles wider; let go, they spring back
     Behavior on thrown {
         enabled: !Theme.still
         SpringAnimation { spring: Theme.spring.bouncy.spring; damping: Theme.spring.bouncy.damping; epsilon: 0.01 }
@@ -62,9 +64,10 @@ Item {
     Connections {  // the mouse, read at the clock's tick: the particles move at its pace, not at every move
         target: Live
         enabled: orb.active
-        function onTimeChanged() {
-            orb.aim = hover.hovered ? Qt.point(100 * hover.point.position.x / orb.width,
-                                               100 * hover.point.position.y / orb.height) : Qt.point(-1, -1)
+        function onTimeChanged() {  // the square's point in the picture's hundredths: the picture is larger
+            orb.aim = hover.hovered ? Qt.point(50 + (100 * hover.point.position.x / orb.width - 50) / Live.orbRoom,
+                                               50 + (100 * hover.point.position.y / orb.height - 50) / Live.orbRoom)
+                                    : Qt.point(-1, -1)
         }
     }
 
@@ -81,7 +84,9 @@ Item {
         }
         LiveImage {
             objectName: "orbImage"
-            anchors.fill: parent
+            anchors.centerIn: parent
+            width: orb.size * Live.orbRoom
+            height: width
             picture: "orb"
             running: orb.active && !orb.failed
             // touched, the particles answer at a quicker pace
@@ -92,6 +97,6 @@ Item {
                    Math.round(Math.max(0, orb.thrown) * 20)]
         }
         HoverHandler { id: hover; enabled: orb.active }
-        TapHandler { id: press; enabled: orb.active }  // it only throws the particles: nothing is asked by a press
+        TapHandler { id: press; enabled: orb.active }  // it only moves the particles: nothing is asked by a press
     }
 }

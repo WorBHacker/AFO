@@ -633,7 +633,7 @@ def test_a_macs_app_is_checked_drawn_by_metal_with_the_live_glass(tmp_path, monk
     assert (metal["device"], metal["way"], metal["reason"], metal["api"]) == (device["name"], "integrated", "chip",
                                                                               "Metal"), metal  # fmt: skip
     assert metal["frames"] > 0 and metal["drawn"] and metal["marked"] and not metal["left"], metal
-    assert metal["effects"] and metal["glass"] == ["glassLight", "liveGlass"] and metal["seen"] >= 2, metal
+    assert metal["effects"] and metal["glass"] == ["liquidRim", "liveGlass"] and metal["seen"] >= 2, metal
     assert metal["colours"] > 5 and metal["warnings"] == [], metal
 
 

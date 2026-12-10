@@ -77,11 +77,7 @@ Item {
         height: 32
         hoverEnabled: true
         onClicked: bar.searchRequested()
-        background: Rectangle {
-            radius: Theme.radius.md
-            color: Theme.p.card
-            border.color: search.hovered ? Theme.p.hairline_strong : Theme.p.hairline
-        }
+        background: ButtonGlass { hovered: search.hovered; down: search.down }  // glass, a capsule (Д15.8)
         contentItem: Item {
             Row {
                 x: 10
@@ -130,6 +126,4 @@ Item {
             onClicked: Window.window.close()
         }
     }
-
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.p.hairline }
 }

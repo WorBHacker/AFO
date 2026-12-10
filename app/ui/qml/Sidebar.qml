@@ -56,63 +56,88 @@ Glass {
         x: 8
         y: 50
         width: parent.width - 16
-        height: 50
-        radius: Theme.radius.md
-        color: Theme.p.window
+        height: 38
+        radius: height / 2  // a capsule, as a row of choices (Segmented.qml, Д15.7)
+        // over the desktop (Д15.1) a track on the glass, see-through as the glass is: the window's own colour stood
+        // there as a dark box
+        color: sidebar.desk ? Theme.p.segment_track : Theme.p.window
         border.color: Theme.p.hairline
-        // four modes (48.7а: «Студия»), each with its name under its mark (Design.md, Д3.3: on a narrow sidebar only the
-        // chosen one said its name - the others were marks to guess)
+        // four modes (48.7а: «Студия»). The chosen one is open - its mark and its name side by side -, the others are
+        // marks that say their name under the mouse (the user, 2026-12-10: «раскрывающий… или вообще не нужно надписи
+        // просто при наведение нужно показать что за режемы»; Д3.3 had each say its name under its mark, in a block
+        // 50 high)
+        readonly property var modes: [{ id: "chats", name: qsTr("Чаты"), icon: "chat", key: "Ctrl+1" },
+                                      { id: "projects", name: qsTr("Проекты"), icon: "folder", key: "Ctrl+2" },
+                                      { id: "agent", name: qsTr("Агент"), icon: "agent", key: "Ctrl+3" },
+                                      { id: "studio", name: qsTr("Студия"), icon: "image", key: "Ctrl+4" }]
+        // the open tab is as wide as its mark and its name want, the others share the rest - never under 28 each
+        TextMetrics {
+            id: chosenName
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.md
+            font.weight: Font.DemiBold
+            text: (tabs.modes.find(m => m.id === App.mode) || tabs.modes[0]).name
+        }
+        readonly property real room: width - 6
+        readonly property real open: Math.min(Math.ceil(chosenName.advanceWidth) + 15 + Theme.gap.sm + 2 * Theme.gap.xl,
+                                              room - 3 * 28)
+        readonly property real shut: (room - open) / 3
         Row {
             x: 3
             y: 3
             Repeater {
-                model: [{ id: "chats", name: qsTr("Чаты"), icon: "chat", key: "Ctrl+1" },
-                        { id: "projects", name: qsTr("Проекты"), icon: "folder", key: "Ctrl+2" },
-                        { id: "agent", name: qsTr("Агент"), icon: "agent", key: "Ctrl+3" },
-                        { id: "studio", name: qsTr("Студия"), icon: "image", key: "Ctrl+4" }]
+                model: tabs.modes
                 delegate: AbstractButton {
                     id: tab
                     required property var modelData
                     readonly property bool chosen: App.mode === modelData.id
+                    readonly property string tip: modelData.name + " · " + Theme.keys(modelData.key)  // ⌘1 on a Mac (Д8.2)
                     objectName: "tab-" + modelData.id
-                    width: (tabs.width - 6) / 4
+                    width: chosen ? tabs.open : tabs.shut
                     height: tabs.height - 6
                     text: modelData.name
                     hoverEnabled: true
+                    clip: true
                     onClicked: App.setMode(modelData.id)
-                    background: Rectangle {
-                        radius: Theme.radius.sm
-                        color: tab.chosen ? Theme.p.card_hover : (tab.hovered ? Theme.p.item_hover : "transparent")
-                        border.color: tab.chosen ? Theme.p.hairline : "transparent"
+                    // the tab opens and the one before it shuts together: the row keeps its width
+                    Behavior on width {
+                        enabled: !Theme.still
+                        NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic }
+                    }
+                    background: Bead {  // the chosen one - a bead of glass on the track (Д15.7)
+                        readonly property color tone: tab.chosen ? Theme.p.card_hover
+                                                                 : (tab.hovered ? Theme.p.item_hover : "transparent")
+                        fill: tab.chosen ? Qt.lighter(tone, 1.1) : tone
+                        low: tab.chosen ? Qt.darker(tone, 1.06) : tone
+                        edge: tab.chosen ? Theme.p.hairline : "transparent"
+                        lit: tab.hovered
                     }
                     contentItem: Item {
-                        Column {
+                        Row {
                             anchors.centerIn: parent
-                            width: parent.width
-                            spacing: Theme.gap.xxs
+                            spacing: Theme.gap.sm
                             Icon {
+                                objectName: "tabMark"
                                 name: tab.modelData.icon
                                 size: 15
                                 tint: tab.chosen ? Theme.p.accent : Theme.p.muted
-                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
                                 objectName: "tabName"
-                                width: parent.width - 2
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                horizontalAlignment: Text.AlignHCenter
-                                elide: Text.ElideRight
+                                visible: tab.chosen
                                 text: tab.text
-                                color: tab.chosen ? Theme.p.text : Theme.p.muted
+                                color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.xs
-                                font.weight: tab.chosen ? Font.DemiBold : Font.Normal
+                                font.pixelSize: Theme.font.md
+                                font.weight: Font.DemiBold
+                                anchors.verticalCenter: parent.verticalCenter
                             }
                         }
                     }
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 900
-                    ToolTip.text: Theme.keys(modelData.key)
+                    ToolTip.visible: hovered && !chosen
+                    ToolTip.delay: 400
+                    ToolTip.text: tip
                 }
             }
         }
@@ -250,12 +275,16 @@ Glass {
             }
         }
         ListView {
+            id: sessions
             objectName: "projectChatList"
             visible: !projectChats.folded
             y: projectChatTop.y + projectChatTop.height + 4
             width: parent.width
             height: parent.height - y
             clip: true
+            layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
+            layer.effect: EdgeFade { scrolled: sessions }
+            EdgeShade { parent: sessions; scrolled: sessions; tone: onPanel }  // the processor's (Д15.8)
             model: App.projectChatModel  // rows that change in place: the list keeps its place (as «Чаты» below)
             spacing: Theme.gap.xxs
             boundsBehavior: Flickable.StopAtBounds
@@ -287,11 +316,7 @@ Glass {
         height: 36
         hoverEnabled: true
         onClicked: App.newChat()
-        background: Rectangle {
-            radius: Theme.radius.md
-            color: newChat.hovered ? Theme.p.card_hover : Theme.p.card
-            border.color: Theme.p.hairline
-        }
+        background: ButtonGlass { hovered: newChat.hovered; down: newChat.down }  // glass, a capsule (Д15.8)
         contentItem: Item {
             Row {
                 x: 12
@@ -321,10 +346,10 @@ Glass {
         height: 36
         hoverEnabled: true
         onClicked: Autonomy.newTask()
-        background: Rectangle {
-            radius: Theme.radius.md
-            color: newTask.hovered || Autonomy.selectedId === "" ? Theme.p.card_hover : Theme.p.card
-            border.color: Theme.p.hairline
+        background: ButtonGlass {  // glass, a capsule (Д15.8); a new task being written - a lit plate
+            hovered: newTask.hovered
+            down: newTask.down
+            chosen: Autonomy.selectedId === ""
         }
         contentItem: Item {
             Row {
@@ -381,6 +406,9 @@ Glass {
         width: parent.width - 16
         height: footer.y - y - 8
         clip: true
+        layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
+        layer.effect: EdgeFade { scrolled: tasks }
+        EdgeShade { parent: tasks; scrolled: tasks; tone: onPanel }  // the processor's (Д15.8)
         model: Autonomy.tasks
         spacing: Theme.gap.xxs
         boundsBehavior: Flickable.StopAtBounds
@@ -452,6 +480,9 @@ Glass {
         width: parent.width - 16
         height: footer.y - y - 8
         clip: true
+        layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
+        layer.effect: EdgeFade { scrolled: chats }
+        EdgeShade { parent: chats; scrolled: chats; tone: onPanel }  // the processor's (Д15.8)
         // a model of rows, not a list: a list given anew with every change - an answer starting or ending in any
         // chat - took the view back to its top under a reader who had scrolled down
         model: App.chatModel

@@ -15,6 +15,10 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
     objectName: "installSheet"
     title: qsTr("Установка моделей")
     iconName: "download"
+    // a model's variants are open: the arrow by the title goes back to the list - one arrow, the upper one (the user,
+    // 2026-12-10: «зачем две кнопки Назад. нужно один верхний»; the page had a «Назад» of its own under the title)
+    backAct: Installer.repoName !== "" ? (() => Installer.closeRepo()) : null
+    backTip: qsTr("Назад: к списку моделей")
 
     // the Studio led to a card (the fix after 0.1.15): the sheet scrolls to it once, when it is open and the card is
     // made - its cards come with the list (a purpose picked, the picture models asked for), so a little later, once
@@ -796,20 +800,15 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         visible: Installer.repoName !== ""
         width: parent.width
         spacing: Theme.gap.lg
-        Row {
+        Text {
+            objectName: "installRepoName"
             width: parent.width
-            spacing: Theme.gap.md
-            PlainButton { id: repoBack; kind: "quiet"; iconName: "back"; text: qsTr("Назад"); onClicked: Installer.closeRepo() }
-            Text {
-                width: Math.max(0, Math.min(implicitWidth, parent.width - repoBack.width - parent.spacing))
-                elide: Text.ElideRight
-                text: Installer.repoName
-                color: Theme.p.text
-                font.family: Theme.uiFont
-                font.pixelSize: Theme.font.lg
-                font.weight: Font.DemiBold
-                anchors.verticalCenter: parent.verticalCenter
-            }
+            elide: Text.ElideRight
+            text: Installer.repoName
+            color: Theme.p.text
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.lg
+            font.weight: Font.DemiBold
         }
         Said {
             visible: Installer.repoLoading || Installer.repoError !== ""

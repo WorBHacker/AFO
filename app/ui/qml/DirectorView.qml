@@ -13,6 +13,20 @@ Item {
     id: director
     objectName: "directorView"
     property rect side: Qt.rect(0, 0, 0, 0)
+    // (Design.md, Д15.8) nothing on its canvas - no clip shown, no scenes being shot: the Studio's particles lie behind
+    // it then, fading round the mark and the words in the canvas's middle
+    readonly property bool idle: !video.visible && !filmOrb.visible && !working
+    readonly property point idleAt: Qt.point(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2)
+    readonly property real idleWide: canvasWords.contentWidth  // its words' own width: the particles keep off them
+    // a film being shot, no clip on the canvas: its orb takes the canvas - the Studio's particles fall together
+    // where the orb's ball will be (Д15.9: `workAt` - over the words under it, `workRadius` - the ball's own), and
+    // the orb waits for them (`held`, the Studio's word) and comes out of them
+    readonly property bool working: Films.state === "filming" && !video.visible
+    property bool held: false
+    readonly property bool orbed: working || filmOrb.visible  // the orb says the work, or is about to
+    readonly property point workAt: Qt.point(canvas.x + canvas.width / 2,
+                                             canvas.y + (canvas.height - Theme.gap.lg - canvasWords.height) / 2)
+    readonly property real workRadius: filmOrb.size * 0.36
     onVisibleChanged: if (visible) Films.load()
 
     component Note: Text {
@@ -122,7 +136,7 @@ Item {
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
         }
-        Slider {
+        GlassSlider {
             id: levelSlider
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(80, level.width - 96 - 132 - 2 * level.spacing)
@@ -732,18 +746,26 @@ Item {
         y: director.side.y
         width: director.side.width
         height: director.side.height
+        // its bar stands in a lane of its own, right of the fields - it lay over their right ends -, and the form goes
+        // out softly under the choice above it and at the bottom (the user, 2026-12-10: «не правильный боковой панел
+        // перекрутка не правильно сложано», «нужно плавный уход в верх а не резкий»; EdgeFade.qml)
         Flickable {
+            id: filmFlick
+            objectName: "filmFlick"
             x: 12
             y: 4
-            width: parent.width - 24
+            width: parent.width - 14
             height: parent.height - 4
             contentHeight: column.height + 8
             clip: true
+            layer.enabled: Theme.effects
+            layer.effect: EdgeFade { scrolled: filmFlick }
+            EdgeShade { parent: filmFlick; scrolled: filmFlick; tone: onPanel }  // the processor's (Д15.8)
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
             Column {
                 id: column
-                width: parent.width
+                width: parent.width - 10
                 spacing: Theme.gap.xl
                 Column {  // (step О6) the films or the parts of sound that did not come: why, and «Повторить»
                     visible: Films.loadError !== ""
@@ -993,7 +1015,7 @@ Item {
             x: 20
             y: 14
             width: parent.width - 40
-            visible: text !== "" && !filmOrb.visible
+            visible: text !== "" && !director.orbed
             text: Films.statusText
             wrapMode: Text.Wrap
             maximumLineCount: 3
@@ -1003,7 +1025,7 @@ Item {
             font.pixelSize: Theme.font.sm
         }
         Rectangle {  // the shooting's line: in the orb while the orb is shown (Д10.1), here over a clip
-            visible: Films.state === "filming" && !filmOrb.active
+            visible: Films.state === "filming" && !director.working
             x: 20
             y: filmStatus.below + 4
             width: parent.width - 40
@@ -1192,13 +1214,14 @@ Item {
                     objectName: "filmOrb"
                     anchors.horizontalCenter: parent.horizontalCenter
                     size: Math.round(Math.max(160, Math.min(420, canvas.width * 0.6, canvas.height * 0.62)))
-                    active: Films.state === "filming" && !video.visible
+                    active: director.working && !director.held
                     percent: Films.percent > 0 ? Films.percent : -1
                     video: true
                 }
                 Scene {  // the projector - its reels turn while the script is written (Design.md, Д5.2)
                     objectName: "filmScene"
                     visible: !filmOrb.visible
+                    opacity: director.working ? 0 : 1  // the orb's place, kept while the particles fall into it
                     anchors.horizontalCenter: parent.horizontalCenter
                     drawing: "projector"
                     size: 64
@@ -1207,13 +1230,14 @@ Item {
                     tint: Theme.p.faint
                 }
                 Text {
+                    id: canvasWords
                     objectName: "filmCanvasText"
                     visible: !video.visible
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     // shooting: the film's words, which stood over the scenes (Д10.9) - the scene, its step, the time
-                    text: filmOrb.visible && Films.statusText !== ""
+                    text: director.orbed && Films.statusText !== ""
                           ? Films.statusText.charAt(0).toUpperCase() + Films.statusText.slice(1)
                           : Films.hasScenes ? qsTr("Здесь появится снятая сцена, а потом и весь ролик")
                                           : qsTr("Опишите идею ролика и нажмите «Собрать сценарий» — режиссёр разложит его на сцены")

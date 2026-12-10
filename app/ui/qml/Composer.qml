@@ -19,7 +19,9 @@ Item {
     property int mentionIndex: 0
     // how many of «Параметры» are not as a new chat has them: projects attached, a goal at work
     readonly property int paramsSet: (App.chatProjects.length > 0 ? 1 : 0) + (Goal.shown ? 1 : 0)
-    implicitHeight: card.y + card.height + 20
+    // under the card - its room to the work area's own bottom edge, which stands a margin in from the window's (Д15.8:
+    // the card kept its place in the window)
+    implicitHeight: card.y + card.height + Theme.gap.xl
     // drawn by graphics (Design.md, Д7.2): the card is live glass over `conversation` - the chat, which runs on under
     // it down to `underCard` (Main.qml): what the card covers of the composer. None while a line stands over the card
     // (a question, a project to attach, a warning): the chat would show between them
@@ -449,7 +451,7 @@ Item {
     }
 
     // the card's ground drawn by graphics: the conversation under it, seen through liquid glass as it scrolls (Д7.2,
-    // Д13) - as dense as words need where the files, the text and the buttons lie
+    // Д13)
     Loader {
         active: Theme.effects && composer.visible && !!composer.conversation
         x: card.x
@@ -459,7 +461,6 @@ Item {
         sourceComponent: LiveGlass {
             radius: Theme.radius.lg
             source: composer.conversation
-            words: [attached, input, controls]
             scope: card  // its text and buttons too (Д14)
         }
     }
@@ -472,7 +473,7 @@ Item {
         height: input.y + input.height + controls.height + 18
         radius: Theme.radius.lg
         color: Theme.effects ? "transparent" : Theme.p.card
-        border.color: dropHere.containsDrag ? Theme.p.accent : area.activeFocus ? Theme.p.hairline_strong : Theme.p.hairline
+        border.color: dropHere.containsDrag || area.activeFocus ? Theme.p.hairline_strong : Theme.p.hairline
 
         // files dropped on the composer go with the next message (2026-10-29); while they are over it, the place
         // to let them go shows (dropZone, Д10.7)
@@ -701,7 +702,9 @@ Item {
 
         // files dragged over the composer (the user's example): the place to let them go over it - the dragged files'
         // icons, with their kinds, fan out from behind a card with an arrow up, «Отпустите — файлов: 4»; gone when
-        // they leave or are let go. At rest the composer is as it was (the user's choice)
+        // they leave or are let go. At rest the composer is as it was (the user's choice). Its edge is a window's - a
+        // hairline, no frame in the accent (the user, 2026-12-10: «почему-то феолитовая контуры нужно как с другиеми
+        // окнами»): the fan of files and the words say what it is
         Rectangle {
             id: dropZone
             objectName: "dropZone"
@@ -709,16 +712,10 @@ Item {
             z: 2
             radius: card.radius
             color: Theme.p.card
+            border.color: Theme.p.hairline_strong
             opacity: dropHere.containsDrag ? 1 : 0
             visible: opacity > 0
             Behavior on opacity { NumberAnimation { duration: Theme.move.fast } }
-            Rectangle {
-                anchors.fill: parent
-                radius: parent.radius
-                color: Qt.alpha(Theme.p.accent, 0.08)
-                border.color: Theme.p.accent
-                border.width: 1.5
-            }
             Column {
                 anchors.centerIn: parent
                 spacing: Theme.gap.xs
@@ -874,7 +871,8 @@ Item {
                     iconName: "sliders"
                     active: composer.paramsSet > 0
                     text: composer.paramsSet > 0 ? qsTr("Параметры · %1").arg(composer.paramsSet) : qsTr("Параметры")
-                    onClicked: params.visible ? params.close() : params.open()
+                    onPressed: params.pressed()
+                    onClicked: params.toggle()
                     ToolTip.visible: hovered && !params.visible
                     ToolTip.delay: 600
                     ToolTip.text: qsTr("Глубина, права модели, цель, проект, «Нарисовать»")

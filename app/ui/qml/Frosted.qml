@@ -15,6 +15,16 @@ Rectangle {
         function onAboutToShow() { frost.source = ""; Frost.take() }
         function onOpened() { frost.source = Frost.cut(frosted, frosted.radius) }
     }
+    // opened over another window in the middle or a panel from the right (a question over the settings): its live
+    // glass would show the main window under both, not the one it stands on - a hole through that one. Such a dialog
+    // keeps the popup's colour, as a menu opened there does (MenuPopup.qml; problem 247, Д15.2). Frost keeps who
+    // stands over the window; one on its way out no longer counts
+    property bool overPopup: false
+    Connections {
+        target: frosted.popup
+        function onAboutToShow() { frosted.overPopup = Frost.stand(frosted.popup) }
+        function onAboutToHide() { Frost.leave(frosted.popup) }
+    }
     Image {
         id: frost
         objectName: "frost"
@@ -23,13 +33,12 @@ Rectangle {
         smooth: true
     }
     Loader {
-        active: Theme.effects && frosted.visible
+        active: Theme.effects && frosted.visible && !frosted.overPopup
         anchors.fill: parent
-        // as dense as words need where the dialog's content lies (Д13)
         sourceComponent: LiveGlass {
             radius: frosted.radius
-            words: frosted.popup && frosted.popup.contentItem ? [frosted.popup.contentItem] : []
             scope: frosted.parent  // the dialog: its content too (Д14)
+            veil: frosted.popup && frosted.popup.modal ? Theme.p.scrim : "transparent"  // the window behind it is dimmed
         }
     }
     Rectangle {

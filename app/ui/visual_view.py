@@ -52,6 +52,7 @@ STATUS = {"queued": N_("в очереди"), "running": N_("рисую"), "done"
 # («доделки» П11) «Улучшить» or a piece of sound that waits for a local chat's answer to end (the hub's `waits`); (О4)
 # a picture or a video too
 WAITS_CHAT = N_("ждёт конца ответа чата")
+REFINING = 70  # (Д15.8) percent of its steps past which a job with no preview is «доводится»
 CARD_FLASH_MS = 12000  # (63.1з) who else holds the card: long enough to read and to close that program
 RECENT = 30  # the Studio's gallery (48.7в) - and its queue: the jobs going on are among the latest
 BLOBS = 16  # the chats' pictures the window keeps as the hub gave them: the last shown
@@ -712,7 +713,34 @@ class VisualView(QObject):
             going = self.statusText if running and (self._step[1] or self._how()) else ""
         if not going:
             return tr("Снимаю видео — это минута или больше…") if video else tr("Загружаю модель…")
+        if self.refining and self._step[1] and self.statusTone == "" and not self._job.get("enhance"):
+            # (Д15.8) its last steps: the picture is there, its details are brought out - the card shows it so
+            going = tr("довожу детали: шаг {step} из {steps}", step=self._step[0], steps=self._step[1])
         return going[:1].upper() + going[1:]
+
+    @Property(bool, notify=progressChanged)
+    def refining(self) -> bool:
+        """(Design.md, Д15.8) The job on the canvas is in its last part: what there is of the picture is seen - its
+        preview has come - or, with none to see (a video), it is past REFINING of its steps. The card of the work
+        (WorkCard.qml) shows what there is under its dots, the dots fainter."""
+        if self._job.get("status") != "running":
+            return False
+        return bool(self.provider.preview) or self.percent >= REFINING
+
+    @Property(str, notify=changed)
+    def shownPrompt(self) -> str:
+        """The description of the job on the canvas - not what stands in the form now, which may be the next one's."""
+        return str(self._job.get("prompt") or "")
+
+    @Property(int, notify=changed)
+    def shownWidth(self) -> int:
+        """The frame of the job on the canvas, in pixels; 0 - the hub has not said (a picture by a picture: the
+        hub sizes it by the source's shape)."""
+        return int(self._job.get("width") or 0)
+
+    @Property(int, notify=changed)
+    def shownHeight(self) -> int:
+        return int(self._job.get("height") or 0)
 
     @Property(str, notify=progressChanged)
     def statusTone(self) -> str:

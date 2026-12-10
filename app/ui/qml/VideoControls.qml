@@ -60,7 +60,7 @@ Row {
         tip: Visual.muted ? qsTr("Включить звук") : qsTr("Без звука")
         onClicked: Visual.setMuted(!Visual.muted)
     }
-    Slider {
+    GlassSlider {
         id: volume
         objectName: controls.prefix + "Volume"
         anchors.verticalCenter: parent.verticalCenter

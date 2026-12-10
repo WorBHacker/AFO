@@ -14,7 +14,9 @@ Window {
     minimumHeight: 560
     visible: !StartHidden  // started in the tray (43.1): the window comes when asked
     title: "AFO"
-    color: Theme.systemGlass ? "transparent" : Theme.p.window  // a Mac's own glass under it (Д8.4)
+    // with the desktop under the side panel (Design.md, Д15.1; a Mac's trial of its own glass, Д8.4) the window is
+    // see-through under the panel's shape: the system draws what lies behind it blurred; everything else covers it
+    color: Theme.systemGlass ? "transparent" : Theme.p.window
     // a Mac (Design.md, Д8.2, З28): AppKit's title with its traffic lights, the content under it - its height and
     // the lights' place are app/ui/mac_window.py's; Windows: no frame, the window's own buttons and edges
     readonly property bool mac: Qt.platform.os === "osx"
@@ -50,14 +52,13 @@ Window {
 
         // the ground (Design.md, Д1.2): plum with soft spots, one picture for the theme and the window's size
         // (ground.py); a resize stretches the last one and asks for a new one once it is over. The title bar, the
-        // margins round the side panel and its glass show it; the work area covers it
+        // margins round the side panel and its glass show it; the work area covers it. With the desktop under the
+        // side panel (Д15.1) it is drawn through GroundAround: everywhere but under the panel's own shape
         Image {
             id: ground
             objectName: "ground"
-            // a Mac's own glass (Д8.4): not under the navigator - the desktop shows through it
-            x: Theme.systemGlass ? sidebar.width : 0
-            width: parent.width - x
-            height: parent.height
+            anchors.fill: parent
+            visible: !Theme.systemGlass
             property size madeFor
             source: madeFor.width > 0 ? "image://ground/" + (Theme.dark ? "dark" : "light") : ""
             sourceSize: madeFor
@@ -70,9 +71,18 @@ Window {
                 onTriggered: ground.madeFor = Qt.size(root.width, root.height)
             }
         }
+        Loader {
+            active: Theme.systemGlass
+            anchors.fill: parent
+            sourceComponent: GroundAround {
+                picture: ground
+                hole: sidebar
+            }
+        }
 
         // the side panel floats over the ground, a margin in from the window's edges (Design.md, Д14, the user's
-        // choice 2026-12-10): drawn by graphics, liquid glass over the ground - as the menus and the input
+        // choice 2026-12-10): drawn by graphics, liquid glass over the ground - as the menus and the input; on
+        // Windows 11 over the desktop - the window is empty under it (Д15.1, Glass.qml)
         Sidebar {
             id: sidebar
             objectName: "sidebar"
@@ -80,9 +90,12 @@ Window {
             x: margin
             y: margin
             // the main area keeps 480px
-            width: Math.max(App.sidebarMin, Math.min(App.sidebarWidth, root.width - 480 - 2 * margin))
+            width: Math.max(App.sidebarMin, Math.min(App.sidebarWidth, root.width - 480 - 3 * margin))
             height: parent.height - 2 * margin
             lies: ground
+            // its right edge under the mouse that drags its width: the edge is lit (Glass.qml)
+            held: sidebarGrip.containsMouse || sidebarGrip.pressed
+            heldAt: sidebarGrip.mouseY
             onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
             onSettingsRequested: settingsWindow.showSettings()
             onChatMenuRequested: (chatId, at) => chatMenu.openFor(chatId, at)
@@ -90,7 +103,9 @@ Window {
             onAddProjectRequested: folderDialog.open()
         }
 
-        // the sidebar's right edge moves left and right (2026-10-28, the user's word); a double click: the usual width
+        // the sidebar's right edge moves left and right (2026-10-28, the user's word); a double click: the usual width.
+        // Under the mouse the panel's own edge is lit (Sidebar's `held`): a straight line of the grip's own ran past
+        // the panel's rounded corners (the user, 2026-12-10)
         MouseArea {
             id: sidebarGrip
             objectName: "sidebarGrip"
@@ -108,13 +123,6 @@ Window {
                 if (pressed) App.setSidebarWidth(startWidth + (mapToItem(null, mouse.x, 0).x - startX))
             }
             onDoubleClicked: App.setSidebarWidth(0)  // the mode shown: each has its own width (Д3.3)
-            Rectangle {
-                x: 3
-                width: 2
-                height: parent.height
-                visible: sidebarGrip.containsMouse || sidebarGrip.pressed
-                color: Theme.p.accent
-            }
             ToolTip.visible: containsMouse && !pressed
             ToolTip.delay: 800
             ToolTip.text: qsTr("Потяните влево или вправо. Двойной щелчок — обычная ширина")
@@ -123,29 +131,37 @@ Window {
         Item {
             id: main
             x: sidebar.x + sidebar.width + sidebar.margin
-            width: parent.width - x
-            height: parent.height
+            // a margin to the window's right and bottom edges, as the panel has to its own (Д15.8): the work area
+            // is a sheet rounded whole, and all that stands in it ends with it
+            readonly property real pad: sidebar.margin
+            width: parent.width - x - pad
+            height: parent.height - pad
             // the bars over a chat's composer: what the conversation and the approval card leave them
             readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
                                          + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
 
             // the work area (Д1.2): a solid colour under the chat, the agent, the Studio and the project - no spot
-            // there
+            // there. A sheet under the title bar, beside the floating panel, rounded as the panel is, a hairline
+            // round it (the user, 2026-12-10: «другие проблемы не решены типа округлость в область чата» - a box with
+            // square corners stood beside the rounded panel; then, with one corner rounded: «эти части тоже должно
+            // быть округлыми. короче область разговора должно быть округлым» - all four, Д15.8)
             Rectangle {
                 objectName: "workArea"
                 y: titleBar.height
                 width: parent.width
                 height: parent.height - titleBar.height
+                radius: Theme.radius.xl
                 color: Theme.p.window
             }
             TitleBar {
                 id: titleBar
-                width: parent.width
+                width: parent.width + main.pad  // the window's own buttons stay in the window's corner
                 onSearchRequested: palette.open()
                 onActivityRequested: activityList.open()
             }
             ChatView {
                 id: chatView
+                objectName: "chatView"
                 // drawn by graphics (Design.md, Д7.2) the conversation runs on under the input's card, seen blurred
                 // through its glass; its last message still ends above the input. Not under a bar over the input
                 readonly property real underInput: main.bars > 0 ? 0 : composer.underCard
@@ -232,6 +248,38 @@ Window {
                 onProjectMenuRequested: (anchor) => chatProjectMenu.openAt(anchor)
                 onContextRequested: contextSheet.open()
                 onFillRequested: modelsSheet.openAtContext(App.modelId)
+            }
+            // What stands in the work area ends with the sheet's rounded corners (Д15.8): a view that paints a ground
+            // of its own to its edges - a project's file, the terminal under it - stood with square corners over
+            // the sheet's round ones. Over each corner lies the window's own ground there, cut round (ground.py's
+            // corner_ground; painted for `madeFor`, as the ground under it is), and the sheet's hairline goes over the views
+            Repeater {
+                model: ground.madeFor.width > 0 ? ["tl", "tr", "bl", "br"] : []
+                delegate: Image {
+                    required property string modelData
+                    readonly property int rounding: Theme.radius.xl
+                    objectName: "workCorner-" + modelData
+                    x: modelData[1] === "r" ? main.width - width : 0
+                    y: modelData[0] === "b" ? main.height - height : titleBar.height
+                    z: 2
+                    width: rounding
+                    height: rounding
+                    source: "image://ground/corner/" + (Theme.dark ? "dark" : "light") + "/" + ground.madeFor.width
+                            + "/" + ground.madeFor.height + "/"
+                            + Math.round((main.x + x) * ground.madeFor.width / Math.max(root.width, 1)) + "/"
+                            + Math.round(y * ground.madeFor.height / Math.max(root.height, 1)) + "/" + rounding
+                            + "/" + modelData
+                }
+            }
+            Rectangle {
+                objectName: "workFrame"
+                y: titleBar.height
+                z: 2
+                width: parent.width
+                height: parent.height - titleBar.height
+                radius: Theme.radius.xl
+                color: "transparent"
+                border.color: Theme.p.hairline
             }
             // the open chat's requests: a card over the top of its conversation (D38)
             ApprovalBanner {

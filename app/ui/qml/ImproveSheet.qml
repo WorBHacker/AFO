@@ -250,7 +250,7 @@ Popup {
                     font.pixelSize: Theme.font.sm
                 }
             }
-            Slider {
+            GlassSlider {
                 id: moment
                 objectName: sheet.prefix + "Moment"
                 visible: Improve.clicks

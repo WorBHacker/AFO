@@ -73,13 +73,37 @@ class Palette:
     # the glass over it still read at 4.5:1 (Д1.2б, Д1.9)
     spot_rows: str
     glass: str  # the side panel over that ground: the ground shows through (Д1.3)
+    # the side panel over the desktop (Design.md, Д15.1): its tint over the system's own glass - what lies behind the
+    # window, blurred; how much of it shows is the person's slider (Theme.glass), so no alpha here. The main words read
+    # on it at 4.5:1 at every share over any colour behind the window, the softer ones at the usual 35 % (its test)
+    desk_glass: str
     glass_edge: str  # the glass's light edge at its top
     frost_dim: str  # a dialog's frozen glass (Д1.4): the window under it, blurred, first dimmed with this
     frost: str  # then tinted with the popup's colour - its words read over white as over black
-    # liquid glass (Design.md, Д13): drawn by graphics it is see-through by the person's share, but where words lie on
-    # it its brightness - in linear light - is pulled into this band: every colour of words (faint drawn as muted)
-    # reads at 4.5:1 there over any colour under it, on a row under the mouse and on a row of choices (test_ui_bounds)
+    # liquid glass (Design.md, Д13, Д15.7): drawn by graphics it is see-through by the person's share, its brightness -
+    # in linear light - kept in this band all over it: every colour of words (faint drawn as muted) reads at 4.5:1
+    # on it over any colour under it, on a row under the mouse and on a row of choices (test_ui_bounds)
     liquid_band: tuple[float, float]
+    # liquid glass's own light (Д15.2): this much towards white at its top, none at its bottom - the glass is seen
+    # over a flat ground too; with it the glass's own colour still lies in the band
+    liquid_sheen: float
+    # the light liquid glass's edge catches (Д15.7; the user, 2026-12-10: «мне нужно именно перегебание света как у
+    # мака»): within a few points of the edge, where no word stands - added in linear light where the edge faces the
+    # light and on the far side, a shade of a third of it just inside the edge
+    liquid_gleam: float
+    # a glass button (Design.md, Д15.3; the user's word, 2026-12-10: «все кнопки тоже должен быть из стекла»): a lit
+    # glass shape - its see-through fill at the top and at the bottom, over whatever the button lies on. The words of
+    # a button read on both at 4.5:1 on every ground of the window, under the mouse too (test_ui_bounds)
+    glass_button: str
+    glass_button_low: str
+    # a bead of glass (Д15.7: a button, a chosen plate, a knob - Bead.qml): how strong the light along its rim is at
+    # its brightest, up and to the left; the sides between get a fifth of it
+    bead_gleam: float
+    # a switch's knob (Д15.8, OnOff.qml): a light drop of glass on its track, lighter at its top than at its
+    # bottom, the same in both states - as a Mac's; on its way it clears, the track's colour seen through it
+    knob: str
+    knob_low: str
+    knob_shade: str  # its shade on the track, a point lower
     # text
     text: str
     text_soft: str  # long-form answer text
@@ -131,10 +155,19 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     spot="rgba(177, 163, 212, 0.14)",  # Pantone 15-3817 #B1A3D4
     spot_rows="rgba(177, 163, 212, 0.11)",
     glass="rgba(33, 29, 41, 0.45)",
+    desk_glass="#1b1822",  # the window's own colour: the panel's #211d29 left the main words 4.50 at 60 %, on a lit row
     glass_edge="rgba(243, 237, 226, 0.06)",
     frost_dim="rgba(0, 0, 0, 0.8)",
     frost="rgba(37, 31, 46, 0.78)",
     liquid_band=(0.0, 0.033),  # no brighter than 52 of 255 (0.035 is the edge: muted on a row under the mouse, 4.5)
+    liquid_sheen=0.045,  # «Ночь»'s glass is all but the window's colour: over a flat ground it was not seen (244)
+    liquid_gleam=0.1,
+    glass_button="rgba(243, 237, 226, 0.06)",  # 0.085 left a «dangerous» button's words 4.2 on liquid glass over white
+    glass_button_low="rgba(243, 237, 226, 0.02)",
+    bead_gleam=0.5,
+    knob="#f3ede2",
+    knob_low="#d6cfc4",
+    knob_shade="rgba(0, 0, 0, 0.35)",
     text="#f3ede2",
     text_soft="#ddd6cb",
     muted="#ada5b8",
@@ -184,10 +217,19 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     spot="rgba(177, 163, 212, 0.32)",  # Pantone 15-3817 #B1A3D4
     spot_rows="rgba(177, 163, 212, 0.22)",
     glass="rgba(238, 232, 224, 0.45)",
+    desk_glass="#ffffff",  # white, not the glass's cream: over a dark desktop that leaves links and the accent less
     glass_edge="rgba(255, 255, 255, 0.7)",
     frost_dim="rgba(255, 255, 255, 0.65)",
     frost="rgba(255, 253, 249, 0.72)",
     liquid_band=(0.8, 1.0),  # no darker than 231 of 255 (0.793 is the edge)
+    liquid_sheen=0.0,  # white already
+    liquid_gleam=0.35,  # on white a light is not seen: its shade is
+    glass_button="rgba(255, 255, 255, 0.85)",
+    glass_button_low="rgba(35, 31, 41, 0.04)",  # a shade: on a white card a lighter bottom would not be seen at all
+    bead_gleam=0.9,
+    knob="#ffffff",
+    knob_low="#ece9f0",
+    knob_shade="rgba(35, 31, 41, 0.22)",
     text="#231f29",
     text_soft="#35303d",
     muted="#5a5364",
@@ -246,8 +288,11 @@ FONT_SIZES = {
 GAPS = {"hair": 1, "xxs": 2, "xs": 4, "sm": 6, "md": 8, "lg": 10, "xl": 12, "xl2": 14, "xl3": 16, "xl4": 18,
         "xl5": 28}  # fmt: skip
 # ms (Д1.5): a hover or a press, a menu or a sheet, a window; (Д10.0) a word changed letter by letter, the step
-# between its letters or between rows coming one after another, particles gathering into a shape
-MOVES = {"fast": 120, "normal": 200, "slow": 320, "morph": 330, "stagger": 30, "gather": 600}
+# between its letters or between rows coming one after another, particles gathering into a shape; (Д15.8) what was
+# made coming into sight from under the dots of its making - the 0.4 s of the user's example; (Д15.9) the empty
+# Studio's particles falling together into the ball of the work that begins
+MOVES = {"fast": 120, "normal": 200, "slow": 320, "morph": 330, "stagger": 30, "gather": 600, "reveal": 400,
+         "fall": 900}  # fmt: skip
 # SpringAnimation's spring and damping (Д10.0): "soft" - what comes and settles (the orb's particles, a fan of
 # cards), "bouncy" - what is pressed and springs back. Less motion asked: the Behavior that holds one is off
 SPRINGS = {"soft": {"spring": 3.0, "damping": 0.35}, "bouncy": {"spring": 5.0, "damping": 0.18}}

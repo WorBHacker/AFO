@@ -27,6 +27,7 @@ MOTIONS = ["system", "on", "off"]
 # once; where words lie on the glass it is as dense as they need (palette.liquid_band) whatever the share
 GLASS_MIN, GLASS_MAX, GLASS_STEP, GLASS_DEFAULT = 10, 60, 5, 35
 SPI_GETCLIENTAREAANIMATION = 0x1042
+SYSTEM_GLASS_BUILD = 22621  # Windows 11 22H2: the first that gives a window its system backdrop (DWM attribute 38)
 
 
 def system_animates() -> bool:
@@ -103,7 +104,8 @@ class Theme(QObject):
     motionChanged = Signal()
     glassChanged = Signal()
 
-    def __init__(self, mode: str = "system", motion: str = "system", parent=None, glass=GLASS_DEFAULT):
+    def __init__(self, mode: str = "system", motion: str = "system", parent=None, glass=GLASS_DEFAULT,
+                 mac_glass: bool = False):  # fmt: skip
         super().__init__(parent)
         self._mode = mode if mode in MODES else "system"
         self._glass = glass_share(glass)
@@ -117,7 +119,13 @@ class Theme(QObject):
         self._set_motion(motion)
         # what draws the window, chosen before it (app/ui/graphics.py): not the processor - graphics
         self._effects = QQuickWindow.sceneGraphBackend() != "software"
-        self.system_glass = False  # a Mac's own material under the window (Д8.4): set before the window loads
+        # the system's own glass under the side panel (Design.md, Д15.1): what lies behind the window, blurred by
+        # Windows 11 itself. Drawn by graphics only - the processor's window is a layered one, and a layered window gets
+        # no system backdrop. A Mac: AppKit's own material there - a trial asked for in app.ini (Д8.4, `mac_glass`)
+        self._system_glass = self._effects and (
+            (sys.platform == "win32" and sys.getwindowsversion().build >= SYSTEM_GLASS_BUILD)
+            or (sys.platform == "darwin" and mac_glass)
+        )
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -227,17 +235,19 @@ class Theme(QObject):
         return keys(text)
 
     @Property(bool, constant=True)
-    def systemGlass(self) -> bool:
-        """A Mac's own material under the window (Design.md, Д8.4, a trial): its ground is not drawn under the
-        navigator, whose glass shows the desktop blurred."""
-        return self.system_glass
-
-    @Property(bool, constant=True)
     def effects(self) -> bool:
         """Drawn by graphics, not by the processor (Design.md, Д7.1): what only graphics draws comes so - a video by
         Qt's VideoOutput (Д6.8), the live glass, liquid (Д7.2, Д11). One for the run: the drawing is chosen before the
         window."""
         return self._effects
+
+    @Property(bool, constant=True)
+    def systemGlass(self) -> bool:
+        """The system's own glass under the side panel (Design.md, Д15.1; the user's word, 2026-12-10): the window is
+        see-through under the panel's shape, the system draws what lies behind the window blurred, the panel's tint
+        (desk_glass, the slider's share let through) over it. A Mac: AppKit's material is that system's glass - a trial
+        asked for in app.ini (Д8.4). One for the run."""
+        return self._system_glass
 
     @Property(str, notify=motionChanged)
     def motion(self) -> str:
@@ -253,14 +263,28 @@ class Theme(QObject):
 
     @Property(int, notify=glassChanged)
     def glass(self) -> int:
-        """Liquid glass's see-through where no words lie on it, in % (Design.md, Д13): GLASS_MIN to GLASS_MAX."""
+        """Liquid glass's see-through, in % (Design.md, Д13): GLASS_MIN to GLASS_MAX."""
         return self._glass
 
     @Property(list, notify=changed)
     def glassBand(self) -> list:
-        """Where words lie on liquid glass its brightness, in linear light, is held within [low, high]
-        (palette.liquid_band)."""
+        """Liquid glass's brightness, in linear light, is kept within [low, high] all over it (palette.liquid_band)."""
         return list(palette.current().liquid_band)
+
+    @Property(float, notify=changed)
+    def glassSheen(self) -> float:
+        """Liquid glass's own light at its top (palette.liquid_sheen, Д15.2)."""
+        return palette.current().liquid_sheen
+
+    @Property(float, notify=changed)
+    def glassGleam(self) -> float:
+        """The light liquid glass's edge catches (palette.liquid_gleam, Д15.7)."""
+        return palette.current().liquid_gleam
+
+    @Property(float, notify=changed)
+    def beadGleam(self) -> float:
+        """The light along the rim of a bead of glass - a button, a knob (palette.bead_gleam, Д15.7)."""
+        return palette.current().bead_gleam
 
     @Property("QVariantMap", constant=True)
     def glassBounds(self) -> dict:

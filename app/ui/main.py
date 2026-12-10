@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QWindow
+from PySide6.QtGui import QGuiApplication, QSurfaceFormat, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 from shiboken6 import Shiboken
@@ -50,15 +50,37 @@ def use_software_rendering() -> None:
     os.environ.setdefault(VIDEO_DECODING_ENV, ",")
 
 
-def native_frame_touches(window: QWindow) -> None:
-    """A frameless window on Windows 11 still gets the system's rounded corners and its shadow."""
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20  # the system backdrop's own tint: dark or light
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWA_CAPTION_COLOR = 35
+DWMWA_SYSTEMBACKDROP_TYPE = 38
+DWMWA_COLOR_NONE = -2  # 0xFFFFFFFE: no colour of the system's own there
+DWMSBT_TRANSIENTWINDOW = 3  # Acrylic: what lies behind the window, blurred (Mica shows only the wallpaper's colour)
+
+
+def dwm_attribute(window: QWindow, attribute: int, value: int) -> int:
+    """DwmSetWindowAttribute with an int: its HRESULT, 0 when done."""
+    number = ctypes.c_int(value)
+    return ctypes.windll.dwmapi.DwmSetWindowAttribute(int(window.winId()), attribute, ctypes.byref(number),
+                                                      ctypes.sizeof(number))  # fmt: skip
+
+
+def native_frame_touches(window: QWindow, *, glass: bool = False, dark: bool = True) -> dict[str, int]:
+    """A frameless window on Windows 11 still gets the system's rounded corners and its shadow. `glass` (Design.md,
+    Д15.1): Windows' Acrylic behind the whole window - it shows where the window is see-through, under the side
+    panel's shape -, tinted dark or light as the theme. And no title bar colour of Windows' own (Д15.8): the
+    window has a caption for the snapping (snap.py) and is held for an active one, so with «цвет на заголовках
+    окон» on in Windows its top 31 points were painted in the person's accent colour - a band seen through the
+    panel's top (the user, 2026-12-10: «не исчез синий полос в верхний часть левой панели»; on their screen
+    41,48,60 over 61,60,64). What the glass asked of Windows and its answers (0 - done): the tests read them,
+    the caption's colour cannot be read back."""
+    asked: dict[str, int] = {}
     if sys.platform != "win32":
-        return
+        return asked
     try:
         hwnd = int(window.winId())
         dwm = ctypes.windll.dwmapi
-        round_corners = ctypes.c_int(2)  # DWMWCP_ROUND
-        refused = dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(round_corners), ctypes.sizeof(round_corners))
+        refused = dwm_attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, 2)  # DWMWCP_ROUND
 
         class Margins(ctypes.Structure):
             _fields_ = [
@@ -68,11 +90,43 @@ def native_frame_touches(window: QWindow) -> None:
                 ("bottom", ctypes.c_int),
             ]
 
-        refused = refused or dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(0, 0, 0, 1)))  # the shadow
+        if glass:  # the frame extended over all of it: Windows' glass under every see-through point
+            for name, said in (
+                ("dark", dwm_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(dark))),
+                ("frame", dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(-1, -1, -1, -1)))),
+                ("backdrop", dwm_attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)),
+                ("caption", dwm_attribute(window, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE)),
+            ):
+                asked[name] = said & 0xFFFFFFFF
+                if said:
+                    log.info("DWM refused the glass's %s: 0x%08x", name, said & 0xFFFFFFFF)
+        else:
+            refused = refused or dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(0, 0, 0, 1)))  # shadow
         if refused:  # an HRESULT: Windows 10 has no rounded corners, for one
             log.info("DWM refused a window touch: 0x%08x", refused & 0xFFFFFFFF)
     except (OSError, AttributeError) as exc:
         log.info("no DWM window touches (%s)", exc)
+    return asked
+
+
+def crisp_text() -> None:
+    """A window drawn by graphics draws its letters as curves, on the card itself (Design.md, Д15.7). Qt Quick's usual
+    way there - letters from a small ready picture of each (a distance field) - is soft at a screen's own 100 %, and it
+    smooths them by the screen's coloured points: a blue line down the left of each letter, a red one down its right,
+    worst over a see-through panel. The user, 2026-12-10, at 2560×1440 and 100 %: «какой-то синий линия у одной вершены
+    слова afo», «вся программа… как буд-то низко разрешение… вижу HD графику». Measured on Direct3D with the window's
+    own font: the letters' edges 13 % sharper, no colour at them (red and blue 126 of 255 apart before, 9 now - the
+    cream's own). Windows' own letters (as the processor's window draws them) keep the coloured edges - Qt takes no
+    word against them there. Before the first window is made."""
+    QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.CurveTextRendering)
+
+
+def see_through_surface() -> None:
+    """The desktop under the side panel (Д15.1): the window's surface keeps its alpha - Qt then shows it through
+    DirectComposition. Set before the window is made."""
+    surface = QSurfaceFormat.defaultFormat()
+    surface.setAlphaBufferSize(8)
+    QSurfaceFormat.setDefaultFormat(surface)
 
 
 def restore_geometry(window: QWindow, settings: QSettings, *, show: bool = True) -> bool:
@@ -122,12 +176,9 @@ class QuickApp:
             str(self.settings.value("ui/theme", "system")),
             str(self.settings.value("ui/motion", "system")),
             glass=self.settings.value("ui/glass", GLASS_DEFAULT),
+            mac_glass=mac_window.wants_system_glass(self.settings),  # a Mac's own glass (Д8.4, a trial in app.ini)
         )
         self.controller = Controller(paths, self.settings, self.theme)
-        # a Mac's own glass (Д8.4, a trial in app.ini): on Metal only; the window needs its alpha before it exists
-        self.theme.system_glass = self.theme.effects and mac_window.wants_system_glass(self.settings)
-        if self.theme.system_glass:
-            QQuickWindow.setDefaultAlphaBuffer(True)
         video_surface.register()  # a video's picture, drawn by the CPU (48.12.7)
         self.engine = QQmlApplicationEngine()
         self.warnings: list[str] = []
@@ -186,6 +237,10 @@ class QuickApp:
         context.setContextProperty("Scenes", self.controller.scenes)  # their clock and «Уютные сценки» (Д5)
         context.setContextProperty("Live", self.live)  # the clock of the living elements (Д10)
         context.setContextProperty("StartHidden", hidden)
+        if self.theme.systemGlass:  # the desktop under the side panel (Д15.1; a Mac's trial, Д8.4): see-through
+            see_through_surface()
+        if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics: letters as curves, sharp (Д15.7)
+            crisp_text()
         self.engine.load(str(QML_DIR / "Main.qml"))
         roots = self.engine.rootObjects()
         if not roots:
@@ -195,11 +250,15 @@ class QuickApp:
         if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics (Design.md, Д6.6): hidden in the tray,
             self.window.setPersistentGraphics(False)  # the window gives its video memory back - device, swap chain,
             self.window.setPersistentSceneGraph(False)  # textures - and takes it again when shown
-        native_frame_touches(self.window)
-        self.snap = snap.install(app, self.window)  # Windows' snapping to edges and corners, Win+arrows
+        glass = self.theme.systemGlass
+        self.glass_asked = native_frame_touches(self.window, glass=glass, dark=self.theme.dark)
+        if glass and sys.platform == "win32":  # Windows' glass is tinted as the theme: dark or light, changed with it
+            self.theme.changed.connect(self._glass_tint)
+        # Windows' snapping to edges and corners, Win+arrows; with the glass, Windows hears the window is active
+        self.snap = snap.install(app, self.window, activation=glass)
         keep_frame_shown(self.window)  # a Mac: the frame stays while another program is in front (M5.3а)
         mac_window.unify(self.window)  # a Mac: its traffic lights in the middle of a title as tall as the bars (Д8.2)
-        if self.theme.system_glass:
+        if glass:  # a Mac's trial (Д8.4): AppKit's material under the see-through window, as Windows' Acrylic (Д15.1)
             mac_window.system_glass(self.window)
         self.menu_bar = mac_window.menu_bar(self._settings_asked, self.quit_all)  # a Mac's «Настройки… ⌘,», ⌘Q
         self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End, ⌃⌥⌘. (D41)
@@ -264,6 +323,11 @@ class QuickApp:
         self._maximize = on
         if not on:
             self.window.setWindowStates(self.window.windowStates() & ~Qt.WindowState.WindowMaximized)
+
+    def _glass_tint(self) -> None:
+        """Windows' glass under the side panel (Д15.1) dark or light, as the theme is now."""
+        if self.window is not None and Shiboken.isValid(self.window):
+            dwm_attribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(self.theme.dark))
 
     def _shown(self) -> None:
         """The window hidden: in the tray (the cross, 43.2) - AFO goes on; closed - AFO quits: after «Выход» everything

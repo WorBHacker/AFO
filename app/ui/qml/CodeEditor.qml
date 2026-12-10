@@ -52,6 +52,8 @@ Item {
         width: editor.gutterWidth
         height: parent.height
         clip: true
+        layer.enabled: Theme.effects  // the numbers go out at the edge with their lines (EdgeFade.qml, Д15.8)
+        layer.effect: EdgeFade { scrolled: flick }
         Repeater {
             objectName: "lineNumbers"
             model: Math.ceil(flick.height / editor.lineHeight) + 2
@@ -78,6 +80,10 @@ Item {
         width: parent.width - x
         height: parent.height
         clip: true
+        // what is edited goes out softly at the edge it scrolls under (EdgeFade.qml, Д15.8); the processor's way
+        // - the EdgeShade below, over the numbers too
+        layer.enabled: Theme.effects
+        layer.effect: EdgeFade { scrolled: flick }
         contentWidth: Math.max(width, body.contentWidth + body.leftPadding + 40)
         contentHeight: Math.max(height, body.contentHeight + body.topPadding + height / 2)
         boundsBehavior: Flickable.StopAtBounds
@@ -249,6 +255,8 @@ Item {
             }
         }
     }
+    // the processor's soft edge, over the numbers and the lines, under the editor's own panels (EdgeShade.qml)
+    EdgeShade { scrolled: flick; tone: Theme.p.code_bg; z: 0 }
 
     // Ctrl+I (14.7): what to do with the lines, then the model's edit as a diff over them
     Rectangle {

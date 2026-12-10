@@ -682,14 +682,14 @@ items = window.findChildren(QQuickItem)
 said = {"device": device["name"], "way": drawing.way, "reason": drawing.reason,
         "api": window.rendererInterface().graphicsApi().name, "frames": frames.n, "drawn": first.drawn,
         "marked": marked, "left": (root / graphics.MARK).exists(), "effects": quick.theme.effects,
-        "glass": sorted({o.objectName() for o in items if o.objectName() in ("liveGlass", "glassLight")}),
+        "glass": sorted({o.objectName() for o in items if o.objectName() in ("liveGlass", "liquidRim")}),
         "seen": sum(1 for o in items if o.objectName() == "liveGlass" and o.isVisible()),
         "colours": len(colours), "warnings": quick.warnings}
 amiss = [what for what, wrong in (
     ("not Metal: " + said["api"], said["api"] != "Metal"), ("no first frame", not said["drawn"]),
     ("the mark of a window on graphics", not said["marked"] or said["left"]), ("a blank view", len(colours) <= 5),
     ("no live glass under the settings window and the input, or no light",
-     said["seen"] < 2 or said["glass"] != ["glassLight", "liveGlass"]),
+     said["seen"] < 2 or said["glass"] != ["liquidRim", "liveGlass"]),
     ("QML warnings", bool(said["warnings"]))) if wrong]
 if amiss:
     print("  metal: " + "; ".join(amiss), file=sys.stderr)

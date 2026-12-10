@@ -507,10 +507,14 @@ def job_state(job: dict[str, Any] | None) -> dict[str, Any]:
     pct = percent_of(job)
     progress = progress_text(job)
     words = status_words(job["status"])
+    # what lay on the disk before the download began (the hub's `had_bytes`): said, else an install that begins at
+    # 57 % looks like a fault (the user, 2026-12-10)
+    had = (job.get("plan") or {}).get("had_bytes") or 0
+    kept = " · " + tr("{size} уже было на диске", size=gb(had)) if had else ""
     if job["status"] == "downloading" and progress:
-        line = f"{pct:.0f} % · {progress}" + (f" · {job['words']}" if job.get("words") else "")  # Strata's (45.2г)
+        line = f"{pct:.0f} % · {progress}{kept}" + (f" · {job['words']}" if job.get("words") else "")  # Strata's
     elif job["status"] == "paused":
-        line = f"{words} · {pct:.0f} %" + (f" · {progress}" if progress else "")
+        line = f"{words} · {pct:.0f} %" + (f" · {progress}{kept}" if progress else "")
     elif job["status"] == "failed":
         line = tr("не вышло: {error}", error=plain(job.get("error") or "")).rstrip(": ")  # 193б: plain words
     else:

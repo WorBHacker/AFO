@@ -35,6 +35,7 @@ Item {
     Shape {  // the page: its top right corner folded in
         id: page
         anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer  // drawn by graphics, its lines smoothed (Д15.7)
         readonly property real fold: icon.width * 0.32
         readonly property real round: Theme.radius.sm
         ShapePath {

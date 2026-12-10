@@ -125,6 +125,8 @@ Item {
         width: numbered ? view.gutterWidth : 0
         height: parent.height
         clip: true
+        layer.enabled: Theme.effects  // the numbers go out at the edge with their lines (EdgeFade.qml, Д15.8)
+        layer.effect: EdgeFade { scrolled: flick }
         Repeater {
             objectName: "lineNumbers"
             model: gutter.numbered ? Math.ceil(flick.height / view.lineHeight) + 2 : 0
@@ -153,6 +155,10 @@ Item {
         width: parent.width - x
         height: parent.height
         clip: true
+        // the file goes out softly at the edge it scrolls under (EdgeFade.qml, Д15.8); the processor's way - the
+        // EdgeShade below, over the numbers too
+        layer.enabled: Theme.effects
+        layer.effect: EdgeFade { scrolled: flick }
         contentWidth: Math.max(width, body.contentWidth + body.leftPadding + body.rightPadding)
         contentHeight: Math.max(height, body.contentHeight + body.topPadding + body.bottomPadding)
         flickableDirection: Flickable.AutoFlickDirection
@@ -195,6 +201,8 @@ Item {
             onCursorRectangleChanged: view.follow()
         }
     }
+    // the processor's soft edge, over the numbers and the lines (EdgeShade.qml)
+    EdgeShade { scrolled: flick; visible: !Theme.effects && flick.visible; z: 0 }
 
     CodePieces {
         anchors.fill: parent

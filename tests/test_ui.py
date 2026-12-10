@@ -13008,7 +13008,10 @@ def test_why_a_picture_did_not_come_out_is_said_whole(qapp):
         view.draw()
         wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
         window.grabWindow()
-        assert saying(studio) == [] and item_saying(studio, "Загружаю модель…") is not None
+        assert saying(studio) == []
+        # the work's card says it, as it comes into sight (Д15.8); no line of the canvas stands in for it
+        # meanwhile (Д15.9)
+        wait_until(lambda: item_saying(studio, "Загружаю модель…") is not None)
         assert quick.warnings == []
     finally:
         quick.close()
@@ -14455,7 +14458,7 @@ def test_the_studio_with_only_video_models_films(qapp):
         assert switch.property("visible") and [m["id"] for m in view.modes] == ["picture", "video", "audio"]
         assert view.modes[0]["tip"].startswith("Модели для картинок ещё нет") and view.modes[1]["tip"] == ""
         sheet = quick.window.findChild(QObject, "installSheet")
-        picture = next(b for b in switch.childItems() if any(t.property("text") == "Картинка" for t in b.childItems()))
+        picture = item_saying(switch, "Картинка").parentItem()  # the option whose label says so
         click(quick.window, picture)
         wait_until(lambda: sheet.property("opened") and app.install_view.purpose == "image")
         assert view.mode == "video" and app.install_view.tab == "catalog"
@@ -15724,6 +15727,22 @@ def test_the_navigator_floats_a_margin_in_from_the_windows_edges(qapp):
         grip = item_named(root, "sidebarGrip")
         assert grip.x() + grip.width() / 2 == edge and grip.y() == sidebar.y()
         assert shot.pixelColor(margin // 2, 400) != shot.pixelColor(margin + 30, 400)  # the ground, then the glass
+        # the user, 2026-12-10 («линия не правльно нужно подсвечивать только край… сделать округлённым… убрать линию а
+        # сделай световым боковой части»): under the mouse that drags its width the panel's own edge is lit, round its
+        # corners - the grip has no line of its own; that one ran straight past the rounded corners
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+
+        lit = item_named(sidebar, "heldEdge")
+        corner, side = (int(edge) - 1, int(sidebar.y()) + 1), (int(edge) - 1, 400)
+        assert not lit.isVisible() and grip.childItems() == []
+        QTest.mouseMove(window, QPoint(int(edge), 400))
+        wait_until(lambda: sidebar.property("held") and lit.isVisible())
+        held = window.grabWindow()
+        assert held.pixelColor(*side) != shot.pixelColor(*side)  # the edge lit
+        assert held.pixelColor(*corner) == shot.pixelColor(*corner)  # outside the rounding nothing is drawn
+        QTest.mouseMove(window, QPoint(700, 400))
+        wait_until(lambda: not lit.isVisible())
         assert sidebar.findChild(QObject, "liveGlass") is None
         assert quick.theme.property("windowsGlass") is None
         assert QColor(window.property("color")) == QColor(app.theme.p["window"])
@@ -15906,7 +15925,13 @@ def test_what_draws_the_window_is_a_setting_of_the_look_and_another_way_opens_it
 
     def options():
         segmented = quick.window.findChild(QObject, "render")
-        return {b.property("modelData")["id"]: b for b in segmented.childItems() if b.property("modelData")}
+        found, left = {}, list(segmented.childItems())  # the options lie in a row of their own inside (Д15.8)
+        while left:
+            item = left.pop(0)
+            if item.property("modelData"):
+                found[item.property("modelData")["id"]] = item
+            left += item.childItems()
+        return found
 
     restarted = []
     monkeypatch.setattr(QuickApp, "restart", lambda _self: restarted.append(True))  # a real one starts a real AFO
@@ -16295,7 +16320,9 @@ def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
         assert {kind(o): o.property("width") for o in windows} == {
             "BudgetsSheet": normal, "FeedSheet": normal, "AgentsSheet": wide, "MemorySheet": wide,
             "ProvingSheet": wide, "SandboxSheet": wide, "TasksSheet": wide}  # fmt: skip
-        assert {o.property("width") for o in drawers} == {normal}
+        # the inspector floats a margin in from the window's edge (Д15.10): the panel itself is the usual width
+        assert {o.property("width") for o in drawers} == {normal + palette.GAPS["md"]}
+        assert {o.property("background").width() for o in drawers} == {normal}
         for name, size in (("settingsWindow", wide), ("historySheet", wide), ("improveSheet", normal),
                            ("palette", normal)):  # fmt: skip
             assert window.findChild(QObject, name).property("width") == size, name
@@ -16313,10 +16340,13 @@ def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
 
 def test_the_sidebar_is_as_wide_as_dragged(qapp):
     """2026-10-28 (the user's word): the sidebar's right edge moves; its width is kept, within limits; a double click
-    gives the usual width back. Design.md, Д3.3: each mode its own width; the least is 232 - its four tabs each say
-    their name, under their mark, even then (before: on a narrow sidebar only the chosen tab said its name)."""
+    gives the usual width back. Design.md, Д3.3: each mode its own width; the least is 232. The mode tabs (the user,
+    2026-12-10; before, Д3.3: each its name under its mark): the chosen one open - its mark and its name side by side -,
+    the others marks that say their name under the mouse."""
     from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtTest import QTest
 
+    from app.palette import MOVES
     from app.ui.main import QuickApp
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
@@ -16339,13 +16369,37 @@ def test_the_sidebar_is_as_wide_as_dragged(qapp):
         app.setSidebarWidth(50)  # too narrow: the least it may be
         assert app.sidebarWidth == 232 and app.sidebarMin == 232
         quick.window.grabWindow()
+        # the user, 2026-12-10 («иконки чаты проекты агенты и студия не правильно… раскрывающий… при наведение нужно
+        # показать что за режемы»): the chosen mode's tab is open - its mark and its name side by side, the name whole
+        # and inside the tab, at the narrowest panel too; the others are marks, each as wide as the others, and say
+        # their name under the mouse
         tabs = item_named(quick.window.contentItem(), "modeTabs")
-        for mode, name in (("chats", "Чаты"), ("projects", "Проекты"), ("agent", "Агент"), ("studio", "Студия")):
-            tab = item_named(tabs, "tab-" + mode)
-            label = item_named(tab, "tabName")
-            assert label.isVisible() and label.property("text") == name and not label.property("truncated"), mode
-            left = label.mapToItem(tab, QPointF(0, 0)).x()
-            assert left >= 0 and left + label.property("contentWidth") <= tab.width(), mode
+        names = {"chats": "Чаты", "projects": "Проекты", "agent": "Агент", "studio": "Студия"}
+        for chosen in names:
+            app.setMode(chosen)
+            app.setSidebarWidth(50)  # the narrowest
+            QTest.qWait(2 * MOVES["normal"])  # the tab opens, the one before it shuts
+            quick.window.grabWindow()
+            widths = {}
+            for mode, name in names.items():
+                tab = item_named(tabs, "tab-" + mode)
+                label = item_named(tab, "tabName")
+                widths[mode] = tab.width()
+                assert name in tab.property("tip"), (chosen, mode, tab.property("tip"))
+                assert label.isVisible() == (mode == chosen), (chosen, mode)
+                if mode == chosen:
+                    assert label.property("text") == name and not label.property("truncated"), mode
+                    left = label.mapToItem(tab, QPointF(0, 0)).x()
+                    mark = item_named(tab, "tabMark")
+                    assert left >= mark.mapToItem(tab, QPointF(0, 0)).x() + mark.width(), mode  # beside its mark
+                    assert left + label.property("contentWidth") <= tab.width(), mode
+                    assert abs(label.mapToItem(tab, QPointF(0, label.height() / 2)).y() - tab.height() / 2) <= 1.5
+            others = [w for mode, w in widths.items() if mode != chosen]
+            assert max(others) - min(others) < 1 and widths[chosen] > max(others) + 20 and min(others) >= 28, widths
+            assert abs(sum(widths.values()) - (tabs.width() - 6)) < 1.5, widths
+        for mode, width in (("chats", 380), ("projects", 0), ("studio", 0), ("agent", 50)):  # as they were
+            app.setMode(mode)
+            app.setSidebarWidth(width)
         app.setMode("chats")
         assert app.sidebarWidth == 380  # the chats kept theirs
         app.setSidebarWidth(5000)  # too wide: the most, and the window keeps its main area
@@ -16780,7 +16834,8 @@ def test_a_refused_term_of_keeping_goes_back_and_the_bounds_are_said(qapp):
         wait_until(lambda: not app.bg.busy and app.retention and days.property("text") == "90")
         bounds = quick.window.findChild(QObject, "retentionBounds").property("text")
         low, high = (f"{gb:g}".replace(".", ",") for gb in MAX_GB)
-        assert bounds == f"можно: от {DAYS[0]} до {DAYS[1]} дней, от {low} до {high} ГБ"
+        years = DAYS[1] // 365
+        assert bounds == f"Срок: от {DAYS[0]} до {DAYS[1]} дней (до {years} лет). Предел: от {low} до {high} ГБ"
         click(quick.window, days)
         typed(quick.window, [SELECT_ALL, Qt.Key.Key_3, Qt.Key.Key_Tab])  # on to the size's field
         wait_until(lambda: not app.bg.busy and ("refused", 3, 2.0) in client.log)
@@ -18477,11 +18532,11 @@ def test_a_button_shows_it_is_pressed(qapp):
         at = QPoint(round(middle.x()), round(middle.y()))
         QTest.mouseMove(quick.window, at)
         drawn()
-        hovered = button.property("background").property("color")
+        hovered = button.property("background").property("tone")
         QTest.mousePress(quick.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
         drawn()
         assert button.property("down")
-        assert button.property("background").property("color") != hovered, "pressed looks as under the mouse"
+        assert button.property("background").property("tone") != hovered, "pressed looks as under the mouse"
         away = button.mapToScene(QPointF(button.width() / 2, -40))
         QTest.mouseMove(quick.window, QPoint(round(away.x()), round(away.y())))
         QTest.mouseRelease(quick.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
@@ -19102,7 +19157,7 @@ def test_a_main_button_that_waits_for_words_stays_bright_and_puts_the_cursor_the
         window.grabWindow()
         accent = QColor(palette.current().accent_fill)
         assert draw.property("enabled") and draw.property("opacity") == 1
-        assert draw.property("background").property("color") == accent  # bright while it waits
+        assert draw.property("background").property("tone") == accent  # bright while it waits
         click(window, draw)
         wait_until(lambda: prompt.property("activeFocus"))
         assert client.visual_calls == []  # the cursor in the field, nothing drawn
@@ -19116,7 +19171,7 @@ def test_a_main_button_that_waits_for_words_stays_bright_and_puts_the_cursor_the
         send = next(b for b in window.findChildren(QObject) if b.metaObject().className().startswith("PlainButton")
                     and b.property("iconName") == "send" and b.property("visible"))  # fmt: skip
         assert not send.property("enabled") and send.property("opacity") == 1
-        assert send.property("background").property("color") == QColor(qml_colour(palette.current().item_hover))
+        assert send.property("background").property("tone") == QColor(qml_colour(palette.current().item_hover))
         assert quick.warnings == []
     finally:
         quick.close()
@@ -23905,7 +23960,9 @@ def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
         assert heavy.isdisjoint(read) and sum(read.values()) < 40, read
         window.grabWindow()
         assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 2 из 4"
-        assert item_named(studio, "visualPicture").property("source").toString().startswith("image://pictures/preview/")
+        # the preview is under the dots of the work's card (Design.md, Д15.8), not in the tile of what is made
+        assert item_named(studio, "cardPreview").property("source").toString().startswith("image://pictures/preview/")
+        assert item_named(studio, "visualPicture").property("source").toString() == ""
         assert listed(app)[f"studio-{job['id']}"]["note"] == "рисую: шаг 2 из 4"  # the capsule follows the step
         send(app, "visual.progress", {**step, "step": 3})
         assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 3 из 4" and view.percent == 75.0
