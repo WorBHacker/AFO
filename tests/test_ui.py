@@ -23105,6 +23105,8 @@ def test_a_long_answer_without_code_streams_a_piece_a_paragraph(qapp):
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         middle = text.index(blocks[6]) + 20
         stream(text[:middle])  # the seventh paragraph begun
+        # the answer's row stands a moment after its words in a long run of tests (DirectorIssues, problem 223)
+        wait_until(lambda: len(pieces()) == len(app.messages.rows[-1]["segments"]))
         before = pieces()
         assert len(before) == len(app.messages.rows[-1]["segments"]) == 5, len(before)  # the old code: one piece
         laid = Counter()
@@ -23112,6 +23114,7 @@ def test_a_long_answer_without_code_streams_a_piece_a_paragraph(qapp):
             QObject.connect(piece, SIGNAL("textChanged()"), lambda n=n: laid.update([n]))
         QMetaObject.invokeMethod(before[0], "selectAll")  # a paragraph chosen while the answer goes on
         stream(text[middle:])
+        wait_until(lambda: len(pieces()) == len(app.messages.rows[-1]["segments"]))
         after = pieces()
         assert [shiboken6.getCppPointer(p)[0] for p in after[:4]] == [shiboken6.getCppPointer(p)[0] for p in before[:4]]
         assert laid[4] and not any(laid[n] for n in range(4)), laid  # only the piece being written was laid out
