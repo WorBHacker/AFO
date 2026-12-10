@@ -1327,7 +1327,6 @@ def test_a_models_own_settings_draw_and_film_until_as_it_was(hub):
         ("draw", 9, 3.5), ("draw", 9, 3.5), ("tiny", 1, 1.0)]  # fmt: skip
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_model_says_the_values_it_is_made_for_and_none_it_was_given_none_of(hub):
     """63.4в (DirectorIssues, problem 45; С2): the Studio's «Настройки модели» showed what a model was installed with
     as faint numbers in empty fields, and nothing said that these are what the model is made for. The hub names
@@ -1343,6 +1342,7 @@ def test_a_model_says_the_values_it_is_made_for_and_none_it_was_given_none_of(hu
     assert listed["videos"][0].get("made") == {"steps": 4, "cfg": 1.0}
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_video_goes_on_from_the_last_frame_of_another(hub, monkeypatch):
     """50.3, for the director's «продолжение»: a video named as another's source (`from_job`) begins with that
     video's last frame - taken by a real ffmpeg, kept beside the clip and taken once; before, a video as a source
