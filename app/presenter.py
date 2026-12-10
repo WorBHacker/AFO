@@ -217,6 +217,9 @@ def status_text(status: dict[str, Any] | None) -> str:
         parts.append(tr("загружена: {models}", models=loaded))
     else:
         parts.append(tr("локальная модель не загружена"))
+    power = status.get("power") or {}
+    if power.get("on_battery"):  # (63.4е) a laptop unplugged: the models are slower on it
+        parts.append(tr("от батареи, заряд {percent} %", percent=power.get("percent", 0)))
     return "  │  ".join(parts)
 
 

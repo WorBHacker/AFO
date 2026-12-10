@@ -4,7 +4,8 @@ import QtQuick.Controls.Basic
 // Chats or projects (tabs at the top): chats grouped by day with a new-chat button, or a project's file tree; in the
 // Studio its form (drawn by StudioView into `roomTop`…`roomBottom`); at the bottom the machine - the local model in memory, VRAM and Windows' memory, «Выгрузить» - and the hub with the
 // dot of its state (Design.md, Д3.1: they were the status bar's), the theme and the settings beside it. Glass over the
-// window's ground (Д1.3).
+// window's ground (Д1.3), floating a margin in from the window's edges (Main.qml); drawn by graphics - liquid glass
+// (Д14).
 Glass {
     id: sidebar
     signal themeMenuRequested(Item anchor)
@@ -12,11 +13,10 @@ Glass {
     signal chatMenuRequested(string chatId, point at)
     signal projectMenuRequested(Item anchor)
     signal addProjectRequested()
-    framed: false
+    radius: Theme.radius.xl
     // the room between the mode tabs and the machine at the bottom: the Studio's form stands there (Д4.1)
     readonly property real roomTop: tabs.y + tabs.height + 10
     readonly property real roomBottom: footer.y - 8
-    Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.p.hairline }
 
     // the brand row doubles as a handle to move the window
     Item {

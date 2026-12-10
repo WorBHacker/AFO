@@ -7,6 +7,8 @@ $FAKE_AUDIO_FAIL - the family whose piece fails as the engine does, in words and
 $FAKE_AUDIO_BAD - the family whose piece is written as no WAV can be read, and the program says it did well;
 $FAKE_AUDIO_HIGH - so many of the voice's first readings (counted in the log) come a fifth up, as the engine's
 voice that did not hold; $FAKE_AUDIO_LONG - so many go on to the end of their tokens (--max-tokens, 12.5 a second).
+$FAKE_AUDIO_ENDS - the share of its length the music sounds for, the rest of the file silence: as the engine's
+music ends by itself before the length asked (63.8, measured: 0.72 to 1.0).
 
 The listener (`--task cls`, 53.11) writes no file: it says what is heard in the WAV `--audio` names - by its pitch,
 as the engine does, in a line of JSON: the stand-in's own tones are speech, music and rain (`HEARD`), 440 Hz a dog,
@@ -132,6 +134,7 @@ def main() -> int:
         print("metrics.wall_ms=12.5")
         return 0
     frames = int(seconds * rate)
+    sounds = int(frames * float(os.environ.get("FAKE_AUDIO_ENDS") or 1)) if family == "ace_step" else frames
     step = 2 * math.pi * tone / rate
     hiss = random.Random(7)
     with wave.open(out, "wb") as sound:
@@ -139,7 +142,8 @@ def main() -> int:
         sound.setsampwidth(2)
         sound.setframerate(rate)
         sound.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(step * n) + hiss.uniform(-noise, noise)))
-                                   * channels for n in range(frames)))  # fmt: skip
+                                   * channels for n in range(sounds)))  # fmt: skip
+        sound.writeframes(bytes(2 * channels * (frames - sounds)))  # music that ended by itself: silence
     print("metrics.wall_ms=12.5")
     print(f"metrics.audio_duration_ms={seconds * 1000:.0f}")
     print(f"metrics.sample_rate={rate}")

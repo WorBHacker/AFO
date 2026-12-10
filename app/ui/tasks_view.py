@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
+from common import task_words
 from common.i18n import N_, tr
 
 from .. import presenter
@@ -68,7 +69,8 @@ def board_rows(tasks: list[dict[str, Any]], models: dict[str, str], now: datetim
             "cost": presenter.money(t["cost_usd"]) if t.get("cost_usd") else "",
             "check": check_text(t),
             "after": tr("после {tasks}", tasks=", ".join(t["dependencies"])) if t.get("dependencies") else "",
-            "detail": t.get("detail") or "",
+            # (63.4г) the hub's own phrases - why it was cancelled, what did not pass - in the window's language
+            "detail": task_words.shown(t.get("detail") or ""),
             "runId": t.get("run_id") or "",
         })  # fmt: skip
     return rows

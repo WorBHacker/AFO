@@ -37,6 +37,7 @@ from .api import (
     editor,
     enhance,
     events_ws,
+    fetches,
     films,
     goals,
     gpu,
@@ -90,6 +91,7 @@ from .director import Director
 from .editor import Editor
 from .enhance import Enhance
 from .events import EventBus
+from .fetched import Fetched
 from .gateway.registry import build_default_gateway
 from .goals import Goals
 from .gpu_card import GpuCard
@@ -385,6 +387,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.director = Director(db, bus, app.state.judge, app.state.visual,
                                       app.state.sound)  # the Studio's films (50)  # fmt: skip
         app.state.visual.blobs = paths.blobs  # a chat's pictures: sources for «По картинке» (29.6б)
+        app.state.fetched = Fetched(bus, paths.root / "fetched")  # a file by its link (63.5)
         app.state.visual.missing = app.state.installer.missing  # a model's file deleted by hand (48's review)
         if (swap := app.state.gateway.provider("llama-swap")) is not None:  # a video holds the card (29.8а)
             swap.gate = app.state.card.gate
@@ -438,6 +441,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             log.info("pieces of sound left going by the last hub failed")
         if await app.state.director.start():
             log.info("films left going by the last hub wait for «Продолжить»")
+        if await app.state.fetched.start():
+            log.info("files the last hub left half fetched are gone")
         app.state.scheduler.start(clock=settings.schedule_tick_s > 0)
         servers = asyncio.create_task(app.state.mcp.start())  # in the background: a slow server holds nothing up
         if kept := await app.state.chat.recover():  # (П4) before a goal or an agent goes on: it sees them
@@ -487,6 +492,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("scheduler", app.state.scheduler.stop())
             await _stopped("installer", app.state.installer.stop())
             await _stopped("gpu", app.state.gpu.stop())
+            await _stopped("fetched", app.state.fetched.close())  # a file coming by its link: no half of it left
             await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
             await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
             await _stopped("sound", app.state.sound.close())  # a part's download: what came stays
@@ -526,6 +532,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(install.router)
     app.include_router(visual.router)
     app.include_router(films.router)
+    app.include_router(fetches.router)
     app.include_router(sound.router)
     app.include_router(enhance.router)
     app.include_router(setup.router)

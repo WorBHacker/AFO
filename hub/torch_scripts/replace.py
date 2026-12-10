@@ -14,7 +14,8 @@ sides of 16), grow (pixels at VACE's size), model (the repository's folder), enc
 masks: [...]}] (a moment's picture - (59) motion: its depth, the whole frame drawn by it and the words; its masks -
 white the object - taken together), windows: [[first, end, keep]] (moments;
 the first `keep` of a window are the ones the window before made - kept, so the new object does not change at the
-seam: 58.1), place: [x, y, w, h] (edges: where the frame lies in VACE's), out, progress}. Each window's drawn frames
+seam: 58.1), place: [x, y, w, h] (edges: where the frame lies in VACE's), sample ((63.3г) a picture of what the
+object becomes - VACE's reference image; none - by the words alone), out, progress}. Each window's drawn frames
 come out into `out` numbered by moment from 1 - those the window before made are not written again. A window that has
 nothing to draw (the object not seen in it) is its frames as they are. `progress` - a file: steps done / all of them.
 
@@ -174,13 +175,18 @@ def draw(plan: dict) -> int:
         told(plan["progress"], done, total)
         return kwargs
 
+    # (63.3г) a sample picture of what the object becomes: VACE's own reference image - the pipeline fits it into
+    # the frame on white and drops its latent from what it gives back; each window is given it, so the object is the
+    # same one in all of them. None - the call as it always was
+    sample = {"reference_images": [Image.open(plan["sample"]).convert("RGB")]} if plan.get("sample") else {}
+
     def paint(videos, masks):
         generator = torch.Generator("cuda").manual_seed(int(plan["seed"]))
         with torch.inference_mode():
             result = pipe(video=videos, mask=masks, prompt_embeds=positive, negative_prompt_embeds=negative,
                           height=h, width=w, num_frames=len(videos), num_inference_steps=int(plan["steps"]),
                           guidance_scale=float(plan["guidance"]), generator=generator, output_type="pil",
-                          callback_on_step_end=step).frames[0]  # fmt: skip
+                          callback_on_step_end=step, **sample).frames[0]  # fmt: skip
         return [picture.convert("RGB").resize((w, h)) for picture in result]
 
     def kept(k, drawn, mask):  # as the next window goes on from it: only the drawn area, the rest the source's

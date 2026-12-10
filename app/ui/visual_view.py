@@ -32,13 +32,14 @@ from PySide6.QtCore import Property, QBuffer, QByteArray, QIODevice, QObject, QS
 from PySide6.QtGui import QDesktopServices, QImage
 from PySide6.QtQuick import QQuickImageProvider
 
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 from common.picture_sizes import CPU_PIXELS, GUIDANCE, SHAPES, STEPS, clip_of, fit, size_for, video_size
 from common.plain_errors import plain
 from hub.gpu_card import GIVEN_WORDS
 
 from ..hub_client import HubError
 from .enhance_view import improvement
+from .link_files import LinkFiles, coming
 from .models import RowModel
 
 if TYPE_CHECKING:
@@ -51,6 +52,7 @@ STATUS = {"queued": N_("в очереди"), "running": N_("рисую"), "done"
 # («доделки» П11) «Улучшить» or a piece of sound that waits for a local chat's answer to end (the hub's `waits`); (О4)
 # a picture or a video too
 WAITS_CHAT = N_("ждёт конца ответа чата")
+CARD_FLASH_MS = 12000  # (63.1з) who else holds the card: long enough to read and to close that program
 RECENT = 30  # the Studio's gallery (48.7в) - and its queue: the jobs going on are among the latest
 BLOBS = 16  # the chats' pictures the window keeps as the hub gave them: the last shown
 # the queue's strip and «Последние» row by row (the Studio's audit, Б19); key: the job's id
@@ -70,6 +72,10 @@ STRENGTHS = [("little", N_("Чуть"), 0.3), ("some", N_("Заметно"), 0.6
 _TIER = {"fast": ("main", "light", "quality"), "quality": ("quality", "main", "light")}
 TUNING = ("steps", "cfg", "negative", "seed")  # a model's own settings («Стабилизация», portion 5), the hub's OWN_KEYS
 SEEDS = 2**31  # a seed: 0 up to this, not it
+# (63.4в) a model's own settings far from what it is made for: twice the steps or half of them; guidance this far
+# from its own - as far as the director's look may take a scene's (hub/director.py, CFG_ROOM)
+STEPS_FAR = 2
+GUIDANCE_FAR = 2.0
 NEGATIVE = 2000  # the hub's longest negative
 PROMPT = 4000  # the hub's longest description of a picture or a video (hub/api/visual.py)
 SOUND_WORDS = 600  # the hub's longest «что слышно» (hub.visual.SOUND_WORDS)
@@ -207,6 +213,22 @@ def sample_png(path: str) -> tuple[bytes, str] | None:
     return data, base64.b64encode(data).decode()
 
 
+def card_taken(other: dict[str, Any] | None) -> str:
+    """(63.1з; DirectorIssues, Н2) What the person is told as a video or a film's shooting begins while another
+    program holds the graphics card - the hub's word with its answer (`card`): a game, a program drawing hard now,
+    another program's model and what it holds. "" - nobody else is on the card."""
+    if not other:
+        return ""
+    name = other.get("name") or tr("другая программа")
+    if other.get("kind") == "game":
+        first = tr("На видеокарте игра {name}.", name=name)
+    elif other.get("kind") == "drawing":
+        first = tr("{name} сейчас нагружает видеокарту.", name=name)
+    else:
+        first = tr("Видеокарту занимает {name} — {gib} ГБ.", name=name, gib=decimal(f"{other.get('gib') or 0:g}"))
+    return tr("{first} Съёмка может идти медленнее или не выйти — закройте эту программу или подождите.", first=first)
+
+
 def too_long(what: str, text: str, limit: int) -> str:
     """Words for a text longer than the hub takes - said before anything is sent, and nothing is cut (the Studio's
     audit, Б12: the window had no limits and showed the hub's refusal as it came); "" - it fits."""
@@ -268,6 +290,7 @@ class VisualView(QObject):
         # every `load` again (the Studio's audit, А6)
         self._gone: set[str] = set()
         self._source: dict[str, str] = {}  # «По картинке»: {from_job | from_blob | from_png: value, shown: url}
+        self._coming: dict[str, str] = {}  # (63.5) «Картинка по ссылке…»: the sample being fetched - {key, text}
         self._shown = 0  # bumped with each source: QML asks the provider again
         self._strength = "some"
         self._mode = "picture"  # or video (29.8б)
@@ -999,7 +1022,8 @@ class VisualView(QObject):
     @Property("QVariantMap", notify=changed)
     def tuning(self) -> dict:
         """«Настройки модели»: its own steps, guidance («сила подсказки»), negative and seed as text - "" for those
-        not set; beside them what it was installed with; `own` - whether any is set («Как было» then)."""
+        not set; beside them what it was installed with; `own` - whether any is set («Как было» then). (63.4в)
+        `madeFor` - the values it is made for, in words; `far` - which of the person's own are far from them."""
         model = self._tuned_model()
         if model is None:
             return {}
@@ -1009,7 +1033,8 @@ class VisualView(QObject):
                 "negative": str(own.get("negative") or ""),
                 "seed": str(own["seed"]) if own.get("seed") is not None else "",
                 "stepsHint": str(model.get("steps") or ""),
-                "cfgHint": f"{float(model.get('cfg') or 1.0):g}"}  # fmt: skip
+                "cfgHint": f"{float(model.get('cfg') or 1.0):g}",
+                "madeFor": made_for(model), "far": far_from(model, own)}  # fmt: skip
 
     @Slot(str, str)
     def setTuning(self, key: str, text: str) -> None:
@@ -1295,6 +1320,8 @@ class VisualView(QObject):
 
         def started(result: dict[str, Any]) -> None:
             job = result.get("job") or {}
+            if said := card_taken(result.get("card")):  # (63.1з) another program holds the card: said at once
+                self.app.flash(said, ms=CARD_FLASH_MS)
             # among the latest as it came: the queue keeps the hub's order. Not over a later state of it - «рисую»
             # by an event that outran this answer went back to «в очереди» (the Studio's audit, А2)
             self._took(job)
@@ -1388,6 +1415,41 @@ class VisualView(QObject):
         """«Выбрать картинку…»: any picture Qt reads, sent as PNG - the sample once it is prepared (`png_of`)."""
         self.png_of(url, lambda data, png: self._use("from_png", png, data))
 
+    @Property(str, notify=changed)
+    def sourceComing(self) -> str:
+        """«Картинка по ссылке…» (63.5): the hub is fetching the sample - «Скачиваю картинку: 1,2 МБ из 3 МБ»; '' -
+        none is on its way."""
+        return self._coming.get("text", "")
+
+    @Slot(str)
+    def sourceByLink(self, link: str) -> None:
+        """«Картинка по ссылке…» (63.5): a picture of a cloud by its share link, or any picture by its address. The
+        hub fetches it (hub/fetched.py: within a picture's limit), and it is the sample as one chosen from the disk
+        (`chooseSource`); its fetched copy is not kept. One at a time."""
+        link = link.strip()
+        if not link or self._coming:
+            return
+        self._coming = {"key": LinkFiles.new_key(), "text": tr("Скачиваю картинку")}
+        self.changed.emit()
+        self.app.links.start(self._coming["key"], link, "picture", self._source_fetched)
+
+    def _source_fetched(self, fetch: dict[str, Any]) -> None:
+        key = self._coming.get("key")
+        if not key or fetch.get("id") != key:
+            return
+        if fetch.get("state") == "loading":
+            self._coming["text"] = coming(tr("Скачиваю картинку"), fetch)
+            self.changed.emit()
+            return
+        self._coming = {}
+        self.changed.emit()
+        if fetch.get("state") != "done":
+            self.app.links.drop(key)  # the hub forgets it
+            self.app.show_error(tr("Картинка по ссылке не скачалась: {why}", why=fetch.get("error", "")))
+            return
+        self.png_of(fetch["path"], lambda data, png: self._use("from_png", png, data),
+                    lastly=lambda: self.app.links.drop(key))  # fmt: skip
+
     @Slot()
     def clearSource(self) -> None:
         self._source = {}
@@ -1409,11 +1471,13 @@ class VisualView(QObject):
         self._last = {}
         self.changed.emit()
 
-    def png_of(self, url: str, then: Callable[[bytes, str], None]) -> None:
+    def png_of(self, url: str, then: Callable[[bytes, str], None],
+               lastly: Callable[[], None] | None = None) -> None:  # fmt: skip
         """A picture file - any Qt reads - made a PNG no larger than SAMPLE on a pool thread (the Studio's audit,
         Б12: read, encoded and turned into base64 on the window's thread, whole - a phone's photo held the window,
         and its PNG was more than the hub takes); then `then(the PNG, its base64)` on the window's. Said when it does
-        not open. No hub is asked: it goes with no hub too."""
+        not open. No hub is asked: it goes with no hub too. `lastly` (63.5) - once the file is not needed any more,
+        made a PNG or not: a file fetched by a link is taken away."""
         path = QUrl(url).toLocalFile() if url.startswith("file:") else url
 
         def done(made: tuple[bytes, str] | None) -> None:
@@ -1421,9 +1485,15 @@ class VisualView(QObject):
                 self.app.show_error(tr("Не открыть картинку: {path}", path=path))
             else:
                 then(*made)
+            if lastly is not None:
+                lastly()
 
-        self.app.bg.run(lambda: sample_png(path), done,
-                        lambda _e: self.app.show_error(tr("Не открыть картинку: {path}", path=path)))  # fmt: skip
+        def failed(_error: Exception) -> None:
+            self.app.show_error(tr("Не открыть картинку: {path}", path=path))
+            if lastly is not None:
+                lastly()
+
+        self.app.bg.run(lambda: sample_png(path), done, failed)
 
     @Slot(str)
     def setStrength(self, strength: str) -> None:
@@ -1489,6 +1559,18 @@ class VisualView(QObject):
             self.app._call(lambda: self.app.client.visual_delete(job_id), lambda _r: self._forget(job_id), failed)
 
         self.app._ask(title, tr("Файл удалится с диска — вернуть его будет нельзя."), tr("Удалить"), decide)
+
+    def hide(self, job_ids: set[str]) -> None:
+        """(63.1и; DirectorIssues, problem 38) A film's own clips - a scene's takes beside the one it has, a clip
+        with its lips made - are no videos of the Studio's list: out of the latest, as the hub's list leaves
+        them out. Their files and what the window keeps of them stay: «Режиссёр» shows and plays them."""
+        if not any(j["id"] in job_ids for j in self._recent):
+            return
+        self._recent = [j for j in self._recent if j["id"] not in job_ids]
+        if self._job.get("id") in job_ids:
+            self._show({})
+        self.changed.emit()
+        self.jobsChanged.emit()
 
     def _forget(self, job_id: str) -> None:
         """A job deleted (2026-11-25: here, or `visual.deleted` from the hub): out of the latest, the frame and what
@@ -1629,6 +1711,42 @@ class VisualView(QObject):
         if self._took(payload.get("job") or {}):
             self.changed.emit()
             self.jobsChanged.emit()
+
+
+def made_for(model: dict[str, Any]) -> str:
+    """(63.4в; DirectorIssues, problem 45) The values a picture or video model is made for, in a line under its own
+    settings - the hub's `made`: what its install says, and nothing where it says nothing."""
+    made, values = model.get("made") or {}, []
+    if made.get("steps"):
+        values.append(tr("шаги — {steps}", steps=made["steps"]))
+    if made.get("cfg") is not None:
+        values.append(tr("сила подсказки — {cfg}", cfg=decimal(f"{made['cfg']:g}")))
+    return tr("Модель сделана для этих значений: {values}.", values=", ".join(values)) if values else ""
+
+
+def far_from(model: dict[str, Any], own: dict[str, Any]) -> str:
+    """(63.4в) What the person's own settings of a model are far from, a sentence each; "" - near enough, or the
+    model says nothing of what it is made for. Steps: STEPS_FAR times more or fewer. Guidance: above 1 for a model
+    made for 1 - the fast, distilled ones: the engine counts each step twice then, with the description and without -,
+    else more than GUIDANCE_FAR away. What comes of it is said as what may happen: nobody tried each model."""
+    made, said = model.get("made") or {}, []
+    steps, wanted = own.get("steps"), made.get("steps")
+    if steps and wanted and steps >= wanted * STEPS_FAR:
+        said.append(tr("Шагов {own}, а модель сделана для {made}: работа пойдёт дольше, а лучше может не стать.",
+                       own=steps, made=wanted))  # fmt: skip
+    elif steps and wanted and steps * STEPS_FAR <= wanted:
+        said.append(tr("Шагов {own}, а модель сделана для {made}: результат может выйти недорисованным.",
+                       own=steps, made=wanted))  # fmt: skip
+    cfg, guidance = own.get("cfg"), made.get("cfg")
+    if cfg is not None and guidance is not None:
+        mine, its = decimal(f"{float(cfg):g}"), decimal(f"{float(guidance):g}")
+        if guidance <= 1.0 < cfg:
+            said.append(tr("Сила подсказки {own}, а модель сделана для {made}: каждый шаг будет считаться дважды, а "
+                           "результат может испортиться.", own=mine, made=its))  # fmt: skip
+        elif abs(cfg - guidance) > GUIDANCE_FAR:
+            said.append(tr("Сила подсказки {own} далеко от {made}, для которой модель сделана: результат может "
+                           "испортиться.", own=mine, made=its))  # fmt: skip
+    return " ".join(said)
 
 
 def _tuning_value(key: str, text: str) -> int | float | str:

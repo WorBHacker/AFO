@@ -329,6 +329,40 @@ def over(top, under):
     return "#" + "".join(f"{round(a * alpha + b * (1 - alpha)):02x}" for a, b in zip(rgb, below, strict=True))
 
 
+VIOLETS = ("accent", "accent_fill", "accent_hover", "link", "spot", "spot_rows", "selection", "item_selected",
+           "inline_code_bg")  # fmt: skip
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_every_lavender_and_violet_is_one_of_the_users_pantone_colours(palette):
+    """Design.md, Д12 (the user, 2026-12-09: «из этих цветов мы должны брать, а не рандомно»): each lavender and
+    violet of the window is one of the twelve Pantone colours of the user's table - as it is, laid see-through (a spot
+    of the ground), thinned by the theme's ground or card (a chosen row, the selection, code in a line), or, for the
+    light theme's words, 5 % darker. And no other colour of the palette is a violet of its own: a new one comes from
+    the set too. On the old colours (#B8A4E3 and the rest, picked by eye) it fails."""
+    from app.palette import PANTONE
+
+    def made(colour):
+        match = re.fullmatch(r"rgba\((\d+),\s*(\d+),\s*(\d+),\s*[\d.]+\)", colour)
+        rgb = "#" + "".join(f"{int(v):02x}" for v in match.groups()) if match else colour.lower()
+        for code in PANTONE.values():
+            if rgb == code or rgb == darker(code, 1.05):
+                return True
+            for ground in (palette.window, palette.card):
+                if any(rgb == over(f"rgba({int(code[1:3], 16)}, {int(code[3:5], 16)}, {int(code[5:], 16)}, {k / 100})",
+                                   ground) for k in range(1, 100)):  # fmt: skip
+                    return True
+        return False
+
+    for role in VIOLETS:
+        assert made(getattr(palette, role)), f"{role} {getattr(palette, role)}: not from the set"
+    for role, colour in vars(palette).items():
+        if role in VIOLETS or not isinstance(colour, str) or not colour.startswith(("#", "rgba")):
+            continue
+        hue, saturation = QColor(over(colour, palette.window)).hslHueF(), QColor(colour).hslSaturationF()
+        assert not (0.66 <= hue <= 0.86 and saturation >= 0.3), f"{role} {colour}: a violet not from the set"
+
+
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_words_read_on_the_glass_and_the_ground_at_their_spots(palette):
     """Design.md, Д1.2 and Д1.3: the title bar stands on the window's ground and the side panel is glass over it; the
@@ -367,6 +401,68 @@ def test_every_colour_of_small_text_reads_on_the_surfaces_it_is_drawn_on(palette
             assert found >= 4.5, f"{ink} on {surface}: {found:.1f}"
     for ground in (palette.accent_fill, palette.accent_hover, darker(palette.accent_hover, 1.15)):
         assert contrast(palette.on_accent, ground) >= 4.5, ground
+
+
+def linear(value):
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def encoded(value):
+    value = min(1.0, max(0.0, value))
+    return value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+
+
+def liquid(palette, under, share, held=True):
+    """What shaders/liquid.frag draws inside the glass (no nearer its edge than `clear`), over an opaque colour under
+    it (r, g, b): the glass's own colour - frost over frost_dim over the window - with `share` of what is under it;
+    `held` - where words lie: its brightness, in linear light, pulled into the palette's liquid_band towards its own
+    colour. Encoded and cut to 0-255, as the window's picture keeps it."""
+    own = [v / 255 for v in QColor(over(palette.frost, over(palette.frost_dim, palette.window))).getRgb()[:3]]
+    glass = [linear(o + (u / 255 - o) * share) for o, u in zip(own, under, strict=True)]
+    if held:
+        mine = [linear(v) for v in own]
+        now, base = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] for c in (glass, mine))
+        low, high = palette.liquid_band
+        wanted = min(high, max(low, now))
+        if abs(now - base) > 1e-6:
+            glass = [m + (g - m) * (wanted - base) / (now - base) for g, m in zip(glass, mine, strict=True)]
+    return "#" + "".join(f"{round(encoded(v) * 255):02x}" for v in glass)
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_liquid_glass_at_every_share_whatever_lies_under_it(palette):
+    """Design.md, Д13 (the user's word, 2026-12-09: «не настолько прозрачным, чтобы текста не было видно… где-то
+    30–40 %», and a slider): drawn by graphics, liquid glass shows `share` of what lies under it - 10 to 60 % - but
+    where words lie on it its brightness is held in the palette's band. Over any colour under it (a 9×9×9 cube), at
+    every share of the slider, every colour of words reads at 4.5:1 there - on the glass, on a row under the mouse, on
+    a chosen row (the navigator's chat, Д14), (text, text_soft, muted) on a row of choices. Faint words are not among
+    them: drawn by graphics they are drawn as muted (Theme). The glass's own colour lies in the band; and where no words
+    lie it is see-through: white and black under it differ at 35 % by a third of the way at least, at 60 % by more than
+    at 10 %."""
+    steps = (0, 32, 64, 96, 128, 160, 192, 224, 255)
+    unders = [(r, g, b) for r in steps for g in steps for b in steps]
+    own = over(palette.frost, over(palette.frost_dim, palette.window))
+    low, high = palette.liquid_band
+    weights = (0.2126, 0.7152, 0.0722)
+    assert low <= sum(w * linear(v / 255) for w, v in zip(weights, QColor(own).getRgb()[:3], strict=True)) <= high
+    for share in range(10, 61, 5):
+        for under in unders:
+            ground = liquid(palette, under, share / 100)
+            for ink in ("text", "text_soft", "muted", "link", "accent", "warn", "error", "ok"):
+                rows = {"glass": ground, "a row under the mouse": over(palette.item_hover, ground),
+                        "a chosen row": over(palette.item_selected, ground)}  # fmt: skip
+                for name, at in rows.items():
+                    found = contrast(getattr(palette, ink), at)
+                    assert found >= 4.5, f"{ink} on {name} over {under} at {share} %: {found:.2f}"
+            for ink in ("text", "text_soft", "muted"):
+                found = contrast(getattr(palette, ink), over(palette.segment_track, ground))
+                assert found >= 4.5, f"{ink} on a row of choices over {under} at {share} %: {found:.2f}"
+
+    def apart(share):
+        white, black = (QColor(liquid(palette, under, share, held=False)) for under in ((255,) * 3, (0,) * 3))
+        return white.lightness() - black.lightness()
+
+    assert apart(0.35) >= 255 / 3 and apart(0.6) > apart(0.35) > apart(0.1), [apart(s) for s in (0.1, 0.35, 0.6)]
 
 
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])

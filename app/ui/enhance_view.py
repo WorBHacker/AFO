@@ -22,11 +22,19 @@ if TYPE_CHECKING:
 
 SIZES = [("", N_("Как есть")), ("sharp", N_("×2 быстро")), ("detail", N_("×2 с дорисовкой"))]
 MOTIONS = [("", N_("Как есть")), ("fps60", N_("60 к/с")), ("slow2", N_("Медленнее ×2")), ("slow4", N_("Медленнее ×4"))]
+SLOWED = ("slow2", "slow4")
+# (63.3а) a slowed video's sound: none - slowed with the picture it goes low and drawn out - or stretched, its pitch
+# kept
+SLOW_SOUNDS = [("", N_("Без звука")), ("stretch", N_("Растянуть звук"))]
 # (56) SAM 2.1: the object clicked, alone; (58) VACE: the object clicked, or all but it, drawn anew; (59) the whole
 # video drawn anew by its depth
 SUBJECTS = [("", N_("Весь кадр")), ("select", N_("Только предмет")), ("object", N_("Заменить предмет")),
             ("background", N_("Заменить фон")), ("motion", N_("Перерисовать всё"))]  # fmt: skip
 CLICKED = ("select", "object", "background")  # what is clicked on a frame first
+# (63.3в) what the next click on the frame does once something is picked: picks anew, adds another thing or part to
+# what is picked, takes away what was picked for nothing; so many further clicks at most, as the hub takes them
+CLICKS = [("pick", N_("Выбирает заново")), ("add", N_("Добавляет")), ("drop", N_("Убирает"))]
+MORE_CLICKS = 7
 FORMATS = [("", N_("Как есть")), ("9:16", "9:16"), ("1:1", "1:1"), ("16:9", "16:9")]  # (58) the edges drawn
 SPEEDS = [("fast", N_("Быстрее")), ("careful", N_("Тщательнее"))]  # (58) the person chooses: 58.1 saw no difference
 DRAWN = {"object": N_("Замена предмета"), "background": N_("Замена фона"), "motion": N_("Перерисовка всего")}
@@ -35,13 +43,19 @@ WINDOW_MIN = {True: 7.1, False: 8.7}
 # (57) MuseTalk: the mouth to the video's own sound, or to a voice's file chosen on this computer
 LIPS = [("", N_("Как есть")), ("clip", N_("Под звук ролика")), ("file", N_("Под файл…"))]
 VOICE_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")  # as the hub takes them
+SAMPLE_FILES = (".png", ".jpg", ".jpeg", ".webp")  # (63.3г) a sample picture of what an object is replaced with
+DEPTH_MOMENT = 0.5  # (63.3е) the frame whose depth «Перерисовать всё» shows: the video's middle
 # (59) ReCamMaster's moves, as the hub names them; its 81 frames - another count is RIFE's («Плавность»); ≈ 21 min
 # (59.1: 25 steps of 44 s, the text and the model loaded)
 CAMERAS = [("", N_("Как есть")), ("pan_right", N_("Панорама вправо")), ("pan_left", N_("Панорама влево")),
            ("tilt_up", N_("Наклон вверх")), ("tilt_down", N_("Наклон вниз")), ("zoom_in", N_("Наезд")),
            ("zoom_out", N_("Отъезд")), ("rise", N_("Подъём")), ("sink", N_("Спуск")), ("arc_left", N_("Облёт влево")),
            ("arc_right", N_("Облёт вправо"))]  # fmt: skip
+# (63.3з) how far of its way a move goes: the less the camera moves, the less of the frame is made up
+CAMERA_AMOUNTS = [("1", N_("Полностью")), ("0.75", N_("На три четверти")), ("0.5", N_("Вполовину")),
+                  ("0.25", N_("На четверть"))]  # fmt: skip
 CAMERA_FRAMES, CAMERA_MIN = 81, 21
+CAMERA_SIZE = (832, 480)  # its only frame: a larger video comes back smaller - or (63.3ж) enlarged by the same job
 # (56 probe) the models loaded ≈ 20 s, then ≈ 0.23 s a frame: the face's points 0.15, the mouth and its pasting 0.08
 LIPS_LOAD_S, LIPS_FRAME_S = 20.0, 0.25
 
@@ -60,7 +74,22 @@ def improvement(how: dict[str, Any] | None) -> str:
         kind = draw.get("kind")
         words.append(tr(DRAWN[kind]) if kind in DRAWN else tr("Формат {canvas}", canvas=draw.get("canvas", "")))
     words += [tr(n) for k, n in SIZES if k and k == how.get("size")]
-    return " · ".join(words + [tr(n) for k, n in MOTIONS if k and k == how.get("motion")])
+    words += [tr(n) for k, n in MOTIONS if k and k == how.get("motion")]
+    return " · ".join(words + ([tr("звук растянут")] if how.get("stretch") else []))  # (63.3а)
+
+
+VACE_FRAMES = {"9:16": (480, 832), "1:1": (624, 624), "16:9": (832, 480)}  # as the hub's `enhance.CANVASES`
+
+
+def stretched(side: tuple[int, int], canvas: str) -> bool:
+    """(63.3д) Whether the edges drawn for this format are smaller than the new frame: VACE draws them at its own
+    size, and the new frame keeps the video's width (a video wider than the format) or its height - as the hub's
+    `enhance.canvas_of`. A size not known (a film's) - the usual ones are larger."""
+    width, height = side
+    vw, vh = VACE_FRAMES[canvas]
+    if not width or not height:
+        return True
+    return (width if width / height > vw / vh else height * vw / vh) > vw
 
 
 def subsampled(fps: int) -> bool:
@@ -109,10 +138,23 @@ class EnhanceView(QObject):
         self._target: dict[str, str] = {}  # what is improved: {"from_job": id} or {"film": id}
         self._title = ""
         self._size, self._motion = "", ""
+        self._stretch = False  # (63.3а) a slowed video keeps its sound, stretched
         # (56) «Только предмет»: the moment of the video shown (a share of its length), its frame - the n-th one the
         # provider was given, 0: none yet -, where the object was clicked on it, what the frame's fetch says
         self._subject, self._moment, self._point = "", 0.0, None
         self._frame, self._asked, self._frame_note = 0, 0, ""
+        # the pictures the provider's one slot (`pick`) held, counted: each shown under a number of its own - the
+        # frame to click on, the look at what is picked, (63.3е) a frame's depth
+        self._slot = 0
+        # (63.3е) «Перерисовать всё»: the depth of a frame from the video's middle - the number it is shown under
+        # (0: none), what its asking says, whether it was asked
+        self._depth, self._depth_note, self._depth_asked = 0, "", False
+        # (63.3б) what the click picks, shown on the frame: whether the frame shown is that picture, and whether it
+        # was asked of the hub for the point as it is
+        self._outlined, self._outline_asked = False, False
+        # (63.3в) the further clicks on the frame - (x, y, kept) each - and what the next click does (CLICKS)
+        self._more: list[tuple[float, float, bool]] = []
+        self._click = "pick"
         # (58) the format the edges are drawn to, what to draw, «Быстрее» or not; the video's rate and length
         self._canvas, self._words, self._fast = "", "", True
         self._fps, self._frames = 24, 0
@@ -120,6 +162,10 @@ class EnhanceView(QObject):
         self._lips, self._voice, self._sound = "", "", None
         # (59) «Камера»: "" | a move; whether the video is wide (its frame is ReCamMaster's 832 × 480)
         self._camera, self._wide = "", True
+        # (63.3ж) the video's own frame (0 × 0 - not known: a film's); whether «×2 быстро» was set by the camera
+        self._side, self._camera_size = (0, 0), False
+        self._amount = "1"  # (63.3з) how far of its way the camera's move goes: one of CAMERA_AMOUNTS
+        self._sample = ""  # (63.3г) «Заменить предмет»: a sample picture of what it is replaced with - its file
 
     def _drawing(self) -> bool:
         return self._subject in DRAWN or bool(self._canvas)
@@ -131,6 +177,10 @@ class EnhanceView(QObject):
     def _chosen(self) -> bool:
         return bool(self._size or self._motion or self._subject or self._canvas or self._lips or self._camera)
 
+    def _larger(self) -> bool:
+        """(63.3ж) The video has more in its frame than the camera's 832 × 480: filmed anew it comes back smaller."""
+        return self._side[0] * self._side[1] > CAMERA_SIZE[0] * CAMERA_SIZE[1]
+
     # ================= for QML =================
 
     @Property(list, notify=changed)
@@ -140,6 +190,14 @@ class EnhanceView(QObject):
     @Property(str, notify=changed)
     def camera(self) -> str:
         return self._camera
+
+    @Property(list, notify=changed)
+    def cameraAmounts(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in CAMERA_AMOUNTS]
+
+    @Property(str, notify=changed)
+    def cameraAmount(self) -> str:
+        return self._amount
 
     @Property(bool, notify=changed)
     def canCamera(self) -> bool:
@@ -163,6 +221,19 @@ class EnhanceView(QObject):
     def hasVoice(self) -> bool:
         """(57) A voice's file was chosen before: «Под файл…» takes it again - no dialog («Другой файл…» changes it)."""
         return bool(self._voice)
+
+    @Property(str, notify=changed)
+    def sampleName(self) -> str:
+        """(63.3г) The sample picture chosen for «Заменить предмет» - its name; "" - none."""
+        return Path(self._sample).name if self._sample else ""
+
+    def _film_photo(self) -> Path | None:
+        """(63.3г) The product's photo of the film whose video is improved - the nearest sample there is."""
+        return self.app.film_view._photo_file() if "film" in self._target else None
+
+    @Property(bool, notify=changed)
+    def hasFilmPhoto(self) -> bool:
+        return self._film_photo() is not None
 
     @Property(list, notify=changed)
     def formats(self) -> list:
@@ -205,8 +276,26 @@ class EnhanceView(QObject):
             return tr("Каким сделать ролик — например, «медный чайник в избе при свече, ночь»")
         return tr("Что вокруг — можно не писать: возьмётся описание ролика")
 
+    @Property(list, notify=changed)
+    def clickModes(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in CLICKS]
+
+    @Property(str, notify=changed)
+    def clickMode(self) -> str:
+        return self._click
+
+    @Property(list, notify=changed)
+    def morePoints(self) -> list:
+        """(63.3в) The further clicks, for their marks on the frame: where, and whether it adds or takes away."""
+        return [{"x": x, "y": y, "keep": keep} for x, y, keep in self._more]
+
     @Property(str, notify=changed)
     def pickHint(self) -> str:
+        if self._point is not None and self._click == "add":  # (63.3в)
+            return tr("Щёлкните по тому, что добавить к выделенному, — другому предмету или его части: например, "
+                      "по руке, которая держит кружку.")  # fmt: skip
+        if self._point is not None and self._click == "drop":
+            return tr("Щёлкните по тому, что выделилось зря, — оно уйдёт из выделения.")
         if self._subject == "background":
             return tr("Щёлкните по тому, что оставить, — человеку или предмету; всё остальное станет новым фоном. "
                       "Не видно здесь — передвиньте ползунок к другому моменту ролика.")  # fmt: skip
@@ -245,6 +334,20 @@ class EnhanceView(QObject):
     def motion(self) -> str:
         return self._motion
 
+    @Property(bool, notify=changed)
+    def slowed(self) -> bool:
+        """(63.3а) The choice slows a video that has sound (or may have: a film's is not known here) - what becomes
+        of the sound is asked."""
+        return self._motion in SLOWED and self._sound is not False
+
+    @Property(list, notify=changed)
+    def slowSounds(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in SLOW_SOUNDS]
+
+    @Property(str, notify=changed)
+    def slowSound(self) -> str:
+        return "stretch" if self._stretch else ""
+
     @Property(list, notify=changed)
     def subjects(self) -> list:
         return [{"id": k, "name": tr(n)} for k, n in SUBJECTS]
@@ -266,9 +369,24 @@ class EnhanceView(QObject):
     def frameNote(self) -> str:
         return self._frame_note
 
+    @Property(str, notify=changed)
+    def depthFrame(self) -> str:
+        """(63.3е) The depth of a frame from the video's middle - what «Перерисовать всё» draws by; "" until it
+        came. The provider's same slot as the frame to click on: the two are never shown together."""
+        return f"image://pictures/pick/{self._depth}" if self._depth and self._subject == "motion" else ""
+
+    @Property(str, notify=changed)
+    def depthNote(self) -> str:
+        return self._depth_note if self._subject == "motion" else ""
+
     @Property(bool, notify=changed)
     def picked(self) -> bool:
         return self._point is not None
+
+    @Property(bool, notify=changed)
+    def outlined(self) -> bool:
+        """(63.3б) The frame shown is the hub's look at the click: what is picked as it is, the rest darkened."""
+        return self._outlined and self._point is not None
 
     @Property(float, notify=changed)
     def pointX(self) -> float:
@@ -324,9 +442,17 @@ class EnhanceView(QObject):
         """What the choice does, besides the new video beside the source."""
         notes = []
         if self._camera:  # (59.1: the room around the man drawn as it would be; 832 × 480, 81 frames)
-            notes.append(tr("Ролик переснимется: камера пойдёт по-новому, а то, чего не было в кадре, дорисуется. "
-                            "Кадр станет 832 × 480, длина и звук останутся. Около {minutes} мин.",
-                            minutes=CAMERA_MIN))  # fmt: skip
+            notes.append(tr("Ролик переснимется: камера пойдёт по-новому, а то, чего не было в кадре, дорисуется."))
+            if self._size:  # (63.3ж) enlarged back by the same job
+                notes.append(tr("Кадр станет 832 × 480 и тем же заданием увеличится вдвое — до 1664 × 960; длина и "
+                                "звук останутся."))  # fmt: skip
+            elif self._larger():
+                notes.append(tr("Кадр станет 832 × 480 — меньше нынешнего {width} × {height}: выберите «×2 быстро» "
+                                "в «Размере», и ролик увеличится обратно тем же заданием. Длина и звук останутся.",
+                                width=self._side[0], height=self._side[1]))  # fmt: skip
+            else:
+                notes.append(tr("Кадр станет 832 × 480, длина и звук останутся."))
+            notes.append(tr("Около {minutes} мин.", minutes=CAMERA_MIN))
         if self._lips:
             if self._lips == "clip":
                 notes.append(tr("Рот человека в кадре задвигается под голос — звук ролика."))
@@ -342,6 +468,9 @@ class EnhanceView(QObject):
             notes.append(tr("Предмет, по которому вы щёлкнули, нарисуется заново по вашим словам на всём ролике; "
                             "всё остальное останется как было. Что держит предмет, но не названо словами, может "
                             "нарисоваться как попало."))  # fmt: skip
+            if self._sample:  # (63.3г; the probe of 58: a sample gave the look - colour and shape -, not the drawing)
+                notes.append(tr("Фото-образец передаст общий вид — цвет и форму, — но не точный рисунок и не "
+                                "надписи; слова всё равно нужны."))  # fmt: skip
         if self._subject == "background":
             notes.append(tr("Всё, кроме того, по чему вы щёлкнули, нарисуется заново по вашим словам — и руки "
                             "тоже, если они не выделены."))  # fmt: skip
@@ -351,10 +480,21 @@ class EnhanceView(QObject):
         if self._canvas:
             notes.append(tr("Ролик останется в середине кадра {canvas}, края вокруг дорисуются.",
                             canvas=self._canvas))  # fmt: skip
+            if stretched(self._side, self._canvas):  # (63.3д; DirectorIssues, problem 35)
+                if self._part("sharp").get("state") == "ready":
+                    notes.append(tr("Дорисованные края увеличатся «Быстрым увеличением», чтобы не быть мягче "
+                                    "середины."))  # fmt: skip
+                else:
+                    notes.append(tr("Края рисуются в малом размере и будут мягче середины; чтобы этого не было, "
+                                    "скачайте «Быстрое увеличение» — ниже."))  # fmt: skip
         if self._size == "detail":
             notes.append(tr("С дорисовкой — дольше быстрого и только для роликов обычного размера, до 832 × 480."))
-        if self._motion in ("slow2", "slow4"):
-            notes.append(tr("Замедленный ролик — без звука."))
+        if self._motion in SLOWED:
+            if self._stretch and self.slowed:  # (63.3а; DirectorIssues Э: twice is bearable, four times worse)
+                notes.append(tr("Звук растянется вместе с роликом, голоса не станут ниже; при замедлении в 4 раза "
+                                "он звучит заметно хуже."))  # fmt: skip
+            else:
+                notes.append(tr("Замедленный ролик — без звука."))
         notes.append(tr("Готовый ролик появится в «Последних» «Студии» рядом с исходным; исходный не меняется."))
         return " ".join(notes)
 
@@ -412,16 +552,21 @@ class EnhanceView(QObject):
             self._parts = parts
             self.partsChanged.emit()
         self.changed.emit()
+        self._outline()  # (63.3б) «Выделение предмета» came meanwhile: what the click picks is shown now
+        self._see_depth()  # (63.3е) and «Глубина кадра»: what the whole video is drawn by
 
     # ================= what the person does =================
 
     def _open(self, target: dict[str, str], title: str, *, fps: int = 24, frames: int = 0,
-              sound: bool | None = None, wide: bool = True) -> None:  # fmt: skip
+              sound: bool | None = None, wide: bool = True, side: tuple[int, int] = (0, 0)) -> None:  # fmt: skip
         self._target, self._title, self._size, self._motion = target, title, "", ""
+        self._stretch, self._side, self._camera_size, self._amount = False, side, False, "1"
+        self._outlined, self._outline_asked, self._more, self._click = False, False, [], "pick"
         self._subject, self._moment, self._point, self._frame, self._frame_note = "", 0.0, None, 0, ""
+        self._depth, self._depth_note, self._depth_asked = 0, "", False
         self._canvas, self._words, self._fast, self._fps, self._frames = "", "", True, fps, frames
         self._lips, self._voice, self._sound = "", "", sound
-        self._camera, self._wide = "", wide
+        self._camera, self._wide, self._sample = "", wide, ""
         self._asked += 1  # a frame of the video before is not this one's
         self._take(self._state)
         self.load_parts()
@@ -432,9 +577,10 @@ class EnhanceView(QObject):
         job = self.app.visual_view.shown_job()
         if job.get("kind") == "video" and job.get("status") == "done" and job.get("id"):
             heard = bool(job.get("sound")) or bool((job.get("enhance") or {}).get("sound"))
+            side = (int(job.get("width") or 0), int(job.get("height") or 0))
             self._open({"from_job": job["id"]}, tr("Ролик: {prompt}", prompt=job.get("prompt", "")),
                        fps=int(job.get("fps") or 24), frames=int(job.get("frames") or 0), sound=heard,
-                       wide=int(job.get("width") or 0) > int(job.get("height") or 0))  # fmt: skip
+                       wide=side[0] > side[1], side=side)  # fmt: skip
 
     @Slot()
     def openFilm(self) -> None:
@@ -447,34 +593,88 @@ class EnhanceView(QObject):
     @Slot(str)
     def setSize(self, size: str) -> None:
         self._size = size if size in {k for k, _n in SIZES} else ""
+        self._camera_size = False  # (63.3ж) the person's own choice now
         self._take(self._state)
 
     @Slot(str)
     def setMotion(self, motion: str) -> None:
         """(57) Slowed - without sound: not with «Губы»."""
         self._motion = motion if motion in {k for k, _n in MOTIONS} else ""
-        if self._motion in ("slow2", "slow4"):
+        if self._motion in SLOWED:
             self._lips = ""
+        else:
+            self._stretch = False  # (63.3а) a slowed video's alone
+        self._take(self._state)
+
+    @Slot(str)
+    def setSlowSound(self, sound: str) -> None:
+        """(63.3а) «Без звука» | «Растянуть звук» - of a slowed video."""
+        self._stretch = sound == "stretch" and self._motion in SLOWED
         self._take(self._state)
 
     @Slot(str)
     def setSubject(self, subject: str) -> None:
         """(56) «Весь кадр» | «Только предмет» | (58) «Заменить предмет» | «Заменить фон» | (59) «Перерисовать
         всё» - the frame to click on asked of the hub the first time it is needed. An object, the background, the
-        whole video - not with a format: one drawing at a time; (57) nor with «Губы»."""
+        whole video - not with a format: one drawing at a time; (57) nor with «Губы». (63.3е) «Перерисовать всё»
+        shows a frame's depth in the provider's slot of the frame to click on: the one that leaves is forgotten -
+        the clicks with the frame -, asked anew when it is wanted again."""
+        before = self._subject
         self._subject = subject if subject in {k for k, _n in SUBJECTS} else ""
         if self._subject:
-            self._canvas, self._lips, self._camera = "", "", ""
+            self._canvas, self._lips = "", ""
+            self._camera_off()
+        if self._subject == "motion" and before != "motion":
+            self._frame, self._frame_note, self._point, self._more, self._click = 0, "", None, [], "pick"
+            self._outlined, self._outline_asked = False, False
+        elif before == "motion" and self._subject != "motion":
+            self._depth, self._depth_note, self._depth_asked = 0, "", False
         self._take(self._state)
         if self._subject in CLICKED and not self._frame and self._target:
             self._fetch_frame()
+
+    def _camera_off(self) -> None:
+        """«Камера» taken off by another choice - and (63.3ж) the size it brought with it."""
+        self._camera = ""
+        if self._camera_size:
+            self._size, self._camera_size = "", False
+
+    def _see_depth(self) -> None:
+        """(63.3е; DirectorIssues, problem 41) What «Перерисовать всё» draws by, before the video is made: the hub's
+        «Глубина кадра» looks at a frame from the video's middle - on the processor, a second or two - and its
+        picture is shown: near bright, far dark. Asked once, when that part is here; not shown - said in its place."""
+        if (self._depth_asked or self._subject != "motion" or not self._target
+                or self._part("depth").get("state") != "ready"):  # fmt: skip
+            return
+        self._depth_asked = True
+        self._asked += 1
+        asked, target = self._asked, dict(self._target)
+        self._depth_note = tr("Смотрю, по каким очертаниям модель будет рисовать…")
+        self.changed.emit()
+
+        def got(data: bytes) -> None:
+            if asked == self._asked:
+                self.app.visual_view.provider.pick = data
+                self._slot += 1
+                self._depth, self._depth_note = self._slot, ""
+                self.changed.emit()
+
+        def failed(error: Exception) -> None:
+            if asked == self._asked:
+                self._depth_note = tr("Не показать глубину кадра: {error}", error=error)
+                self.changed.emit()
+
+        if not self.app._call(lambda: self.app.client.improve_depth(target, DEPTH_MOMENT), got, failed):
+            self._depth_note = ""  # no hub: said by the window already
+            self.changed.emit()
 
     @Slot(str)
     def setFormat(self, canvas: str) -> None:
         """(58) «Как есть» | 9:16 | 1:1 | 16:9 - the edges drawn; only for the whole frame; (57) not with «Губы»."""
         self._canvas = canvas if canvas in {k for k, _n in FORMATS} else ""
         if self._canvas:
-            self._subject, self._lips, self._camera = "", "", ""
+            self._subject, self._lips = "", ""
+            self._camera_off()
         self._take(self._state)
 
     @Slot(str)
@@ -483,7 +683,8 @@ class EnhanceView(QObject):
         made to say it; one thing at a time with «Предмет» and «Формат», not slowed."""
         self._lips = lips if lips in {k for k, _n in LIPS} else ""
         if self._lips:
-            self._subject, self._canvas, self._camera = "", "", ""
+            self._subject, self._canvas = "", ""
+            self._camera_off()
             if self._motion in ("slow2", "slow4"):
                 self._motion = ""
         self._take(self._state)
@@ -491,10 +692,24 @@ class EnhanceView(QObject):
     @Slot(str)
     def setCamera(self, camera: str) -> None:
         """(59) «Как есть» | one of ReCamMaster's moves - the video filmed anew; one thing at a time with «Предмет»,
-        «Формат» and «Губы»."""
+        «Формат» and «Губы». (63.3ж) A video larger than its 832 × 480 comes back smaller: «×2 быстро» is set with
+        the move - one job films it anew and enlarges it back - when that part is here and no size is chosen; the
+        move taken off, the size it brought goes with it; a size the person chose stays theirs."""
+        before = self._camera
         self._camera = camera if camera in {k for k, _n in CAMERAS} and self.canCamera else ""
         if self._camera:
             self._subject, self._canvas, self._lips = "", "", ""
+            if (not before and not self._size and self._larger()
+                    and self._part("sharp").get("state") == "ready"):  # fmt: skip
+                self._size, self._camera_size = "sharp", True
+        elif self._camera_size:
+            self._size, self._camera_size = "", False
+        self._take(self._state)
+
+    @Slot(str)
+    def setCameraAmount(self, amount: str) -> None:
+        """(63.3з) How far of its way the move goes: «Полностью» | three quarters | a half | a quarter."""
+        self._amount = amount if amount in {k for k, _n in CAMERA_AMOUNTS} else "1"
         self._take(self._state)
 
     @Slot(str)
@@ -508,6 +723,33 @@ class EnhanceView(QObject):
             return
         self._voice = str(Path(path))  # as this computer writes it
         self.setLips("file")
+
+    @Slot(str)
+    def chooseSample(self, url: str) -> None:
+        """(63.3г) «Фото-образец…»: a picture of this computer of what the object is replaced with - the hub copies
+        it for the job."""
+        path = QUrl(url).toLocalFile() if url.startswith("file:") else url
+        if not path:
+            return
+        if Path(path).suffix.lower() not in SAMPLE_FILES:
+            self.app.show_error(tr("Это не картинка: подойдут {formats}",
+                                   formats=", ".join(f[1:] for f in SAMPLE_FILES)))  # fmt: skip
+            return
+        self._sample = str(Path(path))  # as this computer writes it
+        self._take(self._state)
+
+    @Slot()
+    def useFilmPhoto(self) -> None:
+        """(63.3г) «Фото товара фильма» - the film's own photo as the sample."""
+        photo = self._film_photo()
+        if photo is not None:
+            self._sample = str(photo)
+            self._take(self._state)
+
+    @Slot()
+    def clearSample(self) -> None:
+        self._sample = ""
+        self._take(self._state)
 
     @Slot(str)
     def setWords(self, words: str) -> None:
@@ -527,16 +769,66 @@ class EnhanceView(QObject):
         if not self._target or (share == self._moment and self._frame):
             return
         self._moment, self._point = share, None
+        self._outlined, self._outline_asked, self._more, self._click = False, False, [], "pick"
         self._take(self._state)
         self._fetch_frame()
 
+    @Slot(str)
+    def setClickMode(self, mode: str) -> None:
+        """(63.3в) What the next click on the frame does: picks anew | adds | takes away."""
+        self._click = mode if mode in {k for k, _n in CLICKS} else "pick"
+        self.changed.emit()
+
     @Slot(float, float)
     def pick(self, x: float, y: float) -> None:
-        """(56) The object clicked: where on the frame shown, shares of its width and height."""
+        """(56) The object clicked: where on the frame shown, shares of its width and height. (63.3б) What it picks
+        is asked of the hub at once and shown on the frame (`_outline`). (63.3в) With something picked the click
+        does what `clickMode` says: picks anew - the clicks before forgotten -, adds a thing to what is picked, or
+        takes away; MORE_CLICKS of those at most - one more is said and not taken."""
         if not self._frame:
             return
-        self._point = (min(max(float(x), 0.0), 1.0), min(max(float(y), 0.0), 1.0))
+        spot = (min(max(float(x), 0.0), 1.0), min(max(float(y), 0.0), 1.0))
+        if self._click == "pick" or self._point is None:
+            self._point, self._more = spot, []
+        elif len(self._more) >= MORE_CLICKS:
+            self.app.flash(tr("Больше щелчков не добавить: их уже {count}. Чтобы начать сначала — «Выбирает "
+                              "заново».", count=MORE_CLICKS + 1))  # fmt: skip
+            return
+        else:
+            self._more = [*self._more, (*spot, self._click == "add")]
+        self._outlined, self._outline_asked = False, False
         self._take(self._state)
+
+    def _outline(self) -> None:
+        """(63.3б; DirectorIssues, problem 30) What the click picks, before the video is made: the hub's SAM 2.1
+        looks at the frame clicked - seconds, on the processor - and its picture, the object as it is and the rest
+        darkened, takes the frame's place. Asked once for a point, when «Выделение предмета» is here; a later ask - a
+        click elsewhere, another moment - wins. Not shown - said on the frame; the click itself stays."""
+        if (self._outline_asked or self._point is None or not self._frame or self._subject not in CLICKED
+                or not self._target or self._part("select").get("state") != "ready"):  # fmt: skip
+            return
+        self._outline_asked = True
+        self._asked += 1
+        asked, target, share, (x, y) = self._asked, dict(self._target), self._moment, self._point
+        more = tuple(self._more)  # (63.3в) what the further clicks add and take away is in the picture
+        self._frame_note = tr("Смотрю, что выделится…")
+        self.changed.emit()
+
+        def got(data: bytes) -> None:
+            if asked == self._asked:
+                self.app.visual_view.provider.pick = data
+                self._slot += 1
+                self._frame, self._frame_note, self._outlined = self._slot, "", True
+                self.changed.emit()
+
+        def failed(error: Exception) -> None:
+            if asked == self._asked:
+                self._frame_note = tr("Не показать, что выделится: {error}", error=error)
+                self.changed.emit()
+
+        if not self.app._call(lambda: self.app.client.improve_outline(target, share, x, y, more), got, failed):
+            self._frame_note = ""  # no hub: said by the window already
+            self.changed.emit()
 
     def _fetch_frame(self) -> None:
         """The frame of the moment, from the hub - the one the engine will be given; a later ask wins."""
@@ -548,7 +840,8 @@ class EnhanceView(QObject):
         def got(data: bytes) -> None:
             if asked == self._asked:
                 self.app.visual_view.provider.pick = data
-                self._frame, self._frame_note = self._frame + 1, ""
+                self._slot += 1
+                self._frame, self._frame_note = self._slot, ""
                 self.changed.emit()
 
         def failed(error: Exception) -> None:
@@ -595,18 +888,24 @@ class EnhanceView(QObject):
         if not self.canStart:
             return
         spec: dict[str, Any] = {**self._target, "size": self._size or None, "motion": self._motion or None}
+        if self._stretch and self.slowed:  # (63.3а)
+            spec["stretch"] = True
         clicked = {"share": round(self._moment, 4), "x": round(self._point[0], 4),
                    "y": round(self._point[1], 4)} if self._point is not None else {}  # fmt: skip
+        if clicked and self._more:  # (63.3в) the further clicks: picked too, or taken away
+            clicked["more"] = [{"x": round(x, 4), "y": round(y, 4), "keep": keep} for x, y, keep in self._more]
         if self._subject == "select" and clicked:
             spec["select"] = clicked
         elif self._subject == "motion":  # (59) nothing clicked
             spec["draw"] = {"kind": "motion", "words": self._words.strip(), "fast": self._fast}
         elif self._subject in DRAWN and clicked:  # (58)
             spec["draw"] = {"kind": self._subject, "words": self._words.strip(), "fast": self._fast, **clicked}
+            if self._subject == "object" and self._sample:  # (63.3г) what it is replaced with - by a picture too
+                spec["draw"]["sample"] = self._sample
         elif self._canvas:
             spec["draw"] = {"kind": "edges", "canvas": self._canvas, "words": self._words.strip(), "fast": self._fast}
-        if self._camera:  # (59) its words - the video's own, the hub's
-            spec["camera"] = {"move": self._camera}
+        if self._camera:  # (59) its words - the video's own, the hub's; (63.3з) how far - unless the whole way
+            spec["camera"] = {"move": self._camera} | ({"amount": float(self._amount)} if self._amount != "1" else {})
         if self._lips == "clip":  # (57)
             spec["lips"] = {"voice": "clip"}
         elif self._lips == "file":

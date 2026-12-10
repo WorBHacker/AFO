@@ -18,6 +18,7 @@ from hub.autostart import PORTS_TRIED
 from hub.server import create_app
 from hub.settings import LLAMA_SWAP_URL_ENV, PORT_ENV, HubSettings
 from tests.test_chat import FakeProvider, default_script
+from tests.test_fetched import REPORT, cloud  # noqa: F401 - the small cloud's fixture
 
 BASE = "http://127.0.0.1:8765"
 
@@ -90,6 +91,27 @@ def test_cleaning_the_old_now_waits_long_for_the_hub(client):
     client.long_wait = long_wait
     found = client.prune_kept()
     assert waited == [True] and "removed" in found  # the old code: no long wait - the 30 s
+
+
+def test_a_file_by_its_link_through_the_client(client, cloud):  # noqa: F811 - the fixture's name
+    """63.5: the window names the fetch itself, the hub fetches the file, the window takes it away."""
+    name = "c" * 32
+    began = client.fetch_link(f"{cloud}/files/report.txt", "file", name)
+    assert began["id"] == name and began["state"] == "loading"
+    deadline = time.monotonic() + 20
+    while (done := client.fetch_state(name))["state"] == "loading":
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert done["state"] == "done" and done["name"] == "report.txt"
+    with open(done["path"], "rb") as fetched:
+        assert fetched.read() == REPORT
+    assert client.drop_fetch(name) == {"deleted": name} and not os.path.exists(done["path"])
+    with pytest.raises(HubError, match="это не ссылка на файл") as refused:
+        client.fetch_link("ftp://example.com/x")
+    assert refused.value.status == 422
+    with pytest.raises(HubError) as unknown:
+        client.fetch_state(name)
+    assert unknown.value.status == 404
 
 
 class Restarting(http.server.BaseHTTPRequestHandler):

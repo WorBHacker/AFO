@@ -54,6 +54,8 @@ from tests.test_agents import delegate, ended, profile, register, run_of
 from tests.test_attachments import b64
 from tests.test_autonomous import PLAN, Scripted, use
 from tests.test_changes import edit, wait
+from tests.test_fetched import REPORT, left
+from tests.test_fetched import cloud as link_cloud  # noqa: F401 - the small cloud, as a fixture of this name
 from tests.test_gateway import BrokeOff, Stalled, broke_off, stalled  # noqa: F401 - the stalled, broke_off fixtures
 from tests.test_goals import DEAD_END, DONE, WRITE, Cloudy, Gated, chat_with_project, set_goal, settled
 from tests.test_llama_config import FakeLlamaSwap
@@ -61,7 +63,7 @@ from tests.test_model_install import CLIP, DISTILLED, DRAW, FILM, MACHINE, FakeH
 from tests.test_model_install import hub as installs  # noqa: F401 - the installer's hub, as a fixture of this name
 from tests.test_tools import ToolProvider, hub  # noqa: F401 - the hub fixture
 from tests.test_tuning import setup, spec_server  # noqa: F401 - the tuning's fixtures
-from tests.test_ui import click, item_named, item_saying, qapp, wait_until  # noqa: F401 - the qapp fixture
+from tests.test_ui import by_link, click, item_named, item_saying, qapp, wait_until  # noqa: F401 - the qapp fixture
 from tests.test_web import fetch_call, site  # noqa: F401 - the site fixture
 
 A_TXT = tc.shell("if (Test-Path a.txt) { exit 0 } else { exit 1 }", "test -f a.txt")  # the terminal's shell (M1.7)
@@ -3166,6 +3168,89 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
         wait_until(saved, timeout=10)
         assert target.read_bytes() == before + b"x"
         assert not app.editor.dirty and quick.warnings == []
+
+
+def past_the_wizard(quick):
+    """A hub with no models opens «Первый запуск» over all: «Позже», as a person clicks it."""
+    from PySide6.QtCore import QObject
+
+    wizard = quick.window.findChild(QObject, "wizardSheet")
+    wait_until(lambda: wizard.property("opened"), timeout=10)
+    click(quick.window, item_named(quick.window.contentItem(), "wizardLater"))
+    wait_until(lambda: not wizard.property("visible"))
+
+
+def quicker_asking(monkeypatch) -> None:
+    """These windows have no events' link to the hub: it is asked how a fetch goes (app/ui/link_files.py), and soon.
+    (A window from before 63.5 has no such part: the test goes on to the button it has not either.)"""
+    import importlib.util
+
+    if importlib.util.find_spec("app.ui.link_files") is not None:
+        monkeypatch.setattr("app.ui.link_files.QUIET_S", 0.1)
+        monkeypatch.setattr("app.ui.link_files.LOOK_MS", 50)
+
+
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_a_file_by_its_link_goes_with_a_message_as_one_from_the_disk(hub, qapp, link_cloud, isolated_data_dir,  # noqa: F811
+                                                                     monkeypatch):  # fmt: skip
+    """63.5 (the user's word of 2026-12-08: «нужна поддержка облачных файлов»): a link given in the composer is a row
+    of a file at once; the hub fetches the file and the row says how far, as of a file being read; fetched, it goes
+    with the message as a file from the disk does. One still coming holds the message - it would go without the
+    file; one that did not come says why and is fetched again or cleared; a row taken away stops its fetch."""
+    from app.ui.controller import file_size
+    from tests.test_chat import FakeProvider, default_script
+
+    quicker_asking(monkeypatch)
+    hub.app.state.gateway.register(FakeProvider(default_script()))
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    with window_on(hub, qapp) as quick:
+        window, app = quick.window, quick.controller
+        root = window.contentItem()
+        past_the_wizard(quick)
+        app.chooseModel("fake/echo")
+
+        by_link(quick, "attachLink", f"{link_cloud}/drip")  # a file that comes a byte at a time
+        assert [a["phase"] for a in app.attachments] == ["reading"]  # a row at once: on the old code - no button
+        key = app.attachments[0]["key"]
+        assert app.attachments[0]["name"] == "127.0.0.1" and app.attachments[0]["note"] == "скачивается"
+        wait_until(lambda: app.attachments[0]["name"] == "drip" and " из " in app.attachments[0]["note"], timeout=10)
+        assert app.attachSummary == "Скачиваю 1 из 1"
+        # the hub's own word of it, over the events' link: how far, in the row
+        coming = {**hub.get(f"/v1/fetches/{key}").json()["fetch"], "got": 50_000, "total": 100_000}
+        app.on_event({"type": "fetch.changed", "payload": {"fetch": coming}})
+        assert app.attachments[0]["note"] == f"скачивается: {file_size(50_000)} из {file_size(100_000)}"
+        assert app.attachments[0]["percent"] == 50
+        app.send("вот файл")  # it would go without the file: held, the words back in the input
+        assert "ещё скачивается" in app.flashText and app.flashError and len(app.attachments) == 1
+        assert hub.get("/v1/conversations").json()["conversations"] == []
+        click(window, item_named(root, "removeAttachment_0"))  # not wanted: the hub stops fetching it
+        assert app.attachments == []
+        wait(lambda: hub.get(f"/v1/fetches/{key}").status_code == 404)
+        wait(lambda: left(isolated_data_dir) == [])
+
+        by_link(quick, "attachLink", f"{link_cloud}/page")  # a page, not a file: said in the row, in red
+        by_link(quick, "attachLink", f"{link_cloud}/old")
+        wait_until(lambda: [a["phase"] for a in app.attachments] == ["failed", "ready"], timeout=10)
+        assert app.attachments[0]["note"].startswith("не скачался: по ссылке открылась страница, а не файл")
+        assert item_named(root, "retryAttachment_0").property("visible")
+        assert app.attachments[1]["name"] == "report.txt" and app.attachments[1]["note"] == ""
+        assert item_named(root, "attachmentNote_1").property("text") == file_size(len(REPORT))
+        wait_until(lambda: item_named(root, "attachmentDone_1").property("visible"))  # ✓ by its name, as of one read
+        click(window, item_named(root, "retryAttachment_0"))  # «прочитать снова»: fetched again - the same page
+        wait_until(lambda: [a["phase"] for a in app.attachments] == ["failed", "ready"] and not app.bg.busy,
+                   timeout=10)  # fmt: skip
+        click(window, item_named(root, "clearUnsent"))
+        assert [a["name"] for a in app.attachments] == ["report.txt"] and app.attachSummary == ""
+
+        app.send("вот отчёт")
+        wait_until(lambda: not app.bg.busy and not app.sendingNow and app.current is not None, timeout=20)
+        sent = hub.get(f"/v1/conversations/{app.current}").json()["messages"][0]["content"]
+        assert {(b["type"], b.get("name")) for b in sent} == {("text", None), ("file", "report.txt")}
+        went = next(b for b in sent if b["type"] == "file")
+        assert went["text"].startswith("Отчёт за ноябрь") and went["size"] == len(REPORT)
+        assert app.attachments == []
+        wait(lambda: left(isolated_data_dir) == [])  # the hub keeps what went: the fetched copy is gone
+        assert quick.warnings == []
 
 
 @pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client

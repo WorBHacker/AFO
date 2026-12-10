@@ -64,6 +64,18 @@ BLOCK_TAGS = {"p", "div", "section", "article", "header", "footer", "br", "tr", 
 SKIP_TAGS = {"script", "style", "noscript", "svg", "template", "iframe", "head"}
 
 
+class Refused(ToolError):
+    """A request the web's rules refuse, or one that did not come. The message is the model's, as any ToolError's;
+    `kind` - which rule or what went wrong, for those who say it to the person in their own words (hub/fetched.py,
+    63.5): address - not an http(s) address; local - this computer or its local network; unknown - the name was not
+    found; redirects - too many; status - the site answered an error (`status`); network - it did not come."""
+
+    def __init__(self, message: str, kind: str, status: int = 0):
+        super().__init__(message)
+        self.kind = kind
+        self.status = status
+
+
 def site(url: str) -> str:
     try:
         return (urlsplit(url).hostname or "").lower()
@@ -76,7 +88,7 @@ def check_url(url: Any) -> str:
     number, a part of the name longer than a name's part may be (ВО63) - is refused in words here, before anyone
     is asked and before the request is built: each was an error of another kind further on, and ended the task."""
     if not isinstance(url, str) or not url.strip():
-        raise ToolError("`url` must be a page's address")
+        raise Refused("`url` must be a page's address", "address")
     url = url.strip()
     try:
         parts = urlsplit(url)
@@ -84,9 +96,9 @@ def check_url(url: Any) -> str:
         (host or "").encode("idna")
         httpx.URL(url)
     except (ValueError, httpx.InvalidURL) as exc:
-        raise ToolError(f"{url[:200]} is not an address: {exc}") from exc
+        raise Refused(f"{url[:200]} is not an address: {exc}", "address") from exc
     if parts.scheme not in ("http", "https") or not host:
-        raise ToolError("only http and https addresses can be read")
+        raise Refused("only http and https addresses can be read", "address")
     return url
 
 
@@ -104,20 +116,31 @@ def _local(address: str) -> bool:
     )
 
 
+def local_by_name(host: str) -> bool:
+    """This computer or its local network by the name alone, nothing looked up: «localhost», a local name's ending,
+    an address written in numbers. What is refused at once, before anything begins (63.5)."""
+    if host == "localhost" or host.endswith(LOCAL_NAMES):
+        return True
+    try:
+        return _local(host)
+    except ValueError:  # a name, not numbers: its addresses say (`addresses`)
+        return False
+
+
 def addresses(host: str, tool: str = "the web tool") -> list[str]:
     """Where a request to the host may go: the addresses its name resolves to, looked up once. This computer or its
     local network - by name or by any of its addresses - is refused; `tool` - who refuses, in the words the model
     reads (an agent's http_request goes by the same rule: the agents' audit, #2)."""
     refused = f"{host} is this computer or its local network: {tool} does not go there"
     if host == "localhost" or host.endswith(LOCAL_NAMES):
-        raise ToolError(refused)
+        raise Refused(refused, "local")
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError) as exc:  # UnicodeError: a name the resolver cannot even write
-        raise ToolError(f"{host} could not be found ({getattr(exc, 'strerror', None) or exc})") from exc
+        raise Refused(f"{host} could not be found ({getattr(exc, 'strerror', None) or exc})", "unknown") from exc
     found = list(dict.fromkeys(str(info[4][0]) for info in infos))
     if not found or any(_local(address) for address in found):
-        raise ToolError(refused)
+        raise Refused(refused, "local")
     return found
 
 
@@ -147,6 +170,31 @@ async def _get(http: httpx.AsyncClient, url: str, found: list[str]) -> AsyncIter
         finally:
             await response.aclose()
         return
+
+
+def client(timeout: float = TIMEOUT_S) -> httpx.AsyncClient:
+    """The client of a request that goes by the web's rules: no redirect followed by itself (`reach` checks each),
+    no connection kept for the next request - one made under a name never carries another (a redirect's)."""
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, headers={"User-Agent": USER_AGENT},
+                             limits=httpx.Limits(max_keepalive_connections=0))  # fmt: skip
+
+
+@asynccontextmanager
+async def reach(http: httpx.AsyncClient, url: str,
+                tool: str = "the web tool") -> AsyncIterator[tuple[str, httpx.Response]]:  # fmt: skip
+    """GET `url` by the web's rules: its name looked up once and the checked address reached (`addresses`, `pinned`),
+    each redirect checked as the address itself was, MAX_REDIRECTS at most. (Where it ended, the answer - its body
+    not read yet.) The web tool's reading of a page and the fetch of a file by its link (63.5) both go through
+    here: one rule, one code."""
+    for _ in range(MAX_REDIRECTS + 1):
+        found = await asyncio.to_thread(addresses, site(url), tool)
+        async with _get(http, url, found) as response:
+            if response.is_redirect and response.headers.get("location"):
+                url = check_url(urljoin(url, response.headers["location"]))
+                continue
+            yield url, response
+            return
+    raise Refused(f"more than {MAX_REDIRECTS} redirects", "redirects")
 
 
 class _Text(HTMLParser):
@@ -242,34 +290,20 @@ async def fetch(args: dict[str, Any], cancel: asyncio.Event | None = None) -> st
 
 
 async def _read(url: str, start: int) -> str:
-    # no connection is kept for the next request: one made under a name never carries another (a redirect's)
-    async with httpx.AsyncClient(
-        timeout=TIMEOUT_S,
-        follow_redirects=False,
-        headers={"User-Agent": USER_AGENT},
-        limits=httpx.Limits(max_keepalive_connections=0),
-    ) as http:
-        for _ in range(MAX_REDIRECTS + 1):
-            found = await asyncio.to_thread(addresses, site(url))
-            try:
-                async with _get(http, url, found) as response:
-                    if response.is_redirect and response.headers.get("location"):
-                        url = check_url(urljoin(url, response.headers["location"]))
-                        continue
-                    if response.status_code >= 400:
-                        raise ToolError(f"{url} answered {response.status_code}")
-                    kind = response.headers.get("content-type", "")
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        body += chunk
-                        if len(body) > MAX_BYTES:
-                            break
-                    encoding = response.encoding or "utf-8"
-            except httpx.HTTPError as exc:
-                raise ToolError(f"{url} could not be read: {exc}") from exc
-            break
-        else:
-            raise ToolError(f"more than {MAX_REDIRECTS} redirects")
+    async with client() as http:
+        try:
+            async with reach(http, url) as (url, response):
+                if response.status_code >= 400:
+                    raise Refused(f"{url} answered {response.status_code}", "status", response.status_code)
+                kind = response.headers.get("content-type", "")
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body += chunk
+                    if len(body) > MAX_BYTES:
+                        break
+                encoding = response.encoding or "utf-8"
+        except httpx.HTTPError as exc:
+            raise Refused(f"{url} could not be read: {exc}", "network") from exc
     raw = bytes(body[:MAX_BYTES]).decode(encoding, errors="replace")
     if "html" in kind or raw.lstrip()[:15].lower().startswith(("<!doctype html", "<html")):
         title, text = await asyncio.to_thread(page_text, raw, url)  # 0.3-0.9 s for 2 MB: not in the loop

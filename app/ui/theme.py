@@ -23,6 +23,9 @@ MODES = ["system", "light", "dark"]
 # moves (Design.md, Д1.5): "system" - as Windows says, "on", "off" - nothing moves; app.ini's ui/motion, read at the
 # start and changed from «Настройки → Вид» (Д2.3) - at once, the window is not opened again
 MOTIONS = ["system", "on", "off"]
+# liquid glass's see-through, in % (Design.md, Д13): «Настройки → Вид → Прозрачность стекла», app.ini's ui/glass - at
+# once; where words lie on the glass it is as dense as they need (palette.liquid_band) whatever the share
+GLASS_MIN, GLASS_MAX, GLASS_STEP, GLASS_DEFAULT = 10, 60, 5, 35
 SPI_GETCLIENTAREAANIMATION = 0x1042
 
 
@@ -42,6 +45,17 @@ def system_animates() -> bool:
     if not ctypes.windll.user32.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(found), 0):
         return True
     return bool(found.value)
+
+
+def glass_share(value) -> int:
+    """A share of liquid glass's see-through as the window keeps it: a whole number of % within the slider's bounds, on
+    its steps; the default where the value is none (a hand-edited app.ini too)."""
+    try:
+        share = round(float(str(value).strip().rstrip("%")))
+    except ValueError:
+        return GLASS_DEFAULT
+    share = min(GLASS_MAX, max(GLASS_MIN, share))
+    return GLASS_MIN + round((share - GLASS_MIN) / GLASS_STEP) * GLASS_STEP
 
 
 def qml_colour(value: str) -> str:
@@ -87,10 +101,12 @@ def pick_font(families: list[str]) -> str:
 class Theme(QObject):
     changed = Signal()
     motionChanged = Signal()
+    glassChanged = Signal()
 
-    def __init__(self, mode: str = "system", motion: str = "system", parent=None):
+    def __init__(self, mode: str = "system", motion: str = "system", parent=None, glass=GLASS_DEFAULT):
         super().__init__(parent)
         self._mode = mode if mode in MODES else "system"
+        self._glass = glass_share(glass)
         self._ui_font = pick_font(palette.UI_FONTS)
         self._mono_font = pick_font(palette.MONO_FONTS)
         self._sizes = {kind: constants(f"Sizes_{kind}", values, self) for kind, values in palette.SIZES.items()}
@@ -115,6 +131,11 @@ class Theme(QObject):
             chosen = palette.LIGHT if hints.colorScheme() == Qt.ColorScheme.Light else palette.DARK
         palette.use(chosen)
         self._colours = qml_palette(chosen)
+        # drawn by graphics faint words are drawn as muted: over Windows' glass they would not read at 4.5:1 with a
+        # white desktop behind it - and the Studio's form stands there too (Д7.4); on liquid glass the band its
+        # brightness is held in for them would be all but the old tint (Д13)
+        if self._effects:
+            self._colours["faint"] = self._colours["muted"]
         self.changed.emit()
 
     def _set_motion(self, motion: str) -> None:
@@ -214,10 +235,34 @@ class Theme(QObject):
     @Property(bool, constant=True)
     def effects(self) -> bool:
         """Drawn by graphics, not by the processor (Design.md, Д7.1): what only graphics draws comes so - a video by
-        Qt's VideoOutput (Д6.8), later the live glass. One for the run: the drawing is chosen before the window."""
+        Qt's VideoOutput (Д6.8), the live glass, liquid (Д7.2, Д11). One for the run: the drawing is chosen before the
+        window."""
         return self._effects
 
     @Property(str, notify=motionChanged)
     def motion(self) -> str:
         """The setting itself: system, on, off."""
         return self._motion
+
+    @Slot(int)
+    def setGlass(self, share: int) -> None:
+        share = glass_share(share)
+        if share != self._glass:
+            self._glass = share
+            self.glassChanged.emit()
+
+    @Property(int, notify=glassChanged)
+    def glass(self) -> int:
+        """Liquid glass's see-through where no words lie on it, in % (Design.md, Д13): GLASS_MIN to GLASS_MAX."""
+        return self._glass
+
+    @Property(list, notify=changed)
+    def glassBand(self) -> list:
+        """Where words lie on liquid glass its brightness, in linear light, is held within [low, high]
+        (palette.liquid_band)."""
+        return list(palette.current().liquid_band)
+
+    @Property("QVariantMap", constant=True)
+    def glassBounds(self) -> dict:
+        """The slider's: from, to, step (Д13)."""
+        return {"from": GLASS_MIN, "to": GLASS_MAX, "step": GLASS_STEP}

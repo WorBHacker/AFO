@@ -104,6 +104,52 @@ Item {
         onChosen: (id) => Films.setVoice(id)
     }
 
+    // (63.2а) a level of the film's mix: its name, the slider - whole dB around the usual level -, the level in
+    // words. The hub is told once the slider rests, not at each step of its way
+    component Level: Row {
+        id: level
+        property string name: ""
+        property real db: 0
+        property alias slider: levelSlider
+        signal chosen(real db)
+        spacing: Theme.gap.lg
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            width: 96
+            elide: Text.ElideRight
+            text: level.name
+            color: Theme.p.text
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
+        }
+        Slider {
+            id: levelSlider
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(80, level.width - 96 - 132 - 2 * level.spacing)
+            from: -12
+            to: 12
+            stepSize: 1
+            snapMode: Slider.SnapAlways
+            value: level.db
+            Accessible.name: level.name
+            onMoved: levelRests.restart()
+            Timer {
+                id: levelRests
+                interval: 300
+                onTriggered: level.chosen(levelSlider.value)
+            }
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            width: 132
+            elide: Text.ElideRight
+            text: Films.levelText(levelSlider.value)
+            color: Theme.p.text_soft
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
+        }
+    }
+
     // 53.6: the sound added to the film when it is joined - the narrator, the music - and the parts of the engine
     // of sound that make it: each fetched once, by a click here. What is chosen goes to the hub at once; the
     // music's description - when the sheet closes.
@@ -113,17 +159,22 @@ Item {
 
         function openUp() {
             musicWords.text = Films.musicWords
+            bedWords.text = Films.bedWords
             open()
         }
 
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(560, parent ? parent.width - 40 : 560)
+        height: Math.min(implicitHeight, parent ? parent.height - 40 : implicitHeight)
         padding: 20
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
-        onClosed: Films.setMusicWords(musicWords.text)
+        onClosed: {
+            Films.setMusicWords(musicWords.text)
+            Films.setBedWords(bedWords.text)
+        }
         Overlay.modal: Rectangle { color: Theme.p.scrim }
         background: Rectangle {
             radius: Theme.radius.xl
@@ -131,150 +182,280 @@ Item {
             border.color: Theme.p.hairline_strong
             SoftShadow {}
         }
-        contentItem: Column {
-            spacing: Theme.gap.lg
-            Text {
-                text: qsTr("Звук фильма")
-                color: Theme.p.text
-                font.family: Theme.uiFont
-                font.pixelSize: Theme.font.xl
-                font.weight: Font.DemiBold
-            }
-            Label { text: qsTr("Диктор") }
-            Chip {
-                id: voiceChip
-                objectName: "filmVoice"
-                text: Films.voiceName
-                enabled: !Films.busy
-                onClicked: { voiceMenu.anchor = voiceChip; voiceMenu.open() }
-            }
-            Note {
-                width: soundSheet.availableWidth
-                text: qsTr("Текст диктора пишет режиссёр вместе со сценарием — по реплике на сцену, на языке идеи. У готового сценария впишите реплики сами («Изменить» у сцены) или перепишите сценарий.")
-                color: Theme.p.faint
-            }
-            Label { text: qsTr("Музыка") }
-            Segmented {
-                objectName: "filmMusic"
-                width: soundSheet.availableWidth
-                enabled: !Films.busy
-                options: Films.musics
-                value: Films.music
-                onPicked: (id) => {
-                    if (id === "file" && !Films.hasMusicFile)
-                        musicDialog.open()
-                    else
-                        Films.setMusic(id)
-                }
-            }
-            Area {
-                id: musicWords
-                edit.objectName: "filmMusicWords"
-                visible: Films.music === "made"
-                enabled: !Films.busy
-                width: soundSheet.availableWidth
-                height: 48
-                placeholder: qsTr("Какая музыка, по-английски: calm warm piano, slow. Пусто — режиссёр предложит сам вместе со сценарием")
-            }
-            Row {
-                visible: Films.music === "file"
+        // (63.2а) taller than the window - it scrolls, as «Улучшить ролик» does
+        contentItem: Flickable {
+            implicitHeight: soundBody.height
+            contentHeight: soundBody.height
+            interactive: contentHeight > height
+            clip: interactive
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}
+
+            Column {
+                id: soundBody
+                width: parent.width
                 spacing: Theme.gap.lg
                 Text {
-                    objectName: "filmMusicFile"
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(implicitWidth, soundSheet.availableWidth - 170)
-                    elide: Text.ElideMiddle
-                    text: Films.musicFileName
-                    color: Theme.p.text_soft
+                    text: qsTr("Звук фильма")
+                    color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
+                    font.pixelSize: Theme.font.xl
+                    font.weight: Font.DemiBold
                 }
-                PlainButton {
-                    objectName: "filmMusicOther"
+                Label { text: qsTr("Диктор") }
+                Chip {
+                    id: voiceChip
+                    objectName: "filmVoice"
+                    text: Films.voiceName
                     enabled: !Films.busy
-                    text: qsTr("Другой файл…")
-                    onClicked: musicDialog.open()
+                    onClicked: { voiceMenu.anchor = voiceChip; voiceMenu.open() }
                 }
-            }
-            Note {
-                width: soundSheet.availableWidth
-                text: qsTr("Музыка идёт под всем роликом и становится тише, пока говорит диктор. Свой файл короче ролика повторяется.")
-                color: Theme.p.faint
-            }
-            Label { text: qsTr("Что для этого нужно") }
-            Repeater {
-                model: Films.soundParts
-                delegate: Item {
-                    id: part
-                    required property var modelData
-                    objectName: "soundPart_" + part.modelData.id
+                AudioPlayer {  // (63.2б) the voice heard at once: the clip it reads by, some ten seconds of it
+                    objectName: "filmVoiceSample"
+                    visible: Films.voiceSample !== ""
                     width: soundSheet.availableWidth
-                    height: 38
-                    Column {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - partDo.width - 12
-                        spacing: Theme.gap.xxs
-                        Text {
-                            width: parent.width
-                            elide: Text.ElideRight
-                            text: part.modelData.name + " — " + part.modelData.about
-                            color: Theme.p.text
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.sm
-                        }
-                        Text {
-                            objectName: "soundNote_" + part.modelData.id
-                            width: parent.width
-                            elide: Text.ElideRight
-                            text: part.modelData.note
-                            color: part.modelData.failed ? Theme.p.error : Theme.p.faint
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.xs
-                        }
+                    source: Films.voiceSample
+                }
+                Note {
+                    width: soundSheet.availableWidth
+                    text: qsTr("Текст диктора пишет режиссёр вместе со сценарием — по реплике на сцену, на языке идеи. У готового сценария впишите реплики сами («Изменить» у сцены) или перепишите сценарий.")
+                    color: Theme.p.faint
+                }
+                // (63.2в) the narrator's pace: its lines go slower or faster than the voice reads, its pitch the same
+                Label { text: qsTr("Темп диктора"); visible: tempoSwitch.visible }
+                Segmented {
+                    id: tempoSwitch
+                    objectName: "filmTempo"
+                    visible: Films.voice !== ""
+                    width: soundSheet.availableWidth
+                    enabled: !Films.busy
+                    options: Films.tempos
+                    value: Films.tempo
+                    onPicked: (id) => Films.setTempo(id)
+                }
+                OnOff {  // (63.2з) the narrator's lines drawn into the picture, each phrase while it is said
+                    objectName: "filmSubtitles"
+                    visible: Films.voice !== ""
+                    text: qsTr("Субтитры")
+                    enabled: !Films.busy
+                    checked: Films.subtitles
+                    onSwitched: (on) => Films.setSubtitles(on)
+                }
+                Note {
+                    visible: Films.voice !== "" && Films.subtitles
+                    width: soundSheet.availableWidth
+                    text: qsTr("Слова диктора появятся внизу кадра, пока он их говорит, — прямо в картинке ролика: их увидят в любом плеере и мессенджере. Нажмите «Собрать ролик».")
+                    color: Theme.p.faint
+                }
+                Label { text: qsTr("Музыка") }
+                Segmented {
+                    objectName: "filmMusic"
+                    width: soundSheet.availableWidth
+                    enabled: !Films.busy
+                    options: Films.musics
+                    value: Films.music
+                    onPicked: (id) => {
+                        if (id === "file" && !Films.hasMusicFile)
+                            musicDialog.open()
+                        else
+                            Films.setMusic(id)
                     }
-                    Row {
-                        id: partDo
-                        anchors.right: parent.right
+                }
+                Area {
+                    id: musicWords
+                    edit.objectName: "filmMusicWords"
+                    visible: Films.music === "made"
+                    enabled: !Films.busy
+                    width: soundSheet.availableWidth
+                    height: 48
+                    placeholder: qsTr("Какая музыка, по-английски: calm warm piano, slow. Пусто — режиссёр предложит сам вместе со сценарием")
+                }
+                Row {  // (63.2б) the music made now and heard, before the film is joined
+                    visible: Films.music === "made"
+                    spacing: Theme.gap.lg
+                    PlainButton {
+                        id: tuneButton
+                        objectName: "filmTune"
                         anchors.verticalCenter: parent.verticalCenter
-                        PlainButton {
-                            objectName: "soundGet_" + part.modelData.id
-                            visible: part.modelData.state === "missing"
-                            iconName: "download"
-                            text: part.modelData.getText
-                            onClicked: Films.getSound(part.modelData.id)
+                        enabled: Films.tuneMaking || Films.canTune
+                        kind: Films.tuneMaking ? "danger" : "plain"
+                        iconName: Films.tuneMaking ? "stop" : "play"
+                        text: Films.tuneMaking ? qsTr("Стоп") : qsTr("Сделать и послушать")
+                        onClicked: Films.tuneMaking ? Films.stop() : Films.tune(musicWords.text)
+                    }
+                    Text {
+                        objectName: "filmTuneNote"
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, soundSheet.availableWidth - tuneButton.width - parent.spacing)
+                        elide: Text.ElideRight
+                        text: Films.tuneNote
+                        color: Theme.p.faint
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.sm
+                    }
+                }
+                AudioPlayer {
+                    objectName: "filmTunePlayer"
+                    visible: Films.music === "made" && Films.tuneSource !== ""
+                    width: soundSheet.availableWidth
+                    source: Films.tuneSource
+                }
+                Row {
+                    visible: Films.music === "file"
+                    spacing: Theme.gap.lg
+                    Text {
+                        objectName: "filmMusicFile"
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, soundSheet.availableWidth - 170)
+                        elide: Text.ElideMiddle
+                        text: Films.musicFileName
+                        color: Theme.p.text_soft
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.sm
+                    }
+                    PlainButton {
+                        objectName: "filmMusicOther"
+                        enabled: !Films.busy
+                        text: qsTr("Другой файл…")
+                        onClicked: musicDialog.open()
+                    }
+                }
+                PlainButton {  // (63.5) the film's own music from a cloud by its share link, or by any address of one
+                    objectName: "filmMusicLinkButton"
+                    kind: "quiet"
+                    iconName: "link"
+                    maxWidth: soundSheet.availableWidth
+                    busy: Films.linkComing !== ""
+                    enabled: !busy && !Films.busy
+                    text: busy ? Films.linkComing : qsTr("Музыка по ссылке…")
+                    onClicked: filmMusicLink.openUp()
+                    LinkDialog {
+                        id: filmMusicLink
+                        objectName: "filmMusicLink"
+                        heading: qsTr("Своя музыка по ссылке")
+                        onTaken: (link) => Films.byLink("music", link)
+                    }
+                }
+                Note {
+                    width: soundSheet.availableWidth
+                    text: qsTr("Музыка идёт под всем роликом и становится тише, пока говорит диктор. Свой файл короче ролика повторяется.")
+                    color: Theme.p.faint
+                }
+                // (63.2ж) one sound of the surroundings under the whole film, as the music is
+                Label { text: qsTr("Фон") }
+                Area {
+                    id: bedWords
+                    edit.objectName: "filmBedWords"
+                    enabled: !Films.busy
+                    width: soundSheet.availableWidth
+                    height: 48
+                    placeholder: qsTr("Что слышно вокруг весь ролик, по-английски: steady rain on a street. Пусто — без фона")
+                }
+                Note {
+                    width: soundSheet.availableWidth
+                    text: qsTr("Один звук места — дождь, улица, лес — идёт под всеми сценами, чтобы он не пропадал от сцены к сцене. Нужна часть «Звуки сцен».")
+                    color: Theme.p.faint
+                }
+                // (63.2а) how loud the music and the scenes' sounds are in the joined film
+                Label { text: qsTr("Громкость в ролике") }
+                Level {
+                    objectName: "filmMusicLevel"
+                    slider.objectName: "filmMusicDb"
+                    width: soundSheet.availableWidth
+                    enabled: !Films.busy
+                    name: qsTr("Музыка")
+                    db: Films.musicDb
+                    onChosen: (db) => Films.setMusicDb(db)
+                }
+                Level {
+                    objectName: "filmEffectsLevel"
+                    slider.objectName: "filmEffectsDb"
+                    width: soundSheet.availableWidth
+                    enabled: !Films.busy
+                    name: qsTr("Звуки сцен")
+                    db: Films.effectsDb
+                    onChosen: (db) => Films.setEffectsDb(db)
+                }
+                Note {
+                    width: soundSheet.availableWidth
+                    text: qsTr("Диктор всегда слышнее остального. Сделанный звук остаётся — после перемены нажмите «Собрать ролик»: он только сведётся заново, это секунды.")
+                    color: Theme.p.faint
+                }
+                Label { text: qsTr("Что для этого нужно") }
+                Repeater {
+                    model: Films.soundParts
+                    delegate: Item {
+                        id: part
+                        required property var modelData
+                        objectName: "soundPart_" + part.modelData.id
+                        width: soundSheet.availableWidth
+                        height: 38
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - partDo.width - 12
+                            spacing: Theme.gap.xxs
+                            Text {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                text: part.modelData.name + " — " + part.modelData.about
+                                color: Theme.p.text
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                            }
+                            Text {
+                                objectName: "soundNote_" + part.modelData.id
+                                width: parent.width
+                                elide: Text.ElideRight
+                                text: part.modelData.note
+                                color: part.modelData.failed ? Theme.p.error : Theme.p.faint
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.xs
+                            }
                         }
-                        PlainButton {
-                            objectName: "soundStop_" + part.modelData.id
-                            visible: part.modelData.state === "loading"
-                            kind: "danger"
-                            iconName: "stop"
-                            text: qsTr("Стоп")
-                            onClicked: Films.stopSound(part.modelData.id)
-                        }
-                        IconButton {
-                            objectName: "soundRemove_" + part.modelData.id
-                            visible: part.modelData.state === "ready"
-                            iconName: "trash"
-                            tip: qsTr("Удалить с диска")
-                            enabled: !Films.busy
-                            onClicked: Films.removeSound(part.modelData.id)
+                        Row {
+                            id: partDo
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            PlainButton {
+                                objectName: "soundGet_" + part.modelData.id
+                                visible: part.modelData.state === "missing"
+                                iconName: "download"
+                                text: part.modelData.getText
+                                onClicked: Films.getSound(part.modelData.id)
+                            }
+                            PlainButton {
+                                objectName: "soundStop_" + part.modelData.id
+                                visible: part.modelData.state === "loading"
+                                kind: "danger"
+                                iconName: "stop"
+                                text: qsTr("Стоп")
+                                onClicked: Films.stopSound(part.modelData.id)
+                            }
+                            IconButton {
+                                objectName: "soundRemove_" + part.modelData.id
+                                visible: part.modelData.state === "ready"
+                                iconName: "trash"
+                                tip: qsTr("Удалить с диска")
+                                enabled: !Films.busy
+                                onClicked: Films.removeSound(part.modelData.id)
+                            }
                         }
                     }
                 }
-            }
-            Note {
-                width: soundSheet.availableWidth
-                visible: !Films.soundEngine
-                text: qsTr("С первой частью скачается и сама программа звука audio.cpp — до 1 ГБ. Звук делается на этом компьютере, в облако ничего не уходит.")
-                color: Theme.p.faint
-            }
-            Row {
-                anchors.right: parent.right
-                PlainButton {
-                    objectName: "soundDone"
-                    kind: "primary"
-                    text: qsTr("Готово")
-                    onClicked: soundSheet.close()
+                Note {
+                    width: soundSheet.availableWidth
+                    visible: !Films.soundEngine
+                    text: qsTr("С первой частью скачается и сама программа звука audio.cpp — до 1 ГБ. Звук делается на этом компьютере, в облако ничего не уходит.")
+                    color: Theme.p.faint
+                }
+                Row {
+                    anchors.right: parent.right
+                    PlainButton {
+                        objectName: "soundDone"
+                        kind: "primary"
+                        text: qsTr("Готово")
+                        onClicked: soundSheet.close()
+                    }
                 }
             }
         }
@@ -295,18 +476,46 @@ Item {
         property string mode: ""
         property string length: ""
         property var modes: []
+        property var takes: []  // 63.1а: the scene's takes, and which of them it has
+        property string take: ""
+        property string chosen: ""  // the take just chosen here, until the hub says the scene is it
+        property string proposed: ""  // 63.1б: the description the look proposed for a scene written by hand
+        property string said: ""  // (63.2в) the scene's line as the hub keeps it
 
         function openFor(card) {
             n = card.n
             mode = card.mode
             length = card.length
+            takes = card.takes
+            take = card.take
+            chosen = ""
+            proposed = card.proposed
+            sceneWish.text = ""
+            sceneScroll.contentY = 0
             modes = Films.sceneModes(card.n)
             sceneWords.text = card.words
             scenePrompt.text = card.prompt
             sceneSound.text = card.sound
             sceneSay.text = card.say
+            said = card.say
             sceneSpeaks.checked = card.speaks
             open()
+        }
+        // 63.1а: another take chosen in the open sheet - the scene is that take now. What is the take's own comes
+        // with it - the description it was filmed from, what the look proposed; what the person has typed or
+        // switched in the sheet meanwhile stays theirs
+        Connections {
+            target: Films
+            enabled: sceneSheet.opened && sceneSheet.chosen !== ""
+            function onScenesChanged() {
+                const card = Films.scenes.find((c) => c.n === sceneSheet.n)
+                if (card && card.take === sceneSheet.chosen) {
+                    sceneSheet.chosen = ""
+                    sceneSheet.takes = card.takes
+                    sceneSheet.proposed = card.proposed
+                    scenePrompt.text = card.prompt
+                }
+            }
         }
 
         parent: Overlay.overlay
@@ -332,6 +541,44 @@ Item {
                 font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
+            // (63.1) the scene's fields scroll when they are taller than the window - a film with sound, a narrator,
+            // takes and a wish no longer fits it; the sheet's name and its buttons stay where they are
+            Flickable {
+                id: sceneScroll
+                objectName: "sceneScroll"
+                width: sceneSheet.availableWidth
+                height: Math.min(sceneFields.height,
+                                 Math.max(160, (sceneSheet.parent ? sceneSheet.parent.height : 720) - 190))
+                contentHeight: sceneFields.height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ThinScrollBar {}
+            Column {
+                id: sceneFields
+                width: sceneScroll.width
+                spacing: Theme.gap.lg
+            Label { text: qsTr("Дубли"); visible: sceneTakes.visible }
+            Segmented {  // 63.1а: another take chosen is the scene's clip, with the description it was filmed from
+                id: sceneTakes
+                objectName: "sceneTakes"
+                visible: sceneSheet.takes.length > 1
+                width: sceneSheet.availableWidth
+                options: sceneSheet.takes
+                value: sceneSheet.take
+                onPicked: (id) => {
+                    if (id === sceneSheet.take)
+                        return
+                    sceneSheet.take = id  // lit at once; the sheet takes the take's own description when it comes
+                    sceneSheet.chosen = id
+                    Films.chooseTake(sceneSheet.n, id)
+                }
+            }
+            Note {
+                visible: sceneTakes.visible
+                width: sceneSheet.availableWidth
+                text: qsTr("Сцена останется с выбранным дублем и его описанием. Сцены, которые её продолжают, нужно будет переснять.")
+                color: Theme.p.faint
+            }
             Label { text: qsTr("Что происходит") }
             Area {
                 id: sceneWords
@@ -345,6 +592,45 @@ Item {
                 edit.objectName: "scenePrompt"
                 width: sceneSheet.availableWidth
                 height: 110
+            }
+            Note {  // 63.1б: the description is the person's own - what the look would film by is said, not done
+                id: sceneProposed
+                objectName: "sceneProposed"
+                visible: sceneSheet.proposed !== ""
+                width: sceneSheet.availableWidth
+                text: qsTr("Вы писали описание сами, поэтому проверка его не меняла. Она предлагает: %1").arg(sceneSheet.proposed)
+            }
+            PlainButton {
+                objectName: "sceneShootProposed"
+                visible: sceneProposed.visible
+                text: qsTr("Переснять по описанию режиссёра")
+                onClicked: {
+                    Films.shootProposed(sceneSheet.n)
+                    sceneSheet.close()
+                }
+            }
+            Label { text: qsTr("Изменить словами") }
+            Row {  // 63.1д: what to change, in the person's own language - the director writes the description anew
+                width: sceneSheet.availableWidth
+                spacing: Theme.gap.md
+                Area {
+                    id: sceneWish
+                    edit.objectName: "sceneWish"
+                    width: parent.width - sceneRewrite.width - parent.spacing
+                    height: 40
+                    placeholder: qsTr("Что изменить — режиссёр сам перепишет описание")
+                }
+                PlainButton {
+                    id: sceneRewrite
+                    objectName: "sceneRewrite"
+                    anchors.verticalCenter: sceneWish.verticalCenter
+                    text: qsTr("Переписать")
+                    enabled: sceneWish.text.trim() !== ""
+                    onClicked: {
+                        Films.rewriteScene(sceneSheet.n, sceneWish.text)
+                        sceneSheet.close()
+                    }
+                }
             }
             Label { text: qsTr("Звук: что слышно (по-английски)"); visible: sceneSound.visible }
             Area {  // 52.6: a film with sound
@@ -366,6 +652,21 @@ Item {
                 width: sceneSheet.availableWidth
                 height: 48
                 placeholder: qsTr("Пусто — диктор в этой сцене молчит. Около 11 знаков на секунду сцены")
+            }
+            Note {  // (63.2г) a line longer than its scene - said here, before the film is joined
+                objectName: "sceneSayNote"
+                visible: sceneSay.visible && text !== ""
+                width: sceneSheet.availableWidth
+                text: sceneSheet.opened ? Films.sayNote(sceneSheet.n, sceneSay.text, sceneSheet.length,
+                                                        sceneSpeaks.checked) : ""
+                color: Theme.p.warn
+            }
+            PlainButton {  // (63.2в) the line as it is kept, read once more - another reading at the next join
+                objectName: "sceneSayAgain"
+                visible: sceneSay.visible && sceneSheet.said !== ""
+                enabled: !Films.busy && sceneSay.text.trim() === sceneSheet.said
+                text: qsTr("Озвучить заново")
+                onClicked: Films.sayAgain(sceneSheet.n)
             }
             OnOff {  // 57.4: the line said by the person in the frame - «Губы под голос» when the film is joined
                 id: sceneSpeaks
@@ -401,6 +702,8 @@ Item {
                 text: qsTr("Изменилось описание, звук, начало или длина — сцену нужно переснять, а с ней и те, что её продолжают. Реплика диктора пересъёмки не требует — только «Собрать ролик» заново.")
                 color: Theme.p.faint
             }
+            }  // sceneFields
+            }  // sceneScroll
             Row {
                 anchors.right: parent.right
                 spacing: Theme.gap.md
@@ -479,6 +782,23 @@ Item {
                         iconName: "image"
                         text: qsTr("Выбрать фото…")
                         onClicked: photoDialog.open()
+                    }
+                    PlainButton {  // (63.5) the photo from a cloud by its share link, or by any address of a picture
+                        objectName: "filmPhotoLinkButton"
+                        visible: !Films.hasPhoto
+                        kind: "quiet"
+                        iconName: "link"
+                        maxWidth: parent.width
+                        busy: Films.linkComing !== ""
+                        enabled: !busy
+                        text: busy ? Films.linkComing : qsTr("Фото по ссылке…")
+                        onClicked: filmPhotoLink.openUp()
+                        LinkDialog {
+                            id: filmPhotoLink
+                            objectName: "filmPhotoLink"
+                            heading: qsTr("Фото товара по ссылке")
+                            onTaken: (link) => Films.byLink("photo", link)
+                        }
                     }
                     Row {
                         objectName: "filmPhotoShown"
@@ -578,9 +898,23 @@ Item {
                     checked: Films.checks
                     onSwitched: (on) => Films.setChecks(on)
                 }
+                Segmented {  // 63.1г: a bad take is filmed anew - or only marked, and nothing is filmed twice
+                    objectName: "filmRetakes"
+                    visible: Films.checks
+                    enabled: !Films.busy
+                    options: Films.retakeChoices
+                    value: Films.retakes
+                    onPicked: (id) => Films.setRetakes(id)
+                }
+                Note {  // what the retakes cost: how many there were and how long they took
+                    objectName: "filmChecksTime"
+                    visible: Films.checks && text !== ""
+                    text: Films.checksTime
+                    color: Theme.p.faint
+                }
                 FoldNote {
                     objectName: "filmChecksNote"
-                    text: qsTr("Режиссёр смотрит шесть кадров каждой снятой сцены и фото товара. Брак — товар не тот, нет движения, искажения, ушёл цвет — переснимается с исправленным описанием, не больше двух раз. Облачной модели кадры уходят в облако.")
+                    text: qsTr("Режиссёр смотрит шесть кадров каждой снятой сцены и фото товара. Брак — товар не тот, нет движения, искажения, ушёл цвет — переснимается с исправленным описанием, не больше двух раз. «Только отмечать» — режиссёр говорит, что не так, и ничего не переснимает. Облачной модели кадры уходят в облако.")
                 }
                 OnOff {  // 52.6: a video model that films with sound
                     id: filmSound
@@ -614,6 +948,22 @@ Item {
                     options: Films.joints
                     value: Films.joint
                     onPicked: (id) => Films.setJoint(id)
+                }
+                Label { text: qsTr("После сборки"); visible: filmAfter.visible }
+                Segmented {  // 63.1к: the joined film improved by itself - twice as large, smoother, or both
+                    id: filmAfter
+                    objectName: "filmAfter"
+                    visible: Films.hasScenes && Films.hasFilm
+                    enabled: !Films.busy
+                    width: parent.width
+                    options: Films.afterChoices
+                    value: Films.after
+                    onPicked: (id) => Films.setAfter(id)
+                }
+                Note {
+                    visible: filmAfter.visible && Films.after !== ""
+                    text: qsTr("Собранный ролик сам уйдёт в «Улучшить…» и встанет в очередь «Студии». Нужны части «Улучшить ролик».")
+                    color: Theme.p.faint
                 }
                 PlainButton {
                     objectName: "filmDelete"
@@ -799,6 +1149,14 @@ Item {
                         tip: card.modelData.shootText
                         enabled: !Films.busy
                         onClicked: Films.shootScene(card.modelData.n)
+                    }
+                    IconButton {  // 63.1в: the director looks at the take as it lies - nothing is filmed anew
+                        objectName: "filmLook_" + card.modelData.n
+                        iconName: "shield"
+                        tip: qsTr("Проверить сцену: режиссёр посмотрит дубль и скажет, годится ли он. Пересъёмки не будет")
+                        visible: card.modelData.filmed && card.modelData.status === "done"
+                        enabled: !Films.busy
+                        onClicked: Films.lookScene(card.modelData.n)
                     }
                 }
             }

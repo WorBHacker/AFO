@@ -2,6 +2,7 @@
 history and a streamed answer (no QML warnings allowed). Offscreen, software scene graph."""
 
 import base64
+import contextlib
 import copy
 import hashlib
 import itertools
@@ -12,6 +13,7 @@ import shutil
 import struct
 import sys
 import time
+import types
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
@@ -310,6 +312,12 @@ PRESETS = {
 }
 
 
+def fetching(fetch_id, state="loading", **said):
+    """A file's fetch by its link as the hub tells it (63.5; hub/fetched.py `shown`)."""
+    return {"id": fetch_id, "url": "", "kind": "file", "name": "", "got": 0, "total": 0, "state": state, "error": "",
+            "path": "", "picture": False, **said}  # fmt: skip
+
+
 class FakeClient:
     token = "t"
     base_url = "http://127.0.0.1:8765"
@@ -415,7 +423,9 @@ class FakeClient:
         self.visual_rungs = {}  # the rung each model came out on here (29.4б)
         self.visual_owns = {}  # each model's own settings (portion 5)
         self.visual_videos = []  # the video models (29.8)
+        self.fetch_calls = []  # a file by its link (63.5): ("link", url, kind, id), ("drop", id)
         self.film_calls = []  # «Режиссёр» (50.9)
+        self.card_other = None  # (63.1з) who else holds the graphics card, as the hub says with «Снять»
         self.films_list = []
         self.sound_calls = []  # a film's added sound (53.6): the engine's parts
         self.piece_list = []  # the Studio's «Аудио» (portion 5): its pieces, the newest first
@@ -432,6 +442,9 @@ class FakeClient:
         }  # fmt: skip
         self.enhance_calls = []  # «Улучшить ролик» (54.6): its parts
         self.frame_calls, self.frame = [], PICTURE  # (56) the frames asked to click the object on
+        # (63.3б) the looks at what a click picks: the picture given (none - the frame itself), or what is refused
+        self.outline_calls, self.outline, self.outline_error, self.outline_more = [], b"", "", []
+        self.depth_calls, self.depth, self.depth_error = [], b"", ""  # (63.3е) the looks at a frame's depth
         self.enhance_state = {"parts": [
             {"id": "smooth", "name": "Плавность", "about": "RIFE 4.26: 60 кадров в секунду и замедление в 2 и 4 раза",
              "size": 33555661, "state": "ready", "why": ""},
@@ -742,7 +755,7 @@ class FakeClient:
                "status": "queued", "width": 832, "height": 480, "frames": 49, "fps": 24, "seed": 7, "error": "",
                "seconds": None, "file": ""}  # fmt: skip
         self.visual_jobs_list.insert(0, job)
-        return {"job": job}
+        return {"job": job, "card": self.card_other}  # (63.1з)
 
     def visual_draw(self, spec):
         self.visual_calls.append(("draw", spec))
@@ -799,6 +812,19 @@ class FakeClient:
     def improve_frame(self, target, share):  # (56) the frame «Только предмет» is clicked on
         self.frame_calls.append((target, share))
         return self.frame
+
+    def improve_depth(self, target, share):  # (63.3е) a frame's depth: what «Перерисовать всё» draws by
+        self.depth_calls.append((target, share))
+        if self.depth_error:
+            raise HubError(self.depth_error)
+        return self.depth or self.frame
+
+    def improve_outline(self, target, share, x, y, more=()):  # (63.3б) what the click picks, shown on that frame
+        self.outline_calls.append((target, share, x, y))
+        self.outline_more.append(list(more))  # (63.3в) the further clicks it was asked with
+        if self.outline_error:
+            raise HubError(self.outline_error)
+        return self.outline or self.frame
 
     def enhance(self):
         return copy.deepcopy(self.enhance_state)
@@ -869,10 +895,25 @@ class FakeClient:
     def update_film(self, film_id, fields):
         self.film_calls.append(("update", film_id, fields))
         kept = {k: v for k, v in fields.items() if k in ("idea", "seconds", "shape", "fade", "checks", "sound",
-                                                         "voice", "music", "music_words", "director")}  # fmt: skip
+                                                         "voice", "music", "music_words", "director",
+                                                         "retakes", "after",
+                                                         "music_db", "effects_db", "voice_tempo",
+                                                         "subtitles", "bed_words")}  # fmt: skip
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
+
+    def fetch_link(self, url, kind="file", fetch_id=""):
+        """A file by its link (63.5): begun - the test says how it goes on, as the hub would (`fetch.changed`)."""
+        self.fetch_calls.append(("link", url, kind, fetch_id))
+        return fetching(fetch_id, url=url, kind=kind)
+
+    def fetch_state(self, fetch_id):
+        return fetching(fetch_id)
+
+    def drop_fetch(self, fetch_id):
+        self.fetch_calls.append(("drop", fetch_id))
+        return {"deleted": fetch_id}
 
     def sound(self):
         return copy.deepcopy(self.sound_state)
@@ -892,6 +933,19 @@ class FakeClient:
 
     def remove_sound(self, part):
         return self._sound_part("remove", part, state="missing", got=0)
+
+    def tune_film(self, film_id):  # (63.2б) «Сделать и послушать»: made already (`tunes`) - named; else it begins
+        self.film_calls.append(("tune", film_id))
+        made = getattr(self, "tunes", {}).get(film_id, "")
+        return (self._film(film_id) if made else self._film(film_id, status="joining", making="music")) | {
+            "tune": made}  # fmt: skip
+
+    def say_again(self, film_id, n):  # (63.2в) «Озвучить заново»: the scene's line gets its next reading
+        self.film_calls.append(("say", film_id, n))
+        film = next(f for f in self.films_list if f["id"] == film_id)
+        scene = next(s for s in film["scenes"] if s["n"] == n)
+        scene["say_take"] = scene.get("say_take", 0) + 1
+        return self._film(film_id, file="")
 
     def sound_pieces(self, limit=50):
         return {"pieces": copy.deepcopy(self.piece_list[:limit])}
@@ -931,9 +985,31 @@ class FakeClient:
             next(s for s in film["scenes"] if s["n"] == n)["speaks"] = fields["speaks"]
         return self._film(film_id)
 
+    def choose_take(self, film_id, n, job_id):  # (63.1а) as the hub answers: that take is the scene's now
+        self.film_calls.append(("take", film_id, n, job_id))
+        film = copy.deepcopy(next(f for f in self.films_list if f["id"] == film_id))
+        scene = next(s for s in film["scenes"] if s["n"] == n)
+        for take in scene["takes"]:
+            take["now"] = take["job"] == job_id
+        chosen = next(t for t in scene["takes"] if t["now"])
+        scene |= {"job_id": job_id, "clip": chosen["clip"], "prompt": chosen["prompt"], "reason": chosen["reason"]}
+        return self._film(film_id, scenes=film["scenes"])
+
     def shoot_film(self, film_id, scene=None):
         self.film_calls.append(("shoot", film_id, scene))
-        return self._film(film_id, status="filming", error="")
+        return self._film(film_id, status="filming", error="") | {"card": self.card_other}
+
+    def shoot_proposed(self, film_id, scene):  # (63.1б) by the description the look proposed
+        self.film_calls.append(("proposed", film_id, scene))
+        return self._film(film_id, status="filming", error="") | {"card": self.card_other}
+
+    def rewrite_scene(self, film_id, n, wish):  # (63.1д) the director writes the scene anew by the person's wish
+        self.film_calls.append(("rewrite", film_id, n, wish))
+        return self._film(film_id, status="writing", error="", checking=n)
+
+    def look_scene(self, film_id, n):  # (63.1в) «Проверить сцену»: the film at work, the scene looked at named
+        self.film_calls.append(("look", film_id, n))
+        return self._film(film_id, status="filming", error="", checking=n)
 
     def stop_film(self, film_id):
         self.film_calls.append(("stop", film_id))
@@ -4688,6 +4764,21 @@ def click(window, item):
     QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point, 1)
     for _ in range(5):
         QApplication.processEvents()
+
+
+def by_link(quick, name: str, link: str) -> None:
+    """«Файл по ссылке» (63.5) as a person does it: the button, the link put into the dialog's field, «Скачать»."""
+    from PySide6.QtCore import QObject
+
+    window, root = quick.window, quick.window.contentItem()
+    button = item_named(root, f"{name}Button")
+    assert button is not None, f"the window has no «{name}Button»: a file cannot be given by its link"
+    click(window, button)
+    dialog = window.findChild(QObject, name)
+    wait_until(lambda: dialog.property("opened"), message="the link's dialog not opened")
+    item_named(root, f"{name}Address").setProperty("text", link)
+    click(window, item_named(root, f"{name}Take"))
+    wait_until(lambda: not dialog.property("visible"), message="the link's dialog not closed")
 
 
 def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
@@ -9213,8 +9304,9 @@ def test_a_coordinators_board_in_the_window(qapp):
         assert (a["statusText"], a["tone"], a["model"], a["time"], a["cost"], a["check"]) == (
             "готово", "ok", MODELS[0]["name"], "12.0 с", "$0.01", "круг 2 из 3 · принято")  # fmt: skip
         assert (b["statusText"], b["tone"], b["check"]) == ("ждёт вас", "warn", "")
-        assert (c["statusText"], c["check"], c["detail"]) == ("нужен человек", "круг 3 из 3 · не дотянула",
-                                                              "not passed after 3 rounds: criterion 1")  # fmt: skip
+        # (63.4г) the hub's own phrase in the window's language; the criterion's line - as the check said it
+        assert (c["statusText"], c["check"]) == ("нужен человек", "круг 3 из 3 · не дотянула")
+        assert c["detail"] == "проверка не пройдена и после 3-го круга: criterion 1"
         assert (d["statusText"], d["after"], d["time"]) == ("ждёт очереди", "после a, c", "")
 
         # the task that waits: its request shows here, under the coordinator, named
@@ -10420,6 +10512,56 @@ def test_a_found_video_model_in_the_window(qapp):
         wait_until(lambda: not app.bg.busy and client.install_calls)
         assert client.install_calls[-1] == ("pictures", {"id": "wan2.2-i2v-a14b", "repo": repo, "quant": "Q4_K_M"})
         assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_lists_card_says_that_its_licence_is_not_for_work(qapp):
+    """63.4б (DirectorIssues, problem 36; Ж2): a card of «Подборка» named its licence alone - «лицензия
+    flux-1-dev-non-commercial-license», cut where the card ends -, and that the model is not for work the person
+    learnt only from the question after «Установить». The card says it first, in the licence's colour, as a found
+    model's line does; a licence one may work under stays a quiet name. Real QML."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QColor
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        listed = client.install_pictures()
+        listed["models"][0] |= {"license_kind": "terms"}  # openrail++: for work too, on its terms
+        listed["models"][1] |= {"license": "flux-1-dev-non-commercial-license", "license_kind": "closed"}
+        client.install_pictures = lambda: listed
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.install_view
+        sheet = window.findChild(QObject, "installSheet")
+        window.resize(1200, 800)
+        window.show()
+        app.openUi("install-models")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and view.catalog)
+        chats = view.catalog  # chat models of the list: licences to work under
+        view.setPurpose("image")
+        wait_until(lambda: not app.bg.busy and len(view.catalog) == 2 and view.catalog[0]["id"] == "sdxs-512")
+        window.grabWindow()
+
+        def licence_of(name):  # the card's own line of its licence
+            return next(item for item in items_below(sheet) if item.isVisible()
+                        and str(item.property("text") or "").endswith(f"лицензия {name}"))  # fmt: skip
+
+        said, quiet = licence_of("flux-1-dev-non-commercial-license"), licence_of("openrail++")
+        assert said.property("text") == "не для работы · лицензия flux-1-dev-non-commercial-license"
+        assert QColor(said.property("color")) == QColor(app.theme.p["error"])
+        assert said.property("width") > 80  # the mark is its beginning: the name is what the card's end cuts
+        assert said.objectName() == "installLicence_z-image-turbo"
+        assert quiet.property("text") == "лицензия openrail++"
+        assert QColor(quiet.property("color")) == QColor(app.theme.p["faint"])
+        light, best = view.catalog
+        assert (light["licenceMark"], light["licenceTone"]) == ("", "")
+        assert (best["licenceMark"], best["licenceTone"]) == ("не для работы", "error")
+        assert all(row["licenceMark"] == "" for row in chats)
     finally:
         quick.close()
 
@@ -13245,6 +13387,147 @@ def test_a_large_sample_is_made_smaller_off_the_windows_thread(app, tmp_path):
     assert view.sourceSource == "image://pictures/source/2"  # the one chosen before stays
 
 
+def test_the_studios_sample_comes_by_a_link(qapp, tmp_path):
+    """63.5 (the user's word of 2026-12-08: «нужна поддержка облачных файлов»): «Картинка по ссылке…» beside «По
+    картинке…» - the link given in its dialog, the hub fetches the picture (within a picture's limit) and the button
+    says how far; fetched, the picture is the sample as one chosen from the disk, and its fetched copy is not kept.
+    One that did not come - why, in words; one that is no picture - as a file that does not open."""
+    from app.ui.controller import file_size
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, root = app.visual_view, window.contentItem()
+        view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels)
+        window.show()
+
+        def asked() -> list:  # the fetches the window asked the hub for, in order
+            return [call for call in client.fetch_calls if call[0] == "link"]
+
+        by_link(quick, "visualSourceLink", "https://disk.yandex.ru/i/AbCdEf123456")
+        wait_until(lambda: not app.bg.busy and asked())
+        (_call, link, kind, key), button = asked()[0], item_named(root, "visualSourceLinkButton")
+        assert (link, kind) == ("https://disk.yandex.ru/i/AbCdEf123456", "picture")  # a picture's limit, not music's
+        assert view.sourceComing == "Скачиваю картинку" and button.property("text") == view.sourceComing
+        assert button.property("busy") and not button.property("enabled")  # one at a time
+        send(app, "fetch.changed", {"fetch": fetching(key, name="лиса.png", got=1 << 20, total=3 << 20)})
+        assert view.sourceComing == f"Скачиваю картинку: {file_size(1 << 20)} из {file_size(3 << 20)}"
+        send(app, "fetch.changed", {"fetch": fetching(key, name="лиса.png", got=1 << 20)})  # the site says no size
+        assert view.sourceComing == f"Скачиваю картинку: {file_size(1 << 20)}"
+        (tmp_path / "лиса.png").write_bytes(PICTURE)
+        send(app, "fetch.changed", {"fetch": fetching(key, "done", path=str(tmp_path / "лиса.png"), picture=True)})
+        assert not view.hasSource  # made a PNG off the window's thread, as one chosen from the disk (Б12)
+        wait_until(lambda: not app.bg.busy and view.hasSource)
+        assert view.sourceComing == "" and view.sourceSource.startswith("image://pictures/source/")
+        shown = view.provider.requestImage(view.sourceSource.split("pictures/")[1], QSize(), QSize())
+        assert shown.size() == QSize(32, 32)
+        assert ("drop", key) in client.fetch_calls  # the sample is the window's now: the fetched copy may go
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        assert sent_size(client.visual_calls[-1][1]["from_png"]) == QSize(32, 32)  # sent as one from the disk is
+
+        view.clearSource()  # one that did not come: why, in words - and no sample
+        by_link(quick, "visualSourceLink", "https://example.com/closed.png")
+        wait_until(lambda: not app.bg.busy and len(asked()) == 2)
+        gone = fetching(asked()[-1][3], "failed", error="файла по ссылке нет — проверьте ссылку")
+        send(app, "fetch.changed", {"fetch": gone})
+        assert app.flashText == "Картинка по ссылке не скачалась: файла по ссылке нет — проверьте ссылку"
+        assert app.flashError and not view.hasSource and view.sourceComing == "" and button.property("enabled")
+
+        by_link(quick, "visualSourceLink", "https://example.com/notes.txt")  # fetched, and no picture: said so
+        wait_until(lambda: not app.bg.busy and len(asked()) == 3)
+        key = asked()[-1][3]
+        (tmp_path / "notes.txt").write_bytes(b"not a picture")
+        send(app, "fetch.changed", {"fetch": fetching(key, "done", path=str(tmp_path / "notes.txt"))})
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не открыть картинку: "))
+        assert not view.hasSource and ("drop", key) in client.fetch_calls  # its copy is not left behind either
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_films_photo_and_music_come_by_a_link(qapp, tmp_path):
+    """63.5: «Фото по ссылке…» of «Режиссёр» - the product's photo from a cloud by its share link: the hub fetches it
+    within a picture's limit, the button says how far, and it is the film's photo as one chosen from the disk. The
+    film's own music the same way, within music's limit: a file of this computer the hub then copies beside the film.
+    One at a time; one that did not come says why. The fetched file stays: the photo shown is that file until the
+    film keeps its own, the music's path goes to the hub with «Собрать сценарий»."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.controller import file_size
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films, root = app.film_view, window.contentItem()
+        app.visual_view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        wait_until(lambda: not app.bg.busy and films.available)
+        click(window, item_saying(item_named(window.findChild(QObject, "studioView"), "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.kind == "director")
+
+        def asked() -> list:  # the fetches the window asked the hub for, in order
+            return [call for call in client.fetch_calls if call[0] == "link"]
+
+        by_link(quick, "filmPhotoLink", "https://www.dropbox.com/s/abc123/lamp.png?dl=0")
+        wait_until(lambda: not app.bg.busy and asked())
+        (_call, link, kind, key), button = asked()[0], item_named(root, "filmPhotoLinkButton")
+        assert (link, kind) == ("https://www.dropbox.com/s/abc123/lamp.png?dl=0", "picture")
+        assert films.linkComing == "Скачиваю фото" and button.property("text") == films.linkComing
+        assert button.property("busy") and not button.property("enabled")
+        send(app, "fetch.changed", {"fetch": fetching(key, name="lamp.png", got=1 << 20, total=2 << 20)})
+        assert films.linkComing == f"Скачиваю фото: {file_size(1 << 20)} из {file_size(2 << 20)}"
+        films.byLink("music", "https://example.com/song.mp3")  # one at a time: the photo is still on its way
+        (tmp_path / "lamp.png").write_bytes(PICTURE)
+        send(app, "fetch.changed", {"fetch": fetching(key, "done", path=str(tmp_path / "lamp.png"), picture=True)})
+        wait_until(lambda: not app.bg.busy and films.hasPhoto)  # made a PNG off the window's thread (Б12)
+        assert films.linkComing == "" and len(asked()) == 1
+        assert films.photoSource == QUrl.fromLocalFile(str(tmp_path / "lamp.png")).toString()
+        wait_until(lambda: item_named(root, "filmPhotoShown").property("visible"))
+        assert ("drop", key) not in client.fetch_calls  # the photo shown is that file, until the film keeps its own
+
+        # the film's own music: «Музыка по ссылке…» in «Звук фильма» (the button the sheet lacked at first)
+        click(window, item_named(root, "filmAdded"))
+        wait_until(lambda: window.findChild(QObject, "soundSheet").property("opened"))
+        by_link(quick, "filmMusicLink", "https://disk.yandex.ru/d/AbCdEf123456/song.mp3")
+        wait_until(lambda: not app.bg.busy and len(asked()) == 2)
+        _call, link, kind, key = asked()[1]
+        assert kind == "music" and films.linkComing == "Скачиваю музыку"  # music's limit: 200 MB, not a picture's
+        (tmp_path / "song.mp3").write_bytes(b"ID3 music")
+        send(app, "fetch.changed", {"fetch": fetching(key, "done", path=str(tmp_path / "song.mp3"))})
+        assert films.music == "file" and films.hasMusicFile and films.musicFileName == "song.mp3"
+        assert films.linkComing == ""
+
+        films.byLink("music", "https://example.com/gone.mp3")  # one that did not come: why, in words
+        wait_until(lambda: not app.bg.busy and len(asked()) == 3)
+        gone = fetching(asked()[2][3], "failed", error="файла по ссылке нет — проверьте ссылку")
+        send(app, "fetch.changed", {"fetch": gone})
+        assert app.flashText == "Музыка по ссылке не скачалась: файла по ссылке нет — проверьте ссылку"
+        assert films.musicFileName == "song.mp3" and films.linkComing == ""  # the one taken before stays
+        films.byLink("film", "https://example.com/x")  # nothing of a film comes so: not asked
+        wait_until(lambda: not app.bg.busy)
+        assert len(asked()) == 3 and quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_text_longer_than_the_hub_takes_is_said_before_it_is_sent(app):
     """The Studio's audit, Б12: the hub takes a description of 4000 characters, «что слышно» of 600, a text to read
     of 2000 - the window had no limit, sent a longer one and showed the hub's refusal as it came («Не нарисовать:
@@ -13433,6 +13716,80 @@ def test_a_models_own_settings_are_set_in_the_studio_and_put_back(qapp):
         assert not reset.property("visible") and quick.warnings == []
     finally:
         quick.close()
+
+
+def test_a_models_settings_say_what_it_is_made_for_and_warn_far_from_it(qapp):
+    """63.4в (DirectorIssues, problem 45; С2): «Настройки модели» said nothing of what a model is made for - the
+    numbers of its install stood faint in the empty fields - and took any value without a word: a fast model of four
+    steps given guidance 7 counts every step twice and may spoil the picture. Under the fields it says the values
+    the model is made for (the hub's `made`: what its install says, nothing made up), and - in the colour of a
+    warning - when the person's own are far from them: twice the steps or half of them, guidance above 1 for a model
+    made for 1, or more than 2 away. A model whose install names none says none and warns of nothing. Real QML."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QColor
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        models = client.visual_models
+
+        def with_made():  # the hub's list, as it says what a model is made for
+            listed = models()
+            for model in listed["models"]:
+                model["made"] = {"steps": model["steps"], "cfg": model["cfg"]}
+            return listed
+
+        client.visual_models = with_made
+        client.visual_owns["flux2-klein-4b"] = {"cfg": 7.0}
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        click(window, item_named(studio, "visualTuneToggle"))
+        window.grabWindow()
+        tune = item_named(studio, "visualTune")
+        said = [str(item.property("text") or "") for item in items_below(tune) if item.isVisible()]
+        made = "Модель сделана для этих значений: шаги — 4, сила подсказки — 1."
+        assert made in said, said
+        far = next((item for item in items_below(tune) if item.isVisible()
+                    and str(item.property("text") or "").startswith("Сила подсказки 7")), None)  # fmt: skip
+        assert far is not None, said
+        assert QColor(far.property("color")) == QColor(app.theme.p["warn"])
+        assert far.objectName() == "visualTuneFar" and far.property("height") > 0
+        click(window, item_named(studio, "visualTuneReset"))  # «Как было»: nothing to warn of
+        wait_until(lambda: not app.bg.busy and view.tuning["own"] is False)
+        assert not far.property("visible") and view.tuning["far"] == "" and quick.warnings == []
+    finally:
+        quick.close()
+
+    from app.ui.visual_view import far_from, made_for  # the rule itself, case by case
+
+    fast, slow = {"made": {"steps": 4, "cfg": 1.0}}, {"made": {"steps": 20, "cfg": 3.0}}
+    assert made_for({"made": {"cfg": 3.5}}) == "Модель сделана для этих значений: сила подсказки — 3,5."
+    assert made_for({"made": {}}) == made_for({"steps": 4, "cfg": 1.0}) == ""  # none named: none made up
+    assert far_from(fast, {}) == far_from(fast, {"steps": 6, "cfg": 1.0, "seed": 3}) == ""
+    assert far_from(fast, {"steps": 8}) == (
+        "Шагов 8, а модель сделана для 4: работа пойдёт дольше, а лучше может не стать.")  # fmt: skip
+    assert far_from(slow, {"steps": 10}) == (
+        "Шагов 10, а модель сделана для 20: результат может выйти недорисованным.")  # fmt: skip
+    assert far_from(fast, {"cfg": 2.5}) == (
+        "Сила подсказки 2,5, а модель сделана для 1: каждый шаг будет считаться дважды, а результат может "
+        "испортиться.")  # fmt: skip
+    assert far_from(slow, {"cfg": 5.0}) == far_from(slow, {"cfg": 1.5}) == ""  # within 2 of its own
+    assert far_from(slow, {"cfg": 6.5}) == (
+        "Сила подсказки 6,5 далеко от 3, для которой модель сделана: результат может испортиться.")  # fmt: skip
+    assert far_from(slow, {"steps": 60, "cfg": 9}).count("модель сделана") == 2  # both said, a sentence each
+    assert far_from({"made": {}}, {"steps": 60, "cfg": 9}) == ""  # nothing is known of it: nothing to be far from
 
 
 def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_path):
@@ -14109,6 +14466,19 @@ def test_the_studio_with_only_video_models_films(qapp):
         view.draw()
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         assert client.visual_calls[-1][0] == "video" and client.visual_calls[-1][1]["model"] == "wan"
+        assert app.flashText == ""  # nobody else on the card: nothing to say
+        # 63.1з (DirectorIssues, Н2): the hub says with its answer that another program holds the graphics card -
+        # the window says it at once, by that program's name; the video is asked for all the same
+        for other, said in (
+            ({"kind": "model", "name": "llama-server", "gib": 15.8}, "Видеокарту занимает llama-server — 15,8 ГБ."),
+            ({"kind": "game", "name": "Cyberpunk2077.exe"}, "На видеокарте игра Cyberpunk2077.exe."),
+            ({"kind": "drawing", "name": "Telegram"}, "Telegram сейчас нагружает видеокарту."),
+        ):
+            client.card_other, calls = other, len(client.visual_calls)
+            view.draw()
+            wait_until(lambda calls=calls: not app.bg.busy and len(client.visual_calls) > calls)
+            assert app.flashText == (
+                f"{said} Съёмка может идти медленнее или не выйти — закройте эту программу или подождите.")  # fmt: skip
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
@@ -14615,6 +14985,62 @@ def test_the_card_given_shows_in_the_capsule_and_continue_gives_it_back(qapp):
         quick.close()
 
 
+def test_a_laptop_on_its_battery_with_a_local_model_in_memory_is_told_to_plug_in(qapp):
+    """63.4е (TechDoc, «Потом»: «подсказка „подключите зарядку“ на ноутбуке от батареи»): a laptop unplugged runs a
+    local model slower and empties its battery fast, and nothing said so. With a local model in memory the capsule
+    says it once for a few seconds when the laptop goes on its battery - no window over the work -, and its list
+    keeps a quiet line while it is so: not one of those that wait for the person, no colour of a warning. Without a
+    local model in memory, plugged in, or on a computer with no battery - nothing. Plugged in and out again - said
+    again. Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits for an approval, no new program
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("loaded") == ["coder"])
+        capsule = quick.window.findChild(QObject, "activityCapsule")
+
+        def status(power=None, running=STATUS["local"]["running"]):
+            said = {**STATUS, "local": {"reachable": True, "running": running}}
+            app.on_event({"type": "system.status", "payload": said | ({"power": power} if power else {})})
+            for _ in range(10):
+                QApplication.processEvents()
+
+        status()  # no battery here: nothing of it
+        assert "battery" not in listed(app) and capsule.property("text") == "AFO готов"
+        status({"on_battery": True, "percent": 72})
+        hint = "Ноутбук работает от батареи: локальная модель будет медленнее — подключите зарядку"
+        assert capsule.property("text") == hint and not app.flashError
+        row = listed(app)["battery"]
+        assert (row["section"], row["text"], row["tone"], row["action"]) == ("Компьютер", "От батареи · 72 %", "", "")
+        assert row["note"] == "локальная модель работает медленнее и быстро разряжает батарею — подключите зарядку"
+        assert app.activity.waiting == 0  # nothing that waits for the person: the capsule's number stays
+        shown = quick.window.findChild(QObject, "activityList")
+        QMetaObject.invokeMethod(shown, "open")
+        wait_until(lambda: shown.property("opened"))
+        line = item_named(shown.property("contentItem"), "activity-battery")
+        assert line is not None and line.isVisible() and item_saying(line, "От батареи · 72 %") is not None
+        QMetaObject.invokeMethod(shown, "close")
+        app._set_flash("")  # the hint's seconds are over
+        status({"on_battery": True, "percent": 70})  # still unplugged: not said again, the line follows the charge
+        assert capsule.property("text") == "AFO готов" and listed(app)["battery"]["text"] == "От батареи · 70 %"
+        status({"on_battery": True, "percent": 70}, running=[])  # no local model in memory: nothing to be slow
+        assert "battery" not in listed(app)
+        status({"on_battery": False, "percent": 70})  # plugged in
+        assert "battery" not in listed(app) and capsule.property("text") == "AFO готов"
+        status({"on_battery": True, "percent": 69})  # and out again: said again
+        assert capsule.property("text") == hint
+        assert "от батареи, заряд 69 %" in app.status["details"]  # the model card's tooltip says it too
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_status_bar_is_gone_and_its_readings_are_said_once_each(qapp):
     """Design.md, Д3.1: no status bar at the bottom - the navigator and the work area go down to the window's edge; the
     machine is the card at the bottom of the navigator (the local model, VRAM and Windows' memory under it, the hub's
@@ -14636,7 +15062,7 @@ def test_the_status_bar_is_gone_and_its_readings_are_said_once_each(qapp):
         for gone in ("statusRight", "statusModel"):
             assert window.findChild(QObject, gone) is None, gone
         sidebar = window.findChild(QQuickItem, "sidebar")
-        assert sidebar.height() == window.height()
+        assert sidebar.y() + sidebar.height() == window.height() - sidebar.x()  # to the bottom, a margin in (Д14)
         card = item_named(window.contentItem(), "loadedModelCard")
         assert card.isVisible() and item_named(card, "unloadModel").isVisible()
         assert item_named(card, "machineModel").property("text") == app.status["local"]
@@ -15208,6 +15634,101 @@ def test_cozy_scenes_are_a_setting_of_the_look_and_off_the_plain_marks_stand_in_
     finally:
         app.setMotion("system")
         app.setScenes(True)
+        quick.close()
+
+
+def test_liquid_glass_has_a_slider_of_its_see_through_in_the_look_kept_and_carried(qapp, tmp_path):
+    """Design.md, Д13 (the user's word, 2026-12-09: «в настройках нужно добавить ползунок»): «Настройки → Вид →
+    Прозрачность стекла», 10–60 % by 5, kept in app.ini's ui/glass - the glass follows at once, the window is not
+    opened again; a hand-made value is held in the bounds and on the steps, none - 35 %. Drawn by the processor (here,
+    and the user's «Авто») there is no live glass: the slider rests and its row says why. «Перенос настроек» carries
+    it."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from app.ui.theme import Theme
+
+    held = [Theme(glass=value).glass for value in (None, "", "abc", "47", "99", "3", 20)]
+    assert held == [35, 35, 35, 45, 60, 10, 20]
+    paths = data_paths().ensure()
+    ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    ini.setValue("ui/glass", "50")
+    ini.sync()
+    quick = QuickApp(qapp, paths, connect=False)
+    app = quick.controller
+    try:
+        window = quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        assert quick.theme.glass == 50
+        app.openUi("settings-look")
+        settings = window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: settings.property("opened"))
+        slider = window.findChild(QObject, "glass")
+        assert slider is not None and slider.isVisible() and slider.property("value") == 50
+        assert not slider.property("enabled")  # the processor: no live glass to change
+        hint = item_named(settings.property("contentItem"), "glassHint")
+        assert hint.property("text") == "Только когда окно рисует видеокарта"
+        assert (slider.property("from"), slider.property("to"), slider.property("stepSize")) == (10, 60, 5)
+        app.setGlass(23)  # as the slider says it, on its step
+        assert quick.theme.glass == 25 and app.settings.value("ui/glass") == 25 and slider.property("value") == 25
+
+        from app.ui.transfer_view import window_part
+
+        transfer = app.transfer_view
+        target = tmp_path / "all.json"
+        transfer.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        assert json.loads(target.read_text(encoding="utf-8"))["window"]["ui/glass"] == "25"
+        part = window_part({"ui/glass": "40"}, transfer._window_now(), app.models)
+        assert [(i["what"], i["action"], i["detail"]) for i in part["items"]] == [("прозрачность стекла", "change",
+                                                                                   "40 %")]  # fmt: skip
+        transfer._apply_window({"ui/glass": "40"}, part)
+        assert quick.theme.glass == 40 and app.settings.value("ui/glass") == 40 and slider.property("value") == 40
+        QMetaObject.invokeMethod(settings, "close")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_navigator_floats_a_margin_in_from_the_windows_edges(qapp):
+    """Design.md, Д14 (the user's choice, 2026-12-10: «плавающая панель»): the navigator floats over the window's
+    ground a margin in from its left, top and bottom edges, rounded as a dialog, a hairline all round; the ground shows
+    in the margin, the work begins a margin past it, the grip that moves its edge stands at its edge. Drawn by the
+    processor it is the glass's tint - no live glass (test_graphics: drawn by graphics, liquid glass). Windows' own
+    glass is gone: it would lie under nothing now, the window is opaque. On the old code: the navigator at the window's
+    edge, square, its full height."""
+    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtGui import QColor
+
+    from app.palette import GAPS, RADII
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1200, 800)
+        window.show()
+        root = window.contentItem()
+        wait_until(lambda: root.width() == 1200 and root.height() == 800)
+        shot = window.grabWindow()
+        sidebar, margin = item_named(root, "sidebar"), GAPS["md"]
+        assert (sidebar.x(), sidebar.y(), sidebar.height()) == (margin, margin, 800 - 2 * margin)
+        assert sidebar.property("radius") == RADII["xl"] and sidebar.property("framed")
+        edge = sidebar.x() + sidebar.width()
+        work = item_named(root, "workArea")
+        assert work.mapToItem(root, QPointF(0, 0)).x() == edge + margin
+        grip = item_named(root, "sidebarGrip")
+        assert grip.x() + grip.width() / 2 == edge and grip.y() == sidebar.y()
+        assert shot.pixelColor(margin // 2, 400) != shot.pixelColor(margin + 30, 400)  # the ground, then the glass
+        assert sidebar.findChild(QObject, "liveGlass") is None
+        assert quick.theme.property("windowsGlass") is None
+        assert QColor(window.property("color")) == QColor(app.theme.p["window"])
+        assert quick.warnings == []
+    finally:
         quick.close()
 
 
@@ -15884,14 +16405,15 @@ def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qa
         wait_until(lambda: studio.property("visible") and not app.bg.busy and app.visual_view.hasModels)
         window.grabWindow()
         root, sidebar = window.contentItem(), window.findChild(QObject, "sidebar")
-        edge = sidebar.width()
+        left = sidebar.x()  # the navigator floats a margin in (Д14)
+        edge = left + sidebar.width()
         tabs, machine = item_named(sidebar, "modeTabs"), item_named(sidebar, "loadedModelCard")
         top = tabs.mapToItem(root, QPointF(0, tabs.height())).y()
         bottom = machine.mapToItem(root, QPointF(0, 0)).y()
         for name in ("studioKind", "visualPrompt", "visualMode", "visualDraw"):
             item = item_named(studio, name)
             at = item.mapToItem(root, QPointF(0, 0))
-            assert item.isVisible() and at.x() >= 0 and at.x() + item.width() <= edge, name  # the old code: x > edge
+            assert item.isVisible() and at.x() >= left and at.x() + item.width() <= edge, name  # the old code: x > edge
             assert top <= at.y() and at.y() + item.height() <= bottom, name
         window.resize(900, 560)  # the least window: the form scrolls, «Нарисовать» stays in sight under it
         wait_until(lambda: root.width() == 900)
@@ -15913,7 +16435,7 @@ def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qa
         window.grabWindow()
         form = item_named(director, "filmForm")
         at = form.mapToItem(root, QPointF(0, 0))
-        assert at.x() == 0 and form.width() == edge and at.y() >= top
+        assert at.x() == left and form.width() == sidebar.width() and at.y() >= top
         note = item_named(director, "filmChecksNote")
         assert note.property("lineCount") == 1 and note.property("truncated")  # «Подробнее» opens the rest (Д4.6)
 
@@ -18760,7 +19282,12 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                               "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
                               "voice": "Ирина",  # a narrator: a scene's «Говорит в кадре»
                               "tokens": 0, "cost_usd": 0.0, "music_file": "2026-11/film-f1-own-1.mp3",
-                              "scenes": film_scenes("new", "new", "new", "new")}]  # «Режиссёр»: a film  # fmt: skip
+                              # «Режиссёр»: a film; its second scene has two takes (63.1а) - «Дубли» in its sheet
+                              "scenes": film_scenes("new", "new", "new", "new", s2={"job_id": "t1", "takes": [
+                                  {"job": "t1", "score": 6, "verdict": "reject", "reason": "", "prompt": "one",
+                                   "cfg": None, "from": None, "now": True, "clip": ""},
+                                  {"job": "t2", "score": 4, "verdict": "reject", "reason": "", "prompt": "two",
+                                   "cfg": None, "from": None, "now": False, "clip": ""}]})}]  # fmt: skip
         for program in client.program_list:
             program["fresh"] = False  # the question about a new program would cover the screens
         gpu = {"available": True, "on": False, "integrated": "Intel(R) Graphics", "card": "RTX", "programs": []}
@@ -18872,6 +19399,11 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         improve = window.findChild(QObject, "improveSheet")  # «Улучшить ролик» (54.6): the size, the motion - the
         QMetaObject.invokeMethod(improve, "open")  # Studio's sheet; the film's is the same declaration
         wait_until(lambda: improve.property("opened"))
+        go(improve.property("contentItem"))
+        app.enhance_view.setSubject("select")  # (63.3в) something picked on the frame: «Следующий щелчок» is shown
+        wait_until(lambda: not app.bg.busy and app.enhance_view.frame)
+        app.enhance_view.pick(0.5, 0.5)
+        wait_until(lambda: not app.bg.busy and app.enhance_view.picked)
         go(improve.property("contentItem"))
         QMetaObject.invokeMethod(improve, "close")
         wait_until(lambda: not improve.property("visible"))
@@ -19377,6 +19909,29 @@ def test_the_directors_film_has_a_sound_switch_and_a_scenes_sound_is_changed_by_
         assert client.film_calls[-1] == ("scene", "f1", 1, {"sound_words": "distant thunder"})
         wait_until(lambda: not sheet.property("opened"))
 
+        # 63.1ж (DirectorIssues, problem 13): scenes are filmed - the switch asks what to do with them. «Переснять
+        # все» tells the hub so, «Оставить как есть» switches as before, «Отмена» leaves the switch where it was
+        client.films_list[0] = {**client.films_list[0], "scenes": film_scenes("done", "done", "new", "new")}
+        app.on_event({"type": "film.changed", "payload": {"film": client.films_list[0]}})
+        window.grabWindow()
+        calls = len(client.film_calls)
+        click(window, switch)
+        assert app.question["title"] == "Переснять сцены без звука?" and app.question["confirm"] == "Переснять все"
+        assert app.question["other"] == "Оставить как есть" and "сняты со звуком" in app.question["text"]
+        app.answer(False)  # «Отмена»
+        window.grabWindow()
+        assert films.sound and switch.property("checked") and len(client.film_calls) == calls
+        click(window, switch)
+        app.answer(True)  # «Переснять все»
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == (
+            "update", "f1", {"sound": False, "reshoot": True}))  # fmt: skip
+        assert not films.sound and not switch.property("checked")
+        click(window, switch)
+        assert app.question["title"] == "Переснять сцены со звуком?"
+        app.answerOther()  # «Оставить как есть»
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("update", "f1", {"sound": True}))
+        assert films.sound and switch.property("checked")
+
         client.visual_videos[0]["sound"] = False  # a model that films no sound: neither the switch nor the field
         app.visual_view.load()
         wait_until(lambda: not app.bg.busy and not films.canSound)
@@ -19600,6 +20155,365 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         quick.close()
 
 
+@contextlib.contextmanager
+def sound_sheet(qapp, **film):
+    """(Stage 63.2) The window on «Режиссёр» with one film of the hub's open - four scenes filmed, `film`'s fields
+    over the usual ones - and every part of the engine of sound here: (quick, client, films, named). Real QML, no
+    screen; «Звук фильма…» is opened by `open_sound()`."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2", "tier": "video", "size": 832, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        scenes = film.pop("scenes", None) or film_scenes("done", "done", "done", "done")
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True,
+                              "voice": "", "music": "", "music_words": "", "music_file": "",
+                              "scenes": scenes} | film]  # fmt: skip
+        for part in client.sound_state["parts"]:
+            part["state"] = "ready"
+        client.sound_state["engine"]["ready"] = True
+        client.model_saved[""] = [{"roles": {"director": "llama-swap/coder"}}]
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available)
+        window = quick.window
+        studio = window.findChild(QObject, "studioView")
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 4)
+        director = item_named(studio, "directorView")
+        window.grabWindow()
+
+        def named(name):
+            return window.findChild(QObject, name) or item_named(window.contentItem(), name)
+
+        def open_sound():
+            click(window, item_named(director, "filmAdded"))
+            sheet = window.findChild(QObject, "soundSheet")
+            wait_until(lambda: sheet.property("opened"))
+            window.grabWindow()
+            return sheet
+
+        yield types.SimpleNamespace(quick=quick, app=app, client=client, films=films, window=window, named=named,
+                                    director=director, open_sound=open_sound)  # fmt: skip
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def slide_to(window, slider, share):
+    """A person's click on a slider's line, at this share of its width: the slider goes there."""
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtTest import QTest
+
+    click(window, slider)  # scrolled into sight, as a click does it
+    at = slider.mapToScene(QPointF(slider.width() * share, slider.height() / 2))
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     QPoint(round(at.x()), round(at.y())))  # fmt: skip
+    for _ in range(5):
+        QApplication.processEvents()
+
+
+def test_the_films_music_and_scene_sounds_have_their_levels_in_the_sound_sheet(qapp):
+    """63.2а (DirectorIssues: problem 20, recommendation У): «Звук фильма…» has two sliders - how loud the music and
+    the scenes' sounds are in the joined film, in whole dB around the usual level, each said in words. A slider moved
+    tells the hub once it rests; a film not begun keeps its levels and sends them when it is begun. The sheet, taller
+    now, scrolls in a low window. Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, music="made", music_words="calm piano", music_db=0.0, effects_db=-3.0) as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = s.open_sound()
+        music, sounds = s.named("filmMusicDb"), s.named("filmEffectsDb")
+        assert (music.property("from"), music.property("to"), music.property("stepSize")) == (-12, 12, 1)
+        assert music.property("value") == 0 and sounds.property("value") == -3
+        said = [item_saying(sheet.property("contentItem"), text) for text in ("как обычно", "тише на 3 дБ")]
+        assert all(item is not None for item in said)
+
+        calls = len(client.film_calls)
+        slide_to(window, music, 0.75)  # three quarters of the way: some 6 dB up, a whole number of them
+        louder = music.property("value")
+        assert louder in (6, 7) and len(client.film_calls) == calls  # not at each step of its way
+        wait_until(lambda: not s.app.bg.busy and len(client.film_calls) > calls)
+        assert client.film_calls[-1] == ("update", "f1", {"music_db": louder})
+        window.grabWindow()
+        assert films.musicDb == louder
+        assert item_saying(sheet.property("contentItem"), f"громче на {louder:g} дБ") is not None
+        slide_to(window, sounds, 0.0)
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"effects_db": -12.0}))
+        assert films.levelText(-12.0) == "тише на 12 дБ"
+        calls = len(client.film_calls)
+        films.setMusicDb(louder + 0.2)  # the level it has: nothing is sent
+        wait_until(lambda: not s.app.bg.busy)
+        assert len(client.film_calls) == calls
+
+        low = window.height()
+        try:  # a low window: the sheet is no taller than it, and its last button is reached by scrolling
+            assert sheet.property("height") > 560 - 40  # as tall as its rows while the window has the room
+            window.setHeight(560)
+            wait_until(lambda: window.grabWindow() and sheet.property("height") <= 560 - 40)
+            assert sheet.property("contentItem").property("interactive")
+            click(window, s.named("soundDone"))
+            wait_until(lambda: not sheet.property("opened"))
+        finally:
+            window.setHeight(low)
+
+        films.pick("")  # a film not begun: its levels wait for «Собрать сценарий»
+        calls = len(client.film_calls)
+        films.setEffectsDb(4.0)
+        wait_until(lambda: not s.app.bg.busy)
+        assert films.effectsDb == 4.0 and films.musicDb == 0.0 and len(client.film_calls) == calls
+        item_named(s.director, "filmIdea").setProperty("text", "Ролик о чайнике")
+        click(window, item_named(s.director, "filmWrite"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1][0] == "write")
+        new, mixed = client.film_calls[calls], client.film_calls[calls + 1]
+        assert new[0] == "new" and mixed == ("update", client.films_list[0]["id"], {"effects_db": 4.0})
+        assert films.effectsDb == 4.0
+
+
+def test_a_scenes_sheet_says_that_its_line_is_longer_than_the_scene(qapp):
+    """63.2г (DirectorIssues: problems 21 and 37, recommendations Ц and З2): a line written by hand longer than its
+    scene was found out from the joined film - the last scene's cut at the film's end, a speaking scene's lips
+    standing while the voice went on. Now the scene's sheet says it as the line is typed: about how long it is read,
+    how long the scene goes, and what follows - by the scene's place and by «Говорит в кадре»; a line that has its
+    room, and a film without a narrator, say nothing. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QObject
+
+    scenes = film_scenes("done", "done", "done", "done", s1={"say": "Тёплый свет для дома"})
+    with sound_sheet(qapp, voice="serena", scenes=scenes) as s:
+        films, window = s.films, s.window
+        sheet = window.findChild(QObject, "sceneSheet")
+
+        def opened(n):
+            click(window, item_named(s.director, f"filmEdit_{n}"))
+            wait_until(lambda: sheet.property("opened"))
+            window.grabWindow()
+            return window.findChild(QObject, "sceneSay"), window.findChild(QObject, "sceneSayNote")
+
+        def closed():
+            click(window, window.findChild(QObject, "sceneCancel"))
+            wait_until(lambda: not sheet.property("opened"))
+
+        line, note = opened(1)  # 4 s: a line of 20 letters is read in under two
+        assert line.property("text") == "Тёплый свет для дома" and not note.property("visible")
+        line.setProperty("text", "Тёплый свет для дома, который остаётся с вами на долгие годы и ещё дольше")
+        window.grabWindow()
+        assert note.property("visible")
+        assert note.property("text") == (
+            "Реплика читается около 6,1 с, а сцена идёт 4 с: диктор договорит уже в следующей сцене, и её реплика "
+            "начнётся позже. Сократите реплику или сделайте сцену длиннее.")  # fmt: skip
+        click(window, window.findChild(QObject, "sceneSpeaks"))  # the person in the frame says it
+        window.grabWindow()
+        assert "губы остановятся раньше голоса" in note.property("text")
+        click(window, item_saying(window.findChild(QObject, "sceneLength"), "5 с"))  # a longer scene: still short
+        window.grabWindow()
+        assert "а сцена идёт 5 с" in note.property("text")
+        line.setProperty("text", "Тёплый свет для дома на долгие годы")
+        window.grabWindow()
+        assert not note.property("visible") and note.property("text") == ""
+        closed()
+
+        line, note = opened(4)  # the film's last scene, 3 s
+        line.setProperty("text", "Лампа, которая остаётся с вами на долгие годы и ещё дольше")
+        window.grabWindow()
+        assert note.property("visible") and "сцена последняя — ролик кончится раньше" in note.property("text")
+        closed()
+        assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) != ""
+        films.setVoice("")  # no narrator: nobody reads the line
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) == ""
+
+
+def test_the_narrators_voice_and_the_films_music_are_heard_before_the_film_is_joined(qapp):
+    """63.2б (DirectorIssues: problem 16, recommendation П): the narrator's voice was chosen by its name alone, and
+    the music was heard only in the joined film. Now «Звук фильма…» has a player under the voice - the clip that
+    very voice reads by, another voice, another clip; no narrator, no player - and «Сделать и послушать» under the
+    music's words: the words as typed are kept first, the hub makes the music («Стоп» meanwhile), and when it says
+    the music is made - `film.tune` - the player of it appears; made already, it is here at once. Other words: the
+    music heard is not theirs. Real QML, mouse clicks, no screen."""
+    from pathlib import Path
+
+    with sound_sheet(qapp, voice="serena", music="made", music_words="calm piano") as s:
+        films, client, window, app = s.films, s.client, s.window, s.app
+        sheet = s.open_sound()
+        sample = s.named("filmVoiceSample")
+        assert sample.property("visible") and sample.property("source") == films.voiceSample
+        clip = Path(QUrl(films.voiceSample).toLocalFile())
+        assert clip.name == "serena.wav" and clip.is_file()  # the hub's own clip of that voice
+        films.setVoice("ryan")
+        wait_until(lambda: not app.bg.busy and films.voice == "ryan")
+        assert Path(QUrl(sample.property("source")).toLocalFile()).name == "ryan.wav"
+
+        button, note, player = s.named("filmTune"), s.named("filmTuneNote"), s.named("filmTunePlayer")
+        assert button.property("visible") and button.property("enabled") and not player.property("visible")
+        assert button.property("text") == "Сделать и послушать" and "около минуты" in note.property("text")
+        s.named("filmMusicWords").setProperty("text", "slow  jazz, a double bass")  # typed, not kept yet
+        calls = len(client.film_calls)
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("tune", "f1"))
+        assert client.film_calls[calls] == ("update", "f1", {"music_words": "slow jazz, a double bass"})
+        window.grabWindow()
+        assert films.tuneMaking and films.statusText == "делаю музыку…"
+        assert button.property("text") == "Стоп" and button.property("enabled")
+        assert note.property("text") == "делаю музыку…"
+
+        made = app.paths.media / "2026-12" / "film-f1-music-0123456789.wav"  # the hub says the music is made
+        made.parent.mkdir(parents=True, exist_ok=True)
+        made.write_bytes(b"RIFF")
+        ready = client._film("f1", status="ready", making="")["film"]
+        app.on_event({"type": "film.changed", "payload": {"film": ready}})
+        app.on_event({"type": "film.tune", "payload": {"id": "f1", "file": "2026-12/film-f1-music-0123456789.wav"}})
+        window.grabWindow()
+        assert not films.tuneMaking and player.property("visible")
+        assert Path(QUrl(player.property("source")).toLocalFile()) == made
+        assert button.property("text") == "Сделать и послушать" and "она же пойдёт в ролик" in note.property("text")
+
+        client.tunes = {"f1": "2026-12/film-f1-music-0123456789.wav"}  # pressed again: it is there, named at once
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("tune", "f1"))
+        assert not films.tuneMaking and player.property("visible")
+        films.setMusicWords("quiet piano")  # other words: what was heard is not their music
+        wait_until(lambda: not app.bg.busy and films.musicWords == "quiet piano")
+        window.grabWindow()
+        assert films.tuneSource == "" and not player.property("visible")
+
+        films.setVoice("")
+        wait_until(lambda: not app.bg.busy and films.voice == "")
+        window.grabWindow()
+        assert films.voiceSample == "" and not sample.property("visible")
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened"))
+
+
+def test_a_scenes_line_is_read_anew_by_a_click_and_the_narrator_has_a_pace(qapp):
+    """63.2в (DirectorIssues: problem 17, recommendation Р): a scene's sheet has «Озвучить заново» - for the line
+    as it is kept (typed over and not saved, the button waits; a scene with no line has none): a click asks the hub
+    for the line's next reading and says what to do next, the sheet staying open; «Звук фильма…» has the narrator's
+    pace - three choices, sent at once, and the note of a line too long for its scene counts by it; a film without
+    a narrator shows neither. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QObject
+
+    scenes = film_scenes("done", "done", "done", "done", s1={"say": "Тёплый свет для дома на долгие-долгие годы"})
+    with sound_sheet(qapp, voice="serena", voice_tempo=1.0, scenes=scenes) as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = window.findChild(QObject, "sceneSheet")
+        click(window, item_named(s.director, "filmEdit_1"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        again, line = window.findChild(QObject, "sceneSayAgain"), window.findChild(QObject, "sceneSay")
+        assert again.property("visible") and again.property("enabled")
+        line.setProperty("text", "Совсем другой текст")  # not saved yet: there is nothing of it to read anew
+        window.grabWindow()
+        assert not again.property("enabled")
+        line.setProperty("text", "Тёплый свет для дома на долгие-долгие годы")
+        window.grabWindow()
+        click(window, again)
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("say", "f1", 1))
+        assert sheet.property("opened") and "прозвучит по-новому" in s.app.flashText
+        note = window.findChild(QObject, "sceneSayNote")
+        assert not note.property("visible")  # 42 letters in 4 s: read in 3.5
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+        click(window, item_named(s.director, "filmEdit_2"))  # a scene with no line
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        assert not again.property("visible")
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+
+        sound = s.open_sound()
+        pace = s.named("filmTempo")
+        assert pace.property("visible") and films.tempo == "1"
+        assert [o["name"] for o in films.tempos] == ["Медленнее", "Как читает", "Быстрее"]
+        click(window, item_saying(pace, "Медленнее"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"voice_tempo": 0.9}))
+        assert films.tempo == "0.9"
+        # the same line at the slower pace: 3.9 s read - still within the scene's 4 s and a half more
+        assert films.sayNote(1, "Тёплый свет для дома на долгие-долгие годы", "", False) == ""
+        assert "около 5,5 с" in films.sayNote(1, "Тёплый свет для дома на долгие-долгие годы и ещё дольше нас", "",
+                                              False)  # fmt: skip
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sound.property("opened"))
+        films.setVoice("")
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        s.open_sound()
+        assert not pace.property("visible")  # no narrator: no pace to choose
+        click(window, s.named("soundDone"))
+
+
+def test_the_films_sound_of_its_surroundings_is_written_in_the_sound_sheet(qapp):
+    """63.2ж (DirectorIssues: problem 11, recommendation Х): «Звук фильма…» has «Фон» - what is heard around under
+    the whole film, in words: kept when the sheet closes, as the music's words are, shown again when it is opened;
+    a film with a background alone makes sound at the join; words longer than the hub keeps are said, not sent.
+    Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, bed_words="") as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = s.open_sound()
+        words = s.named("filmBedWords")
+        assert words.property("visible") and words.property("text") == "" and not films.bedWords
+        words.setProperty("text", "steady rain  on a street")
+        calls = len(client.film_calls)
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened") and not s.app.bg.busy and len(client.film_calls) > calls)
+        assert client.film_calls[-1] == ("update", "f1", {"bed_words": "steady rain on a street"})
+        assert films.bedWords == "steady rain on a street" and films.addsSound
+        s.open_sound()
+        assert words.property("text") == "steady rain on a street"
+        calls = len(client.film_calls)
+        films.setBedWords("rain " * 150)
+        wait_until(lambda: "длиннее 600 знаков" in s.app.flashText)
+        assert len(client.film_calls) == calls and films.bedWords == "steady rain on a street"
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened") and not s.app.bg.busy)
+        assert len(client.film_calls) == calls  # nothing typed: nothing sent
+
+
+def test_the_narrators_subtitles_are_switched_in_the_sound_sheet(qapp):
+    """63.2з (DirectorIssues: recommendation Ф): «Звук фильма…» has «Субтитры» for a film with a narrator - a click
+    tells the hub at once and a note says where the words will stand; a film without a narrator has no such switch;
+    a film not begun keeps it and sends it when it is begun. Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, voice="serena", subtitles=0) as s:
+        films, client, window = s.films, s.client, s.window
+        sheet = s.open_sound()
+        switch = s.named("filmSubtitles")
+        assert switch.property("visible") and not switch.property("checked") and not films.subtitles
+        assert item_saying(sheet.property("contentItem"), "Субтитры") is not None
+        click(window, switch)
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"subtitles": True}))
+        window.grabWindow()
+        assert films.subtitles and switch.property("checked")
+        films.setVoice("")
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        window.grabWindow()
+        assert not switch.property("visible")  # nobody speaks: nothing to write under the picture
+        click(window, s.named("soundDone"))
+        wait_until(lambda: not sheet.property("opened"))
+
+        films.pick("")  # a film not begun
+        calls = len(client.film_calls)
+        films.setVoice("ryan")
+        films.setSubtitles(True)
+        wait_until(lambda: not s.app.bg.busy)
+        assert films.subtitles and len(client.film_calls) == calls
+        item_named(s.director, "filmIdea").setProperty("text", "Ролик о чайнике")
+        click(window, item_named(s.director, "filmWrite"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1][0] == "write")
+        assert client.film_calls[calls + 1] == ("update", client.films_list[0]["id"], {"subtitles": True})
+
+
 def test_the_films_read_anew_do_not_undo_what_an_event_said(app):
     """The Studio's audit, Б19: the answer of `GET /v1/films` replaced what the window knew of the films, whatever
     had come meanwhile - «пишу сценарий…» again over a script an event had brought, a film begun meanwhile gone from
@@ -19798,6 +20712,199 @@ def test_the_directors_look_at_the_scenes_is_switched_by_a_click_and_said_in_the
         quick.close()
 
 
+def test_a_scenes_takes_stand_in_its_sheet_and_another_is_chosen_by_a_click(qapp):
+    """63.1а (DirectorIssues, problem 2): a scene filmed more than once has its takes in its sheet - «Дубль N» with
+    the look's mark, the one the scene has chosen; a click on another tells the hub, the sheet closes (the take has
+    its own description), and the card shows that take's clip and the look's words on it. A scene with one take has
+    no such row. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        media = app.paths.media / "2026-11"
+        media.mkdir(parents=True, exist_ok=True)
+        for job in ("j1", "j2", "j3", "j9"):
+            (media / f"{job}.webp").write_bytes(animated_clip(COLOURS))
+            (media / f"{job}.mp4").write_bytes(mjpeg_mp4(COLOURS))
+        takes = [{"job": "j1", "score": 6.5, "verdict": "reject", "reason": "Лампа стоит", "prompt": "the first",
+                  "cfg": None, "from": None, "now": True, "clip": "2026-11/j1.webp", "took": 80.0},
+                 {"job": "j2", "score": 3, "verdict": "reject", "reason": "Лампа двоится", "prompt": "the second",
+                  "cfg": None, "from": None, "now": False, "clip": "2026-11/j2.webp", "took": 70.0},
+                 {"job": "j3", "score": None, "verdict": "", "reason": "", "prompt": "the third", "cfg": None,
+                  "from": None, "now": False, "clip": "2026-11/j3.webp", "took": 50.0}]  # fmt: skip
+        one = {"job_id": "j1", "clip": "2026-11/j1.webp", "took": 80.0, "tries": 2, "verdict": "reject",
+               "reason": "Лампа стоит", "prompt": "the first", "takes": takes}  # fmt: skip
+        # (63.1б) the second scene's description is the person's own: the look proposed another and did not film by it
+        lone = {"job_id": "j9", "clip": "2026-11/j9.webp", "took": 80.0, "edited": True, "verdict": "reject",
+                "reason": "Свет гаснет", "proposed": "the lamp's glow swells slowly", "takes": [
+            {"job": "j9", "score": 4, "verdict": "reject", "reason": "Свет гаснет", "prompt": "it lights",
+             "cfg": None, "from": "j1", "now": True, "clip": "2026-11/j9.webp"}]}  # fmt: skip
+        client.films_list = [{"id": "f1", "idea": "Ролик о лампе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0,
+                              "scenes": film_scenes("done", "done", "new", "new", s1=one, s2=lone)}]  # fmt: skip
+        # (63.1и) the Studio's list as an older hub would give it: with the takes that are not a scene's own
+        client.visual_jobs_list = [
+            {"id": job, "kind": "video", "prompt": "a lamp", "model_id": "ltx", "status": "done", "width": 768,
+             "height": 512, "frames": 97, "fps": 24, "seed": 7, "error": "", "seconds": 80.0,
+             "file": f"2026-11/{job}.webp"} for job in ("j9", "j3", "j2", "j1")]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available)
+        window = quick.window
+        studio = window.findChild(QObject, "studioView")
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        director = item_named(studio, "directorView")
+        window.grabWindow()
+        assert [(t["name"], t["id"]) for t in films.scenes[0]["takes"]] == [
+            ("Дубль 1 · 6,5 из 10", "j1"), ("Дубль 2 · 3 из 10", "j2"), ("Дубль 3", "j3")]  # fmt: skip
+
+        # 63.1г (problem 3): under «Проверять сцены» - what the retakes cost (the first scene was filmed anew twice:
+        # its last two takes took 70 and 50 s), and the choice: a bad take is filmed anew, or only marked
+        note, choice = item_named(director, "filmChecksTime"), item_named(director, "filmRetakes")
+        assert note.property("visible") and note.property("text") == "Пересъёмок: 2 · они добавили ≈ 2 мин"
+        assert choice.property("visible") and choice.property("value") == "yes" and films.retakes == "yes"
+        click(window, item_saying(choice, "Только отмечать"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("update", "f1", {"retakes": False})])
+        window.grabWindow()
+        assert films.retakes == "no" and choice.property("value") == "no"
+        click(window, item_named(director, "filmChecks"))  # the look off: neither the choice nor the cost
+        wait_until(lambda: not app.bg.busy and not films.checks)
+        window.grabWindow()
+        assert not choice.property("visible") and not note.property("visible")
+        click(window, item_named(director, "filmChecks"))
+        wait_until(lambda: not app.bg.busy and films.checks)
+        assert films.scenes[0]["take"] == "j1" and films.scenes[1]["takes"] == []  # one take: nothing to choose from
+        # 63.1и (problem 38): a scene's takes beside the one it has are the film's - not videos of the Studio's
+        # list; the scenes' own clips are there, as before
+        assert [j["id"] for j in app.visual_view.latest()] == ["j9", "j1"]
+
+        sheet = window.findChild(QObject, "sceneSheet")
+        click(window, item_named(director, "filmEdit_2"))
+        wait_until(lambda: sheet.property("opened"))
+        assert not window.findChild(QObject, "sceneTakes").property("visible")
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+
+        click(window, item_named(director, "filmEdit_1"))
+        wait_until(lambda: sheet.property("opened"))
+        row = window.findChild(QObject, "sceneTakes")
+        window.grabWindow()
+        assert row.property("visible") and row.property("value") == "j1"
+        assert item_saying(row, "Дубль 1 · 6,5 из 10") is not None and item_saying(row, "Дубль 3") is not None
+        click(window, item_saying(row, "Дубль 2 · 3 из 10"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("take", "f1", 1, "j2")])
+        window.grabWindow()
+        # the sheet stays open and is the scene with that take now: lit in the row, its description in the field
+        assert sheet.property("opened") and row.property("value") == "j2"
+        wait_until(lambda: window.findChild(QObject, "scenePrompt").property("text") == "the second")
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+        window.grabWindow()
+        card = films.scenes[0]
+        assert (card["take"], card["prompt"], card["statusText"]) == ("j2", "the second",
+                                                                      "не прошла проверку: Лампа двоится")  # fmt: skip
+        assert "j1" not in [j["id"] for j in app.visual_view.latest()]  # the take before is the film's own now
+        assert card["thumb"].endswith("j2.webp") or "j2" in card["thumb"]
+
+        # 63.1к (recommendation Я): «После сборки» - the joined film is improved by itself: the choice goes to the
+        # hub at once, as it takes an improvement
+        after = item_named(director, "filmAfter")
+        assert after.property("visible") and after.property("value") == "" and films.after == ""
+        assert [c["name"] for c in films.afterChoices] == ["Как есть", "Больше ×2", "60 к/с", "Оба"]
+        click(window, item_saying(after, "60 к/с"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [
+            ("update", "f1", {"after": {"motion": "fps60"}})])  # fmt: skip
+        window.grabWindow()
+        assert films.after == "fps60" and after.property("value") == "fps60"
+        click(window, item_saying(after, "Оба"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [
+            ("update", "f1", {"after": {"size": "sharp", "motion": "fps60"}})])  # fmt: skip
+        assert films.after == "both"
+
+        # 63.1в (recommendation Д): «Проверить сцену» in the card of a scene that is filmed - the hub is asked for
+        # the look alone, the status names the scene looked at; a scene not filmed has no such button
+        def look(n):  # the cards are made anew when the film changes
+            return item_named(director, f"filmLook_{n}")
+
+        assert look(1).property("visible") and look(1).property("enabled")
+        assert not look(3).property("visible")
+        click(window, look(1))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("look", "f1", 1)])
+        window.grabWindow()
+        assert films.statusText == "режиссёр смотрит сцену 1 из 4…" and not look(1).property("enabled")
+        assert films.scenes[0]["statusText"] == "режиссёр смотрит…"
+        client.films_list[0] = {**client.films_list[0], "status": "ready", "checking": 0}
+        app.on_event({"type": "film.changed", "payload": {"film": client.films_list[0]}})
+        window.grabWindow()
+        assert look(1).property("enabled")
+
+        # 63.1д (recommendation И): what to change is written in the person's own words - the hub's director writes
+        # the description anew; with no wish the button waits
+        click(window, item_named(director, "filmEdit_1"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        rewrite = window.findChild(QObject, "sceneRewrite")
+        assert not rewrite.property("enabled")
+        window.findChild(QObject, "sceneWish").setProperty("text", "  Пусть лампа мигнёт дважды ")
+        window.grabWindow()
+        assert rewrite.property("enabled")
+        click(window, rewrite)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [
+            ("rewrite", "f1", 1, "Пусть лампа мигнёт дважды")])  # fmt: skip
+        wait_until(lambda: not sheet.property("opened"))
+        assert films.statusText == "режиссёр переписывает сцену 1…" and films.busy
+        client.films_list[0] = {**client.films_list[0], "status": "ready", "checking": 0}
+        app.on_event({"type": "film.changed", "payload": {"film": client.films_list[0]}})
+        window.grabWindow()
+        click(window, item_named(director, "filmEdit_1"))  # the wish is not kept for the next time
+        wait_until(lambda: sheet.property("opened"))
+        assert window.findChild(QObject, "sceneWish").property("text") == ""
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+
+        # 63.1б (problem 8): a description written by hand was not rewritten - the sheet says what the look proposes,
+        # and one click films the scene by it; a scene with no proposal has neither the words nor the button
+        click(window, item_named(director, "filmEdit_1"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        assert not window.findChild(QObject, "sceneProposed").property("visible")
+        assert not window.findChild(QObject, "sceneShootProposed").property("visible")
+        click(window, window.findChild(QObject, "sceneCancel"))
+        wait_until(lambda: not sheet.property("opened"))
+        assert films.scenes[1]["statusText"] == "не прошла проверку: Свет гаснет"
+        click(window, item_named(director, "filmEdit_2"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        proposed = window.findChild(QObject, "sceneProposed")
+        assert proposed.property("visible") and "the lamp's glow swells slowly" in proposed.property("text")
+        assert window.findChild(QObject, "scenePrompt").property("text") == "the lamp lights up"  # the person's own
+        client.card_other = {"kind": "game", "name": "Game.exe"}  # (63.1з) a game is on the card: said at once
+        click(window, window.findChild(QObject, "sceneShootProposed"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("proposed", "f1", 2)])
+        wait_until(lambda: not sheet.property("opened"))
+        assert app.flashText.startswith("На видеокарте игра Game.exe. Съёмка может идти медленнее")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_scenes_card_says_what_sounds_in_it_and_the_listener_is_fetched_as_a_part_of_sound(qapp, tmp_path):
     """53.15: what the hub's listener heard in a scene's sound is a line of the scene's card - «Слышно: …»: the
     sound the video model filmed; one that is not right - in the error's colour, with why, and the hint says it
@@ -19901,6 +21008,21 @@ def test_a_scenes_card_says_what_sounds_in_it_and_the_listener_is_fetched_as_a_p
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_a_scenes_card_says_that_its_made_sound_did_not_come_out_and_is_left_out(qapp):
+    """63.2д (DirectorIssues: problem 24, recommendation Щ): a scene whose made sound the hub left out of the film -
+    no take of it was right - says so on its card, in the error's colour: why, that the scene goes without it, and,
+    in the hint, what came out and what to do. Real QML, no screen."""
+    out = {"made": {"file": "film-f1-fx-0123456789.wav", "heard": "музыка", "bad": "просили ветер, а слышна музыка",
+                    "mark": 0, "takes": 3, "out": True}}  # fmt: skip
+    with sound_sheet(qapp, scenes=film_scenes("done", "done", "done", "done", s1={"heard": out})) as s:
+        card = s.films.scenes[0]
+        assert card["heard"] == "Звук не получился: просили ветер, а слышна музыка — в ролике сцена без него"
+        assert card["heardBad"] and "Вышло: музыка" in card["heardHint"] and "другими словами" in card["heardHint"]
+        line = item_named(s.director, "filmHeard_1")
+        assert line.property("visible") and line.property("text") == card["heard"]
+        assert s.films.anyHeard and s.films.scenes[1]["heard"] == ""
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
@@ -20083,6 +21205,109 @@ def test_a_video_is_improved_from_the_studio_and_a_film_by_clicks(qapp):
         click(window, named(f"filmImprovedOpen_{film_job['id']}"))  # «Открыть в «Студии»»
         wait_until(lambda: films.kind == "manual" and view.shown_job().get("id") == film_job["id"])
         assert view.videoFile.endswith(f"/film-f1-{film_job['id']}.jpg")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_slowed_videos_sound_is_kept_stretched_by_a_click(qapp):
+    """63.3а (DirectorIssues, problem 26): «Улучшить…» → «Медленнее ×2» of a video with sound asks what becomes of
+    the sound - «Без звука» (as it was) or «Растянуть звук»; the note says which, and what four times costs; the job
+    asks for the stretch only when chosen. Another motion - the question gone, the choice with it; a video without
+    sound is not asked at all. Real QML, mouse clicks, no screen."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject
+
+    from app.ui import enhance_view
+    from app.ui.main import QuickApp
+    from hub import ffmpeg
+
+    program = Path(shutil.which("ffmpeg"))
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        client.visual_models = lambda: {"models": [], "default": "", "videos": client.visual_videos}
+        month = app.paths.media / "2026-11"
+        month.mkdir(parents=True, exist_ok=True)
+        for name in ("loud", "mute"):
+            clip = month / f"{name}.webp"
+            clip.write_bytes(animated_clip(COLOURS[:4]))
+            ffmpeg.to_mp4(program, clip, clip.with_suffix(".mp4"))
+        client.visual_jobs_list = [
+            {"id": name, "kind": "video", "prompt": "дождь на улице", "model_id": "ltx", "status": "done",
+             "seconds": 64.0, "width": 64, "height": 64, "frames": 4, "fps": 24, "seed": 1, "error": "",
+             "file": f"2026-11/{name}.webp", "sound": int(name == "loud")} for name in ("loud", "mute")]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, improve = app.visual_view, app.enhance_view
+        view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.loaded and view.recent)
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+
+        def named(name):
+            return window.findChild(QObject, name) or item_named(window.contentItem(), name)
+
+        def opened(job_id):
+            view.pick(job_id)
+            wait_until(lambda: view.shown_job().get("id") == job_id)
+            click(window, item_named(studio, "visualImprove"))
+            wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+            window.grabWindow()
+
+        sheet = window.findChild(QObject, "improveSheet")
+        opened("loud")
+        go, kept = named("improveGo"), named("improveSlowSound")
+        assert not kept.property("visible")  # nothing slowed yet
+        click(window, item_saying(named("improveMotion"), "Медленнее ×2"))
+        wait_until(lambda: improve.motion == "slow2")
+        window.grabWindow()
+        assert kept.property("visible") and improve.slowSound == ""
+        assert "Замедленный ролик — без звука." in named("improveNote").property("text")
+        click(window, item_saying(kept, "Растянуть звук"))
+        wait_until(lambda: improve.slowSound == "stretch")
+        window.grabWindow()
+        said = named("improveNote").property("text")
+        assert "Звук растянется вместе с роликом" in said and "без звука" not in said and "в 4 раза" in said
+        click(window, item_saying(named("improveMotion"), "60 к/с"))  # not slowed: nothing to ask, the choice gone
+        wait_until(lambda: improve.motion == "fps60")
+        window.grabWindow()
+        assert not kept.property("visible") and improve.slowSound == ""
+        click(window, item_saying(named("improveMotion"), "Медленнее ×4"))
+        wait_until(lambda: improve.motion == "slow4")
+        window.grabWindow()
+        assert kept.property("visible") and improve.slowSound == ""  # asked anew
+        click(window, item_saying(kept, "Растянуть звук"))
+        wait_until(lambda: improve.slowSound == "stretch")
+        assert go.property("enabled")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        assert client.visual_calls[-1][1] == {"from_job": "loud", "size": None, "motion": "slow4", "stretch": True}
+        wait_until(lambda: not sheet.property("opened"))
+        assert enhance_view.improvement({"motion": "slow4", "stretch": True}) == "Медленнее ×4 · звук растянут"
+        assert enhance_view.improvement({"motion": "slow4"}) == "Медленнее ×4"
+
+        opened("mute")  # a video without sound: not asked, made as before
+        assert improve.slowSound == ""  # each time anew
+        click(window, item_saying(named("improveMotion"), "Медленнее ×2"))
+        wait_until(lambda: improve.motion == "slow2")
+        window.grabWindow()
+        assert not kept.property("visible")
+        assert "Замедленный ролик — без звука." in named("improveNote").property("text")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls[-1][1].get("from_job") == "mute")
+        assert client.visual_calls[-1][1] == {"from_job": "mute", "size": None, "motion": "slow2"}
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
@@ -20690,6 +21915,622 @@ def test_a_video_is_filmed_anew_by_another_cameras_move_by_clicks(qapp):
                                                        "camera": {"move": "arc_left"}})  # fmt: skip
         assert enhance_view.improvement({"camera": {"move": "arc_left"}}) == "Камера: Облёт влево"
         assert enhance_view.needed("", "", camera="pan_left", frames=81) == ["camera", "replace"]
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def camera_stand(qapp, jobs):
+    """The window in the Studio with these done videos ((id, width, height, frames) each) and the camera's parts
+    here: (quick, client, named, opened) - `opened(job)` shows the video and opens «Улучшить…» on it."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+    from hub import ffmpeg
+
+    program = Path(shutil.which("ffmpeg"))
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    app, window = quick.controller, quick.window
+    client = FakeClient()
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX", "tier": "video", "size": 768, "steps": 8,
+                             "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    client.visual_models = lambda: {"models": [], "default": "", "videos": client.visual_videos}
+    month = app.paths.media / "2026-11"
+    month.mkdir(parents=True, exist_ok=True)
+    for job_id, *_size in jobs:
+        clip = month / f"{job_id}.webp"
+        clip.write_bytes(animated_clip(COLOURS[:4]))
+        ffmpeg.to_mp4(program, clip, clip.with_suffix(".mp4"))
+    client.visual_jobs_list = [{"id": job_id, "kind": "video", "prompt": "человек на кухне", "model_id": "ltx",
+                                "status": "done", "seconds": 64.0, "width": w, "height": h, "frames": frames,
+                                "fps": 24, "seed": 1, "error": "", "file": f"2026-11/{job_id}.webp"}
+                               for job_id, w, h, frames in jobs]  # fmt: skip
+    client.enhance_state["parts"] += [
+        {"id": part, "name": name, "licence": "Apache-2.0", "state": "ready", "why": "", "about": "",
+         "size": 3_000_000_000, "disk": 3_100_000_000, "got": 0, "total": 3_000_000_000, "error": ""}
+        for part, name in (("replace", "Замена и дорисовка"), ("camera", "Камера"))]  # fmt: skip
+    for one in client.program_list:
+        one["fresh"] = False
+    app.attach(client, start_events=False)
+    wait_until(lambda: not app.bg.busy)
+    view = app.visual_view
+    view.open("")
+    app.openUi("draw")
+    wait_until(lambda: not app.bg.busy and view.loaded and view.recent)
+    window.resize(1400, 900)
+    window.show()
+    studio = window.findChild(QObject, "studioView")
+    sheet = window.findChild(QObject, "improveSheet")
+
+    def named(name):
+        return window.findChild(QObject, name) or item_named(window.contentItem(), name)
+
+    def opened(job_id):
+        if sheet.property("opened"):
+            sheet.close()
+            wait_until(lambda: not sheet.property("opened"))
+        view.pick(job_id)
+        wait_until(lambda: view.shown_job().get("id") == job_id)
+        click(window, item_named(studio, "visualImprove"))
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        window.grabWindow()
+
+    return quick, client, named, opened
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_larger_video_filmed_by_a_camera_is_enlarged_back_by_the_same_job_by_clicks(qapp):
+    """63.3ж (DirectorIssues Л2, problem 42): ReCamMaster's frame is 832 × 480 - a larger video came back smaller, and
+    nothing said so. Now a move chosen for a larger video sets «×2 быстро» by itself when that part is here - one job
+    films it anew and enlarges it back - and the note says the new size; «Как есть» again is the person's choice, and
+    the note says the video becomes smaller; the move taken off - the size it brought goes with it. A size the person
+    chose stays. The part not here - nothing set, the note says how. A video of the camera's frame or smaller - as
+    before. Real QML, mouse clicks, no screen."""
+    quick, client, named, opened = camera_stand(qapp, [("large", 1280, 704, 81), ("small", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        sharp = next(p for p in client.enhance_state["parts"] if p["id"] == "sharp")
+        sharp["state"] = "ready"
+        opened("large")
+        go, note = named("improveGo"), named("improveNote")
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in")
+        window.grabWindow()
+        assert improve.size == "sharp"  # set by itself: the video is larger than the camera's frame
+        assert "до 1664 × 960" in note.property("text") and "тем же заданием" in note.property("text")
+        assert sorted(p["id"] for p in improve.parts if p["needed"]) == ["camera", "replace", "sharp"]
+        click(window, item_saying(named("improveSize"), "Как есть"))  # the person's choice: smaller, and said so
+        wait_until(lambda: improve.size == "")
+        window.grabWindow()
+        assert "меньше нынешнего 1280 × 704" in note.property("text") and "×2 быстро" in note.property("text")
+        click(window, item_saying(named("improveCamera"), "Отъезд"))  # another move: the person's «Как есть» stays
+        wait_until(lambda: improve.camera == "zoom_out")
+        assert improve.size == ""
+        click(window, item_saying(named("improveCamera"), "Как есть"))
+        wait_until(lambda: improve.camera == "")
+        click(window, item_saying(named("improveCamera"), "Наезд"))  # asked anew: set again
+        wait_until(lambda: improve.camera == "zoom_in" and improve.size == "sharp")
+        click(window, item_saying(named("improveCamera"), "Как есть"))  # the move off: the size it brought too
+        wait_until(lambda: improve.camera == "")
+        assert improve.size == ""
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in" and improve.size == "sharp")
+        window.grabWindow()
+        assert go.property("enabled"), named("improveNeed").property("text")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        assert client.visual_calls[-1] == ("improve", {"from_job": "large", "size": "sharp", "motion": None,
+                                                       "camera": {"move": "zoom_in"}})  # fmt: skip
+
+        sharp["state"] = "missing"  # the part not here: nothing is set that would ask for a download
+        opened("large")
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in")
+        window.grabWindow()
+        assert improve.size == "" and "меньше нынешнего 1280 × 704" in note.property("text")
+        assert go.property("enabled")
+
+        sharp["state"] = "ready"
+        opened("small")  # not larger than the camera's frame: as before
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in")
+        window.grabWindow()
+        assert improve.size == "" and "Кадр станет 832 × 480, длина и звук останутся." in note.property("text")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_what_a_click_picks_is_shown_on_the_frame_before_the_video_is_made_by_clicks(qapp):
+    """63.3б (DirectorIssues А2, problem 30): «Улучшить…» → «Только предмет» - a click on the frame asks the hub at
+    once what it picks, and the hub's picture - the object as it is, the rest darkened - takes the frame's place,
+    with a line saying what it shows; a click elsewhere asks anew; another moment - the plain frame again. Without
+    «Выделение предмета» nothing is asked - and it is asked by itself once the part is here. The hub's refusal is
+    said on the frame, the click stays and «Улучшить» with it. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QPointF
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtTest import QTest
+
+    def picture(colour):
+        image = QImage(320, 180, QImage.Format.Format_RGB32)
+        image.fill(QColor(*colour))
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "JPG")
+        return bytes(data)
+
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        client.frame, client.outline = picture((30, 120, 200)), picture((20, 20, 20))
+        client.enhance_state["parts"].append(
+            {"id": "select", "name": "Выделение предмета", "licence": "Apache-2.0", "state": "missing", "why": "",
+             "about": "", "size": 3_120_000_000, "disk": 8_240_000_000, "got": 0, "total": 3_120_000_000,
+             "error": ""})  # fmt: skip
+        opened("wide")
+        sheet = window.findChild(QObject, "improveSheet")
+        go, seen = named("improveGo"), named("improveOutlineNote")
+
+        def click_on(item, across, down):
+            sheet.property("contentItem").setProperty("contentY", 0)
+            window.grabWindow()
+            at = item.mapToScene(QPointF(item.width() * across, item.height() * down))
+            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(round(at.x()), round(at.y())))  # fmt: skip
+            for _ in range(5):
+                QApplication.processEvents()
+
+        frames = []  # the frame's picture as the sheet was given it, each time anew
+
+        def shown():  # the colour of the picture the frame shows now, in its middle
+            window.grabWindow()
+            frames.append(improve.frame)
+            assert named("improveFrame").property("paintedWidth") > 0  # the picture is drawn
+            image = QImage()
+            image.loadFromData(app.visual_view.provider.pick)
+            colour = image.pixelColor(image.width() // 2, image.height() // 2)
+            return colour.red(), colour.green(), colour.blue()
+
+        click(window, item_saying(named("improveSubject"), "Только предмет"))
+        wait_until(lambda: improve.subject == "select" and not app.bg.busy and improve.frame)
+        area = named("improveFrameClick")
+        click_on(area, 0.25, 0.75)
+        wait_until(lambda: improve.picked and not app.bg.busy)
+        window.grabWindow()
+        assert client.outline_calls == [] and not improve.outlined  # the part is not here: nothing to look with
+        assert not seen.property("visible") and shown()[2] > 150
+
+        hub_state = client.enhance()
+        next(p for p in hub_state["parts"] if p["id"] == "select")["state"] = "ready"
+        client.enhance_state = hub_state
+        app.on_event({"type": "enhance.changed", "payload": hub_state})  # put in meanwhile: asked by itself
+        wait_until(lambda: improve.outlined and not app.bg.busy)
+        ((target, share, x, y),) = client.outline_calls
+        assert target == {"from_job": "wide"} and share == 0.0 and abs(x - 0.25) < 0.01 and abs(y - 0.75) < 0.01
+        assert max(shown()) < 60 and frames[-1] != frames[-2]  # the hub's picture in the frame's place, shown anew
+        assert seen.property("visible") and "выделится на всём ролике" in seen.property("text")
+        assert named("improveDot").property("visible") and go.property("enabled")
+        assert named("improveFrameNote").property("text") == ""
+
+        click_on(area, 0.6, 0.4)  # elsewhere: asked anew
+        wait_until(lambda: len(client.outline_calls) == 2 and improve.outlined and not app.bg.busy)
+        assert abs(client.outline_calls[-1][2] - 0.6) < 0.01 and abs(client.outline_calls[-1][3] - 0.4) < 0.01
+
+        click_on(named("improveMoment"), 0.75, 0.5)  # another moment: its plain frame, nothing picked
+        wait_until(lambda: len(client.frame_calls) == 2 and not app.bg.busy)
+        window.grabWindow()
+        assert not improve.picked and not improve.outlined and not seen.property("visible")
+        assert shown()[2] > 150 and len(client.outline_calls) == 2
+
+        client.outline_error = "«Выделение предмета» не справилось: мало памяти"
+        click_on(area, 0.5, 0.5)
+        wait_until(lambda: len(client.outline_calls) == 3 and not app.bg.busy)
+        window.grabWindow()
+        note = named("improveFrameNote").property("text")
+        assert note == "Не показать, что выделится: «Выделение предмета» не справилось: мало памяти"
+        assert improve.picked and not improve.outlined and go.property("enabled")  # the click itself stays
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_further_clicks_add_to_what_is_picked_and_take_away_by_clicks(qapp):
+    """63.3в (DirectorIssues Б2 and В2, problems 30 and 34): once something is picked, «Следующий щелчок» says what
+    the next click on the frame does - «Выбирает заново» (as it was), «Добавляет» (another thing, or another part),
+    «Убирает» (what was picked for nothing). Each further click is marked on the frame - one that takes away in red
+    -, asked of the hub's look with the clicks before it, and goes into the job as `more`; picking anew forgets them,
+    another moment too. No more than eight clicks: one more is said and not taken. Real QML, mouse clicks, no
+    screen."""
+    from PySide6.QtCore import QObject, QPoint, QPointF
+    from PySide6.QtTest import QTest
+
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        client.enhance_state["parts"].append(
+            {"id": "select", "name": "Выделение предмета", "licence": "Apache-2.0", "state": "ready", "why": "",
+             "about": "", "size": 3_120_000_000, "disk": 8_240_000_000, "got": 0, "total": 3_120_000_000,
+             "error": ""})  # fmt: skip
+        opened("wide")
+        sheet = window.findChild(QObject, "improveSheet")
+        go, mode, hint = named("improveGo"), named("improveClickMode"), named("improvePickHint")
+
+        def click_on(item, across, down):
+            sheet.property("contentItem").setProperty("contentY", 0)
+            window.grabWindow()
+            at = item.mapToScene(QPointF(item.width() * across, item.height() * down))
+            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(round(at.x()), round(at.y())))  # fmt: skip
+            for _ in range(5):
+                QApplication.processEvents()
+            return at
+
+        click(window, item_saying(named("improveSubject"), "Только предмет"))
+        wait_until(lambda: improve.subject == "select" and not app.bg.busy and improve.frame)
+        window.grabWindow()
+        area = named("improveFrameClick")
+        assert not mode.property("visible")  # nothing picked yet: a click picks
+        click_on(area, 0.25, 0.75)
+        wait_until(lambda: improve.picked and improve.outlined and not app.bg.busy)
+        window.grabWindow()
+        assert mode.property("visible") and improve.clickMode == "pick" and client.outline_more == [[]]
+
+        click(window, item_saying(mode, "Добавляет"))
+        wait_until(lambda: improve.clickMode == "add")
+        window.grabWindow()
+        assert "добавить к выделенному" in hint.property("text")
+        added = click_on(area, 0.6, 0.4)
+        wait_until(lambda: len(client.outline_calls) == 2 and improve.outlined and not app.bg.busy)
+        window.grabWindow()
+        assert abs(improve.pointX - 0.25) < 0.01  # the first click stays where it was
+        ((x, y, keep),) = client.outline_more[-1]
+        assert abs(x - 0.6) < 0.01 and abs(y - 0.4) < 0.01 and keep is True
+        dot = named("improveMoreDot_0")
+        middle = dot.mapToScene(QPointF(dot.width() / 2, dot.height() / 2))
+        assert dot.property("visible") and abs(middle.x() - added.x()) < 2 and abs(middle.y() - added.y()) < 2
+
+        click(window, item_saying(mode, "Убирает"))
+        wait_until(lambda: improve.clickMode == "drop")
+        window.grabWindow()
+        assert "выделилось зря" in hint.property("text")
+        click_on(area, 0.1, 0.2)
+        wait_until(lambda: len(client.outline_calls) == 3 and improve.outlined and not app.bg.busy)
+        window.grabWindow()
+        assert [keep for _x, _y, keep in client.outline_more[-1]] == [True, False]
+        assert named("improveMoreDot_1").property("color") != named("improveMoreDot_0").property("color")  # red
+        assert go.property("enabled")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        select = client.visual_calls[-1][1]["select"]
+        assert select.keys() == {"share", "x", "y", "more"} and abs(select["x"] - 0.25) < 0.01
+        further = [(round(m["x"], 1), round(m["y"], 1), m["keep"]) for m in select["more"]]
+        assert further == [(0.6, 0.4, True), (0.1, 0.2, False)]
+
+        opened("wide")  # each time anew
+        click(window, item_saying(named("improveSubject"), "Заменить фон"))
+        wait_until(lambda: improve.subject == "background" and not app.bg.busy and improve.frame)
+        click_on(area, 0.5, 0.5)
+        wait_until(lambda: improve.picked and not app.bg.busy)
+        window.grabWindow()
+        assert improve.clickMode == "pick" and improve.morePoints == []
+        click(window, item_saying(mode, "Добавляет"))
+        wait_until(lambda: improve.clickMode == "add")
+        for k in range(7):
+            click_on(area, 0.1 + 0.1 * k, 0.3)
+        wait_until(lambda: len(improve.morePoints) == 7 and not app.bg.busy)
+        click_on(area, 0.9, 0.9)  # the ninth click: said, not taken
+        wait_until(lambda: "Больше щелчков не добавить" in app.flashText)
+        assert len(improve.morePoints) == 7
+        click(window, item_saying(mode, "Выбирает заново"))
+        wait_until(lambda: improve.clickMode == "pick")
+        click_on(area, 0.3, 0.3)  # picked anew: the clicks before forgotten
+        wait_until(lambda: improve.morePoints == [] and abs(improve.pointX - 0.3) < 0.01 and not app.bg.busy)
+        click(window, item_saying(mode, "Добавляет"))
+        wait_until(lambda: improve.clickMode == "add")
+        click_on(area, 0.7, 0.7)
+        wait_until(lambda: len(improve.morePoints) == 1 and not app.bg.busy)
+        click_on(named("improveMoment"), 0.75, 0.5)  # another moment: nothing picked, the next click picks
+        wait_until(lambda: not improve.picked and not app.bg.busy)
+        window.grabWindow()
+        assert improve.morePoints == [] and improve.clickMode == "pick" and not mode.property("visible")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_an_object_is_replaced_by_a_sample_picture_chosen_in_the_sheet(qapp, tmp_path):
+    """63.3г (DirectorIssues Д2, problem 33): «Заменить предмет» - beside the words, «Фото-образец…»: a picture of
+    this computer of what the object becomes; its name is shown, the note says what a sample gives and what it does
+    not, the job asks for it; «Без образца» takes it off; a file that is no picture is said and not taken. A film's
+    sheet offers the film's own product photo. Another subject - no sample asked. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QMetaObject, QObject, QPoint, QPointF, QUrl
+    from PySide6.QtTest import QTest
+
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        client.enhance_state["parts"].append(
+            {"id": "select", "name": "Выделение предмета", "licence": "Apache-2.0", "state": "ready", "why": "",
+             "about": "", "size": 3_120_000_000, "disk": 8_240_000_000, "got": 0, "total": 3_120_000_000,
+             "error": ""})  # fmt: skip
+        mug, notes = tmp_path / "mug.png", tmp_path / "notes.txt"
+        mug.write_bytes(PICTURE)
+        notes.write_text("not a picture", encoding="utf-8")
+        opened("wide")
+        sheet = window.findChild(QObject, "improveSheet")
+        go, choose = named("improveGo"), named("improveSample")
+        assert not choose.property("visible")  # the whole frame: nothing to replace
+        click(window, item_saying(named("improveSubject"), "Заменить предмет"))
+        wait_until(lambda: improve.subject == "object" and not app.bg.busy and improve.frame)
+        window.grabWindow()
+        assert choose.property("visible") and choose.property("text") == "Фото-образец…"
+        assert not named("improveSampleName").property("visible") and not named("improveFilmPhoto").property("visible")
+        improve.chooseSample(QUrl.fromLocalFile(str(notes)).toString())  # the file dialog's answer: no picture
+        wait_until(lambda: "Это не картинка" in app.flashText)
+        assert improve.sampleName == ""
+        improve.chooseSample(QUrl.fromLocalFile(str(mug)).toString())
+        wait_until(lambda: improve.sampleName == "mug.png")
+        window.grabWindow()
+        assert named("improveSampleName").property("text") == "Образец: mug.png"
+        assert choose.property("text") == "Другое фото…" and named("improveNoSample").property("visible")
+        assert "Фото-образец передаст общий вид" in named("improveNote").property("text")
+
+        sheet.property("contentItem").setProperty("contentY", 0)
+        window.grabWindow()
+        area = named("improveFrameClick")
+        at = area.mapToScene(QPointF(area.width() * 0.5, area.height() * 0.5))
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(round(at.x()), round(at.y())))  # fmt: skip
+        wait_until(lambda: improve.picked and not app.bg.busy)
+        improve.setWords("красная кружка")
+        wait_until(lambda: go.property("enabled"))
+        window.grabWindow()
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        draw = client.visual_calls[-1][1]["draw"]
+        assert draw["kind"] == "object" and draw["sample"] == str(mug) and draw["words"] == "красная кружка"
+
+        opened("wide")  # each time anew
+        click(window, item_saying(named("improveSubject"), "Заменить предмет"))
+        wait_until(lambda: improve.subject == "object" and not app.bg.busy and improve.frame)
+        assert improve.sampleName == ""
+        improve.chooseSample(QUrl.fromLocalFile(str(mug)).toString())
+        wait_until(lambda: improve.sampleName == "mug.png")
+        window.grabWindow()
+        click(window, named("improveNoSample"))
+        wait_until(lambda: improve.sampleName == "")
+        improve.chooseSample(QUrl.fromLocalFile(str(mug)).toString())
+        click(window, item_saying(named("improveSubject"), "Заменить фон"))  # the background: no sample asked
+        wait_until(lambda: improve.subject == "background")
+        window.grabWindow()
+        assert not choose.property("visible")
+        improve.pick(0.5, 0.5)
+        improve.setWords("пляж")
+        wait_until(lambda: go.property("enabled") and not app.bg.busy)
+        window.grabWindow()
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls[-1][1].get("draw", {}).get("kind") == "background")
+        assert "sample" not in client.visual_calls[-1][1]["draw"]
+
+        photo = app.paths.media / "2026-11" / "film-f1-photo-ab12cd.png"  # a film's sheet: its product's photo
+        photo.write_bytes(PICTURE)
+        app.film_view._photo_file = lambda: photo
+        improve._open({"film": "f1"}, "Фильм: кружка")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        click(window, item_saying(named("improveSubject"), "Заменить предмет"))
+        wait_until(lambda: improve.subject == "object" and not app.bg.busy)
+        window.grabWindow()
+        offered = named("improveFilmPhoto")
+        assert offered.property("visible")
+        click(window, offered)
+        wait_until(lambda: improve.sampleName == photo.name)
+        window.grabWindow()
+        assert not offered.property("visible") and named("improveSampleName").property("text").endswith(photo.name)
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_what_the_whole_video_is_drawn_anew_by_is_shown_before_it_is_made_by_clicks(qapp):
+    """63.3е (DirectorIssues К2, problem 41): «Улучшить…» → «Перерисовать всё» - under the words a line says what the
+    words can do: what is in the frame becomes something else, what is not there does not appear. With «Глубина
+    кадра» here the sheet asks the hub for the depth of a frame from the video's middle and shows it, with a line
+    saying how to read it; without the part nothing is asked - and it is asked by itself once the part is here. The
+    hub's refusal is said in the picture's place. Back to «Только предмет» - the frame to click on is asked anew, the
+    depth is not shown as it. Real QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    def picture(colour):
+        image = QImage(320, 180, QImage.Format.Format_RGB32)
+        image.fill(QColor(*colour))
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "JPG")
+        return bytes(data)
+
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        client.frame, client.depth = picture((30, 120, 200)), picture((128, 128, 128))
+        client.enhance_state["parts"] += [
+            {"id": part, "name": name, "licence": "Apache-2.0", "state": state, "why": "", "about": "",
+             "size": 140_000_000, "disk": 220_000_000, "got": 0, "total": 140_000_000, "error": ""}
+            for part, name, state in (("depth", "Глубина кадра", "missing"),
+                                      ("select", "Выделение предмета", "ready"))]  # fmt: skip
+        opened("wide")
+        block, hint = named("improveDepth"), named("improveDepthHint")
+
+        def slot():  # the colour of what the provider's slot holds now, in its middle
+            image = QImage()
+            image.loadFromData(app.visual_view.provider.pick)
+            colour = image.pixelColor(image.width() // 2, image.height() // 2)
+            return colour.red(), colour.green(), colour.blue()
+
+        assert not named("improveMotionHint").property("visible")
+        click(window, item_saying(named("improveSubject"), "Перерисовать всё"))
+        wait_until(lambda: improve.subject == "motion" and not app.bg.busy)
+        window.grabWindow()
+        said = named("improveMotionHint")
+        assert said.property("visible") and "чего в кадре нет" in said.property("text")
+        assert client.depth_calls == [] and not block.property("visible")  # the part is not here: nothing asked
+
+        hub_state = client.enhance()
+        next(p for p in hub_state["parts"] if p["id"] == "depth")["state"] = "ready"
+        client.enhance_state = hub_state
+        app.on_event({"type": "enhance.changed", "payload": hub_state})  # put in meanwhile: asked by itself
+        wait_until(lambda: improve.depthFrame and not app.bg.busy)
+        window.grabWindow()
+        assert client.depth_calls == [({"from_job": "wide"}, 0.5)]  # a frame from the video's middle
+        assert block.property("visible") and named("improveDepthFrame").property("paintedWidth") > 0
+        assert hint.property("visible") and "светлое — близко" in hint.property("text")
+        assert max(slot()) < 150 and named("improveDepthNote").property("text") == ""
+        assert not named("improvePick").property("visible") and client.frame_calls == []  # nothing to click
+
+        click(window, item_saying(named("improveSubject"), "Только предмет"))  # the frame to click on: asked anew
+        wait_until(lambda: improve.subject == "select" and improve.frame and not app.bg.busy)
+        window.grabWindow()
+        assert len(client.frame_calls) == 1 and slot()[2] > 150  # the frame itself, not the depth, is shown as it
+        assert not block.property("visible") and not hint.property("visible") and improve.depthFrame == ""
+        improve.pick(0.5, 0.5)
+        wait_until(lambda: improve.picked and not app.bg.busy)
+
+        client.depth_error = "«Глубина кадра» не справилось: нет памяти"
+        click(window, item_saying(named("improveSubject"), "Перерисовать всё"))  # again: asked anew, refused
+        wait_until(lambda: improve.subject == "motion" and len(client.depth_calls) == 2 and not app.bg.busy)
+        window.grabWindow()
+        assert not improve.picked and improve.frame == ""  # the click went with its frame
+        assert block.property("visible") and improve.depthFrame == "" and not hint.property("visible")
+        note = named("improveDepthNote").property("text")
+        assert note == "Не показать глубину кадра: «Глубина кадра» не справилось: нет памяти"
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+
+        # 63.3ж, found here: a camera's move taken off by another choice takes the size it brought with it
+        sharp = next(p for p in client.enhance_state["parts"] if p["id"] == "sharp")
+        sharp["state"] = "ready"
+        improve._open({"from_job": "wide"}, "Ролик", side=(1280, 704))
+        wait_until(lambda: not app.bg.busy)
+        improve.setCamera("zoom_in")
+        assert (improve.camera, improve.size) == ("zoom_in", "sharp")
+        improve.setFormat("9:16")
+        assert (improve.camera, improve.size) == ("", "")
+        improve.setCamera("zoom_in")
+        improve.setSize("detail")  # the person's own size stays
+        improve.setLips("clip")
+        assert (improve.camera, improve.size) == ("", "detail")
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_sheet_says_whether_the_edges_drawn_come_out_as_sharp_as_the_video(qapp):
+    """63.3д (DirectorIssues Е2, problem 35): «Формат» of a video larger than VACE's own frame - the edges are drawn
+    smaller than the new frame: the note says they come out softer and what to fetch against it; with «Быстрое
+    увеличение» here - that they are enlarged by it. A video whose new frame is no larger than VACE's - neither.
+    Real QML, mouse clicks, no screen."""
+    from app.ui import enhance_view
+
+    assert enhance_view.stretched((1280, 704), "9:16") and enhance_view.stretched((768, 512), "9:16")
+    assert enhance_view.stretched((832, 480), "1:1") and enhance_view.stretched((480, 832), "16:9")
+    assert not enhance_view.stretched((96, 64), "9:16") and not enhance_view.stretched((400, 400), "16:9")
+    assert enhance_view.stretched((0, 0), "9:16")  # a film's size is not known here: the usual ones are larger
+    quick, client, named, opened = camera_stand(qapp, [("large", 1280, 704, 81), ("small", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        opened("large")
+        note = named("improveNote")
+        click(window, item_saying(named("improveFormat"), "9:16"))
+        wait_until(lambda: improve.format == "9:16")
+        window.grabWindow()
+        assert "будут мягче середины" in note.property("text")
+        assert "скачайте «Быстрое увеличение»" in note.property("text")
+        hub_state = client.enhance()
+        next(p for p in hub_state["parts"] if p["id"] == "sharp")["state"] = "ready"
+        app.on_event({"type": "enhance.changed", "payload": hub_state})
+        window.grabWindow()
+        assert "увеличатся «Быстрым увеличением»" in note.property("text")
+        assert "мягче середины; чтобы" not in note.property("text")
+        assert not next(p for p in improve.parts if p["id"] == "sharp")["needed"]  # it helps; the job goes without
+
+        opened("small")
+        click(window, item_saying(named("improveFormat"), "9:16"))
+        wait_until(lambda: improve.format == "9:16")
+        window.grabWindow()
+        assert "кадра 9:16" in note.property("text") and "мягче" not in note.property("text")
+        assert "Быстрым увеличением" not in note.property("text")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_how_far_a_cameras_move_goes_is_chosen_by_a_click(qapp):
+    """63.3з (DirectorIssues М2, problem 43): «Камера» - a move chosen, «Насколько» asks how far of its way it goes:
+    «Полностью» (as it was), three quarters, a half, a quarter - the less the camera moves, the less is made up, and
+    the sheet says so. The job asks for the amount only when it is not the whole way. No move - nothing asked; each
+    time anew. Real QML, mouse clicks, no screen."""
+    quick, client, named, opened = camera_stand(qapp, [("wide", 96, 64, 81)])
+    try:
+        app, window = quick.controller, quick.window
+        improve = app.enhance_view
+        opened("wide")
+        go, far = named("improveGo"), named("improveCameraAmount")
+        assert not far.property("visible") and not named("improveCameraAmountNote").property("visible")
+        click(window, item_saying(named("improveCamera"), "Облёт влево"))
+        wait_until(lambda: improve.camera == "arc_left")
+        window.grabWindow()
+        assert far.property("visible") and improve.cameraAmount == "1"
+        assert "тем меньше" in named("improveCameraAmountNote").property("text")
+        click(window, item_saying(far, "Вполовину"))
+        wait_until(lambda: improve.cameraAmount == "0.5")
+        window.grabWindow()
+        assert go.property("enabled"), named("improveNeed").property("text")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
+        assert client.visual_calls[-1] == ("improve", {"from_job": "wide", "size": None, "motion": None,
+                                                       "camera": {"move": "arc_left", "amount": 0.5}})  # fmt: skip
+
+        opened("wide")
+        assert improve.cameraAmount == "1" and not far.property("visible")  # each time anew
+        click(window, item_saying(named("improveCamera"), "Наезд"))
+        wait_until(lambda: improve.camera == "zoom_in")
+        window.grabWindow()
+        click(window, item_saying(far, "На четверть"))
+        wait_until(lambda: improve.cameraAmount == "0.25")
+        click(window, item_saying(far, "Полностью"))
+        wait_until(lambda: improve.cameraAmount == "1")
+        click(window, go)
+        wait_until(lambda: not app.bg.busy and len([c for c in client.visual_calls if c[0] == "improve"]) == 2)
+        assert client.visual_calls[-1][1]["camera"] == {"move": "zoom_in"}  # the whole way: as before
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
@@ -21951,6 +23792,8 @@ def test_a_long_answer_without_code_streams_a_piece_a_paragraph(qapp):
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         middle = text.index(blocks[6]) + 20
         stream(text[:middle])  # the seventh paragraph begun
+        # the answer's row stands a moment after its words in a long run of tests (DirectorIssues, problem 223)
+        wait_until(lambda: len(pieces()) == len(app.messages.rows[-1]["segments"]))
         before = pieces()
         assert len(before) == len(app.messages.rows[-1]["segments"]) == 5, len(before)  # the old code: one piece
         laid = Counter()
@@ -21958,6 +23801,7 @@ def test_a_long_answer_without_code_streams_a_piece_a_paragraph(qapp):
             QObject.connect(piece, SIGNAL("textChanged()"), lambda n=n: laid.update([n]))
         QMetaObject.invokeMethod(before[0], "selectAll")  # a paragraph chosen while the answer goes on
         stream(text[middle:])
+        wait_until(lambda: len(pieces()) == len(app.messages.rows[-1]["segments"]))
         after = pieces()
         assert [shiboken6.getCppPointer(p)[0] for p in after[:4]] == [shiboken6.getCppPointer(p)[0] for p in before[:4]]
         assert laid[4] and not any(laid[n] for n in range(4)), laid  # only the piece being written was laid out
@@ -22627,7 +24471,8 @@ def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
         # the form's own: the idea (read by its field and by its field's own check), the music's words, the button's
         # state - and what `canWrite` asks itself: the film's state, who writes the script
         form = {"Film.idea", "Film.musicWords", "Film.canWrite", "Film.state", "Film.busy", "Film.hasFilm",
-                "Film.director"}  # fmt: skip
+                "Film.director",
+                "Film.bedWords"}  # (63.2ж) the background's words: the form's own, as the music's  # fmt: skip
 
         click(window, idea)
         QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)

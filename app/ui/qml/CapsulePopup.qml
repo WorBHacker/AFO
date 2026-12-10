@@ -65,7 +65,12 @@ Popup {
         Loader {
             active: Theme.effects && ground.visible
             anchors.fill: parent
-            sourceComponent: LiveGlass { radius: ground.radius; edge: Theme.p.hairline_strong }
+            sourceComponent: LiveGlass {
+                radius: ground.radius
+                edge: Theme.p.hairline_strong
+                words: [popup.contentItem]  // as dense as words need where its content lies (Д13)
+                scope: ground.parent  // the popup: its content too (Д14)
+            }
         }
     }
 }

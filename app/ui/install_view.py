@@ -239,6 +239,15 @@ def verdict_of(variant: dict[str, Any] | None) -> tuple[str, str]:
     return variant.get("words", ""), TONES.get(variant.get("verdict", ""), "")
 
 
+def licence_mark(model: dict[str, Any]) -> dict[str, str]:
+    """(63.4б; DirectorIssues, problem 36) What a card of the list says before its licence's name, and in what tone:
+    «не для работы» of a licence that forbids it (the hub's `license_kind`) - the person learnt it only from the
+    question after «Установить»; nothing of a licence one may work under - its name is enough."""
+    closed = bool(model.get("license")) and model.get("license_kind") == "closed"
+    return {"licenceMark": tr(LICENCE_SHORT["closed"]) if closed else "",
+            "licenceTone": LICENCE_TONES["closed"] if closed else ""}  # fmt: skip
+
+
 def catalog_rows(models: list[dict[str, Any]], purpose: str = "") -> list[dict[str, Any]]:
     out = []
     for m in models:
@@ -258,6 +267,7 @@ def catalog_rows(models: list[dict[str, Any]], purpose: str = "") -> list[dict[s
         out.append({"id": m["id"], "repo": m["repo"], "quant": best["quant"] if best else "", "name": m["name"],
                     "about": about(m.get("about") or {}),
                     "purposes": " · ".join(m.get("purpose_words") or []), "license": m.get("license", ""),
+                    **licence_mark(m),
                     "gated": bool(m.get("gated")), "words": words, "tone": tone, "offer": offer,
                     "installed": installed, "variants": True,
                     "canInstall": bool(best) and not m.get("installed_recommended")})  # fmt: skip
@@ -272,7 +282,7 @@ def picture_rows(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
         words, tone = (m["error"], "error") if m.get("error") else (m.get("words", ""), TONES_PICTURES[m["verdict"]])
         out.append({"id": m["id"], "repo": PICTURES + m["id"], "quant": "", "name": m["name"],
                     "about": about(m.get("about") or {}), "purposes": " · ".join(m.get("purpose_words") or []),
-                    "license": m.get("license", ""), "gated": False, "words": words, "tone": tone,
+                    "license": m.get("license", ""), **licence_mark(m), "gated": False, "words": words, "tone": tone,
                     "offer": gb(m["size"]) if m.get("size") else "", "installed": installed, "variants": False,
                     "canInstall": not installed and not m.get("error") and m["verdict"] != "no"})  # fmt: skip
     return out
@@ -290,7 +300,8 @@ def strata_rows(strata: dict[str, Any], purpose: str = "") -> list[dict[str, Any
         installed = bool(m.get("installed"))
         out.append({"id": m["id"], "repo": STRATA + m["id"], "quant": "", "name": m["name"],
                     "about": tr(STRATA_ABOUT), "purposes": " · ".join(m.get("purpose_words") or []), "license": "",
-                    "gated": False, "words": m.get("words", ""), "tone": TONES_STRATA.get(m["verdict"], "warn"),
+                    **licence_mark({}), "gated": False,
+                    "words": m.get("words", ""), "tone": TONES_STRATA.get(m["verdict"], "warn"),
                     "offer": tr("через Strata, ≈ {size} ГБ, по щелчку", size=decimal(f"{m['download_gb']:.0f}")),
                     "installed": installed, "variants": False,
                     "canInstall": not installed and m["verdict"] != "no"})  # fmt: skip

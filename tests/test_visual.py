@@ -1328,6 +1328,21 @@ def test_a_models_own_settings_draw_and_film_until_as_it_was(hub):
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_model_says_the_values_it_is_made_for_and_none_it_was_given_none_of(hub):
+    """63.4в (DirectorIssues, problem 45; С2): the Studio's «Настройки модели» showed what a model was installed with
+    as faint numbers in empty fields, and nothing said that these are what the model is made for. The hub names
+    them (`made`) - only those its install's flags say: a model installed with no steps said has none made up for
+    it (`steps` 4 is the engine's question when nothing is said, not the model's own)."""
+    _install(hub)  # --cfg-scale 1 --steps 4
+    _install(hub, "tiny", {**DRAW_PLAN, "set": "tiny", "tier": "light", "flags": ["--cfg-scale", "3.5"]})
+    _install(hub, "bare", {**DRAW_PLAN, "set": "bare", "tier": "light", "flags": []})
+    _install(hub, "clip", CLIP_PLAN)
+    listed = hub.get("/v1/visual/models").json()
+    assert {m["model_id"]: m.get("made") for m in listed["models"]} == {
+        "draw": {"steps": 4, "cfg": 1.0}, "tiny": {"cfg": 3.5}, "bare": {}}  # fmt: skip
+    assert listed["videos"][0].get("made") == {"steps": 4, "cfg": 1.0}
+
+
 def test_a_video_goes_on_from_the_last_frame_of_another(hub, monkeypatch):
     """50.3, for the director's «продолжение»: a video named as another's source (`from_job`) begins with that
     video's last frame - taken by a real ffmpeg, kept beside the clip and taken once; before, a video as a source
@@ -1487,6 +1502,7 @@ def test_a_chat_model_films_a_video_and_the_chat_keeps_it(hub):
     assert "generate_video" in [t["name"] for t in provider.calls[-2][1]]
     assert not result["error"], result["output"]
     assert "480×832" in result["output"] and "1 s" in result["output"] and result["media_type"] == "image/webp"
+    assert "sound" not in result and "with sound" not in result["output"]  # (63.4а) a model that films none
     assert (hub.app.state.chat.blobs / result["blob"]).read_bytes() == WEBP
     assert FakeDrawSwap.video[-1]["video_frames"] == 25
     picture = hub.get(f"/v1/visual/pictures/{result['blob']}")
@@ -1969,3 +1985,56 @@ def test_a_video_filmed_with_sound_is_a_webm_with_its_mp4_and_poster(hub, monkey
     FakeDrawSwap.filmed = WEBP  # asked for a WebM, a WebP came: no video
     wrong = hub.post("/v1/visual/videos", json={"prompt": "rain", "model": "talk", "seconds": 2}).json()["job"]
     assert "ответ без видео" in _wait(hub, wrong["id"], "done", "failed")["error"]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_chats_video_is_filmed_with_sound_and_the_chat_keeps_the_sound(hub, monkeypatch, tmp_path):
+    """63.4а (DirectorIssues, problem 14: «Видео из чата — без звука»): a chat's video was asked silent whatever its
+    model - a chat keeps a video as a WebP, a message's picture, and the engine's clip with sound is a WebM. A model
+    that films sound films a chat's video with it; the call's `sound` - what is heard. The chat's copy stays a
+    picture - the clip's frames as a WebP, by a real ffmpeg -, the MP4 beside it has the sound, and stays while the
+    message names the video, however old: any chat video's MP4 went with the old files, to be made again from the
+    WebP - silent. The model hears that it was filmed with sound."""
+    from hub import ffmpeg, retention
+    from tests.test_ffmpeg import _clip_with_sound, _said
+
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    loud = tmp_path / "loud.webm"
+    _clip_with_sound(program, loud, 49)
+    files = [
+        {"role": role, "repo": "test/Talk-GGUF", "path": name, "size": 1, "at": str(tmp_path / name)}
+        for role, name in (("diffusion-model", "talk.gguf"), ("audio-vae", "talk_audio_vae.safetensors"))
+    ]
+    for f in files:
+        Path(f["at"]).write_bytes(b"x")
+    _install(hub, "talk", {**CLIP_PLAN, "set": "talk"}, files)
+    FakeDrawSwap.filmed = loud.read_bytes()
+    asks = {"prompt": "rain on a street", "sound": " heavy rain,  a car passing "}
+    provider = OncePerTurn([[{"id": "v1", "name": "generate_video", "input": asks}]])
+    hub.app.state.gateway.register(provider)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    result = _drawn(_finished(hub, _chat(hub)))
+    assert not result["error"], result["output"]
+    asked = FakeDrawSwap.video[-1]
+    assert asked["output_format"] == "webm", "asked silent, of a model that films sound"
+    assert asked["prompt"] == "rain on a street Sound: heavy rain, a car passing"
+    assert "sound" in next(t for t in provider.calls[0][1] if t["name"] == "generate_video")["parameters"]["properties"]
+    assert "with sound" in result["output"]
+    assert (result["media_type"], result.get("sound")) == ("image/webp", True)
+    blobs = hub.app.state.chat.blobs
+    kept = (blobs / result["blob"]).read_bytes()
+    assert visual.frames_in(kept) > 1 and result["size"] == len(kept)  # the chat's picture: the clip's frames
+    picture = hub.get(f"/v1/visual/pictures/{result['blob']}")
+    assert picture.status_code == 200 and picture.headers["content-type"] == "image/webp"
+    mp4 = blobs / f"{result['blob']}.mp4"
+    assert "Audio: aac" in _said(program, "-i", str(mp4)), "the chat's card plays this one"
+    assert hub.get(f"/v1/visual/pictures/{result['blob']}/mp4").content == mp4.read_bytes()  # not made again, silent
+
+    old = time.time() - 400 * 86400  # the old files' cleaning: the sound's only holder stays with its message
+    stray = blobs / f"{'0' * 64}.mp4"
+    stray.write_bytes(b"an MP4 nobody names")
+    for path in (mp4, stray, blobs / result["blob"]):
+        os.utime(path, (old, old))
+    assert retention.prune_blobs(hub.app.state.db, blobs, days=90) == 1
+    assert mp4.is_file() and (blobs / result["blob"]).is_file() and not stray.is_file()

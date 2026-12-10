@@ -774,6 +774,64 @@ def test_joining_a_film_anew_leaves_its_improved_videos_and_deleting_it_takes_th
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_a_film_is_improved_by_itself_once_it_is_joined(stand, monkeypatch):
+    """63.1к (DirectorIssues, recommendation Я): a film was joined, and then each improvement was asked for by hand.
+    Now the film keeps what is to be done with its joined video (`after`: twice as large, smoother, or both), and
+    the join begins that improvement by itself - a job of the Studio's queue, the film's own, as «Улучшить…» by hand
+    makes one. What cannot be done is refused when it is chosen - a part that is not here, no such improvement; one
+    that does not begin after a join (its part deleted since) is the film's word, and the film is joined all the
+    same. Nothing chosen - nothing begins."""
+    from hub import director
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    media, db = hub.app.state.visual.media, hub.app.state.db
+    scene_job = a_video_job(hub)
+    film_id = db.call(lambda conn: director.new_film(conn, idea="Ролик о лампе", seconds=3, checks=False))["id"]
+
+    def filmed(conn):
+        conn.execute("UPDATE visual_jobs SET file = ? WHERE id = ?", (f"2026-11/{scene_job}.mp4", scene_job))
+        conn.execute("INSERT INTO film_scenes (film_id, n, mode, words, prompt, frames, job_id, status) VALUES "
+                     "(?, 1, 'picture', 'Лампа', 'a lamp', 72, ?, 'done')", (film_id, scene_job))  # fmt: skip
+        director.update_film(conn, film_id, status="ready", sound=0)
+
+    db.call(filmed)
+
+    def film():
+        return hub.get(f"/v1/films/{film_id}").json()["film"]
+
+    def joined():
+        before = film()["file"]
+        assert hub.post(f"/v1/films/{film_id}/join").status_code == 200
+        deadline = time.monotonic() + 30
+        while (now := film())["status"] != "ready" or now["file"] == before:
+            assert time.monotonic() < deadline, now
+            time.sleep(0.05)
+        return now
+
+    assert film()["after"] == {} and joined()["improved"] == []  # nothing chosen: nothing begins
+    refused = hub.patch(f"/v1/films/{film_id}", json={"after": {"motion": "fps60"}})
+    assert refused.status_code == 422 and "Скачать" in refused.json()["detail"]  # the part is not here
+    assert hub.patch(f"/v1/films/{film_id}", json={"after": {"size": "huge"}}).status_code == 422
+    install(hub, "smooth")
+    chosen = hub.patch(f"/v1/films/{film_id}", json={"after": {"motion": "fps60"}})
+    assert chosen.status_code == 200 and chosen.json()["film"]["after"] == {"motion": "fps60"}
+
+    made = joined()
+    assert made["error"] == "" and len(made["improved"]) == 1  # the old code: the film joined, and nothing more
+    job = wait_job(hub, made["improved"][0]["id"], "done", "failed", "cancelled")
+    assert job["status"] == "done" and job["enhance"]["motion"] == "fps60" and (media / job["file"]).is_file()
+    assert job["enhance"]["source"] == made["file"]  # made from the film as it was joined just now
+
+    # the part deleted since: the film is joined all the same, and says what did not begin
+    assert hub.delete("/v1/enhance/parts/smooth").status_code == 200
+    late = joined()
+    assert (media / late["file"]).is_file() and "не начато" in late["error"] and len(late["improved"]) == 1
+
+    cleared = hub.patch(f"/v1/films/{film_id}", json={"after": {}}).json()["film"]
+    assert cleared["after"] == {} and joined()["error"] == ""
+
+
 def test_an_improved_video_is_a_job_of_the_studios_queue_beside_its_source(stand, tmp_path, monkeypatch):
     """54.5: «Улучшить ролик» - a job of the Studio's queue, in turn with the rest: the models llama-swap holds leave
     the card, how far it is goes to the window as a video's steps do, its result a new MP4 with a poster beside, the
@@ -868,6 +926,70 @@ def test_an_improved_video_is_a_job_of_the_studios_queue_beside_its_source(stand
         (left, json.dumps({"source": joined}))))  # fmt: skip
     assert hub.portal.call(hub.app.state.visual.start) == 1
     assert wait_job(hub, left, "failed")["error"] == "хаб перезапускался — ролик не улучшен"
+
+
+def pitch(video, begins, into):
+    """The pitch of a video's sound over the second from `begins`, Hz - a tone's crossings of zero counted; 0 - no
+    sound there."""
+    import itertools
+    import struct
+    import wave
+
+    into.mkdir(exist_ok=True)
+    wav = into / f"{video.stem}-{begins}.wav"
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-ss", str(begins), "-t", "1", "-i",
+                    str(video), "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(wav)],
+                   check=False, timeout=60)  # fmt: skip
+    if not wav.is_file():
+        return 0.0
+    with contextlib.closing(wave.open(str(wav), "rb")) as sound:
+        samples = struct.unpack(f"<{sound.getnframes()}h", sound.readframes(sound.getnframes()))
+    if len(samples) < 24000 or max(map(abs, samples)) < 300:
+        return 0.0
+    crossings = sum(1 for a, b in itertools.pairwise(samples) if (a < 0) != (b < 0))
+    return crossings / 2 / (len(samples) / 48000)
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_a_slowed_video_keeps_its_sound_stretched_when_asked(stand, tmp_path, monkeypatch):
+    """63.3а (DirectorIssues, problem 26, Э): a video slowed two or four times was always made without its sound - a
+    sound slowed with it goes low and drawn out. Asked to stretch it (`stretch`), the hub keeps the sound: as long as
+    the slowed picture, to its end, its pitch its own - a tone of 440 Hz stays 440, not 220 or 110 (ffmpeg's atempo).
+    Not asked - no sound, as before. Stretching is a slowed video's alone: asked of another one - refused; a video
+    that has no sound has nothing to stretch - made without, and its job says so."""
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    media = hub.app.state.visual.media
+    install(hub, "smooth")
+    source_id = a_video_job(hub)  # 3 s at 24 a second, a tone of 440 Hz all along
+    assert abs(pitch(media / f"2026-11/{source_id}.mp4", 1.0, tmp_path / "heard") - 440) < 10
+
+    for motion, times in (("slow2", 2), ("slow4", 4)):
+        asked = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": motion, "stretch": True})
+        assert asked.status_code == 200, asked.text
+        job = asked.json()["job"]
+        assert job["sound"] == 1 and job["enhance"]["sound"] is True and job["enhance"].get("stretch") is True
+        done = wait_job(hub, job["id"], "done", "failed", "cancelled", timeout=60)
+        assert done["status"] == "done" and done["sound"] == 1 and done["frames"] == 72 * times, done
+        slowed = media / done["file"]
+        shown = described(slowed)
+        assert shown["fps"] == 24 and shown["sound"] and abs(shown["seconds"] - 3.0 * times) < 0.15
+        for begins in (0.5, 3.0 * times - 1.5):  # at its beginning and near its end: the sound goes on, not lower
+            assert abs(pitch(slowed, begins, tmp_path / "heard") - 440) < 15, (motion, begins)
+
+    plain = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "slow2"}).json()["job"]
+    assert "stretch" not in plain["enhance"] and plain["enhance"]["sound"] is False and not plain["sound"]
+    done = wait_job(hub, plain["id"], "done", "failed", "cancelled", timeout=60)
+    assert done["status"] == "done" and not described(media / done["file"])["sound"]
+
+    refused = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "fps60", "stretch": True})
+    assert refused.status_code == 422 and "замедленного" in refused.json()["detail"], refused.text  # not slowed
+
+    hub.app.state.db.call(lambda conn: conn.execute("UPDATE visual_jobs SET sound = 0 WHERE id = ?", (source_id,)))
+    mute = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "slow2", "stretch": True})
+    assert mute.status_code == 200, mute.text  # the video has no sound: made as a slowed one is - without
+    assert "stretch" not in mute.json()["job"]["enhance"] and not mute.json()["job"]["sound"]
+    assert wait_job(hub, mute.json()["job"]["id"], "done", "failed", "cancelled", timeout=60)["status"] == "done"
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")

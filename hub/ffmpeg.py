@@ -56,6 +56,8 @@ H264 = ("-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "1", "-movflags", "+fast
         "-f", "mp4")  # fmt: skip
 PNG = ("-c:v", "png", "-f", "image2")  # one picture, whatever the file is called while it is written
 JPEG = ("-frames:v", "1", "-update", "1", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "3", "-f", "image2")
+# (63.4а) a clip's frames as an animated WebP, each kept, played over and over, no sound: a chat's picture of a video
+WEBP = ("-an", "-fps_mode", "passthrough", "-c:v", "libwebp", "-q:v", "80", "-loop", "0", "-f", "webp")
 SOUND = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"  # every scene's sound alike, to be joined
 STILL_SIDE = 64  # the frames compared to tell a clip that does not move
 
@@ -124,20 +126,21 @@ class Stopped(EngineError):
 POLL_S = 0.1  # how often a stop is looked at while ffmpeg works
 
 
-def _did(command: list[str], *, timeout: float,
-         cancel: threading.Event | None = None) -> subprocess.CompletedProcess[bytes]:  # fmt: skip
+def _did(command: list[str], *, timeout: float, cancel: threading.Event | None = None,
+         cwd: Path | None = None) -> subprocess.CompletedProcess[bytes]:  # fmt: skip
     """The program run to its end (blocking), what it wrote and said kept - as `subprocess.run` gives it: OSError -
     not started; TimeoutExpired - not ended in `timeout`, killed. (The Studio's audit) `cancel` - the work's «Стоп»
     (Б6, Б9): set, ffmpeg is killed and `Stopped` is raised - nothing looked at a stop while ffmpeg worked, a
     film's «Стоп» and ✕ of «Улучшить» waited for its end, up to half an hour. And it runs in a job of Windows that
     is closed with the hub (Б10): ffmpeg outlived a hub that died, writing into data/media and holding its
-    files."""
+    files. (63.2з) `cwd` - the folder it runs in: a filter's own file is named from there, by its name alone."""
     if cancel is not None and cancel.is_set():
         raise Stopped(tr("остановлено"))
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     began = time.monotonic()
     with winjob.Job(None) as job:
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
+                                   cwd=None if cwd is None else str(cwd))  # fmt: skip
         try:
             if sys.platform == "win32":
                 with contextlib.suppress(OSError):  # ended already: nothing to take into the job
@@ -159,12 +162,13 @@ def _did(command: list[str], *, timeout: float,
 
 
 def _run(program: Path, args: list[str], failed: str, *, made: Path | None = None,
-         timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None) -> None:  # fmt: skip
+         timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None,
+         cwd: Path | None = None) -> None:  # fmt: skip
     """ffmpeg with these arguments (blocking). `failed` - the words when it does not do it, with {said}: what ffmpeg
-    said; `made` - the file it must leave; `cancel` - the work's «Стоп» (`_did`: `Stopped`)."""
+    said; `made` - the file it must leave; `cancel` - the work's «Стоп» (`_did`: `Stopped`); `cwd` - as `_did`'s."""
     command = [str(program), "-hide_banner", "-loglevel", "error", "-y", *args]
     try:
-        done = _did(command, timeout=timeout, cancel=cancel)
+        done = _did(command, timeout=timeout, cancel=cancel, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EngineError(tr("ffmpeg не запустился: {error}", error=exc)) from exc
     if done.returncode != 0 or (made is not None and not made.is_file()):
@@ -173,12 +177,13 @@ def _run(program: Path, args: list[str], failed: str, *, made: Path | None = Non
 
 
 def _written(program: Path, args: list[str], target: Path, failed: str, *,
-             timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None) -> None:  # fmt: skip
+             timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None,
+             cwd: Path | None = None) -> None:  # fmt: skip
     """One file made by ffmpeg: written beside under another name, then put in place - a player that has the old
     one open, or a reader that comes meanwhile, never sees a half of it; nothing is left when it fails."""
     part = target.with_name(target.name + ".part")
     try:
-        _run(program, [*args, str(part)], failed, made=part, timeout=timeout, cancel=cancel)
+        _run(program, [*args, str(part)], failed, made=part, timeout=timeout, cancel=cancel, cwd=cwd)
         part.replace(target)
     except (EngineError, OSError) as exc:
         part.unlink(missing_ok=True)
@@ -193,6 +198,12 @@ def to_mp4(program: Path, source: Path, target: Path) -> None:
     (48.12.8): the window's player goes to a frame by decoding it alone, not the clip's frames from the first
     (x264's one key frame in 250) - three times the size, a 3 s clip at 960×960 2.3 MB."""
     _written(program, ["-i", str(source), *H264], target, N_("ffmpeg не перевёл видео в MP4: {said}"))
+
+
+def to_webp(program: Path, source: Path, target: Path) -> None:
+    """A clip's frames as an animated WebP, silent (63.4а, blocking): what a chat keeps of a video filmed with sound -
+    a message's picture, as a silent video's WebP from the engine is; the sound is its MP4's."""
+    _written(program, ["-i", str(source), *WEBP], target, N_("ffmpeg не перевёл видео в WebP: {said}"))
 
 
 def heard(program: Path, source: Path, *, cancel: threading.Event | None = None) -> bool:
@@ -312,12 +323,16 @@ def scaled_frames(program: Path, folder: Path, target: Path, *, width: int, heig
 
 
 def from_frames(program: Path, folder: Path, target: Path, *, fps: int, sound: Path | None = None,
-                cancel: threading.Event | None = None) -> None:  # fmt: skip
+                slower: int = 1, cancel: threading.Event | None = None) -> None:  # fmt: skip
     """A video of the PNG frames in `folder` (FRAME_NAME) at `fps` (54.3, blocking): H.264 as `to_mp4` makes it,
-    with the sound of `sound` - another video - when it has one, cut to the picture's length."""
+    with the sound of `sound` - another video - when it has one, cut to the picture's length. (63.3а) `slower` - the
+    picture is that video slowed two or four times: its sound is stretched as many times, its pitch kept (atempo
+    halves the tempo at a step: a voice stays a voice, not a growl)."""
     args = ["-framerate", str(fps), "-i", str(folder / FRAME_NAME)]
     if sound is not None:
         args += ["-i", str(sound), "-map", "0:v", "-map", "1:a?", "-shortest"]
+        if slower > 1:
+            args += ["-filter:a", ",".join(["atempo=0.5"] * (slower.bit_length() - 1))]
     _written(program, [*args, *H264], target, N_("ffmpeg не собрал видео из кадров: {said}"),
              timeout=JOIN_TIMEOUT_S, cancel=cancel)  # fmt: skip
 
@@ -334,6 +349,94 @@ def voice_track(program: Path, source: Path, target: Path, *, seconds: float, ra
              N_("ffmpeg не взял голос: {said}"), cancel=cancel)  # fmt: skip
 
 
+def paced(program: Path, source: Path, target: Path, tempo: float) -> None:
+    """(63.2в, blocking) A voice's line at another pace: `tempo` times as fast - shorter or longer by as much, its
+    pitch as it was (`atempo`; a speed changed by the sample rate would make another voice of it). A WAV as the
+    source is: its rate, its channels."""
+    _written(program, ["-i", str(source), "-vn", "-af", f"atempo={tempo:.3f}", "-c:a", "pcm_s16le", "-f", "wav"],
+             target, N_("ffmpeg не изменил темп диктора: {said}"))  # fmt: skip
+
+
+CAPTION_CHARS = 28  # (63.2з) a subtitle at most: a row of a wide frame, two of a tall one
+CAPTION_FONT = "Arial"  # in Windows and macOS; where there is none, libass takes the nearest it finds
+CAPTION_SIZE = (0.065, 8)  # its letters' height: this share of the frame's shorter side, and no smaller than this
+
+
+def captions(lines: list[tuple[float, float, str]], seconds: float) -> list[tuple[float, float, str]]:
+    """(63.2з) The subtitles of a film's narrator: (begins, ends, words), in the film's seconds. `lines` - each
+    line as it is said: when it begins, how long its reading is, its text. A line is cut into phrases of
+    CAPTION_CHARS at most, at its words; each stands for its share of the line's time, by its letters - the voice
+    reads evenly enough for a phrase to come with its words (53.1: 12-14 letters a second), and what times each word
+    is another model the film's parts do not have. Nothing stands past the film's end (`seconds`)."""
+    found: list[tuple[float, float, str]] = []
+    for begins, long, text in lines:
+        rows: list[str] = []
+        for word in text.split():
+            if rows and len(rows[-1]) + 1 + len(word) <= CAPTION_CHARS:
+                rows[-1] += " " + word
+            else:
+                rows.append(word)
+        letters, at = sum(len(row) for row in rows), begins
+        for row in rows:
+            ends = at + long * len(row) / letters
+            if at < seconds - 0.05:
+                found.append((round(at, 3), round(min(ends, seconds), 3), row))
+            at = ends
+    return found
+
+
+def _ass_time(seconds: float) -> str:
+    """A time as a subtitle file says it: H:MM:SS.cc."""
+    cs = max(0, round(seconds * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _ass(cues: list[tuple[float, float, str]], width: int, height: int) -> str:
+    """The subtitles as a file libass draws (ASS): white letters with a dark edge, at the bottom in the middle, their
+    size by the frame's - a phrase longer than the frame is wide goes into two rows by itself."""
+    size = max(CAPTION_SIZE[1], round(min(width, height) * CAPTION_SIZE[0]))
+    edge = max(1.0, size / 13)
+    head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\n"
+            "ScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, "
+            "SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, "
+            "Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            f"Style: Line,{CAPTION_FONT},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,"
+            f"{edge:.1f},{edge / 3:.1f},2,{round(width * 0.05)},{round(width * 0.05)},{round(height * 0.07)},1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")  # fmt: skip
+    plain = str.maketrans({"{": "(", "}": ")", "\\": "/", "\n": " ", "\r": " "})  # what the file reads as its own
+    rows = [f"Dialogue: 0,{_ass_time(begins)},{_ass_time(ends)},Line,,0,0,0,,{words.translate(plain)}"
+            for begins, ends, words in cues]  # fmt: skip
+    return head + "\n".join(rows) + "\n"
+
+
+def size_of(program: Path, source: Path, *, cancel: threading.Event | None = None) -> tuple[int, int] | None:
+    """(63.2з, blocking) A video's width and height as ffmpeg says them; None - it cannot tell."""
+    try:
+        done = _did([str(program), "-hide_banner", "-i", str(source)], timeout=CONVERT_TIMEOUT_S, cancel=cancel)
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    found = re.search(r"Stream #\d+:\d+.*: Video: .*?\b(\d{2,5})x(\d{2,5})\b",
+                      (done.stderr or b"").decode("utf-8", "replace"))  # fmt: skip
+    return (int(found[1]), int(found[2])) if found else None
+
+
+def captioned(program: Path, source: Path, target: Path, cues: list[tuple[float, float, str]], *,
+              cancel: threading.Event | None = None) -> None:  # fmt: skip
+    """(63.2з, blocking) A film with its subtitles drawn into the picture (`cues`: `captions`) - any player and any
+    messenger shows them, which a subtitle track beside the picture does not promise. The picture is coded anew, as
+    `to_mp4` codes it; the sound is copied. The subtitles' file lies in a folder of its own and ffmpeg runs there:
+    named by its whole path, the filter would read the drive's colon and the path's quotes as its own signs."""
+    size = size_of(program, source, cancel=cancel)
+    if size is None:
+        raise EngineError(tr("ffmpeg не наложил субтитры: {said}", said=tr("размер кадра не прочитан")))
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "subs.ass").write_text(_ass(cues, *size), encoding="utf-8")
+        _written(program, ["-i", str(source), "-vf", "ass=subs.ass", "-map", "0:v", "-map", "0:a?", "-c:v",
+                           "libx264", "-pix_fmt", "yuv420p", "-g", "1", "-c:a", "copy", "-movflags", "+faststart",
+                           "-f", "mp4"], target, N_("ffmpeg не наложил субтитры: {said}"), timeout=JOIN_TIMEOUT_S,
+                 cancel=cancel, cwd=Path(folder))  # fmt: skip
+
+
 def seconds_long(program: Path, source: Path, *, cancel: threading.Event | None = None) -> float | None:
     """(57, blocking) How long a video or a sound is, in seconds, as ffmpeg says it; None - it cannot tell. (С8)
     `cancel` - the work's «Стоп»."""
@@ -345,14 +448,58 @@ def seconds_long(program: Path, source: Path, *, cancel: threading.Event | None 
     return int(found[1]) * 3600 + int(found[2]) * 60 + float(found[3]) if found else None
 
 
+# (63.1л) a clip's first frame is the picture before it once more when it lies this much nearer to that picture than
+# the clip's next frames lie to each other (the stand's films of 2026-11: 0.29-0.47 at the joints of a «продолжение»,
+# 0.9 and more where the scene began with a picture of its own)
+REPEAT = 0.6
+REPEAT_FRAMES = 4  # of the clip looked at: its first and the three after it
+REPEAT_SIDE = 160  # both pictures made this small for the measure
+STILL_DIFFERENCE = 0.05  # frames that differ by less are one picture: a clip that stands still has no repeat to mend
+REPEAT_TIMEOUT_S = 60.0  # a look at four small frames
+
+
+def repeats(program: Path, before: Path, clip: Path, *, cancel: threading.Event | None = None) -> bool:
+    """Whether a clip begins with the picture `before` once more (63.1л, blocking). A scene that goes on from the
+    last frame of the scene before is given that frame and begins with it: joined cut to cut, the picture stood
+    for two frames at the joint (DirectorIssues, problem 7). Measured, not taken on trust - a model may move at
+    once: how far the clip's first frame lies from `before` against how far its next frames lie from each other
+    (the mean difference of the brightness, the pictures made small); under REPEAT of that - the same picture.
+    False too when ffmpeg did not say: the clip is joined whole, as it always was."""
+    small = f"scale={REPEAT_SIDE}:{REPEAT_SIDE}:flags=bilinear,format=yuv420p,setsar=1"
+    graph = (f"[0:v]{small},settb=AVTB,setpts=0[b];"
+             f"[1:v]trim=end_frame={REPEAT_FRAMES},{small},settb=AVTB,setpts=(N+1)/(25*TB)[c];"
+             "[b][c]concat=n=2:v=1:a=0,tblend=all_mode=difference,signalstats,"
+             "metadata=print:key=lavfi.signalstats.YAVG:file=-")  # fmt: skip
+    command = [str(program), "-hide_banner", "-i", str(before), "-i", str(clip), "-an", "-filter_complex", graph,
+               "-f", "null", "-"]  # fmt: skip
+    try:
+        done = _did(command, timeout=REPEAT_TIMEOUT_S, cancel=cancel)
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    if done.returncode != 0:
+        return False
+    marks = []
+    for line in (done.stdout or b"").decode("utf-8", "replace").splitlines():
+        if line.startswith("lavfi.signalstats.YAVG="):
+            with contextlib.suppress(ValueError):
+                marks.append(float(line.partition("=")[2]))
+    if len(marks) < 2:
+        return False
+    first, moving = marks[0], sorted(marks[1:])
+    usual = moving[len(moving) // 2]
+    return usual > STILL_DIFFERENCE and first < REPEAT * usual
+
+
 def join(program: Path, clips: list[tuple[Path, float]], target: Path, *, fps: int, fade_s: float = 0.0,
-         cancel: threading.Event | None = None) -> None:  # fmt: skip
+         skip: frozenset[int] = frozenset(), cancel: threading.Event | None = None) -> None:  # fmt: skip
     """Scenes into one MP4 (50.3, blocking): `clips` - each with its length in seconds (frames / fps: the engine's
     WebP does not say it). Cut to cut - every frame of each, once; with `fade_s` - a cross-fade of that length at
     each joint, the film shorter by the fades. Each scene's frames are stamped anew, one every 1/fps: a WebP keeps
     whole milliseconds, 42 for a frame of 24 a second, and a frame would be doubled every three seconds. With sound
     in any of them (52.2) the film has sound: each scene's own, as long as the scene - a shorter one padded, a
-    silent scene's stretch silence - and cross-faded where the picture is."""
+    silent scene's stretch silence - and cross-faded where the picture is. (63.1л) `skip` - the clips, by their
+    place, whose first frame is the last frame of the clip before once more (`repeats`): joined without it, that
+    frame's worth of their sound too; their length in `clips` is counted so already."""
     if not clips:
         raise EngineError(tr("нечего склеивать: в фильме нет снятых сцен"))
     if fade_s > 0 and any(seconds <= fade_s * (1 if n in (0, len(clips) - 1) else 2) for n, (_c, seconds)
@@ -363,9 +510,11 @@ def join(program: Path, clips: list[tuple[Path, float]], target: Path, *, fps: i
     args, graph = [], []
     for n, (clip, seconds) in enumerate(clips):
         args += ["-i", str(clip)]
-        graph.append(f"[{n}:v]setpts=N/({fps}*TB),fps={fps},format=yuv420p,setsar=1,settb=AVTB[v{n}]")
+        # (63.1л) without the frame that repeats the one before - and without that frame's worth of sound
+        past, heard_past = ("trim=start_frame=1,", f"atrim=start={1 / fps:.6f},") if n in skip else ("", "")
+        graph.append(f"[{n}:v]{past}setpts=N/({fps}*TB),fps={fps},format=yuv420p,setsar=1,settb=AVTB[v{n}]")
         if loud and sounds[n]:
-            graph.append(f"[{n}:a]{SOUND},apad,atrim=duration={seconds:.4f},asetpts=N/SR/TB[a{n}]")
+            graph.append(f"[{n}:a]{heard_past}{SOUND},apad,atrim=duration={seconds:.4f},asetpts=N/SR/TB[a{n}]")
         elif loud:
             graph.append(f"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={seconds:.4f},"
                          f"aformat=sample_fmts=fltp[a{n}]")  # fmt: skip
@@ -409,6 +558,11 @@ BED_DOWN_DB = 6.0
 BED_SLOPE_S = 0.4
 BED_PAUSE_S = 1.5
 MUSIC_FADES_S = (0.5, 1.5)  # music comes in and goes out
+# (63.2ж) the sound of the surroundings under the whole film: quieter than a scene's own sound - it is the air of the
+# place, not what happens in it; it comes in and goes out; a longer film than the piece has it go round, cross-faded
+BED_DB = -26.0
+BED_FADES_S = (0.5, 1.0)
+BED_CROSS_S = 1.0
 EFFECT_FADE_S = 0.15  # a scene's made sound comes in and goes out: no click at a cut
 
 
@@ -476,6 +630,26 @@ def sound_of(program: Path, source: Path, target: Path) -> None:
                        "-f", "wav"], target, N_("ffmpeg не взял звук клипа: {said}"))  # fmt: skip
 
 
+def looped(program: Path, source: Path, target: Path, *, seconds: float,
+           cancel: threading.Event | None = None) -> None:  # fmt: skip
+    """(63.2ж, blocking) A sound as long as `seconds`, of a shorter piece that goes round: each round comes in over
+    the end of the one before (BED_CROSS_S) - a noise cut and begun again clicks -, the last cut where the length is
+    reached. A WAV as the piece is."""
+    long = seconds_long(program, source, cancel=cancel)
+    if not long or long <= BED_CROSS_S + 0.1:
+        raise EngineError(tr("ffmpeg не продлил фон на весь ролик: {said}", said=tr("кусок слишком короткий")))
+    rounds = max(1, math.ceil((seconds - BED_CROSS_S) / (long - BED_CROSS_S)))
+    args, graph, last = [], [], "0:a"
+    for n in range(rounds):
+        args += ["-i", str(source)]
+        if n:
+            graph.append(f"[{last}][{n}:a]acrossfade=d={BED_CROSS_S}:c1=tri:c2=tri[x{n}]")
+            last = f"x{n}"
+    graph.append(f"[{last}]atrim=duration={seconds:.3f}[out]")
+    _written(program, [*args, "-filter_complex", ";".join(graph), "-map", "[out]", "-c:a", "pcm_s16le", "-f", "wav"],
+             target, N_("ffmpeg не продлил фон на весь ролик: {said}"), cancel=cancel)  # fmt: skip
+
+
 def _level(now: float | None, wanted: float) -> str:
     """The filter that brings a track of this mean volume to the one wanted; one that is silence, or unread, is left
     as it is."""
@@ -522,7 +696,8 @@ def _silenced(stretches: list[tuple[float, float]]) -> str:
 
 def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: list[tuple[Path, float]] | None = None,
         music: Path | None = None, effects: list[tuple[Path, float, float]] | None = None,
-        own_music: bool = False, mute: list[tuple[float, float]] | None = None,
+        own_music: bool = False, mute: list[tuple[float, float]] | None = None, music_db: float = 0.0,
+        effects_db: float = 0.0, ambience: Path | None = None,
         cancel: threading.Event | None = None) -> None:  # fmt: skip
     """The joined film with its added sound (53.5, blocking): the picture as it is - copied, not coded anew - and
     one sound track of `seconds`: the film's own sound (its scenes', when they have one), the scenes' made sounds
@@ -533,6 +708,10 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
     kind's frequency first (VOICE_CUT...), and its volume is that of what is left; `own_music` - the music is the
     user's file: as it is. `mute` (53.14) - the stretches of the film (begins, seconds) where its own sound is taken
     away: the scenes whose sound, as the video model filmed it, was not right - a made one is in `effects`.
+    (63.2а) `music_db`, `effects_db` - the person's own levels, dB from the kind's usual one: the music's, and the
+    scenes' sounds' - the made ones and the film's own, which is taken as it was filmed and moved by as much.
+    (63.2ж) `ambience` - the sound of the surroundings, as long as the film: under every scene at BED_DB, moved
+    with the scenes' sounds, down under the narrator as the rest is.
 
     Every sound is cut to its length where it is read (`-t` before its `-i`), and a track is made as long as the
     film by mixing it with silence of that length - nothing in the graph throws a sound's end away. Cut inside the
@@ -543,18 +722,27 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
     silence = f"anullsrc=channel_layout=stereo:sample_rate=48000:duration={seconds:.3f},aformat=sample_fmts=fltp"
     bed, said, spoken, at = [], [], [], 1
     if heard(program, source, cancel=cancel):
-        graph.append(f"[0:a]{SOUND}{_silenced(mute or [])}[own]")
+        moved = f",volume={effects_db:.1f}dB" if effects_db else ""
+        graph.append(f"[0:a]{SOUND}{_silenced(mute or [])}{moved}[own]")
         bed.append("[own]")
     for clip, begins, length in effects:
         length = min(length, seconds - begins)
         if length <= 2 * EFFECT_FADE_S:
             continue
         args += ["-t", f"{length:.3f}", "-i", str(clip)]
-        level = _level(loudness(program, clip, EFFECT_CUT, cancel=cancel), EFFECT_DB)
+        level = _level(loudness(program, clip, EFFECT_CUT, cancel=cancel), EFFECT_DB + effects_db)
         graph.append(f"[{at}:a]{EFFECT_CUT},{SOUND},{level},afade=t=in:d={EFFECT_FADE_S},"
                      f"afade=t=out:st={length - EFFECT_FADE_S:.3f}:d={EFFECT_FADE_S},"
                      f"adelay={round(begins * 1000)}:all=1[e{at}]")  # fmt: skip
         bed.append(f"[e{at}]")
+        at += 1
+    if ambience is not None:
+        args += ["-t", f"{seconds:.3f}", "-i", str(ambience)]
+        level = _level(loudness(program, ambience, EFFECT_CUT, cancel=cancel), BED_DB + effects_db)
+        come, go = BED_FADES_S
+        graph.append(f"[{at}:a]{EFFECT_CUT},{SOUND},{level},afade=t=in:d={come},"
+                     f"afade=t=out:st={max(0.0, seconds - go):.3f}:d={go}[ambience]")  # fmt: skip
+        bed.append("[ambience]")
         at += 1
     if music is not None:
         cut = "" if own_music else MUSIC_CUT
@@ -562,7 +750,8 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
         again = max(0, math.ceil(seconds / long) - 1) if long else 0  # times it goes round after the first
         args += [*(["-stream_loop", str(again)] if again else []), "-t", f"{seconds:.3f}", "-i", str(music)]
         come, go = MUSIC_FADES_S
-        graph.append(f"[{at}:a]{cut + ',' if cut else ''}{SOUND},{_level(mean, MUSIC_DB)},afade=t=in:d={come},"
+        graph.append(f"[{at}:a]{cut + ',' if cut else ''}{SOUND},{_level(mean, MUSIC_DB + music_db)},"
+                     f"afade=t=in:d={come},"
                      f"afade=t=out:st={max(0.0, seconds - go):.3f}:d={go}[music]")  # fmt: skip
         bed.append("[music]")
         at += 1

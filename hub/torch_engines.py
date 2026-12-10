@@ -842,11 +842,15 @@ def lips_args(models: Path, frames: Path, voice: Path, out: Path, *, fps: int) -
             "--voice", str(voice), "--out", str(out), "--fps", str(fps)]  # fmt: skip
 
 
-def select_args(models: Path, frames: Path, out: Path, *, at: int, x: float, y: float,
-                masks: bool = False) -> list[str]:  # fmt: skip
+def select_args(models: Path, frames: Path, out: Path, *, at: int, x: float, y: float, masks: bool = False,
+                device: str = "", more: list[dict[str, Any]] | None = None) -> list[str]:  # fmt: skip
     """SAM 2.1: the object at (x, y) - shares of the frame's width and height - of frame `at` (from 0) followed
     through the frames of `frames` (FRAME_NAME) into `out` by the same names: it as it is, the rest darkened; (58)
-    `masks` - its masks instead (white the object, black the rest)."""
+    `masks` - its masks instead (white the object, black the rest); (63.3б) `device` «cpu» - on the processor, the
+    card not looked at: a look at one frame; (63.3в) `more` - the further clicks on that frame, [{x, y, keep}]:
+    things picked too, and what is taken away."""
     weights = weight_file(models, "select", ENGINES["select"]["weights"][0])
+    further = ";".join(f"{one['x']:.4f},{one['y']:.4f},{int(bool(one['keep']))}" for one in more or [])
     return ["--weights", str(weights), "--frames", str(frames), "--out", str(out), "--at", str(at), "--x",
-            f"{x:.4f}", "--y", f"{y:.4f}", *(["--masks"] if masks else [])]  # fmt: skip
+            f"{x:.4f}", "--y", f"{y:.4f}", *(["--masks"] if masks else []),
+            *(["--device", device] if device else []), *(["--more", further] if further else [])]  # fmt: skip

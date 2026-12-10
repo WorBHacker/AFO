@@ -12,10 +12,24 @@ begun: id, scene, job), film.deleted (id).
 the line read while it goes; `music` - '' | made | file, `music_words` - what music is made, `music_path` (PATCH) -
 the user's own file. They are made and mixed in when the film is joined; POST /<id>/stop stops their making.
 (57.4) A scene's `speaks` - the person in its frame says its line: the clip goes through «Губы под голос» then.
+(63.2) PATCH /<id>: `music_db`, `effects_db` - how loud the music and the scenes' sounds are in the joined film, dB
+from the usual; `voice_tempo` - the narrator's pace. POST /<id>/scenes/<n>/say - «Озвучить заново»: the scene's line
+gets its next reading (`say_take`) when the film is joined. POST /<id>/music - «Сделать и послушать»: the film's
+music made before the join ({film, tune: its file}); event film.tune (id, file) - it is made.
 
 (Stage 51) `checks` - the film's switch, at its beginning and in PATCH: each scene filmed is looked at by the
 director's model, one that is not good is filmed anew. The film says the scene looked at now (`checking`), a scene -
 what the look said of it (`verdict`, `reason`, `tries`).
+
+(63.1а) A scene's `takes` - the clips filmed for it, with the look's mark of each (`score`), the one it has marked
+`now`; POST /<id>/scenes/<n>/take {job} - another of them is the scene's clip.
+(63.1б) A scene's `edited` - its description is the person's own, and the look does not rewrite it: what the look
+would film by is the scene's `proposed`; POST /<id>/shoot {scene, proposed: true} films the scene by it.
+(63.1в) POST /<id>/scenes/<n>/look - «Проверить сцену»: the look at a scene already filmed, nothing filmed anew.
+(63.1г) `retakes` - beside `checks`: the look films a bad take anew, or (false) only marks it; a take's `took` - how
+long it took to film.
+(63.1д) POST /<id>/scenes/<n>/rewrite {wish} - the director writes the scene anew by the person's wish, said in
+their own language; the film is «writing» meanwhile, `checking` names the scene.
 """
 
 from __future__ import annotations
@@ -68,6 +82,7 @@ class New(Photo):
     director: str = Field(default="", max_length=200)  # '' - the model of the role «Режиссёр»
     model: str = Field(default="", max_length=120)  # '' - the first video model that can film it
     checks: bool = True  # (51.1) each scene filmed is looked at by the director's model
+    retakes: bool = True  # (63.1г) the look films a bad take anew; false - it only marks it
     sound: bool = True  # (52.6) the scenes are filmed with sound, when the video model films it
     voice: str = Field(default="", max_length=40)  # (53.3) the narrator's voice; '' - no narrator
     music: Literal["", "made"] = ""  # (53.4) music made by its description
@@ -84,12 +99,21 @@ class Change(Photo):
     model: str | None = Field(default=None, max_length=120)
     fade: float | None = Field(default=None, ge=d.FADE_S[0], le=d.FADE_S[1])
     checks: bool | None = None
+    retakes: bool | None = None  # (63.1г)
+    after: dict | None = None  # (63.1к) {size, motion}: «Улучшить ролик» by itself once the film is joined; {} - not
     sound: bool | None = None
+    reshoot: bool | None = None  # (63.1ж) with `sound` changed: the scenes filmed are to be filmed anew
     photo: Literal[""] | None = None
     voice: str | None = Field(default=None, max_length=40)  # (53.3)
     music: Literal["", "made", "file"] | None = None  # (53.4)
     music_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # («доделки» П7) as at its beginning
     music_path: str | None = Field(default=None, max_length=1000)  # the user's own file, on this computer
+    # (63.2а) how loud the music and the scenes' sounds are in the joined film, dB from the usual
+    music_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
+    effects_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
+    voice_tempo: float | None = Field(default=None, ge=d.TEMPO[0], le=d.TEMPO[1])  # (63.2в) the narrator's pace
+    subtitles: bool | None = None  # (63.2з) the narrator's lines drawn into the joined film's picture
+    bed_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # (63.2ж) the surroundings' sound; '' - none
 
 
 class Scene(BaseModel):
@@ -106,8 +130,17 @@ class Scene(BaseModel):
     speaks: bool | None = None  # (57.4) the person in the frame says it: «Губы под голос» when the film is joined
 
 
+class Wish(BaseModel):
+    wish: str = Field(min_length=1, max_length=d.WISH_CHARS)  # (63.1д) what to change in the scene, in any language
+
+
+class Take(BaseModel):
+    job: str = Field(min_length=1, max_length=64)  # (63.1а) the take's clip: a job of the Studio's
+
+
 class Shoot(BaseModel):
     scene: int | None = Field(default=None, ge=1)  # «Переснять» this one; none - all that are not filmed
+    proposed: bool = False  # (63.1б) with `scene`: by the description the look proposed for it
 
 
 class Join(BaseModel):
@@ -169,14 +202,72 @@ async def scene(request: Request, film_id: str, n: int, body: Scene,
         raise _refusal(exc) from exc
 
 
+@router.post("/{film_id}/scenes/{n}/take")
+async def take(request: Request, film_id: str, n: int, body: Take,
+               client: Annotated[Client, Depends(require_app)]) -> dict:  # fmt: skip
+    """(63.1а) Another of the scene's takes is its clip from now on - the person's choice."""
+    try:
+        return {"film": await _director(request).choose_take(film_id, n, body.job)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/scenes/{n}/say")
+async def say_again(request: Request, film_id: str, n: int, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(63.2в) «Озвучить заново»: the scene's line is read anew - another reading - when the film is joined next."""
+    try:
+        return {"film": await _director(request).say_again(film_id, n)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/scenes/{n}/rewrite")
+async def rewrite(request: Request, film_id: str, n: int, body: Wish,
+                  client: Annotated[Client, Depends(require_app)]) -> dict:  # fmt: skip
+    """(63.1д) A scene written anew by the person's wish: the film as the director begins; the scene comes with
+    film.changed."""
+    ask_as(STUDIO)  # the person's: a director on this computer answers from the card given away
+    try:
+        return {"film": await _director(request).rewrite_scene(film_id, n, body.wish)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/scenes/{n}/look")
+async def look(request: Request, film_id: str, n: int, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(63.1в) «Проверить сцену»: the film as the look at the scene's take begins; what the look said comes with
+    film.changed. Nothing is filmed anew."""
+    ask_as(STUDIO)  # the person's: a director on this computer answers from the card given away
+    try:
+        return {"film": await _director(request).look_at(film_id, n)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/music")
+async def tune(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(63.2б) «Сделать и послушать»: the film's music made now, before the film is joined. `tune` - its file,
+    relative to data/media, when it is there already; else '' - it is being made (the film «joining», `making`
+    "music"), and film.tune {id, file} says when it is."""
+    ask_as(STUDIO)  # the person's, in the Studio: the card given away is theirs again (48.9г; Б2)
+    try:
+        film, file = await _director(request).tune(film_id)
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+    return {"film": film, "tune": file}
+
+
 @router.post("/{film_id}/shoot")
 async def shoot(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)],
                 body: Shoot | None = None) -> dict:  # fmt: skip
     ask_as(STUDIO)  # the person's, in the Studio: the card given away is theirs again (48.9г)
     try:
-        return {"film": await _director(request).shoot(film_id, only=body.scene if body else None)}
+        began = await _director(request).shoot(film_id, only=body.scene if body else None,
+                                               proposed=bool(body and body.proposed))  # fmt: skip
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
+    # (63.1з) who else holds the card as the shooting begins - a game, another program's model: the window says it
+    return {"film": began, "card": request.app.state.card.other()}
 
 
 @router.post("/{film_id}/stop")

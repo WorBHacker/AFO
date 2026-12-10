@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from common.i18n import tr
 from common.picture_sizes import GUIDANCE, SECONDS, STEPS
 
+from .. import director
 from .. import visual as v
 from ..auth import Client
 from ..gpu_card import STUDIO, ask_as
@@ -129,23 +130,38 @@ class Video(BaseModel):
 async def video(request: Request, body: Video, client: Annotated[Client, Depends(require_app)]) -> dict:
     ask_as(STUDIO)  # the person's, in the Studio: the card given away is theirs again (48.9г)
     try:
-        return {"job": await _visual(request).video(body.model_dump(), client.name)}
+        job = await _visual(request).video(body.model_dump(), client.name)
     except v.VisualError as exc:
         raise _refusal(exc) from exc
+    # (63.1з) who else holds the card as the video is asked for - a game, another program's model: the window says it
+    return {"job": job, "card": request.app.state.card.other()}
+
+
+class Click(BaseModel):
+    """(63.3в) A further click on the frame clicked: `keep` - another thing, or another part of it, picked too;
+    not `keep` - what is not the object: taken away."""
+
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    keep: bool = True
 
 
 class Subject(BaseModel):
-    """(56) «Только предмет»: where the object was clicked - `share` of the video's length, `x`, `y` of the frame."""
+    """(56) «Только предмет»: where the object was clicked - `share` of the video's length, `x`, `y` of the frame;
+    (63.3в) `more` - the further clicks on that frame."""
 
     share: float = Field(ge=0.0, le=1.0)
     x: float = Field(ge=0.0, le=1.0)
     y: float = Field(ge=0.0, le=1.0)
+    more: list[Click] = Field(default_factory=list, max_length=7)
 
 
 class Draw(BaseModel):
     """(58) «Заменить предмет» (`object`), «Заменить фон» (`background`) - where the object was clicked, what to
     draw; «Формат» (`edges`) - the format the edges are drawn to; (59) «Перерисовать всё» (`motion`) - the whole
-    video by its depth and the words. `fast` - «Быстрее», else «Тщательнее»."""
+    video by its depth and the words. `fast` - «Быстрее», else «Тщательнее». (63.3в) `more` - the further clicks
+    on the frame clicked (an object, the background). (63.3г) `sample` - a picture of what the object is replaced
+    with, a file on this computer: the hub copies it for the job."""
 
     kind: Literal["object", "background", "edges", "motion"]
     words: str = Field(default="", max_length=500)
@@ -153,7 +169,9 @@ class Draw(BaseModel):
     share: float | None = Field(default=None, ge=0.0, le=1.0)
     x: float | None = Field(default=None, ge=0.0, le=1.0)
     y: float | None = Field(default=None, ge=0.0, le=1.0)
+    more: list[Click] = Field(default_factory=list, max_length=7)
     canvas: Literal["9:16", "1:1", "16:9"] | None = None
+    sample: str = Field(default="", max_length=1000)
 
 
 class Lips(BaseModel):
@@ -166,23 +184,26 @@ class Lips(BaseModel):
 
 class Camera(BaseModel):
     """(59) «Камера»: the video filmed anew along one of ReCamMaster's moves; `words` - what is in it (unless said,
-    its own)."""
+    its own); (63.3з) `amount` - how far of its way the move goes, 0.1 to 1 (none: the whole way)."""
 
     move: Literal["pan_right", "pan_left", "tilt_up", "tilt_down", "zoom_in", "zoom_out", "rise", "sink", "arc_left",
                   "arc_right"]  # fmt: skip
     words: str = Field(default="", max_length=500)
+    amount: float | None = Field(default=None, ge=0.1, le=1.0)
 
 
 class Improve(BaseModel):
     """«Улучшить ролик» (54.5): a video of the Studio's or a film's joined one; twice as large (fast or with
     details), 60 frames a second or slowed, only the object clicked (56), an object, the background or the edges
     drawn anew (58), the mouth to a voice (57), another camera's move (59) - any of them, or several (`select`,
-    `draw`, `lips`, `camera` - one of them)."""
+    `draw`, `lips`, `camera` - one of them). (63.3а) `stretch` - a slowed video keeps its sound, stretched with
+    it: without it a slowed video has none."""
 
     from_job: str = Field(default="", max_length=64)
     film: str = Field(default="", max_length=64)
     size: Literal["sharp", "detail"] | None = None
     motion: Literal["fps60", "slow2", "slow4"] | None = None
+    stretch: bool = False
     select: Subject | None = None
     draw: Draw | None = None
     lips: Lips | None = None
@@ -211,9 +232,56 @@ async def improve_frame(request: Request, client: Annotated[Client, Depends(requ
     return Response(data, media_type="image/jpeg")
 
 
+Share = Annotated[float, Query(ge=0.0, le=1.0)]
+
+
+def _clicks(said: str) -> list[dict]:
+    """(63.3в) `more` of a query - "x,y,1;x,y,0" - as the further clicks; not that - refused."""
+    try:
+        return [{"x": float(x), "y": float(y), "keep": {"1": True, "0": False}[keep]}
+                for x, y, keep in (one.split(",") for one in said.split(";") if one)]  # fmt: skip
+    except ValueError, KeyError:
+        raise HTTPException(status_code=422, detail=tr("нет такого улучшения")) from None
+
+
+@router.get("/improve/outline")
+async def improve_outline(request: Request, client: Annotated[Client, Depends(require_app)], share: Share, x: Share,
+                          y: Share, from_job: str = "", film: str = "",
+                          more: Annotated[str, Query(max_length=200)] = "") -> Response:  # fmt: skip
+    """(63.3б) What a click picks, before the video is made: the frame of /improve/frame with the object at (`x`,
+    `y`) - shares of the frame - as it is and the rest darkened, a JPEG. SAM 2.1 at that one frame, on the processor:
+    seconds, the card not taken; a newer look stops the one before (409 «остановлено»). (63.3в) `more` - the further
+    clicks on the frame, "x,y,1;x,y,0": 1 - picked too, 0 - taken away."""
+    try:
+        data = await _visual(request).outline({"from_job": from_job[:64], "film": film[:64]}, share, x, y,
+                                              _clicks(more))  # fmt: skip
+    except v.VisualError as exc:
+        raise _refusal(exc) from exc
+    return Response(data, media_type="image/jpeg")
+
+
+@router.get("/improve/depth")
+async def improve_depth(request: Request, client: Annotated[Client, Depends(require_app)], share: Share,
+                        from_job: str = "", film: str = "") -> Response:  # fmt: skip
+    """(63.3е) What «Перерисовать всё» draws by, before the video is made: the depth of the frame of /improve/frame -
+    gray, near bright -, a JPEG. «Глубина кадра» at that one frame, on the processor: the card not taken."""
+    try:
+        data = await _visual(request).depth({"from_job": from_job[:64], "film": film[:64]}, share)
+    except v.VisualError as exc:
+        raise _refusal(exc) from exc
+    return Response(data, media_type="image/jpeg")
+
+
 @router.get("/jobs")
 async def jobs(request: Request, client: Annotated[Client, Depends(require_app)], limit: int = 50) -> dict:
-    found = await request.app.state.db.acall(lambda conn: v.jobs(conn, max(1, min(limit, 500))))
+    limit = max(1, min(limit, 500))
+
+    def listed(conn) -> list[dict]:
+        # (63.1и) not the films' own clips - a scene's other takes, a clip with its lips made: «Режиссёр» shows them
+        hidden = director.service_jobs(conn)
+        return [j for j in v.jobs(conn, min(limit + len(hidden), 1000)) if j["id"] not in hidden][:limit]
+
+    found = await request.app.state.db.acall(listed)
     return {"jobs": [_visual(request).shown(j) for j in found]}  # («доделки» П11) with what one waits for
 
 

@@ -2,8 +2,11 @@
 (app/ui/theme.py) and the message HTML (render.py).
 
 Both themes follow the same rules (Design.md, Д1.1: «Ночь» and «День» from the user's plum-grey #1B1822, lavender
-#B8A4E3 and cream #F3EDE2). Warm, not cool; edges are 1px hairlines, not shadows; every word reads at 4.5:1 on each
-ground it stands on, a row under the mouse and a chosen one too (tests/test_ui_bounds.py).
+and cream #F3EDE2). Every lavender and violet is one of the user's twelve Pantone TCX colours (Design.md, Д12: «из
+этих цветов мы должны брать, а не рандомно»), a pale one that colour thinned by the ground (the share is given), the
+light theme's words 5 % darker than theirs (Qt's darker(105)) to keep 4.5:1. Warm, not cool; edges are 1px
+hairlines, not shadows; every word reads at 4.5:1 on each ground it stands on, a row under the mouse and a chosen one
+too (tests/test_ui_bounds.py).
 - dark: no pure black (#000 smears when scrolling on many panels); surfaces step up in lightness:
   window < panels < cards and inputs, code a step below the card it is on; the main button is lavender with words in
   the window's colour - white and cream do not read on it
@@ -16,6 +19,23 @@ ground it stands on, a row under the mouse and a chosen one too (tests/test_ui_b
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+# The user's twelve Pantone TCX colours (Design.md, Д12; values from their table): every lavender and violet of the
+# window is one of them, or one of them thinned by the ground, or (the light theme's words) 5 % darker
+PANTONE = {
+    "14-3612": "#c5afd5",
+    "14-3710": "#bdb3ce",
+    "14-3812": "#bdb1d5",
+    "15-3620": "#ba9ece",
+    "15-3817": "#b1a3d4",
+    "16-3815": "#a791bf",
+    "16-3823": "#9a8fc7",
+    "17-3725": "#9b83bf",
+    "17-3730": "#8876b2",
+    "17-3834": "#7e6eaf",
+    "18-3737": "#6c5599",
+    "18-3840": "#6458a2",
+}
 
 
 @dataclass(frozen=True)
@@ -56,6 +76,10 @@ class Palette:
     glass_edge: str  # the glass's light edge at its top
     frost_dim: str  # a dialog's frozen glass (Д1.4): the window under it, blurred, first dimmed with this
     frost: str  # then tinted with the popup's colour - its words read over white as over black
+    # liquid glass (Design.md, Д13): drawn by graphics it is see-through by the person's share, but where words lie on
+    # it its brightness - in linear light - is pulled into this band: every colour of words (faint drawn as muted)
+    # reads at 4.5:1 there over any colour under it, on a row under the mouse and on a row of choices (test_ui_bounds)
+    liquid_band: tuple[float, float]
     # text
     text: str
     text_soft: str  # long-form answer text
@@ -92,7 +116,7 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     card="#262130",
     card_hover="#2c2638",
     item_hover="rgba(243, 237, 226, 0.045)",
-    item_selected="#30293c",
+    item_selected="#2f2a46",  # Pantone 18-3840 #6458A2 at 0.28 on the window
     segment_track="rgba(10, 8, 14, 0.35)",
     segment_on="#403752",
     code_bg="#16131c",
@@ -104,23 +128,24 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     scroll_handle_hover="rgba(243, 237, 226, 0.24)",
     scrim="rgba(10, 8, 14, 0.55)",
     scrim_strong="rgba(10, 8, 14, 0.75)",
-    spot="rgba(184, 164, 227, 0.14)",
-    spot_rows="rgba(184, 164, 227, 0.11)",
+    spot="rgba(177, 163, 212, 0.14)",  # Pantone 15-3817 #B1A3D4
+    spot_rows="rgba(177, 163, 212, 0.11)",
     glass="rgba(33, 29, 41, 0.45)",
     glass_edge="rgba(243, 237, 226, 0.06)",
     frost_dim="rgba(0, 0, 0, 0.8)",
     frost="rgba(37, 31, 46, 0.78)",
+    liquid_band=(0.0, 0.033),  # no brighter than 52 of 255 (0.035 is the edge: muted on a row under the mouse, 4.5)
     text="#f3ede2",
     text_soft="#ddd6cb",
     muted="#ada5b8",
     faint="#9a92a6",
-    link="#c9bbef",
-    inline_code_bg="#302a3a",
-    accent="#b8a4e3",
-    accent_fill="#b8a4e3",
-    accent_hover="#c6b6ea",
+    link="#bdb1d5",  # Pantone 14-3812
+    inline_code_bg="#2b243a",  # Pantone 18-3737 #6C5599 at 0.2 on the window
+    accent="#b1a3d4",  # Pantone 15-3817
+    accent_fill="#b1a3d4",
+    accent_hover="#c5afd5",  # Pantone 14-3612
     on_accent="#1b1822",
-    selection="#4a3d6b",
+    selection="#473e6f",  # Pantone 18-3840 at 0.6 on the window
     find_match="rgba(226, 181, 107, 0.25)",
     find_current="rgba(226, 181, 107, 0.55)",
     ok="#86c99b",
@@ -141,7 +166,7 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     card="#fffdf9",
     card_hover="#f4efe8",
     item_hover="rgba(35, 31, 41, 0.07)",
-    item_selected="#e2d9ee",
+    item_selected="#e0d5e2",  # Pantone 14-3612 #C5AFD5 at 0.44 on the window
     segment_track="rgba(35, 31, 41, 0.12)",
     segment_on="#ffffff",
     code_bg="#f3eee7",
@@ -156,23 +181,24 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     # the night's lavender, its own strength: the dark lavender of Д1.2 at 11 % was grey and all but unseen (З41: ΔE 4
     # through the glass at the middle); this one ΔE 7 - as much as a row of choices on the glass over it allows, its
     # muted words at 4.5:1 (38 % would leave faint words 4.5:1 bare, but those 4.4)
-    spot="rgba(184, 164, 227, 0.32)",
-    spot_rows="rgba(184, 164, 227, 0.22)",
+    spot="rgba(177, 163, 212, 0.32)",  # Pantone 15-3817 #B1A3D4
+    spot_rows="rgba(177, 163, 212, 0.22)",
     glass="rgba(238, 232, 224, 0.45)",
     glass_edge="rgba(255, 255, 255, 0.7)",
     frost_dim="rgba(255, 255, 255, 0.65)",
     frost="rgba(255, 253, 249, 0.72)",
+    liquid_band=(0.8, 1.0),  # no darker than 231 of 255 (0.793 is the edge)
     text="#231f29",
     text_soft="#35303d",
     muted="#5a5364",
     faint="#625b6d",
-    link="#553a9e",
-    inline_code_bg="#eee7f3",
-    accent="#6247ad",
-    accent_fill="#6a4fb5",
-    accent_hover="#5c43a0",
+    link="#675192",  # Pantone 18-3737 #6C5599, 5 % darker
+    inline_code_bg="#e8e2e6",  # Pantone 14-3812 #BDB1D5 at 0.25 on the window
+    accent="#5f549a",  # Pantone 18-3840 #6458A2, 5 % darker
+    accent_fill="#6458a2",  # Pantone 18-3840
+    accent_hover="#6c5599",  # Pantone 18-3737
     on_accent="#ffffff",
-    selection="#ddd0f3",
+    selection="#dbd3e5",  # Pantone 14-3812 at 0.55 on the card
     find_match="rgba(255, 196, 0, 0.35)",
     find_current="rgba(255, 150, 0, 0.55)",
     ok="#1a6b34",

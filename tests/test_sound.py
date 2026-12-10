@@ -3,6 +3,7 @@ graphics card. A real hub, stand-ins of GitHub and Hugging Face, and a stand-in 
 process that writes a real WAV (tests/fake_audio_cli.py)."""
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import sys
 import tarfile
 import threading
 import time
+import types
 import wave
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +24,7 @@ from typing import ClassVar
 
 import pytest
 
+from common import i18n_catalog
 from hub import audio_cpp, engines, hf, sound
 from tests.test_visual import FakeDrawSwap, hub  # noqa: F401 - the Studio's stand
 
@@ -238,9 +241,58 @@ def test_a_sound_part_comes_with_the_engine_and_a_piece_is_made_holding_the_card
 
     hub.portal.call(music)
     asked = hub.asked()[-1]
-    assert (asked["family"], asked["seconds"], asked["lyrics"]) == ("ace_step", 7.0, "[instrumental]")
+    # (63.8) asked longer than the piece is to be - the engine's music ends by itself before the length asked
+    assert (asked["family"], asked["seconds"], asked["lyrics"]) == ("ace_step", 11.2, "[instrumental]")
     assert "calm piano" in asked["text"] and "no vocals" in asked["text"]
     assert sound.seconds_of(tmp_path / "music.wav") == pytest.approx(7.0, abs=0.01)
+
+
+def test_made_music_sounds_to_the_end_of_its_length(stand, tmp_path, monkeypatch):
+    """63.8 (DirectorIssues: problem 237; the live film on real models): the engine's music ended by itself at
+    0.72 to 1.0 of the length asked - the rest of its file was silence, and a film's last quarter went without
+    its music. The stand-in's music ends so ($FAKE_AUDIO_ENDS). Now a piece is asked longer, where its sound ends
+    is measured, and it is cut to its length and goes out there: it sounds to its end. One whose sound still ends
+    before the length is asked once more, longer yet, and the one that sounds the longest is the piece; no try's
+    file is left. A film's music made the way before is not the film's any more: it is made anew."""
+    from hub import director
+
+    hub = stand  # noqa: F811
+    install(hub, "music")
+    service = hub.app.state.sound
+
+    def made(name, ends):
+        monkeypatch.setenv("FAKE_AUDIO_ENDS", str(ends))
+        before, path = len(hub.asked()), tmp_path / name
+
+        async def music():
+            cancel = asyncio.Event()
+            async with service.working(cancel):
+                return await service.music(path, cancel, words="calm guitar", seconds=10)
+
+        hub.portal.call(music)
+        return path, [a["seconds"] for a in hub.asked()[before:]]
+
+    def loudest(path, begins, ends):
+        with wave.open(str(path), "rb") as piece:
+            rate = piece.getframerate()
+            piece.setpos(int(begins * rate))
+            raw = piece.readframes(int((ends - begins) * rate))
+        return max(abs(v) for v in struct.unpack(f"<{len(raw) // 2}h", raw))
+
+    path, asked = made("early.wav", 0.72)
+    assert asked == [16.0]  # the old code: 10.0, and silence from 7.2 s on
+    assert sound.seconds_of(path) == pytest.approx(10.0, abs=0.01)
+    assert loudest(path, 7.5, 9.0) > 8000 and audio_cpp.sounds_until(path) > 9.5  # it sounds where it was silent
+    assert loudest(path, 9.6, 9.9) < 5000 and loudest(path, 9.97, 10.0) < 600  # and goes out: a cut clicks
+    path, asked = made("twice.wav", 0.5)  # sixteen seconds that sound for eight: asked once more
+    assert asked == [16.0, 24.0] and loudest(path, 8.5, 9.0) > 8000
+    path, asked = made("short.wav", 0.3)  # neither reaches the length: the one that sounds longer is the piece
+    assert asked == [16.0, 24.0] and audio_cpp.sounds_until(path) == pytest.approx(7.2, abs=0.06)
+    assert sorted(p.name for p in tmp_path.glob("*.wav*")) == ["early.wav", "short.wav", "twice.wav"]
+    assert hub.app.state.card.holder == ""
+    before = hashlib.sha256(repr(("calm guitar", 10)).encode()).hexdigest()[:10]  # how the join named it
+    named = hub.app.state.director._piece("f1", "music", *director.music_key("calm guitar", 10.2)).name
+    assert named.startswith("film-f1-music-") and before not in named
 
 
 MAC_ARCHIVE = f"audio-{audio_cpp.TAG}-bin-macos-arm64-metal.tar.gz"
@@ -441,6 +493,41 @@ def test_the_listener_says_what_is_heard_in_a_sound_without_the_card(stand, tmp_
     assert failed.value.status == 502 and card.holder == ""
 
 
+def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model():
+    """63.2е (DirectorIssues: problem 23, recommendation Ш): with no director's model to name a scene's sound its
+    card said the listener's own words - AudioSet's, in English: «Слышно: Rain on surface, Rain». Now the names a
+    film meets are in Russian (hub/audioset_ru.json): the two surest, each once; a name the table lacks stays as it
+    is, a window in English reads AudioSet's own, and the model's own words - when it answers - stay the words."""
+    from common import i18n
+    from hub import hearing
+
+    bands = {"level": -20.0, "low": 0.1, "mid": 0.5, "top": 0.3, "air": 0.1}
+    rain = [("Rain on surface", 0.6), ("Rain", 0.5), ("Water", 0.3)]
+    assert hearing.verdict(rain, bands, None) == {"heard": "дождь по поверхности, дождь", "bad": "", "mark": 3}
+    assert hearing.verdict([("Groan", 0.5), ("Wail, moan", 0.4)], bands, None)["heard"] == "стон"  # one word, once
+    assert hearing.verdict([("Speech", 0.9), ("Zzz of a kind", 0.4)], bands, None)["heard"] == "речь, Zzz of a kind"
+    said = {"fits": True, "heard": "шум дождя по крыше", "why": ""}
+    assert hearing.verdict(rain, bands, said)["heard"] == "шум дождя по крыше"
+    table = hearing.NAMES["ru"]
+    assert len(table) > 400 and all(name == name.strip() and name for name in table.values())
+    assert set(table) >= hearing.BROAD | hearing.LOW  # what the measure knows by name is named in Russian too
+    assert not [name for name in table.values() if not i18n_catalog.RUSSIAN.search(name)]
+    # (63.8, the live film) the model named one sound of four in English though told the language: such words are
+    # not the card's - the listener's own names are, and why it does not fit is said in the usual words
+    foreign = {"fits": False, "heard": "heartbeat, muffled throbbing", "why": "a heartbeat instead of rain"}
+    assert hearing.verdict(rain, bands, foreign) == {"heard": "дождь по поверхности, дождь", "mark": 1,
+                                                     "bad": "слышно не то, что в описании"}  # fmt: skip
+    half = {"fits": False, "heard": "heartbeat", "why": "ждали дождь, слышен стук сердца"}
+    assert hearing.verdict(rain, bands, half)["bad"] == "ждали дождь, слышен стук сердца"  # its Russian stays
+    before = i18n.language()
+    try:
+        i18n.set_language("en")
+        assert hearing.verdict(rain, bands, None)["heard"] == "Rain on surface, Rain"
+        assert hearing.verdict(rain, bands, foreign)["heard"] == "heartbeat, muffled throbbing"
+    finally:
+        i18n.set_language(before)
+
+
 def test_the_listener_is_not_removed_while_it_listens(stand, tmp_path, monkeypatch):
     """«Доделки» П9: the listener works without the engine's holder (`working`) - it needs no card -, and «Удалить»
     of a part was refused only while the engine was held or a piece waited for the part: while a film's join listened
@@ -553,6 +640,58 @@ SILENT = {"engine": "sd", "set": "film", "kind": "video", "tier": "video", "size
                                                                "square": [640, 640]}}}  # fmt: skip
 
 
+@contextlib.contextmanager
+def filmed(stand, monkeypatch, tmp_path, board, *parts, answers=(), **spec):
+    """(Stage 63.2) A film on the stand, ready to be joined: `board`'s scenes written by the stand's cloud director
+    and shot by a video model that films no sound (each scene a silent WebP of 73 frames - 3 s), the parts of sound
+    named installed; a real ffmpeg. `answers` - what the director's model says after the storyboard, in turn. The
+    stand as a namespace: client, film, cloud, program, media, `join()` - «Собрать ролик» waited for, `asked(family)`
+    - what the engine of sound was asked for."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from hub.gateway.openai_compat import OpenAICompatProvider
+    from tests.test_autonomous import use
+    from tests.test_director import _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_judge import SeeingCloud, roles
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    said = [a if isinstance(a, str) or a is None else json.dumps(a, ensure_ascii=False) for a in (board, *answers)]
+    cloud = SeeingCloud(said)
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        install(hub, *parts)
+        seconds = 3 * len(board["scenes"])
+        film_id = client.new_film({"idea": "Дождь", "seconds": seconds, "checks": False} | spec)["film"]["id"]
+        client.write_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        client.shoot_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+
+        def join(before=""):
+            client.join_film(film_id)
+            return _until(hub, film_id, lambda f: f["status"] == "ready" and (
+                (f["file"] and f["file"] != before) or f["error"]))  # fmt: skip
+
+        def asked(family, since=0):
+            return [a for a in hub.asked()[since:] if a["family"] == family]
+
+        yield types.SimpleNamespace(hub=hub, client=client, film=film_id, cloud=cloud, program=program, join=join,
+                                    media=hub.app.state.visual.media, asked=asked, card=hub.app.state.card)  # fmt: skip
+    finally:
+        cloud.close()
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_joined(stand, monkeypatch, tmp_path):
     """53.3-53.5: a film with a narrator and made music - the director is asked each scene's line and what music,
@@ -629,7 +768,8 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
             ("qwen3_tts", "Дождь не страшен."), ("qwen3_tts", "Наш дождевик не промокает.")]  # fmt: skip
         assert {a["voice"] for a in made if a["family"] == "qwen3_tts"} == {"serena"}
         tune = next(a for a in made if a["family"] == "ace_step")
-        assert tune["text"].startswith("calm piano, slow") and tune["seconds"] == pytest.approx(9.1, abs=0.1)
+        # (63.8) the film is 9.1 s long: its music is asked longer and cut to it - the engine's ends by itself
+        assert tune["text"].startswith("calm piano, slow") and tune["seconds"] == pytest.approx(9.1 * 1.6, abs=0.1)
         assert [a["seconds"] for a in made if a["family"] == "moss_soundeffect"] == [pytest.approx(3.0, abs=0.1)] * 2
         film = media / joined["file"]
         assert "Audio: aac" in _said(program, "-i", str(film))
@@ -779,6 +919,370 @@ def test_two_scenes_with_the_same_sound_each_get_their_own(stand, monkeypatch, t
         cloud.close()
 
 
+RAIN = {"scenes": [{"mode": "text", "seconds": 3, "words": "Дождь", "prompt": "rain falls", "sound": "rain"},
+                   {"mode": "text", "seconds": 3, "words": "Крыша", "prompt": "a roof", "sound": ""}],
+        "music": "calm piano"}  # fmt: skip
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_music_and_scene_sounds_are_made_louder_or_quieter_by_the_mix_alone(stand, monkeypatch, tmp_path):
+    """63.2а (DirectorIssues: problem 20, recommendation У): the film's music and its scenes' sounds stood at levels
+    written into the program - the music could not be made louder or quieter. Now the film has two levels, in dB
+    from the usual: another one forgets the joined file alone - the pieces made stay, and the next «Собрать ролик»
+    only mixes them anew (a real engine's stand-in is not asked again), each kind louder or quieter by as much."""
+    from app.hub_client import HubError
+    from tests.test_ffmpeg import _band
+
+    with filmed(stand, monkeypatch, tmp_path, RAIN, "music", "effects", music="made") as f:
+        first = f.join()
+        assert first["error"] == "" and first["file"]
+        film = f.media / first["file"]
+        music, rain = _band(f.program, film, 660, 1.0, 2.0), _band(f.program, film, 1760, 0.5, 2.0)
+        assert music > -45 and rain > -45
+        made, pieces = len(f.hub.asked()), sorted(p.name for p in f.media.glob(f"*/film-{f.film}-*.wav"))
+
+        changed = f.client.update_film(f.film, {"music_db": 9, "effects_db": -9})["film"]
+        assert changed["file"] == ""  # the film as it sounded is another film now
+        assert (changed["music_db"], changed["effects_db"]) == (9.0, -9.0)
+        assert [s["status"] for s in changed["scenes"]] == ["done", "done"]
+        second = f.join()
+        assert second["error"] == "" and second["file"] != first["file"]
+        assert len(f.hub.asked()) == made  # nothing is made anew: the mix alone
+        assert sorted(p.name for p in f.media.glob(f"*/film-{f.film}-*.wav")) == pieces
+        film = f.media / second["file"]
+        assert _band(f.program, film, 660, 1.0, 2.0) == pytest.approx(music + 9, abs=1.5)
+        assert _band(f.program, film, 1760, 0.5, 2.0) == pytest.approx(rain - 9, abs=1.5)
+
+        same = f.client.update_film(f.film, {"music_db": 9.0})["film"]  # the level it has: the joined film stays
+        assert same["file"] == second["file"]
+        with pytest.raises(HubError):  # past what the mix can do
+            f.client.update_film(f.film, {"music_db": 40})
+        assert f.client.film(f.film)["film"]["music_db"] == 9.0
+
+
+WIND = {"scenes": [{"mode": "text", "seconds": 3, "words": "Сосны", "prompt": "pines sway", "sound": "wind in pines",
+                    "say": ""},
+                   {"mode": "text", "seconds": 3, "words": "Чай", "prompt": "tea is poured", "sound": "",
+                    "say": "Чай готов."}]}  # fmt: skip
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_made_sound_that_is_not_right_after_three_takes_is_left_out_of_the_film(stand, monkeypatch, tmp_path):
+    """63.2д (DirectorIssues: problem 24, recommendation Щ): a scene's made sound that the director's model called
+    wrong three takes in a row went into the film all the same - the best of the three, «музыка» where wind was
+    asked for. Now such a scene has no made sound in the film, and what was heard says so; the take is kept, so the
+    next join neither makes nor asks again; other words for the sound - it is made anew and, right, goes in."""
+    from tests.test_director import _until
+    from tests.test_ffmpeg import _band
+
+    no = {"fits": False, "heard": "музыка", "why": "просили ветер, а слышна музыка"}
+    monkeypatch.setenv("FAKE_AUDIO_WRONG", "3")  # the scene's sound comes as music, all three takes of it
+    with filmed(stand, monkeypatch, tmp_path, WIND, "effects", "listener", "voice", answers=(no, no, no),
+                voice="serena") as f:  # fmt: skip
+        first = f.join()
+        assert first["error"] == "" and first["file"]
+        assert [a["seed"] for a in f.asked("moss_soundeffect")] == ["7", "8", "9"]
+        film = f.media / first["file"]
+        assert _band(f.program, film, 660, 0.5, 2.0) < -50  # not in the film (the old code: the best take was)
+        assert _band(f.program, film, 220, 3.3, 0.6) > -40  # the narrator's line is, as before
+        made = first["scenes"][0]["heard"]["made"]
+        assert (made["out"], made["takes"], made["heard"]) == (True, 3, "музыка") and "просили ветер" in made["bad"]
+        assert len(list(f.media.glob(f"*/film-{f.film}-fx-*.wav"))) == 1 and not list(f.media.glob("*/*.take*"))
+
+        engine, model = len(f.hub.asked()), len(f.cloud.asked)
+        second = f.join(first["file"])  # joined again: the takes are not made anew, the model is not asked again
+        assert second["error"] == "" and (len(f.hub.asked()), len(f.cloud.asked)) == (engine, model)
+        assert second["scenes"][0]["heard"]["made"] == made
+        assert _band(f.program, f.media / second["file"], 660, 0.5, 2.0) < -50
+
+        f.cloud.answers.append(json.dumps({"fits": True, "heard": "шум ветра", "why": ""}, ensure_ascii=False))
+        f.client.update_scene(f.film, 1, {"sound_words": "strong wind"})  # other words: the sound is made anew
+        f.client.shoot_film(f.film)
+        _until(f.hub, f.film, lambda x: x["status"] == "ready" and all(s["status"] == "done" for s in x["scenes"]))
+        third = f.join()
+        made = third["scenes"][0]["heard"]["made"]
+        assert third["error"] == "" and not made.get("out") and (made["bad"], made["takes"]) == ("", 1)
+        assert _band(f.program, f.media / third["file"], 1760, 0.5, 2.0) > -45  # and it is in the film
+
+
+TALK = {"scenes": [{"mode": "text", "seconds": 3, "words": "Чай", "prompt": "tea is poured", "sound": "",
+                    "say": "Горячий чай в любую погоду."},
+                   {"mode": "text", "seconds": 3, "words": "Лес", "prompt": "a forest", "sound": "",
+                    "say": ""}]}  # fmt: skip
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_scenes_line_is_read_anew_and_the_narrator_has_a_pace(stand, monkeypatch, tmp_path):
+    """63.2в (DirectorIssues: problem 17, recommendation Р): a line that came out with another colour than its
+    neighbours could not be read once more - the same words gave the same file - and the narrator's pace could not
+    be set. Now «Озвучить заново» gives a scene's line its next reading (the engine's stand-in is asked by other
+    seeds; the reading before is not kept), the clip staying; and the film has the narrator's pace - a line is
+    brought to it by a real ffmpeg, shorter or longer, its pitch as it was. A scene without a line has nothing to
+    read anew."""
+    from app.hub_client import HubError
+    from tests.test_ffmpeg import _band
+
+    line = TALK["scenes"][0]["say"]
+
+    def said(f):
+        return [(a["text"], a["seed"]) for a in f.asked("qwen3_tts")]
+
+    def pieces(f):
+        return sorted(f.media.glob(f"*/film-{f.film}-say-*.wav"))
+
+    with filmed(stand, monkeypatch, tmp_path, TALK, "voice", voice="serena") as f:
+        first = f.join()
+        assert first["error"] == "" and said(f) == [(line, "7")] and len(pieces(f)) == 1
+        read, long = pieces(f)[0].name, sound.seconds_of(pieces(f)[0])
+        assert long == pytest.approx(len(line) / 12, abs=0.05)
+
+        again = f.hub.post(f"/v1/films/{f.film}/scenes/1/say")
+        assert again.status_code == 200, again.text  # the old code: no such thing to ask for
+        film = again.json()["film"]
+        assert film["file"] == "" and film["scenes"][0]["say_take"] == 1
+        assert [s["status"] for s in film["scenes"]] == ["done", "done"]  # the clips stay
+        second = f.join()
+        assert second["error"] == "" and said(f) == [(line, "7"), (line, "10")]  # another reading: its own seeds
+        assert len(pieces(f)) == 1 and pieces(f)[0].name != read  # the reading before is not the film's
+        f.join(second["file"])
+        assert len(said(f)) == 2  # joined again: read once
+        assert f.hub.post(f"/v1/films/{f.film}/scenes/2/say").status_code == 422  # no line: nothing to read
+
+        fast = f.client.update_film(f.film, {"voice_tempo": 1.25})["film"]
+        assert fast["file"] == "" and fast["voice_tempo"] == 1.25
+        third = f.join()
+        assert third["error"] == "" and said(f)[2:] == [(line, "10")]  # the same reading, at another pace
+        assert len(pieces(f)) == 1 and not list(f.media.glob("*/*.read.wav"))
+        assert sound.seconds_of(pieces(f)[0]) == pytest.approx(long / 1.25, abs=0.05)
+        film = f.media / third["file"]
+        assert _band(f.program, film, 220, 0.3, 1.2) > -30  # the voice's pitch is its own: a pace, not a speed
+        assert _band(f.program, film, 220, 2.05, 0.3) < -42  # and the line ends sooner: at 1.95 s, not at 2.4
+        with pytest.raises(HubError):
+            f.client.update_film(f.film, {"voice_tempo": 3})
+        f.client.update_film(f.film, {"voice": ""})
+        assert f.hub.post(f"/v1/films/{f.film}/scenes/1/say").status_code == 422  # no narrator: nobody reads
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_music_is_made_and_heard_before_the_film_is_joined(stand, monkeypatch, tmp_path):
+    """63.2б (DirectorIssues: problem 16, recommendation П): the film's music could be heard only in the joined
+    film. Now «Сделать и послушать» makes it at once - the engine (a real process) holding the card, as long as the
+    film is by its scenes - and names its file; asked again, the file is there and nothing is made; the join takes
+    that very piece. «Стоп» stops the making and leaves nothing; the part not here, no words, no scenes - refused
+    before anything begins."""
+    from tests.test_director import _until
+    from tests.test_ffmpeg import _band
+
+    with filmed(stand, monkeypatch, tmp_path, RAIN, "effects", music="made") as f:
+        refused = f.hub.post(f"/v1/films/{f.film}/music")
+        assert refused.status_code == 422, refused.text  # the old code: no such thing to ask for
+        assert "«Музыка» не установлено" in refused.json()["detail"] and f.asked("ace_step") == []
+        install(f.hub, "music")
+
+        began = f.client.tune_film(f.film)
+        assert began["tune"] == "" and (began["film"]["status"], began["film"]["making"]) == ("joining", "music")
+        done = _until(f.hub, f.film, lambda x: x["status"] == "ready")
+        assert done["error"] == "" and done["file"] == "" and f.card.holder == "" and f.card.free.is_set()
+        made = f.asked("ace_step")
+        assert len(made) == 1 and made[0]["text"].startswith("calm piano")
+        # the film's length by its two scenes - 6.1 s -, asked longer (63.8); the piece itself is cut to it (below)
+        assert made[0]["seconds"] == pytest.approx(6.1 * 1.6, abs=0.1)
+
+        again = f.client.tune_film(f.film)  # it is there: named at once, nothing is made
+        tune = f.media / again["tune"]
+        assert again["film"]["status"] == "ready" and again["film"]["making"] == "" and tune.is_file()
+        assert sound.seconds_of(tune) == pytest.approx(6.1, abs=0.1) and len(f.asked("ace_step")) == 1
+        joined = f.join()
+        assert joined["error"] == "" and len(f.asked("ace_step")) == 1  # the join takes the piece heard
+        assert tune.is_file() and _band(f.program, f.media / joined["file"], 660, 1.0, 2.0) > -45
+
+        f.client.update_film(f.film, {"music_words": "slow jazz"})  # other words: «Стоп» while it is made
+        monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")
+        assert f.client.tune_film(f.film)["film"]["status"] == "joining"
+        deadline = time.monotonic() + 10
+        while len(f.asked("ace_step")) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        started = time.monotonic()
+        stopped = f.client.stop_film(f.film)["film"]
+        assert time.monotonic() - started < 10 and (stopped["status"], stopped["error"]) == ("ready", "")
+        assert f.card.holder == "" and not list(f.media.glob("*/*.part.wav"))
+        assert f.client.film(f.film)["film"]["making"] == ""
+        monkeypatch.setenv("FAKE_AUDIO_SLEEP", "0")
+
+        f.client.update_film(f.film, {"music_words": ""})
+        assert f.hub.post(f"/v1/films/{f.film}/music").status_code == 422  # no words: no music to make
+        f.client.update_film(f.film, {"music": ""})
+        assert f.hub.post(f"/v1/films/{f.film}/music").status_code == 422  # the film has no made music
+
+
+def light_points(program, video, at, tmp_path):
+    """How many points of a video's frame at this second are light - letters on the tests' dark clips."""
+    from PySide6.QtGui import QImage
+
+    from tests.test_ffmpeg import _said
+
+    frame = tmp_path / f"frame-{at}.png"
+    _said(program, "-loglevel", "error", "-y", "-ss", f"{at}", "-i", str(video), "-frames:v", "1", str(frame))
+    image = QImage(str(frame))
+    assert not image.isNull(), frame
+    return sum(image.pixelColor(x, y).red() > 100 for x in range(image.width()) for y in range(image.height()))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_narrator_is_also_read_in_subtitles_drawn_into_the_picture(stand, monkeypatch, tmp_path):
+    """63.2з (DirectorIssues: recommendation Ф): a film with a narrator may have its lines as subtitles - drawn into
+    the picture by a real ffmpeg, each phrase while it is said and not after; the switch forgets the joined file
+    alone, and nothing of the sound is made anew. A line is cut into phrases at its words, each standing for its
+    share of the line's time; what times every word is another model the film's parts do not have."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import _band, _said
+
+    cues = ffmpeg.captions([(0.15, 2.4, "Горячий чай в любую погоду, каждый день."), (5.0, 1.5, "Попробуйте.")], 6.0)
+    assert cues == [(0.15, 1.812, "Горячий чай в любую погоду,"), (1.812, 2.55, "каждый день."),
+                    (5.0, 6.0, "Попробуйте.")]  # by their letters: 27 and 12 of 39; cut at the film's end  # fmt: skip
+
+    with filmed(stand, monkeypatch, tmp_path, TALK, "voice", voice="serena") as f:
+        plain = f.join()
+        assert plain["error"] == "" and light_points(f.program, f.media / plain["file"], 1.0, tmp_path) == 0
+        made = len(f.hub.asked())
+
+        on = f.client.update_film(f.film, {"subtitles": True})["film"]
+        assert on["file"] == "" and on["subtitles"] == 1
+        drawn = f.join()
+        film = f.media / drawn["file"]
+        assert drawn["error"] == "" and len(f.hub.asked()) == made  # the line is read once: only the picture is new
+        assert light_points(f.program, film, 1.0, tmp_path) > 20  # while the line is said (0.15 - 2.4 s)
+        assert light_points(f.program, film, 2.8, tmp_path) == 0  # and not after it
+        assert light_points(f.program, film, 4.5, tmp_path) == 0  # nor in the scene the narrator is silent in
+        assert "Audio: aac" in _said(f.program, "-i", str(film)) and _band(f.program, film, 220, 0.3, 1.5) > -30
+        assert "Subtitle" not in _said(f.program, "-i", str(film))  # in the picture: no track beside it
+        assert not list(f.media.glob("*/*.mix.mp4")) and not list(f.media.glob("*/*.cut.mp4"))
+
+        off = f.client.update_film(f.film, {"subtitles": False})["film"]
+        assert off["file"] == "" and off["subtitles"] == 0
+        again = f.join()
+        assert light_points(f.program, f.media / again["file"], 1.0, tmp_path) == 0
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_film_has_one_sound_of_its_surroundings_under_all_its_scenes(stand, monkeypatch, tmp_path):
+    """63.2ж (DirectorIssues: problem 11, recommendation Х): each scene's sound is its own, and rain heard in one
+    scene was gone in the next. Now a film may have one sound of its surroundings - made once by its description,
+    as long as the film, and laid under every scene as the music is; with the listener here a take that came out as
+    a hum is made again; it is quieter than a scene's own sound, moves with the scenes' sounds' level, and is not
+    made twice. Other words - made anew; none - gone; the part not here - said before anything begins. A film
+    longer than the model makes at once has the sound go round with cross-fades (a real ffmpeg)."""
+    from app.hub_client import HubError
+    from hub import ffmpeg
+    from tests.test_ffmpeg import _band, _tone
+
+    short = _tone(shutil.which("ffmpeg"), tmp_path / "short.wav", 1760, 2.0, channels=1)
+    whole = tmp_path / "whole.wav"
+    ffmpeg.looped(Path(shutil.which("ffmpeg")), short, whole, seconds=5.0)
+    assert sound.seconds_of(whole) == pytest.approx(5.0, abs=0.01)
+    begins, ends = (_band(Path(shutil.which("ffmpeg")), whole, 1760, at, 0.5) for at in (0.5, 4.4))
+    assert begins > -45 and abs(begins - ends) < 3  # it sounds to the very end, as loud as it began
+
+    with filmed(stand, monkeypatch, tmp_path, TALK, "voice", voice="serena") as f:
+        words = "steady rain on a street"
+        with pytest.raises(HubError, match="«Звуки сцен» не установлено"):  # the old code: the words are not kept
+            f.client.update_film(f.film, {"bed_words": words})
+            f.client.join_film(f.film)
+        assert f.client.film(f.film)["film"]["status"] == "ready" and f.asked("moss_soundeffect") == []
+        install(f.hub, "effects", "listener")
+        monkeypatch.setenv("FAKE_AUDIO_DULL", "1")  # its first take comes without its top: a hum
+
+        first = f.join()
+        assert first["error"] == "" and first["bed_words"] == words
+        made = f.asked("moss_soundeffect")
+        assert [(a["text"], a["seed"]) for a in made] == [(words, "7"), (words, "8")]  # the hum is made again
+        assert made[0]["seconds"] == pytest.approx(6.1, abs=0.1) and len(f.cloud.asked) == 1  # no model is asked
+        film = f.media / first["file"]
+        under = [_band(f.program, film, 1760, at, 1.4) for at in (0.8, 3.6)]
+        assert min(under) > -50 and abs(under[0] - under[1]) < 9  # under both scenes; lower under the narrator
+        assert len(list(f.media.glob(f"*/film-{f.film}-bed-*.wav"))) == 1 and not list(f.media.glob("*/*.take*"))
+        engine = len(f.hub.asked())
+
+        f.client.update_film(f.film, {"effects_db": -9})  # it is a sound of the scenes': their level moves it
+        quieter = f.join()
+        assert len(f.hub.asked()) == engine  # not made twice
+        assert _band(f.program, f.media / quieter["file"], 1760, 3.6, 1.4) == pytest.approx(under[1] - 9, abs=1.5)
+
+        other = f.client.update_film(f.film, {"bed_words": "wind in the pines, far away"})["film"]
+        assert other["file"] == ""
+        f.join()
+        assert [a["text"] for a in f.asked("moss_soundeffect")][2:] == ["wind in the pines, far away"]
+        assert len(list(f.media.glob(f"*/film-{f.film}-bed-*.wav"))) == 1  # the one before is not the film's
+
+        f.client.update_film(f.film, {"bed_words": ""})
+        bare = f.join()
+        assert _band(f.program, f.media / bare["file"], 1760, 3.6, 1.4) < -60
+        assert not list(f.media.glob(f"*/film-{f.film}-bed-*.wav"))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_description_not_in_english_is_put_into_english_for_the_engine_of_sound(stand, monkeypatch, tmp_path):
+    """63.2к (DirectorIssues: problem 44, recommendation П2): the models of sound were taught on English, and a
+    description the person wrote in Russian - the music's, a scene's sound's, the background's - went to them as it
+    was. Now the director's model puts it into English before the engine gets it - asked once, only when the piece
+    is to be made, before the card is taken; the film keeps the person's own words, and its pieces are named by
+    them: joined again, nobody is asked. English words are not asked about; a model that does not answer leaves
+    the words as they are, and the film is joined all the same. What real sound gains by it is not measured here."""
+    from hub import director, hearing
+    from tests.test_director import _until
+
+    assert hearing.foreign("дождь по крыше") and not hearing.foreign("calm piano, café") and not hearing.foreign("")
+    read = hearing.english_reader(600)
+    assert read('{"english": " calm  piano "}') == {"english": "calm piano"}
+    assert read('{"english": "спокойное пианино"}') is None and read("calm piano") is None  # not English, not JSON
+
+    answers = ({"english": "calm piano"}, {"english": "street noise"}, {"english": "rain on a roof"})
+    with filmed(stand, monkeypatch, tmp_path, RAIN, "music", "effects", music="made", answers=answers) as f:
+        f.client.update_film(f.film, {"music_words": "спокойное пианино", "bed_words": "шум улицы"})
+        f.client.update_scene(f.film, 1, {"sound_words": "дождь по крыше"})
+        f.client.shoot_film(f.film)
+        _until(f.hub, f.film, lambda x: x["status"] == "ready" and all(s["status"] == "done" for s in x["scenes"]))
+        first = f.join()
+        assert first["error"] == "" and first["file"]
+        assert f.asked("ace_step")[0]["text"].startswith("calm piano")  # the old code: «спокойное пианино»
+        assert [a["text"] for a in f.asked("moss_soundeffect")] == ["street noise", "rain on a roof"]
+        asked = [json.dumps(q["messages"], ensure_ascii=False) for q in f.cloud.asked[1:]]
+        assert len(asked) == 3 and "спокойное пианино" in asked[0] and "music: its genre" in asked[0]
+        assert "шум улицы" in asked[1] and "дождь по крыше" in asked[2] and "a sound: what is heard" in asked[2]
+        assert (first["music_words"], first["bed_words"]) == ("спокойное пианино", "шум улицы")  # the person's own
+        assert first["scenes"][0]["sound_words"] == "дождь по крыше" and first["tokens"] > 0
+        engine = len(f.hub.asked())
+        f.join(first["file"])  # joined again: the pieces are there by the person's words - nobody is asked
+        assert (len(f.hub.asked()), len(f.cloud.asked)) == (engine, 4)
+
+        f.client.update_film(f.film, {"music_words": "slow jazz, a double bass"})  # English: not asked about
+        f.join()
+        assert len(f.cloud.asked) == 4 and f.asked("ace_step")[-1]["text"].startswith("slow jazz, a double bass")
+
+        monkeypatch.setattr(director, "HEAR_TIMEOUT_S", 0.5)  # the model is silent: the words as they are
+        f.client.update_film(f.film, {"music_words": "тихий джаз"})
+        silent = f.join()
+        assert silent["error"] == "" and silent["file"] and len(f.cloud.asked) == 5
+        assert f.asked("ace_step")[-1]["text"].startswith("тихий джаз")
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_director_is_told_to_name_sounds_that_have_a_shape_of_their_own(stand, monkeypatch, tmp_path):
+    """63.2и (DirectorIssues: problem 15, recommendation О): the model of sounds makes a distinct sound well - a
+    bark, a clink, a hiss - and a low hum of «wind», «a breath», «silence». The director wrote such words freely:
+    in «термокружка» three sounds of four came out so. Now a film with sound asks its director for sounds with a
+    shape of their own, and for what the air moves where a scene has only air; a film without sound is not asked.
+    Whether real sounds come out better by it is not measured here."""
+    from hub import director
+
+    system = director.question("Чай в лесу", 6, "wide", ["text"], False, sound=True)[0]
+    assert "a knock, steps, a splash" in system and '"wind"' in system and "leaves rustling" in system
+    assert "a knock, steps" not in director.question("Чай в лесу", 6, "wide", ["text"], False)[0]
+    with filmed(stand, monkeypatch, tmp_path, WIND, "effects") as f:  # the question as the model gets it
+        asked = json.dumps(f.cloud.asked[0]["messages"][0])
+        assert "a knock, steps, a splash" in asked and "leaves rustling" in asked
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_scenes_made_sound_is_heard_and_made_again_until_it_is_right(stand, monkeypatch, tmp_path):
     """53.13: with the listener installed a scene's made sound is heard before it goes into the film - the listener
@@ -887,8 +1391,9 @@ def test_a_scenes_made_sound_is_heard_and_made_again_until_it_is_right(stand, mo
         before = len(hub.asked())
         plain = joined()
         assert effects(before) == [("rain on leaves", "7")] and len(cloud.asked) == 8
-        assert heard(plain, 1) == {"file": heard(plain, 1)["file"], "heard": "Rain, Rain on surface", "bad": "",
-                                   "mark": 3, "takes": 1}  # fmt: skip
+        # (63.2е) in the window's language, though no model names them: the old code - «Rain, Rain on surface»
+        assert heard(plain, 1) == {"file": heard(plain, 1)["file"], "heard": "дождь, дождь по поверхности",
+                                   "bad": "", "mark": 3, "takes": 1}  # fmt: skip
 
         monkeypatch.setenv("FAKE_AUDIO_DULL", "1000")
         monkeypatch.setenv("FAKE_AUDIO_SLEEP", "2")
@@ -1142,6 +1647,25 @@ def test_a_scene_that_speaks_has_its_narrators_line_said_by_the_person_in_its_fr
         client.join_film(film_id)
         other = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"], timeout=60)
         assert len(lipped()) == 2 and other["scenes"][2]["lips"]["job"] != lips["job"] and other["error"] == ""
+        # (63.1и; DirectorIssues, problem 38, recommendation И2) the clip with the lips made before is nobody's
+        # now: gone at once - it stood in the Studio's list till the cleanup of old pictures; and the film's clip
+        # with its lips made is the film's own, no video of the Studio's list - a scene's own clip is one still
+        assert hub.get(f"/v1/visual/jobs/{lips['job']}").status_code == 404  # the old code: 200
+        assert not (media / made["file"]).exists()
+        assert lips["job"] in {p["id"] for kind, p in hub.seen if kind == "visual.deleted"}
+        listed = {j["id"] for j in hub.get("/v1/visual/jobs").json()["jobs"]}
+        assert other["scenes"][2]["lips"]["job"] not in listed and other["scenes"][2]["job_id"] in listed
+
+        # (63.2г; DirectorIssues: problem 37, recommendation З2) a speaking scene whose line is longer than the scene:
+        # the voice goes on into the next scene, where no mouth moves to it. The film was joined with not a word
+        # of it; now the join says so - and the film is joined all the same
+        long = "Дождь не страшен, когда на вас такой дождевик, как наш."  # 4.6 s read, in a scene of 3
+        client.update_scene(film_id, 1, {"say": long, "speaks": True})
+        client.join_film(film_id)
+        over = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"], timeout=60)
+        assert "сцена 1: реплика длиннее сцены на 1,7 с — губы остановятся раньше голоса" in over["error"]
+        assert len(lipped()) == 3 and "диктор не уместился" not in over["error"]
+        client.update_scene(film_id, 1, {"say": "Дождь не страшен.", "speaks": False})
 
         child = tmp_path / "child.pid"  # «Стоп» while the lips are made: the engine and its child killed
         monkeypatch.setenv("FAKE_ENGINE_SLOW", "60")
@@ -1731,7 +2255,7 @@ def test_the_studios_pieces_of_sound_are_made_listed_stopped_and_removed(stand, 
     asked = hub.asked()[-3:]
     assert [(a["family"], a["seed"]) for a in asked] == [("qwen3_tts", "7"), ("ace_step", "7"),
                                                         ("moss_soundeffect", "7")]  # fmt: skip
-    assert asked[0]["voice"] == "serena" and asked[1]["seconds"] == 6.0 and asked[2]["seconds"] == 2.0
+    assert asked[0]["voice"] == "serena" and asked[1]["seconds"] == 9.6 and asked[2]["seconds"] == 2.0  # (63.8)
     told = [p["piece"]["status"] for kind, p in hub.seen if kind == "sound.piece" and p["piece"]["id"] == music["id"]]
     assert told[0] == "queued" and told[-2:] == ["running", "done"]
 

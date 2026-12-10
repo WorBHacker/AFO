@@ -59,7 +59,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from common import samepath
+from common import samepath, task_words
 from common.i18n import tr
 from common.logging_setup import log_task_exception
 
@@ -875,7 +875,7 @@ class ChatService:
         message_id, completion = None, None  # its last step stored, its last model call: none before the first
 
         async def out_of_turns() -> None:  # the window says so under the answer (31.3); a goal's turn did not end well
-            outcome.status, outcome.detail = "error", f"the step limit ({limits.max_steps}) was reached"
+            outcome.status, outcome.detail = "error", task_words.STEP_LIMIT.format(steps=limits.max_steps)
             outcome.limited = True
             await self._bus.publish("chat.done", {**run.done(conversation_id, message_id, completion),
                                                   "limited": True})  # fmt: skip
@@ -1645,13 +1645,17 @@ class ChatService:
         named by a message, kept as long as it, D30) - the model hears only words of it."""
         if self.visual is None:
             return "pictures are not available here", True, {}
-        video = call["name"] == visual.GENERATE_VIDEO["name"]  # a video's WebP (29.8б)
-        output, error, data = await (self.visual.handle_video if video else self.visual.handle)(
-            conversation_id, call, cancel)  # fmt: skip
+        video, loud = call["name"] == visual.GENERATE_VIDEO["name"], False  # a video's WebP (29.8б)
+        if video:
+            output, error, data, loud = await self.visual.handle_video(conversation_id, call, cancel)
+        else:
+            output, error, data = await self.visual.handle(conversation_id, call, cancel)
         if data is None or self.blobs is None:
             return output, error, {}
         blob = await asyncio.to_thread(attachments.keep, self.blobs, data)
-        return output, error, {"blob": blob, "media_type": "image/webp" if video else "image/png", "size": len(data)}
+        kept = {"blob": blob, "media_type": "image/webp" if video else "image/png", "size": len(data)}
+        # (63.4а) filmed with sound: the MP4 beside the chat's copy holds it - kept with the message (hub/retention.py)
+        return output, error, kept | ({"sound": True} if loud else {})
 
     async def _page_snapshot(self, conversation_id: str, call: dict, ctx: ToolContext,
                              cloud: bool) -> tuple[str, bool, dict[str, Any]]:  # fmt: skip
@@ -2242,7 +2246,7 @@ class Limits:
     spent_usd: float = 0.0
 
 
-TIME_LIMIT = "the task's time limit was reached; give it more time or a narrower task"
+TIME_LIMIT = task_words.TIME_LIMIT  # (63.4г) said there: the window's board says it in its own language
 
 
 def stood_now() -> float:

@@ -1521,7 +1521,9 @@ class Installer:
                 return {**shown, "error": str(exc)}
             best = next((v for v in found["variants"] if v["recommended"]), None)
             smallest = min(found["variants"], key=lambda v: v["size"])  # when none fits: how far it is
-            return {**shown, "license": found["license"], "gated": found["gated"], "page": found["page"],
+            # (63.4б) what the licence lets one do, as of a found model: the card says «не для работы» before a click
+            return {**shown, "license": found["license"], "license_kind": hf.license_kind(found["license"]),
+                    "gated": found["gated"], "page": found["page"],
                     "recommended": best, "smallest": smallest, "sizes_gb": [v["gb"] for v in found["variants"]],
                     "vision": bool(found["projector"])}  # fmt: skip
 
@@ -1688,6 +1690,7 @@ class Installer:
                 small = tr("видео на этом Mac — нет: нужно от {ram} ГБ памяти", ram=ram)
                 words["no"] = small if entry.get("mac") else tr(MAC_VIDEO_NO)
             shown = {**entry, "kind": entry.get("kind", "image"), "verdict": verdict, "words": words[verdict],
+                     "license_kind": hf.license_kind(entry["license"]),  # (63.4б) as a chat model's card says it
                      "purpose_words": [tr(PURPOSES[p]) for p in entry["purposes"]],
                      "recommended": entry["tier"] == ("main" if machine.get("pictures") == "main" else "light"),
                      "installed": [mine[entry["id"]]["model_id"]] if entry["id"] in mine else []}  # fmt: skip

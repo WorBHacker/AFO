@@ -13,6 +13,8 @@ or a stopped llama-swap gives `null` / `reachable: false`, never an error.
 - llama-swap: GET /running; when it does not answer (or what answers is not llama-swap's /running) and another
   program holds its port here, that program (`taken_by`), and once the program lets the port go, the hub starts
   llama-swap (23.4)
+- power (63.4е): a laptop's battery through psutil - whether it runs on it now, and its charge; a computer without
+  one has no such word in its status
 """
 
 from __future__ import annotations
@@ -177,6 +179,19 @@ def memory_sample() -> dict[str, float] | None:
     }
 
 
+def power_sample() -> dict[str, Any] | None:
+    """A laptop's battery (63.4е): {on_battery, percent} by the system's own answer - Windows' and macOS' through
+    psutil. None - nothing to say: no battery here (a desktop), the system does not say whether it is plugged in, or
+    it cannot be asked at all on this system."""
+    try:
+        battery = psutil.sensors_battery()
+    except Exception:  # psutil's own, system by system: no such call, no such file, no right to read it
+        return None
+    if battery is None or battery.power_plugged is None:
+        return None
+    return {"on_battery": not battery.power_plugged, "percent": max(0, min(100, round(battery.percent)))}
+
+
 def _running(answer: Any) -> list[dict[str, str]] | None:
     """The models of llama-swap's /running; None when the answer is not llama-swap's: no object, no list in
     `running` (as `resources.llama_swap_answers` asks), or something else than a model with its state in the list."""
@@ -236,6 +251,7 @@ class StatusMonitor:
             self._gpu = await asyncio.to_thread(GpuProbe)
         gpu = await asyncio.to_thread(self._gpu.sample)
         memory = await asyncio.to_thread(memory_sample)
+        power = await asyncio.to_thread(power_sample)  # (63.4е) a laptop on its battery; a desktop: no such word
         self.machine = {"gpu": gpu, "memory": memory}
         if self.on_machine is not None:
             self.on_machine(self.machine)
@@ -244,6 +260,7 @@ class StatusMonitor:
             "memory": memory,
             "local": await llama_swap_sample(self._llama_swap_url),
             **({"card": self.card()} if self.card is not None else {}),
+            **({"power": power} if power is not None else {}),
         }
         held = ((self.latest or {}).get("local") or {}).get("taken_by")
         if held and "taken_by" not in status["local"] and not status["local"]["reachable"] and self._freed:

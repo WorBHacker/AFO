@@ -17,7 +17,7 @@ from common.paths import data_paths
 from hub import autostart
 from hub.server import create_app
 from hub.settings import HubSettings
-from hub.system_status import GIB, MIB, GpuProbe, StatusMonitor, llama_swap_sample, memory_sample
+from hub.system_status import GIB, MIB, GpuProbe, StatusMonitor, llama_swap_sample, memory_sample, power_sample
 
 BASE = "http://127.0.0.1:8765"
 
@@ -33,6 +33,8 @@ def test_probes_never_raise():
         assert "commit_limit_gib" not in memory
     else:
         assert memory is None
+    power = power_sample()  # (63.4е) this computer's own answer: None without a battery
+    assert power is None or (isinstance(power["on_battery"], bool) and 0 <= power["percent"] <= 100)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own graphics (M2.1)")
@@ -114,6 +116,37 @@ def test_the_machine_is_known_before_llama_swap_answers(monkeypatch):
     asyncio.run(monitor.sample())
     assert seen["latest"] is None and seen["machine"]["gpu"]["name"] == "GPU"
     assert seen["machine"]["memory"]["ram_total_gib"] == 64.0 and told == [seen["machine"]]
+
+
+def test_a_laptop_on_its_battery_is_said_with_the_status_and_no_battery_says_nothing(monkeypatch):
+    """63.4е (TechDoc, «Потом»: the hint «подключите зарядку»): the hub's status said nothing of the battery - a laptop
+    unplugged runs a local model slower and empties fast, and the window had nothing to say it by. The status has
+    `power` - {on_battery, percent} - by the system's own answer (psutil's; a desktop has no battery to try it on:
+    the answer alone is the test's). A computer with no battery, or a system that does not say whether it is plugged
+    in, has no such word: its status is what it was."""
+    from collections import namedtuple
+
+    import psutil
+
+    battery = namedtuple("sbattery", "percent secsleft power_plugged")
+    answers = [battery(71.6, 5400, False), battery(71.6, -2, True), None, battery(50.0, -1, None)]
+    monkeypatch.setattr(psutil, "sensors_battery", lambda: answers[0], raising=False)
+    monkeypatch.setattr("hub.system_status.memory_sample", lambda: {"ram_used_gib": 1.0})
+    bus = FakeBus()
+    monitor = StatusMonitor(bus, "http://127.0.0.1:9", interval_s=0, gpu=FixedGpu())
+
+    async def looks():
+        seen = []
+        while answers:
+            seen.append(await monitor.sample())
+            answers.pop(0)
+        return seen
+
+    unplugged, plugged, desktop, unsaid = asyncio.run(looks())
+    assert unplugged.get("power") == {"on_battery": True, "percent": 72}
+    assert plugged.get("power") == {"on_battery": False, "percent": 72}
+    assert "power" not in desktop and "power" not in unsaid
+    assert len(bus.published) == 3  # told when it changes: unplugged, plugged in, no battery - and not again
 
 
 def test_who_holds_llama_swaps_port_and_llama_swap_once_it_is_free(monkeypatch):

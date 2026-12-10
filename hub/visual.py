@@ -501,6 +501,11 @@ GENERATE_VIDEO = {
             "prompt": {"type": "string", "description": "What happens, in detail (English works best)"},
             "shape": {"type": "string", "enum": list(SHAPES), "description": "wide (default), tall or square"},
             "seconds": {"type": "number", "description": "1 to 5; 2 unless said"},
+            # (63.4а) a model that films sound films a chat's video with it; one that films none takes no notice
+            "sound": {
+                "type": "string",
+                "description": "What is heard in it - one short sentence, English; for a video model that films sound",
+            },
         },
         "required": ["prompt"],
     },
@@ -595,11 +600,13 @@ def own_files(media: Path, found: dict[str, Any]) -> list[Path]:
     video's, `film-<film>-<job>` (54.5). An improvement's source - another job's MP4, a film's joined video - is not
     its own; nothing outside data/media."""
     job_id = found["id"]
-    names = [found.get("file"), found.get("source"), found.get("last_frame"),
-             ((found.get("enhance") or {}).get("lips") or {}).get("file")]  # fmt: skip
+    how = found.get("enhance") or {}  # the voice (57) and (63.3г) the sample picture copied for its run
+    names = [found.get("file"), found.get("source"), found.get("last_frame"), (how.get("lips") or {}).get("file"),
+             (how.get("draw") or {}).get("sample")]  # fmt: skip
     root = media.resolve()
     folders = {(media / name).parent.resolve() for name in names if name}
-    starts = (job_id, f"voice-{job_id}") + ((f"film-{found['film_id']}-{job_id}",) if found.get("film_id") else ())
+    starts = (job_id, f"voice-{job_id}", f"sample-{job_id}") + (
+        (f"film-{found['film_id']}-{job_id}",) if found.get("film_id") else ())  # fmt: skip
     out = []
     for folder in sorted(folders):
         if not folder.is_relative_to(root) or not folder.is_dir():
@@ -646,7 +653,9 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
     (--high-noise-steps, 0 - sd.cpp splits `steps` at --moe-boundary), flow_shift, clip - a video family's own (48.3;
     one installed before - TI2V-5B's), modes - how it films (48.5; one installed before - by words), sound - whether
     it films with sound (52.3): its audio VAE is among its files, vae_cpu - its VAE on the processor (M3.4: a Mac's
-    chip, `--backend vae=cpu`)}."""
+    chip, `--backend vae=cpu`), made - the steps and the guidance it is made for (63.4в): those its install's flags
+    say, and only those - `steps` and `cfg` are what the engine is asked when the flags say none, not the model's
+    own}."""
     out = []
     for row in conn.execute("SELECT model_id, name, plan, files FROM model_installs WHERE status = 'done' "
                             "ORDER BY name"):  # fmt: skip
@@ -654,9 +663,11 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
         if plan.get("engine") != "sd" or plan.get("kind", "image") != kind:
             continue
         flags = [str(f) for f in plan.get("flags") or []]
+        steps, cfg = int(_flag(flags, "--steps", 4)), _flag(flags, "--cfg-scale", 1.0)
+        made = ({"steps": steps} if "--steps" in flags else {}) | ({"cfg": cfg} if "--cfg-scale" in flags else {})
         out.append({"model_id": row["model_id"], "name": row["name"], "tier": plan.get("tier", "main"),
-                    "size": int(plan.get("size") or 512), "steps": int(_flag(flags, "--steps", 4)),
-                    "cfg": _flag(flags, "--cfg-scale", 1.0), "cpu_id": plan.get("cpu") or "",
+                    "size": int(plan.get("size") or 512), "steps": steps, "cfg": cfg, "made": made,
+                    "cpu_id": plan.get("cpu") or "",
                     "sampler": _text_flag(flags, "--sampling-method", "default"),
                     "high_steps": int(_flag(flags, "--high-noise-steps", 0)),  # a pair's high half's (48's review)
                     "flow_shift": _flag(flags, "--flow-shift", 0.0), "clip": clip_of(plan.get("clip")),
@@ -831,6 +842,10 @@ class Visual:
         self._waits_chat: str | None = None  # («доделки» П11) the improvement waiting for a local answer to end
         # (О4) the «Стоп» of a picture or a video waiting for a local answer to end before it asks llama-swap
         self._stop_wait: asyncio.Event | None = None
+        # (63.3б) a look at one frame of a video to be improved - an engine on the processor, past the queue: the
+        # «Стоп» of the one going on now, and their turn - one at a time
+        self._looking: asyncio.Event | None = None
+        self._look_turn = asyncio.Lock()
 
     def shown(self, found: dict[str, Any]) -> dict[str, Any]:
         """A job as the window is given it in a list or alone: its row and («доделки» П11) `waits` - "chat" while
@@ -873,6 +888,8 @@ class Visual:
         meanwhile and loaded its model while the hub went away -, the job going on stops as by ✕; what waits is failed
         when the hub starts again (`start`)."""
         self._closing = True
+        if self._looking is not None:  # (63.3б) a look at a frame going on: its engine killed
+            self._looking.set()
         if self._running:
             with contextlib.suppress(Exception):
                 await self.cancel(self._running)
@@ -982,7 +999,8 @@ class Visual:
         """«Улучшить ролик» (54.5): a video of the Studio's (`from_job`) or a film's joined one (`film`) improved -
         `size` (sharp | detail: twice as large), `motion` (fps60 | slow2 | slow4), `select` (56: {share, x, y} -
         only the object clicked), `draw` (58, `enhance.drawing`: an object, the background or the edges drawn anew;
-        the edges' words, unless said, the video's own; (59) the whole video by its depth) - as a job of the queue,
+        the edges' words, unless said, the video's own; (59) the whole video by its depth), `stretch` (63.3а: a
+        slowed video keeps its sound, stretched with it) - as a job of the queue,
         in turn with the rest: its result a new video, the source as it was. The parts it needs not here, a size
         RelayVSR does not fit, 60 a second of a video that has them, a format the video has - refused at once."""
         size, motion = spec.get("size") or None, spec.get("motion") or None
@@ -1007,8 +1025,14 @@ class Visual:
         if lips is not None and (select is not None or draw is not None):
             raise VisualError(tr("«Губы под голос» — отдельно от «Предмета»: сделайте одно, потом улучшите готовый "
                                  "ролик"), 422)  # fmt: skip
-        if lips is not None and motion in ("slow2", "slow4"):
-            raise VisualError(tr("замедленный ролик — без звука: губы под голос с ним не делаются"), 422)
+        slowed = motion in ("slow2", "slow4")
+        stretch = spec.get("stretch") is True  # (63.3а) a slowed video's sound stretched with it, not dropped
+        if stretch and not slowed:
+            raise VisualError(tr("звук растягивается только у замедленного ролика"), 422)
+        if lips is not None and slowed:
+            raise VisualError(tr("губы под голос — не для замедленного ролика: сделайте губы, потом замедлите готовый "
+                                 "ролик") if stretch else
+                              tr("замедленный ролик — без звука: губы под голос с ним не делаются"), 422)  # fmt: skip
         if lips is not None and lips["voice"] == "file":
             voice = Path(lips["path"])
             if voice.suffix.lower() not in enhance.VOICE_FILES or not await asyncio.to_thread(voice.is_file):
@@ -1016,6 +1040,12 @@ class Visual:
                                      formats=", ".join(f[1:] for f in enhance.VOICE_FILES)), 422)  # fmt: skip
             if (await asyncio.to_thread(voice.stat)).st_size > enhance.VOICE_BYTES:
                 raise VisualError(tr("файл голоса больше {mb} МБ", mb=enhance.VOICE_BYTES >> 20), 413)
+        if draw is not None and draw.get("sample"):  # (63.3г) a sample picture of this computer: looked at first
+            sample = Path(draw["sample"])
+            if await asyncio.to_thread(picture_type, sample) is None:
+                raise VisualError(tr("образец не найден или это не картинка: подойдут PNG, JPEG, WebP"), 422)
+            if (await asyncio.to_thread(sample.stat)).st_size > enhance.SAMPLE_BYTES:
+                raise VisualError(tr("файл образца больше {mb} МБ", mb=enhance.SAMPLE_BYTES >> 20), 413)
         film_id = None
         if spec.get("film"):
             film_id = str(spec["film"])
@@ -1075,9 +1105,12 @@ class Visual:
                                  "выберите быстрое увеличение", width=width, height=height), 422)  # fmt: skip
         if motion == "fps60" and fps >= enhance.SMOOTH_FPS:
             raise VisualError(tr("в ролике уже {fps} кадров в секунду", fps=fps), 422)
-        sound = sound and motion not in ("slow2", "slow4")  # a slowed video goes without its sound (54.3)
+        stretch = stretch and bool(sound)  # a video without sound has none to stretch
+        sound = sound and (not slowed or stretch)  # a slowed video goes without its sound (54.3) unless stretched
         times = 2 if size else 1
         how = {"source": source, "job": from_job, "fps": fps, "size": size, "motion": motion, "sound": sound}
+        if stretch:
+            how["stretch"] = True
         if select is not None:
             how["select"] = select
         if draw is not None:
@@ -1093,6 +1126,8 @@ class Visual:
             if lips["voice"] == "file":
                 how["lips"]["file"] = await self._keep_voice(Path(lips["path"]), job_id)
                 note = await self._voice_note(self.media / source, self.media / how["lips"]["file"])
+        if draw is not None and draw.get("sample"):  # (63.3г) copied beside the job, gone with its end - as a voice
+            how["draw"] = draw | {"sample": await self._keep_beside(Path(draw["sample"]), "sample", job_id)}
 
         def add(conn) -> None:
             conn.execute(
@@ -1113,7 +1148,12 @@ class Visual:
 
     async def _keep_voice(self, source: Path, job_id: str) -> str:
         """(57) The person's voice file, copied beside the job for its run: <month>/voice-<job>.<ext>."""
-        name = f"{datetime.now(UTC):%Y-%m}/voice-{job_id}{source.suffix.lower()}"
+        return await self._keep_beside(source, "voice", job_id)
+
+    async def _keep_beside(self, source: Path, kind: str, job_id: str) -> str:
+        """A file of the person's an improvement works from - its voice (57), (63.3г) its sample picture - copied
+        beside the job for its run: <month>/<kind>-<job>.<ext>. The person's own may go or change meanwhile."""
+        name = f"{datetime.now(UTC):%Y-%m}/{kind}-{job_id}{source.suffix.lower()}"
         await asyncio.to_thread((self.media / name).parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(shutil.copyfile, source, self.media / name)
         return name
@@ -1130,10 +1170,9 @@ class Visual:
         return tr("голос короче ролика на {under} с — дальше ролик без звука, губы как были",
                   under=decimal(f"{clip_s - voice_s:.1f}"))  # fmt: skip
 
-    async def frame(self, spec: dict[str, Any], share: float) -> bytes:
-        """(56) «Только предмет»: a frame of the video to be improved - a Studio's (`from_job`) or a film's (`film`)
-        - `share` of its length, as a JPEG, its longer side PICK_SIDE at most: the window shows it to be clicked on.
-        The same video, the same frame by number that the engine is given (`enhance.make`)."""
+    async def _improved(self, spec: dict[str, Any]) -> Path:
+        """The video to be improved that a look at its frame is asked of - a Studio's (`from_job`: its MP4) or a
+        film's joined one (`film`); none such - refused."""
         if spec.get("film"):
             film_id = str(spec["film"])
             row = await self._db.acall(
@@ -1141,12 +1180,86 @@ class Visual:
             source = self.media / row["file"] if row is not None and row["file"] else None
             if source is None or not await asyncio.to_thread(source.is_file):
                 raise VisualError(tr("ролик фильма ещё не собран"), 404)
-        else:
-            from_job = str(spec.get("from_job") or "")
-            found = await self._db.acall(lambda conn: job(conn, from_job)) if from_job else None
-            if found is None or found.get("kind") != "video" or found.get("status") != "done":
-                raise VisualError(tr("нет такого ролика"), 404)
-            source = await self.mp4(found)
+            return source
+        from_job = str(spec.get("from_job") or "")
+        found = await self._db.acall(lambda conn: job(conn, from_job)) if from_job else None
+        if found is None or found.get("kind") != "video" or found.get("status") != "done":
+            raise VisualError(tr("нет такого ролика"), 404)
+        return await self.mp4(found)
+
+    async def outline(self, spec: dict[str, Any], share: float, x: float, y: float, more: Any = None) -> bytes:
+        """(63.3б; DirectorIssues, problem 30) What a click picks, shown before the video is made: the frame of
+        `frame` - the same video, the same share of its length - with the object at (x, y) as it is and the rest
+        darkened, a JPEG as `frame` gives. SAM 2.1 looks at that one frame on the processor (`Enhance.outline`): no
+        job of the queue, the card not taken - a model answering or a video being filmed goes on. (63.3в) `more` -
+        the further clicks on the frame (`enhance.clicks`): what they add and take away."""
+        try:
+            further = enhance.clicks(more)
+        except enhance.EnhanceError as exc:
+            raise VisualError(str(exc), exc.status) from None
+        source = await self._improved(spec)
+        if self.enhance is None or not await self.enhance.ready("select"):
+            raise VisualError(tr("«{part}» не установлено: «Улучшить ролик» → «Скачать»",
+                                 part=tr(enhance.PARTS["select"]["name"])), 422)  # fmt: skip
+        engine = self.enhance
+        return await self._looked(source, share, lambda frame, into, cancel: engine.outline(
+            frame, into, cancel, x=x, y=y, more=further))  # fmt: skip
+
+    async def depth(self, spec: dict[str, Any], share: float) -> bytes:
+        """(63.3е; DirectorIssues, problem 41) What «Перерисовать всё» draws by, shown before the video is made: the
+        depth of the frame at `share` of the video's length - gray, near bright - as a JPEG of `frame`'s size.
+        «Глубина кадра» looks at that one frame on the processor (`Enhance.depth_of`), as `outline` does: no job of
+        the queue, the card not taken."""
+        source = await self._improved(spec)
+        if self.enhance is None or not await self.enhance.ready("depth"):
+            raise VisualError(tr("«{part}» не установлено: «Улучшить ролик» → «Скачать»",
+                                 part=tr(enhance.PARTS["depth"]["name"])), 422)  # fmt: skip
+        return await self._looked(source, share, self.enhance.depth_of)
+
+    async def _looked(self, source: Path, share: float,
+                      look: Callable[[Path, Path, asyncio.Event], Awaitable[Path]]) -> bytes:  # fmt: skip
+        """(63.3б) A look at one frame of a video before it is improved: the frame at `share` of its length - by
+        its number, as `frame` reckons it - at its own size, given to `look(frame, a folder to work in, cancel)`,
+        and the picture that made of it back as a JPEG of `frame`'s size. One look at a time, each an engine on the
+        processor; a newer one - the person clicked elsewhere - stops the one before, and so does the hub's stop.
+        Its files lie in a temporary folder and go with it, whatever happened."""
+        if self._looking is not None:
+            self._looking.set()
+        cancel = self._looking = asyncio.Event()
+        async with self._look_turn:
+            if cancel.is_set() or self._closing:
+                raise VisualError(tr("остановлено"))
+            folder = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="afo-look-"))
+            try:
+
+                def take(program: Path) -> Path:
+                    count = ffmpeg.frame_count(program, source)
+                    return ffmpeg.frames_at(program, source, folder, [round(share * (count - 1))])[0]
+
+                async with self._ffmpeg:
+                    frame = await self._ffmpeg_does(take)
+                try:
+                    made = await look(frame, folder / "look", cancel)
+                except enhance.EnhanceError as exc:
+                    raise VisualError(str(exc), exc.status) from None
+
+                def shown(program: Path) -> bytes:
+                    small = folder / "shown"
+                    small.mkdir()
+                    return ffmpeg.frames_at(program, made, small, [0], small=PICK_SIDE)[0].read_bytes()
+
+                async with self._ffmpeg:
+                    return await self._ffmpeg_does(shown)
+            finally:
+                if self._looking is cancel:
+                    self._looking = None
+                await asyncio.to_thread(shutil.rmtree, folder, True)
+
+    async def frame(self, spec: dict[str, Any], share: float) -> bytes:
+        """(56) «Только предмет»: a frame of the video to be improved - a Studio's (`from_job`) or a film's (`film`)
+        - `share` of its length, as a JPEG, its longer side PICK_SIDE at most: the window shows it to be clicked on.
+        The same video, the same frame by number that the engine is given (`enhance.make`)."""
+        source = await self._improved(spec)
 
         def take(program: Path) -> bytes:
             count = ffmpeg.frame_count(program, source)
@@ -1416,45 +1529,67 @@ class Visual:
         return done
 
     async def handle_video(self, conversation_id: str, call: dict[str, Any],
-                           cancel: asyncio.Event) -> tuple[str, bool, bytes | None]:  # fmt: skip
+                           cancel: asyncio.Event) -> tuple[str, bool, bytes | None, bool]:  # fmt: skip
         """generate_video (29.8б): the video filmed and waited for - (what the model hears, whether it is an error,
-        the WebP)."""
+        the WebP, whether it has sound). (63.4а; DirectorIssues, problem 14) With sound, when the video model films
+        it - `sound` of the call is what is heard; it was asked silent always (52.3): a chat keeps its video as a WebP
+        - a message's picture -, and the engine's clip with sound is a WebM. The chat's copy of such a clip is its
+        frames as a WebP still (`_chat_webp`); the sound is its MP4's, beside the copy (`_chat_mp4`)."""
         args = call["input"] if isinstance(call["input"], dict) else {}
         prompt = str(args.get("prompt") or "").strip()
+
+        def no(words: str) -> tuple[str, bool, None, bool]:
+            return words, True, None, False
+
         if not prompt:
-            return "nothing filmed: `prompt` is empty - say what happens", True, None
+            return no("nothing filmed: `prompt` is empty - say what happens")
         if not await self.can_film():
             if await self._db.acall(lambda conn: installed(conn, "video")):  # (48.10в) by a picture only
-                return ("nothing filmed: the video models here film only from a picture, not from words alone - the "
-                        "user can film one from a picture in the window's Studio - say so"), True, None  # fmt: skip
-            return (f"no video model is installed here: the user can install one in the window ({INSTALL_HERE}) - "
-                    "say so"), True, None  # fmt: skip
+                return no("nothing filmed: the video models here film only from a picture, not from words alone - the "
+                          "user can film one from a picture in the window's Studio - say so")  # fmt: skip
+            return no(f"no video model is installed here: the user can install one in the window ({INSTALL_HERE}) - "
+                      "say so")  # fmt: skip
         try:
             seconds = min(SECONDS[1], max(1.0, float(args.get("seconds") or 2.0)))
         except TypeError, ValueError:
             seconds = 2.0
         if await self.on_chip():  # a Mac's chip (M3.1): a short clip only
             seconds = min(seconds, MAC_VIDEO_S)
-        # silent (52.3): a chat keeps its video as a WebP - a message's picture -, and a WebM is none
         spec = {"prompt": prompt[:4000], "shape": str(args.get("shape") or "wide"), "seconds": seconds,
-                "conversation_id": conversation_id, "sound": False}  # fmt: skip
+                "conversation_id": conversation_id, "sound_words": str(args.get("sound") or "")}  # fmt: skip
         try:
             job_id = (await self.video(spec, "chat"))["id"]
         except VisualError as exc:
-            return f"nothing filmed: {exc}", True, None
+            return no(f"nothing filmed: {exc}")
         done = await self.until_done(job_id, cancel)
         if done is None or done["status"] == "cancelled":
-            return "not filmed: the user stopped it", True, None
+            return no("not filmed: the user stopped it")
         path = self.file(done) if done["status"] == "done" else None
         if path is None:
-            return f"the video did not come out: {done['error'] or done['status']}", True, None
-        data = await asyncio.to_thread(path.read_bytes)
+            return no(f"the video did not come out: {done['error'] or done['status']}")
+        loud = path.suffix == SOUND_SUFFIX
+        try:
+            data = await self._chat_webp(path) if loud else await asyncio.to_thread(path.read_bytes)
+        except VisualError as exc:  # filmed, and no picture of it for the chat: it stays the Studio's
+            return no(f"the video is filmed, but the chat cannot show it ({exc}) - it is in the window's Studio")
         await self._chat_mp4(path, data)
         length = round(done["frames"] / done["fps"], 1)
-        return (f"Filmed and shown to the user in the chat: {done['width']}×{done['height']}, {length:g} s "
-                f"({done['frames']} frames at {done['fps']}/s), seed {done['seed']}, {done['seconds']} s to make. You "
-                "cannot see it - do not describe it as seen; ask whether it is what they wanted."), False, (
-                    data)  # fmt: skip
+        return (f"Filmed{' with sound' if loud else ''} and shown to the user in the chat: {done['width']}×"
+                f"{done['height']}, {length:g} s ({done['frames']} frames at {done['fps']}/s), seed {done['seed']}, "
+                f"{done['seconds']} s to make. You cannot see{' or hear' if loud else ''} it - do not describe it as "
+                "seen; ask whether it is what they wanted."), False, data, loud  # fmt: skip
+
+    async def _chat_webp(self, clip: Path) -> bytes:
+        """A clip filmed with sound as a chat keeps it (63.4а): its frames as an animated WebP, silent - a message's
+        picture, as a silent video's is. Made in a folder of its own and not kept: the chat's copy is the only one."""
+
+        def frames(program: Path) -> bytes:
+            with tempfile.TemporaryDirectory() as folder:
+                made = Path(folder) / "clip.webp"
+                ffmpeg.to_webp(program, clip, made)
+                return made.read_bytes()
+
+        return await self.ffmpeg_asks(frames)
 
     async def handle(self, conversation_id: str, call: dict[str, Any],
                      cancel: asyncio.Event) -> tuple[str, bool, bytes | None]:  # fmt: skip
@@ -1920,9 +2055,11 @@ class Visual:
         try:
             await self._enhance_job(found)
         finally:
-            voice = ((found.get("enhance") or {}).get("lips") or {}).get("file")
-            if voice:
-                await asyncio.to_thread((self.media / voice).unlink, missing_ok=True)
+            how = found.get("enhance") or {}
+            # (57) the voice's file copied for it, (63.3г) the sample picture - both go with the job's end
+            for copied in ((how.get("lips") or {}).get("file"), (how.get("draw") or {}).get("sample")):
+                if copied:
+                    await asyncio.to_thread((self.media / copied).unlink, missing_ok=True)
 
     async def _enhance_job(self, found: dict[str, Any]) -> None:
         job_id, how = found["id"], found["enhance"]
@@ -1962,10 +2099,13 @@ class Visual:
             if lips is not None and lips.get("file"):
                 lips = {"voice": "file", "path": str(self.media / lips["file"])} | ({"own": True} if lips.get("own")
                                                                                      else {})  # fmt: skip
+            draw = how.get("draw")  # (63.3г) a sample picture - where it was copied
+            if draw is not None and draw.get("sample"):
+                draw = draw | {"sample": str(self.media / draw["sample"])}
             frames = await self.enhance.make(source, target, cancel, ffmpeg=program, fps=int(how["fps"]),
                                              size=how["size"], motion=how["motion"], select=how.get("select"),
-                                             draw=how.get("draw"), lips=lips, camera=how.get("camera"),
-                                             told=told)  # fmt: skip
+                                             draw=draw, lips=lips, camera=how.get("camera"),
+                                             stretch=bool(how.get("stretch")), told=told)  # fmt: skip
         except (enhance.EnhanceError, VisualError) as exc:
             stopped = job_id in self._stopping or cancel.is_set()
             await self._set(job_id, status="cancelled" if stopped else "failed", error="" if stopped else str(exc),

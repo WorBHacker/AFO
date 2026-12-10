@@ -25,7 +25,12 @@ Rectangle {
     Loader {
         active: Theme.effects && frosted.visible
         anchors.fill: parent
-        sourceComponent: LiveGlass { radius: frosted.radius }
+        // as dense as words need where the dialog's content lies (Д13)
+        sourceComponent: LiveGlass {
+            radius: frosted.radius
+            words: frosted.popup && frosted.popup.contentItem ? [frosted.popup.contentItem] : []
+            scope: frosted.parent  // the dialog: its content too (Д14)
+        }
     }
     Rectangle {
         anchors.fill: parent

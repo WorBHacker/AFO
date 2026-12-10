@@ -9,10 +9,16 @@ seen through MPS: SAM runs there in float32, as its own examples do there (its a
 `--frames` (000001.png...) come out into `--out` by the same names: the object as it is, the rest darkened (DIM);
 with `--masks` (58) - its masks, one-channel PNGs: 255 the object, 0 the rest.
 `--at` - the frame clicked, from 0; `--x`, `--y` - where, in shares of its width and height.
+`--device cpu` (63.3б) - on the processor, the card not looked at at all: the hub's look at one frame before a video
+is made - what the click picks, shown at once, while the card is someone else's.
+`--more "x,y,1;x,y,0"` (63.3в) - further clicks on that frame: with 1 - another thing (or another part of it) to
+pick too, an object of its own to SAM, all of them taken together in what comes out; with 0 - what is not the object:
+taken away from each.
 
 SAM holds a video's frames on the card (56.1: 244 frames of 832×480 - 4.8 GiB), so a long one is followed piece by
-piece (PIECE frames): forward from the frame clicked - each piece from the mask the one before ended with -, then back
-from it the same way. A piece's frames go to SAM as JPEGs named 0.jpg, 1.jpg... - the folder it reads.
+piece (PIECE frames): forward from the frame clicked - each piece from the masks the one before ended with -, then
+back from it the same way (`tracked`). A piece's frames go to SAM as JPEGs named 0.jpg, 1.jpg... - the folder it
+reads.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -47,9 +54,54 @@ def check() -> int:
     return 0 if seen else 3
 
 
-def follow(predictor, frames: Path, first: int, end: int, start: int, prompt, reverse: bool) -> dict:
-    """Frames first..end-1 of the video (from 0) followed from `start` (within the piece): `prompt` - a point
-    (x, y) in pixels, or a mask. {frame: its mask, packed}."""
+def more_of(said: str) -> list[tuple[float, float, bool]]:
+    """(63.3в) `--more`'s clicks: "x,y,kept;x,y,kept" - shares of the frame, kept 1 (a thing to add) or 0 (not the
+    object: to take away)."""
+    return [(float(x), float(y), kept == "1") for x, y, kept in (one.split(",") for one in said.split(";") if one)]
+
+
+def prompts_of(clicks: list[tuple[float, float, bool]], width: int, height: int) -> dict[int, list]:
+    """(63.3в) What SAM is asked at the frame clicked, by the clicks in order - (x, y, kept), shares of the frame:
+    {object: [(x, y, 1 | 0) in pixels]}. Each kept click is an object of its own, numbered from 1 - two things far
+    apart are two masks, taken together afterwards; a click that takes away is every object's point «not this». One
+    click - {1: [(x, y, 1)]}, as it always was."""
+    spots = [(x * width, y * height, int(kept)) for x, y, kept in clicks]
+    away = [spot for spot in spots if not spot[2]]
+    return {thing: [spot, *away] for thing, spot in enumerate((s for s in spots if s[2]), start=1)}
+
+
+def seen(found: dict) -> dict:
+    """The objects of a frame that are seen in it: {object: its mask} without the empty ones."""
+    return {thing: mask for thing, mask in found.items() if mask.any()}
+
+
+def tracked(count: int, at: int, prompts: dict, follow, piece: int = PIECE) -> dict:
+    """The objects followed through all `count` frames from frame `at`, a piece at a time: forward - each piece from
+    the masks the one before ended with -, then back from the frame clicked the same way. `follow(first, end, start,
+    prompts, reverse)` - SAM at one piece: {frame: {object: its mask}}. An object that is seen no more is not asked
+    for in the next piece; none seen - that way ends. {frame: {object: its mask}}."""
+    masks: dict = {}
+    first, given = at, prompts
+    while True:  # forward from the frame clicked
+        end = min(first + piece, count)
+        masks.update(follow(first, end, 0, given, False))
+        given = seen(masks[end - 1])
+        if end == count or not given:
+            break
+        first = end - 1
+    end, given = at + 1, seen(masks[at])
+    while end > 1 and given:  # and back from it
+        first = max(0, end - piece)
+        masks.update(follow(first, end, end - 1 - first, given, True))
+        if first == 0:
+            break
+        end, given = first + 1, seen(masks[first])
+    return masks
+
+
+def follow(predictor, frames: Path, first: int, end: int, start: int, prompts: dict, reverse: bool) -> dict:
+    """Frames first..end-1 of the video (from 0) followed from `start` (within the piece): `prompts` - {object: its
+    points [(x, y, 1 | 0) in pixels] (`prompts_of`), or its mask}. {frame: {object: its mask}}."""
     import numpy as np
     from PIL import Image
 
@@ -58,19 +110,23 @@ def follow(predictor, frames: Path, first: int, end: int, start: int, prompt, re
         for k, n in enumerate(range(first, end)):
             Image.open(frames / (NAME % (n + 1))).convert("RGB").save(Path(folder) / f"{k}.jpg", quality=95)
         state = predictor.init_state(video_path=folder)
-        if isinstance(prompt, tuple):
-            predictor.add_new_points_or_box(state, frame_idx=start, obj_id=1,
-                                            points=np.array([prompt], dtype=np.float32),
-                                            labels=np.array([1], dtype=np.int32))  # fmt: skip
-        else:
-            predictor.add_new_mask(state, frame_idx=start, obj_id=1, mask=prompt)
-        for k, _ids, logits in predictor.propagate_in_video(state, start_frame_idx=start, reverse=reverse):
-            out[first + k] = (logits[0, 0] > 0.0).cpu().numpy()
+        for thing, prompt in prompts.items():  # every object is named before SAM goes through the piece
+            if isinstance(prompt, list):
+                points = np.array([spot[:2] for spot in prompt], dtype=np.float32)
+                labels = np.array([spot[2] for spot in prompt], dtype=np.int32)
+                predictor.add_new_points_or_box(state, frame_idx=start, obj_id=thing, points=points, labels=labels)
+            else:
+                predictor.add_new_mask(state, frame_idx=start, obj_id=thing, mask=prompt)
+        for k, things, logits in predictor.propagate_in_video(state, start_frame_idx=start, reverse=reverse):
+            out[first + k] = {int(thing): (logits[i, 0] > 0.0).cpu().numpy() for i, thing in enumerate(things)}
         predictor.reset_state(state)
     return out
 
 
 def select(args: argparse.Namespace) -> int:
+    on_card = args.device == "cuda"
+    if not on_card:  # (63.3б) PyTorch is not to see the card at all: sam2 warms its tables on it when it does
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
     import numpy as np
     import torch
     from PIL import Image
@@ -81,34 +137,25 @@ def select(args: argparse.Namespace) -> int:
     if count == 0 or not 0 <= args.at < count:
         print(f"no frame {args.at} of {count}")
         return 2
-    where = device(torch)
+    # the card - on a Mac its chip (M3.3) -, or (63.3б) the processor asked for
+    where = device(torch) if on_card else "cpu"
     if not where:
         print("no CUDA card and no MPS")
         return 3
     width, height = Image.open(frames / (NAME % 1)).size
-    point = (args.x * width, args.y * height)
+    prompts = prompts_of([(args.x, args.y, True), *more_of(args.more)], width, height)
     predictor = build_sam2_video_predictor(CONFIG, args.weights, device=where)
-    masks: dict = {}
-    fast = torch.autocast("cuda", dtype=torch.bfloat16) if where == "cuda" else contextlib.nullcontext()
-    with torch.inference_mode(), fast:
-        first, prompt = args.at, point
-        while True:  # forward from the frame clicked
-            end = min(first + PIECE, count)
-            masks.update(follow(predictor, frames, first, end, 0, prompt, reverse=False))
-            if end == count or not masks[end - 1].any():
-                break
-            first, prompt = end - 1, masks[end - 1]
-        end, prompt = args.at + 1, masks[args.at]
-        while end > 1 and prompt.any():  # and back from it
-            first = max(0, end - PIECE)
-            masks.update(follow(predictor, frames, first, end, end - 1 - first, prompt, reverse=True))
-            if first == 0:
-                break
-            end, prompt = first + 1, masks[first]
+    # half-precision is CUDA's; on a Mac's chip and on the processor sam2 works as it is (its own notebooks do the same)
+    cast = torch.autocast("cuda", dtype=torch.bfloat16) if where == "cuda" else contextlib.nullcontext()
+    with torch.inference_mode(), cast:
+        masks = tracked(count, args.at, prompts,
+                        lambda first, end, start, given, reverse: follow(predictor, frames, first, end, start, given,
+                                                                         reverse))  # fmt: skip
     out.mkdir(parents=True, exist_ok=True)
     shown = 0
     for n in range(count):
-        mask = masks.get(n)
+        found = list(masks.get(n, {}).values())  # (63.3в) the frame's objects taken together
+        mask = np.logical_or.reduce(found) if found else None
         if args.masks:  # (58) the masks themselves: white the object, black the rest
             empty = mask is None or not mask.any()
             shown += 0 if empty else 1
@@ -136,6 +183,8 @@ def main() -> int:
     parser.add_argument("--x", type=float, default=0.5)
     parser.add_argument("--y", type=float, default=0.5)
     parser.add_argument("--masks", action="store_true")  # (58) the masks, for «Заменить предмет», «Заменить фон»
+    parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")  # (63.3б) cpu: a look at one frame
+    parser.add_argument("--more", default="")  # (63.3в) further clicks on that frame: "x,y,1;x,y,0" (`more_of`)
     args = parser.parse_args()
     return check() if args.check else select(args)
 

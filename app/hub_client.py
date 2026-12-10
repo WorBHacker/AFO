@@ -296,6 +296,22 @@ class HubClient:
         query = urlencode({**target, "share": f"{share:.4f}"})
         return self._raw("GET", f"/v1/visual/improve/frame?{query}", timeout=900)
 
+    def improve_outline(self, target: dict, share: float, x: float, y: float, more: tuple = ()) -> bytes:
+        """(63.3б) What a click picks, before the video is made: that frame with the object at (x, y) - shares of
+        the frame - as it is and the rest darkened, a JPEG. The hub's SAM 2.1 looks at the one frame on the
+        processor: seconds - the first time longer, its Python read from the disk. (63.3в) `more` - the further
+        clicks on the frame, (x, y, keep) each: picked too, or taken away."""
+        further = ";".join(f"{mx:.4f},{my:.4f},{int(bool(keep))}" for mx, my, keep in more)
+        query = urlencode({**target, "share": f"{share:.4f}", "x": f"{x:.4f}", "y": f"{y:.4f}",
+                           **({"more": further} if further else {})})  # fmt: skip
+        return self._raw("GET", f"/v1/visual/improve/outline?{query}", timeout=900)
+
+    def improve_depth(self, target: dict, share: float) -> bytes:
+        """(63.3е) What «Перерисовать всё» draws by, before the video is made: the depth of that frame - gray, near
+        bright -, a JPEG. The hub's «Глубина кадра» looks at the one frame on the processor."""
+        query = urlencode({**target, "share": f"{share:.4f}"})
+        return self._raw("GET", f"/v1/visual/improve/depth?{query}", timeout=900)
+
     def enhance(self) -> dict:
         """The parts that improve a video (54.2): RIFE, Real-ESRGAN, RelayVSR - ready, loading, missing,
         unavailable (why)."""
@@ -349,9 +365,27 @@ class HubClient:
         """A scene changed by hand - only what is named: words, prompt, mode, seconds, seed, sound_words, say."""
         return self._call("PUT", f"/v1/films/{film_id}/scenes/{n}", fields)
 
+    def choose_take(self, film_id: str, n: int, job_id: str) -> dict:
+        """(63.1а) Another of the scene's takes is its clip from now on: the film as it is then."""
+        return self._call("POST", f"/v1/films/{film_id}/scenes/{n}/take", {"job": job_id})
+
     def shoot_film(self, film_id: str, scene: int | None = None) -> dict:
         """«Снять всё» and «Продолжить»; `scene` - «Переснять» that one."""
         return self._call("POST", f"/v1/films/{film_id}/shoot", {"scene": scene})
+
+    def rewrite_scene(self, film_id: str, n: int, wish: str) -> dict:
+        """(63.1д) A scene written anew by the person's wish, in their own words: the film as the director begins -
+        the scene comes with film.changed."""
+        return self._call("POST", f"/v1/films/{film_id}/scenes/{n}/rewrite", {"wish": wish})
+
+    def look_scene(self, film_id: str, n: int) -> dict:
+        """(63.1в) «Проверить сцену»: the film as the director's look at the scene's take begins - what it said
+        comes with film.changed; nothing is filmed anew."""
+        return self._call("POST", f"/v1/films/{film_id}/scenes/{n}/look")
+
+    def shoot_proposed(self, film_id: str, scene: int) -> dict:
+        """(63.1б) «Переснять по описанию режиссёра»: the scene filmed by what the look proposed for it."""
+        return self._call("POST", f"/v1/films/{film_id}/shoot", {"scene": scene, "proposed": True})
 
     def stop_film(self, film_id: str) -> dict:
         """«Стоп»: the answer comes once the film has stopped - a scene's engine takes a moment."""
@@ -386,6 +420,15 @@ class HubClient:
     def remove_sound(self, part: str) -> dict:
         return self._call("DELETE", f"/v1/sound/parts/{part}", timeout=60)
 
+    def say_again(self, film_id: str, n: int) -> dict:
+        """(63.2в) «Озвучить заново»: the scene's line gets its next reading when the film is joined."""
+        return self._call("POST", f"/v1/films/{film_id}/scenes/{n}/say")
+
+    def tune_film(self, film_id: str) -> dict:
+        """(63.2б) «Сделать и послушать»: {film, tune} - the film's music's file when it is there already, else ''
+        and the film as its making begins (film.tune says when it is made)."""
+        return self._call("POST", f"/v1/films/{film_id}/music")
+
     # «Аудио» in the Studio («Стабилизация», portion 5): pieces of sound of their own (sound.piece)
 
     def sound_pieces(self, limit: int = 50) -> dict:
@@ -400,6 +443,21 @@ class HubClient:
 
     def remove_sound_piece(self, piece_id: str) -> dict:
         return self._call("DELETE", f"/v1/sound/pieces/{piece_id}", timeout=60)
+
+    # a file by its link (63.5): the hub fetches it into the data folder (fetch.changed)
+
+    def fetch_link(self, url: str, kind: str = "file", fetch_id: str = "") -> dict:
+        """A file's fetch begun: {id, url, kind, name, got, total, state - loading | done | failed, error, path,
+        picture}. `kind` - file | picture | music: how large it may be; `fetch_id` (32 hex) - the window's own name
+        for it. What is no link to a file is refused at once, in words."""
+        return self._call("POST", "/v1/fetches", {"url": url, "kind": kind, "id": fetch_id})["fetch"]
+
+    def fetch_state(self, fetch_id: str) -> dict:
+        return self._call("GET", f"/v1/fetches/{fetch_id}")["fetch"]
+
+    def drop_fetch(self, fetch_id: str) -> dict:
+        """Taken away: one going on is stopped, the file gone from the disk."""
+        return self._call("DELETE", f"/v1/fetches/{fetch_id}", timeout=60)
 
     def install_search(self, query: str, *, task: str = "", size: str = "", sort: str = "downloads",
                        plain: bool = False, build: str = "", language: str = "", license: str = "",

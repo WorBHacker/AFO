@@ -28,6 +28,7 @@ LUCIDE = {
     "commit": "git-commit-horizontal", "external": "external-link", "back": "arrow-left", "lock": "lock",
     "pin": "pin", "activity": "activity", "terminal": "square-terminal", "keyboard": "keyboard",
     "outline": "list-tree", "shield": "shield-check", "agent": "bot", "history": "history", "image": "image",
+    "link": "link",  # a file by its link (63.5)
 }  # fmt: skip
 
 PATHS = {

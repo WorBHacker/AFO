@@ -20,15 +20,26 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 from common.picture_sizes import clip_of, scene_modes
 from common.plain_errors import plain
 
 from ..hub_client import HubError
 from .enhance_view import improvement
 from .install_view import gb, part_loading
+from .link_files import LinkFiles, coming
 from .models import ITEM_ROLES, RowModel
-from .visual_view import SOUND_WORDS, STATUS, WAITS_CHAT, improving, seconds_text, still_of, too_long
+from .visual_view import (
+    CARD_FLASH_MS,
+    SOUND_WORDS,
+    STATUS,
+    WAITS_CHAT,
+    card_taken,
+    improving,
+    seconds_text,
+    still_of,  # fmt: skip
+    too_long,
+)
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -40,8 +51,22 @@ SCENE_MODES = {"picture": N_("по фото"), "continue": N_("продолже�
                "text": N_("по описанию")}  # fmt: skip
 SCENE_LENGTHS = [("2", N_("2 с")), ("3", N_("3 с")), ("4", N_("4 с")), ("5", N_("5 с"))]
 JOINTS = [("cut", N_("Встык")), ("fade", N_("Плавно"))]
+RETAKES = [("yes", N_("Переснимать брак")), ("no", N_("Только отмечать"))]  # (63.1г) what the look does with a bad take
+# (63.1к) what is done with the joined film by itself: «Улучшить ролик» with these - the hub's `after`
+# the names are short: the four stand in one row of the navigator
+AFTERS = [("", N_("Как есть")), ("sharp", N_("Больше ×2")), ("fps60", N_("60 к/с")), ("both", N_("Оба"))]
+AFTER = {"": {}, "sharp": {"size": "sharp"}, "fps60": {"motion": "fps60"},
+         "both": {"size": "sharp", "motion": "fps60"}}  # fmt: skip
 MUSICS = [("", N_("Нет")), ("made", N_("По описанию")), ("file", N_("Свой файл"))]  # (53.6) the film's music
+LEVEL_DB = (-12.0, 12.0)  # (63.2а) how far a level of the film's mix goes from the usual, dB: as the hub's
+# (63.2в) the narrator's pace, of the voice's own: the hub keeps the number (films.voice_tempo)
+TEMPOS = [("0.9", N_("Медленнее")), ("1", N_("Как читает")), ("1.1", N_("Быстрее"))]
+SAY_CPS = 12.0  # (63.2г) characters a second the narrator's voices read: the hub's audio_cpp.SPEECH_CPS
+SAY_OVER_S = 0.5  # a line read this much longer than its scene goes is said in the scene's sheet
 FADE_S = 0.5  # «Плавно»: a cross-fade at each joint
+# (63.5) what of a film comes by a link: what the hub fetches it as (its limit), the words while it comes and when not
+LINKED = {"photo": ("picture", N_("Скачиваю фото"), N_("Фото по ссылке не скачалось: {why}")),
+          "music": ("music", N_("Скачиваю музыку"), N_("Музыка по ссылке не скачалась: {why}"))}  # fmt: skip
 BUSY = ("writing", "filming", "joining")
 
 
@@ -74,6 +99,7 @@ class FilmView(QObject):
     # «Режиссёр» (some 140 getters a letter, its scenes' cards built anew). Every `changed` rings it too: a film
     # opened brings its own idea, and `canWrite` reads the film's state and who writes the script
     formChanged = Signal()
+    linkChanged = Signal()  # (63.5) «По ссылке…» alone: how far its file has come - not read at each letter typed
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -101,14 +127,22 @@ class FilmView(QObject):
         self._length = "15"
         self._shape = "wide"
         self._photo: dict[str, str] = {}  # a photo chosen, not sent yet: {png: base64, shown: url}
+        self._linking: dict[str, str] = {}  # (63.5) «По ссылке…»: what the hub is fetching - {key, what, text}
         self._no_photo = False  # the film's photo taken away, not sent yet
         self._joint = "cut"
         self._checks = True  # «Проверять сцены» of a film not begun yet; one begun has its own
+        self._retakes = True  # (63.1г) «Переснимать брак», the same way
         self._director = ""  # «Сценарий пишет» of a film not begun yet: a model, "" - the role's
         self._sound = True  # «Со звуком» (52.6), the same way
         # (53.6) the added sound of a film not begun yet: the narrator's voice, the music - its kind, its
         # description, the user's own file (a path: sent once the film is begun)
         self._voice, self._music, self._music_words, self._music_path = "", "", "", ""
+        self._music_db, self._effects_db = 0.0, 0.0  # (63.2а) the mix's levels of a film not begun yet
+        self._tempo = 1.0  # (63.2в) the narrator's pace of a film not begun yet
+        self._subtitles = False  # (63.2з) the narrator's lines as subtitles, of a film not begun yet
+        self._bed_words = ""  # (63.2ж) the sound of the surroundings under the whole film, the same way
+        # (63.2б) the films' music made to be heard before the join: film -> (the words it is made by, its file)
+        self._tunes: dict[str, tuple[str, str]] = {}
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts, as the hub has them (/v1/sound)
         self._parts: list[dict[str, Any]] = []
         self._shown = 0  # the scene in the player; 0 - the joined film
@@ -302,10 +336,56 @@ class FilmView(QObject):
     def joint(self) -> str:
         return self._joint
 
+    @Property(list, notify=changed)
+    def afterChoices(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in AFTERS]
+
+    @Property(str, notify=changed)
+    def after(self) -> str:
+        """(63.1к) What the film's joined video is improved by, by itself: "" - nothing, "sharp" - twice as large,
+        "fps60" - smoother, "both". An improvement chosen past this window (another size) reads as nothing."""
+        kept = {k: v for k, v in (self._film.get("after") or {}).items() if v}
+        return next((choice for choice, spec in AFTER.items() if spec == kept), "")
+
     @Property(bool, notify=changed)
     def checks(self) -> bool:
         """«Проверять сцены» (51.4): the director's model looks at each scene filmed; one not good is filmed anew."""
         return bool(self._film.get("checks", self._checks)) if self.hasFilm else self._checks
+
+    @Property(list, notify=changed)
+    def retakeChoices(self) -> list:
+        return [{"id": k, "name": tr(name)} for k, name in RETAKES]
+
+    @Property(str, notify=changed)
+    def retakes(self) -> str:
+        """(63.1г) What the look does with a take that is not good: «Переснимать брак» ("yes") or «Только отмечать»
+        ("no") - then nothing is filmed twice."""
+        on = bool(self._film.get("retakes", self._retakes)) if self.hasFilm else self._retakes
+        return "yes" if on else "no"
+
+    @Property(str, notify=progressChanged)
+    def checksTime(self) -> str:
+        """(63.1г; DirectorIssues, problem 3) What the look's retakes cost, said under its switch: how many there
+        were and how long they took - or, before any, how long one more take of a scene is. "" - nothing is known,
+        or the look films nothing anew."""
+        if not self.checks:
+            return ""
+        scenes = self._scenes()
+        again = [(s["tries"], s.get("takes") or []) for s in scenes if s.get("tries")]
+        if again:  # a scene's retakes are the last of its takes, as many as it was filmed anew
+            took = sum(float(t.get("took") or 0) for tries, takes in again for t in takes[-tries:])
+            count = sum(tries for tries, _takes in again)
+            if took >= 1:
+                return tr("Пересъёмок: {count} · они добавили ≈ {time}", count=count, time=left_text(took))
+            return tr("Пересъёмок: {count}", count=count)
+        if self.retakes == "no" or not scenes:
+            return ""
+        took = [(float(s["took"]), int(s["frames"])) for s in scenes if s.get("took") and s["status"] == "done"]
+        took = took or self.studio.video_times()
+        if not took:
+            return ""
+        one = sum(t for t, _f in took) / sum(f for _t, f in took) * sum(s["frames"] for s in scenes) / len(scenes)
+        return tr("Каждая пересъёмка сцены — ещё ≈ {time}", time=seconds_text(one) if one < 60 else left_text(one))
 
     def _films_sound(self) -> bool:
         return bool((self._model() or {}).get("sound"))
@@ -329,7 +409,7 @@ class FilmView(QObject):
         """What «Со звуком» does - by who makes the scenes' sound."""
         if self._films_sound():
             return tr("Модель видео снимает сцены со звуком. Что слышно в сцене, пишет режиссёр; поправить — "
-                      "«Изменить» у сцены. Выключатель действует на сцены, снятые после него.")  # fmt: skip
+                      "«Изменить» у сцены. Если сцены уже сняты, выключатель спросит, переснять ли их.")  # fmt: skip
         return tr("Модель видео снимает без звука — звук каждой сцены делается по её «что слышно», когда ролик "
                   "собирается. Что слышно, пишет режиссёр; поправить — «Изменить» у сцены.")  # fmt: skip
 
@@ -384,12 +464,154 @@ class FilmView(QObject):
         music = tr({"": N_("без музыки"), "made": N_("музыка по описанию"), "file": N_("своя музыка")}[self.music])
         return f"{said} · {music}"
 
+    @Property(float, notify=changed)
+    def musicDb(self) -> float:
+        """(63.2а) How loud the film's music is in the joined film: dB from the usual level."""
+        return float(self._film.get("music_db") or 0.0) if self.hasFilm else self._music_db
+
+    @Property(float, notify=changed)
+    def effectsDb(self) -> float:
+        """(63.2а) How loud the scenes' sounds are in the joined film: dB from the usual level."""
+        return float(self._film.get("effects_db") or 0.0) if self.hasFilm else self._effects_db
+
+    @Slot(float, result=str)
+    def levelText(self, db: float) -> str:
+        """A level of the mix in words, beside its slider."""
+        whole = round(db)
+        if not whole:
+            return tr("как обычно")
+        return tr("громче на {db} дБ", db=whole) if whole > 0 else tr("тише на {db} дБ", db=-whole)
+
+    # ---- (63.2б) heard before the join: the narrator's voice, the music ----
+
+    @Property(str, notify=changed)
+    def voiceSample(self) -> str:
+        """The narrator's voice to be heard at once: the clip the voice reads by - the hub's own file, some ten
+        seconds of that very voice; "" - no narrator, or a voice this program has no clip of."""
+        if not self.voice:
+            return ""
+        from hub.audio_cpp import VOICE_CLIPS  # the program's own files; not at the window's start
+
+        clip = VOICE_CLIPS / f"{self.voice}.wav"
+        return QUrl.fromLocalFile(str(clip)).toString() if clip.is_file() else ""
+
+    def _tune(self) -> Path | None:
+        """The film's music as it was made to be heard - by the words the film has now; None - not made, made by
+        other words, or gone from the disk."""
+        words, name = self._tunes.get(self._film.get("id", ""), ("", ""))
+        path = self.app.paths.media / name if name and words == self.musicWords else None
+        return path if path is not None and path.is_file() else None
+
+    @Property(str, notify=changed)
+    def tuneSource(self) -> str:
+        path = self._tune() if self.music == "made" else None
+        return QUrl.fromLocalFile(str(path)).toString() if path is not None else ""
+
+    @Property(bool, notify=changed)
+    def tuneMaking(self) -> bool:
+        """The film's music is being made to be heard: the film is busy with that alone, and «Стоп» stops it."""
+        return self._film.get("status") == "joining" and self._film.get("making") == "music"
+
+    @Property(bool, notify=changed)
+    def canTune(self) -> bool:
+        """«Сделать и послушать» may be pressed: a film begun, with scenes - its music is as long as they are -,
+        and the part that makes music here. Its words are looked at when it is pressed: they are being typed."""
+        return (self.hasFilm and not self.busy and self.music == "made" and bool(self._scenes())
+                and self._part_ready("music"))  # fmt: skip
+
+    @Property(str, notify=changed)
+    def tuneNote(self) -> str:
+        """What stands beside «Сделать и послушать»: why it cannot be pressed, or what it does."""
+        if self.tuneMaking:
+            return tr("делаю музыку…")
+        if not self.hasFilm or not self._scenes():
+            return tr("после «Собрать сценарий»: музыка делается на длину ролика")
+        if not self._part_ready("music"):
+            return tr("нужна часть «Музыка» — «Скачать» ниже")
+        if self._tune() is not None:
+            return tr("сделана — она же пойдёт в ролик")
+        return tr("около минуты; она же пойдёт в ролик")
+
+    @Slot(str)
+    def tune(self, words: str) -> None:
+        """«Сделать и послушать»: the film's music by `words` - as they stand in the sheet, kept first when they are
+        not the film's yet - made now by the hub; made already, it is here to be played at once."""
+        words = " ".join(words.split())
+        if not self.canTune:
+            return
+        if not words:
+            self.app.flash(tr("Напишите, какая музыка нужна ролику"), error=True)
+            return
+        if said := too_long(tr("Описание музыки"), words, SOUND_WORDS):
+            self.app.flash(said, error=True, ms=6000)
+            return
+        client, film_id, kept = self.app.client, self._film["id"], self.musicWords
+
+        def ask() -> dict[str, Any]:
+            if words != kept:
+                client.update_film(film_id, {"music_words": words})
+            return client.tune_film(film_id)
+
+        def then(result: dict[str, Any]) -> None:
+            self._music_words = words
+            if result.get("tune"):
+                self._tunes[film_id] = (words, result["tune"])
+
+        self._request(ask, N_("Музыку не сделать: {error}"), then)
+
+    def _pace(self) -> float:
+        return float(self._film.get("voice_tempo") or 1.0) if self.hasFilm else self._tempo
+
+    @Property(list, notify=changed)
+    def tempos(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in TEMPOS]
+
+    @Property(str, notify=changed)
+    def tempo(self) -> str:
+        """(63.2в) The narrator's pace, as its switch names it: the choice nearest to the film's own."""
+        return min(TEMPOS, key=lambda choice: abs(float(choice[0]) - self._pace()))[0]
+
+    @Property(str, notify=formChanged)
+    def bedWords(self) -> str:
+        """(63.2ж) «Фон»: what is heard around, under the whole film - its description; "" - none."""
+        return self._film.get("bed_words") or "" if self.hasFilm else self._bed_words
+
+    @Property(bool, notify=changed)
+    def subtitles(self) -> bool:
+        """(63.2з) «Субтитры»: the narrator's lines are drawn into the joined film's picture as they are said."""
+        return bool(self._film.get("subtitles")) if self.hasFilm else self._subtitles
+
+    @Slot(int, str, str, bool, result=str)
+    def sayNote(self, n: int, say: str, length: str, speaks: bool) -> str:
+        """(63.2г; DirectorIssues: problems 21 and 37) What a scene's sheet says of a line too long for its scene,
+        before the film is joined - it was found out from the joined film, or not at all: about how long the line
+        is read, how long the scene goes (`length`: as the sheet has it, "" - as the scene is), and what follows -
+        the last scene's line is cut with the film, a speaking scene's lips stop before the voice does, any other
+        line goes on into the next scene. "" - the line has its room, or the film has no narrator."""
+        scenes = self._scenes()
+        scene = next((s for s in scenes if s["n"] == n), None)
+        text = " ".join(say.split())
+        if scene is None or not text or not self.voice:
+            return ""
+        have = float(length) if length else (scene["frames"] - 1) / self._fps()
+        need = len(text) / SAY_CPS / self._pace()
+        if need <= have + SAY_OVER_S:
+            return ""
+        if n == scenes[-1]["n"]:
+            then = tr("сцена последняя — ролик кончится раньше, чем прозвучит вся реплика")
+        elif speaks:
+            then = tr("губы остановятся раньше голоса")
+        else:
+            then = tr("диктор договорит уже в следующей сцене, и её реплика начнётся позже")
+        return tr("Реплика читается около {need}, а сцена идёт {have}: {then}. Сократите реплику или сделайте "
+                  "сцену длиннее.", need=length_text(need), have=length_text(have), then=then)  # fmt: skip
+
     @Property(bool, notify=changed)
     def addsSound(self) -> bool:
         """«Собрать ролик» makes sound too - a voice, music, the sounds of scenes filmed without: it takes longer,
         and it can be stopped."""
         made = self.sound and self._part_ready("effects") and not self._films_sound()
-        return bool(self.voice or self.music) or made
+        return bool(self.voice or self.music or self.bedWords) or made
 
     def _parts_now(self) -> list[dict[str, Any]]:
         """The parts of the engine of sound: what each is for, whether it is here, how far its download is."""
@@ -450,10 +672,14 @@ class FilmView(QObject):
         film, scenes = self._film, self._scenes()
         status = film.get("status", "")
         if status == "writing":
+            if film.get("checking"):  # (63.1д) one scene written anew by the person's wish
+                return tr("режиссёр переписывает сцену {n}…", n=film["checking"])
             return tr("режиссёр пишет сценарий…")
         if status == "joining":
             if film.get("waits") == "chat":  # («доделки», after П11) its sound waits for a chat's answer to end
                 return tr(WAITS_CHAT)
+            if film.get("making") == "music":  # (63.2б) its music alone, to be heard: nothing is joined
+                return tr("делаю музыку…")
             if self.voice and any(s.get("speaks") and s.get("say") for s in scenes):  # (57.4) MuseTalk: minutes
                 return tr("делаю звук, губы под голос и склеиваю ролик…")
             return tr("делаю звук и склеиваю ролик…") if self.addsSound else tr("склеиваю ролик…")
@@ -533,6 +759,11 @@ class FilmView(QObject):
             else:
                 hint = tr("{line}. Сделанный заново звук вышел не лучше — оставлен звук модели видео.", line=line)
             return line, hint, True
+        if made.get("out"):  # (63.2д) no take of the made sound was right: the scene goes into the film without it
+            line = tr("Звук не получился: {bad} — в ролике сцена без него", bad=made.get("bad") or made["heard"])
+            hint = tr("{line}. Вышло: {heard}. Напишите «что слышно» другими словами («Изменить» у сцены) — звук "
+                      "сделается заново.", line=line, heard=made["heard"])  # fmt: skip
+            return line, hint, True
         line = tr("Слышно: {heard}", heard=made["heard"])
         if made.get("bad"):
             line = tr("Слышно: {heard} — не то: {bad}", heard=made["heard"], bad=made["bad"])
@@ -542,6 +773,21 @@ class FilmView(QObject):
             hint = tr("{line}. Модель видео сняла: {heard} — {bad}. Звук сцены сделан заново.", line=hint,
                       heard=own["heard"], bad=own["bad"])  # fmt: skip
         return line, hint, bool(made.get("bad"))
+
+    @staticmethod
+    def _takes(scene: dict[str, Any]) -> list[dict[str, Any]]:
+        """(63.1а) The scene's takes for its sheet, the oldest first: «Дубль N» with the look's mark, when it gave
+        one. Fewer than two - an empty list: there is nothing to choose from."""
+        takes = scene.get("takes") or []
+        if len(takes) < 2:
+            return []
+        shown = []
+        for k, take in enumerate(takes, start=1):
+            score = take.get("score")
+            name = tr("Дубль {n}", n=k) if score is None else tr("Дубль {n} · {score} из 10", n=k,
+                                                                 score=decimal(f"{score:g}"))  # fmt: skip
+            shown.append({"id": take["job"], "name": name})
+        return shown
 
     def _card(self, scene: dict[str, Any], fps: int) -> dict[str, Any]:
         status, clip = scene["status"], self._clip(scene)
@@ -582,6 +828,9 @@ class FilmView(QObject):
                 "failed": status == "failed" or rejected or lost, "filmed": clip is not None,
                 "sound": scene.get("sound_words") or "", "say": scene.get("say") or "",
                 "heard": heard, "heardHint": hint, "heardBad": amiss,
+                # (63.1а) its takes, and which of them it has
+                "takes": self._takes(scene), "take": scene.get("job_id") or "",
+                "proposed": scene.get("proposed") or "",  # (63.1б) what the look would film a hand-written scene by
                 "thumb": QUrl.fromLocalFile(str(still_of(clip))).toString() if clip is not None else "",
                 "shootText": tr("Переснять") if clip is not None else tr("Снять")}  # fmt: skip
 
@@ -730,10 +979,15 @@ class FilmView(QObject):
         self._shape = film.get("shape", "wide")
         self._joint = "fade" if film.get("fade") else "cut"
         self._checks = bool(film.get("checks", True))
+        self._retakes = bool(film.get("retakes", True))
         self._director = str(film.get("director") or "")
         self._sound = bool(film.get("sound", True))
         self._voice, self._music = film.get("voice") or "", film.get("music") or ""
         self._music_words, self._music_path = film.get("music_words") or "", ""
+        self._music_db, self._effects_db = float(film.get("music_db") or 0.0), float(film.get("effects_db") or 0.0)
+        self._tempo = float(film.get("voice_tempo") or 1.0)
+        self._subtitles = bool(film.get("subtitles"))
+        self._bed_words = film.get("bed_words") or ""
         if not film.get("file"):  # not joined yet: its latest scene filmed plays
             filmed = [s["n"] for s in self._scenes() if s["status"] == "done" and self._clip(s) is not None]
             self._shown = filmed[-1] if filmed else 0
@@ -751,6 +1005,7 @@ class FilmView(QObject):
             return  # an answer that came after the event of a later change
         else:
             self._films[at] = film
+        self.studio.hide(self._service(film))  # (63.1и) its own clips are not the Studio's to list
         if film["id"] != self._film.get("id"):
             return
         before = {s["n"]: s["status"] for s in self._scenes()}
@@ -762,6 +1017,16 @@ class FilmView(QObject):
             self._shown = 0
         if film["status"] != "filming":
             self._run = set()
+
+    @staticmethod
+    def _service(film: dict[str, Any]) -> set[str]:
+        """(63.1и; DirectorIssues, problem 38) The film's clips that are no videos of the Studio's list: a scene's
+        takes beside the one it has, its clip with the lips made - as the hub leaves them out of its list."""
+        hidden: set[str] = set()
+        for scene in film.get("scenes") or []:
+            hidden |= {t["job"] for t in scene.get("takes") or [] if not t.get("now")}
+            hidden.add(str((scene.get("lips") or {}).get("job") or ""))
+        return hidden - {""}
 
     def _request(self, call, failed: str, then=None) -> None:
         """A request about the film open: its answer - the film - is taken; what the hub refuses is said."""
@@ -814,6 +1079,16 @@ class FilmView(QObject):
         self._joint = joint if joint in {k for k, _n in JOINTS} else "cut"
         self.changed.emit()
 
+    @Slot(str)
+    def setAfter(self, choice: str) -> None:
+        """(63.1к) «После сборки»: what the joined film is improved by, by itself - told to the hub at once; it
+        refuses what its parts are not here for, in words."""
+        if choice == self.after or choice not in AFTER or self.busy or not self.hasFilm:
+            return
+        film_id = self._film["id"]
+        self._request(lambda: self.app.client.update_film(film_id, {"after": AFTER[choice]}),
+                      N_("Улучшение после сборки не выбрать: {error}"))  # fmt: skip
+
     @Slot(bool)
     def setChecks(self, on: bool) -> None:
         """«Проверять сцены»: a film begun is told at once - the next shooting goes by it; one not begun keeps it
@@ -828,16 +1103,50 @@ class FilmView(QObject):
         else:
             self.changed.emit()
 
+    @Slot(str)
+    def setRetakes(self, choice: str) -> None:
+        """(63.1г) «Переснимать брак» or «Только отмечать»: told to a film begun at once, as «Проверять сцены»."""
+        on = choice == "yes"
+        if choice == self.retakes or self.busy:
+            return
+        self._retakes = on
+        if self.hasFilm:
+            film_id = self._film["id"]
+            self._request(lambda: self.app.client.update_film(film_id, {"retakes": on}),
+                          N_("Проверку сцен не переключить: {error}"))  # fmt: skip
+        else:
+            self.changed.emit()
+
     @Slot(bool)
     def setSound(self, on: bool) -> None:
         """«Со звуком» (52.6): a film begun is told at once - the scenes filmed stay as they are, the next ones are
         filmed so; one not begun keeps it for «Собрать сценарий»."""
         if on == self.sound:
             return
+        # (63.1ж; DirectorIssues, problem 13) scenes filmed by a model that films sound are of the film as it
+        # sounded: the person says whether they are filmed anew - the switch acted on the next ones without a word
+        if self.hasFilm and self._films_sound() and any(s["status"] == "done" for s in self._scenes()):
+            title = tr("Переснять сцены со звуком?") if on else tr("Переснять сцены без звука?")
+            text = (tr("Сцены сняты без звука. Переснять их все со звуком — или оставить как есть: тогда со звуком "
+                       "будут только сцены, снятые после этого.") if on else
+                    tr("Сцены сняты со звуком. Переснять их все без звука — или оставить как есть: тогда без звука "
+                       "будут только сцены, снятые после этого."))  # fmt: skip
+            self.app._ask(title, text, tr("Переснять все"), lambda choice: self._set_sound(on, choice),
+                          other=tr("Оставить как есть"))  # fmt: skip
+            return
+        self._set_sound(on, None)
+
+    def _set_sound(self, on: bool, reshoot: bool | None) -> None:
+        """«Со звуком» as the person answered: True - the scenes filmed are to be filmed anew, None - they stay,
+        False - «Отмена»: the switch is as it was."""
+        if reshoot is False:
+            self.changed.emit()  # the switch on the screen goes back
+            return
         self._sound = on
         if self.hasFilm:
             film_id = self._film["id"]
-            self._request(lambda: self.app.client.update_film(film_id, {"sound": on}),
+            fields = {"sound": on} | ({"reshoot": True} if reshoot else {})
+            self._request(lambda: self.app.client.update_film(film_id, fields),
                           N_("Звук не переключить: {error}"))  # fmt: skip
         else:
             self.changed.emit()
@@ -899,6 +1208,66 @@ class FilmView(QObject):
         self._music, self._music_path = "file", path
         self._added({"music_path": path}, N_("Файл музыки не взять: {error}"))
 
+    def _level(self, name: str, db: float, failed: str) -> None:
+        """(63.2а) A level of the film's mix chosen: whole dB within LEVEL_DB. The pieces of sound made stay - the
+        next «Собрать ролик» only mixes them anew."""
+        db = float(max(LEVEL_DB[0], min(LEVEL_DB[1], round(db))))
+        if db == (self.musicDb if name == "music_db" else self.effectsDb) or self.busy:
+            return
+        setattr(self, f"_{name}", db)
+        self._added({name: db}, failed)
+
+    @Slot(float)
+    def setMusicDb(self, db: float) -> None:
+        self._level("music_db", db, N_("Громкость музыки не изменить: {error}"))
+
+    @Slot(float)
+    def setEffectsDb(self, db: float) -> None:
+        self._level("effects_db", db, N_("Громкость звуков не изменить: {error}"))
+
+    @Slot(str)
+    def setTempo(self, tempo: str) -> None:
+        """(63.2в) «Темп диктора»: the lines go slower or faster than the voice reads them, its pitch the same."""
+        if tempo not in {k for k, _n in TEMPOS} or tempo == self.tempo or self.busy:
+            return
+        self._tempo = float(tempo)
+        self._added({"voice_tempo": self._tempo}, N_("Темп диктора не изменить: {error}"))
+
+    @Slot(str)
+    def setBedWords(self, words: str) -> None:
+        """(63.2ж) «Фон»: the sound of the surroundings under the whole film, in words - kept when the sheet closes,
+        made when the film is joined; "" - none."""
+        words = " ".join(words.split())
+        if words == self.bedWords or self.busy:
+            return
+        if said := too_long(tr("Описание фона"), words, SOUND_WORDS):
+            self.app.flash(said, error=True, ms=6000)
+            return
+        self._bed_words = words
+        if not self.hasFilm:  # kept for «Собрать сценарий»: the form's own, as the music's words
+            self.formChanged.emit()
+            return
+        self._added({"bed_words": words}, N_("Описание фона не сохранить: {error}"))
+
+    @Slot(bool)
+    def setSubtitles(self, on: bool) -> None:
+        """(63.2з) «Субтитры»: drawn into the picture at the next «Собрать ролик» - the sound made stays."""
+        if on == self.subtitles or self.busy:
+            return
+        self._subtitles = on
+        self._added({"subtitles": on}, N_("Субтитры не переключить: {error}"))
+
+    @Slot(int)
+    def sayAgain(self, n: int) -> None:
+        """(63.2в) «Озвучить заново»: the scene's line as the hub has it gets another reading when the film is
+        joined next - said in a line, the scene's sheet stays open."""
+        if self.busy or not self.hasFilm:
+            return
+        film_id = self._film["id"]
+        self._request(lambda: self.app.client.say_again(film_id, n), N_("Реплику не озвучить заново: {error}"),
+                      lambda _r: self.app.flash(tr("Реплика сцены {n} прозвучит по-новому — нажмите «Собрать ролик»",
+                                                   n=n), ms=5000))  # fmt: skip
+
     def _sound_part(self, call, failed: str) -> None:
         self.app._call(call, self._take_sound, lambda e: self.app.show_error(tr(failed, error=e)))
 
@@ -945,6 +1314,45 @@ class FilmView(QObject):
         self._photo, self._no_photo = {}, True
         self.changed.emit()
 
+    @Property(str, notify=linkChanged)
+    def linkComing(self) -> str:
+        """«По ссылке…» (63.5): what the hub is fetching for the film - «Скачиваю фото: 1,2 МБ из 3 МБ»; '' - none."""
+        return self._linking.get("text", "")
+
+    @Slot(str, str)
+    def byLink(self, what: str, link: str) -> None:
+        """«По ссылке…» (63.5): the product's photo (`what` "photo") or the film's own music ("music") from a cloud
+        by its share link, or by any address of a file. The hub fetches it (hub/fetched.py: within a picture's limit,
+        or music's) and it is taken as one chosen from the disk - `choosePhoto`, `chooseMusic`. One at a time. The
+        fetched file stays where the hub put it: the photo shown is that file until the film keeps its own, the
+        music's path goes to the hub once the film is begun; the hub's cleaning of old copies takes it in its time."""
+        link = link.strip()
+        if what not in LINKED or not link or self._linking or self.busy:
+            return
+        kind, going, _failed = LINKED[what]
+        self._linking = {"key": LinkFiles.new_key(), "what": what, "text": tr(going)}
+        self.linkChanged.emit()
+        self.app.links.start(self._linking["key"], link, kind, self._link_fetched)
+
+    def _link_fetched(self, fetch: dict[str, Any]) -> None:
+        key, what = self._linking.get("key"), self._linking.get("what", "")
+        if not key or fetch.get("id") != key:
+            return
+        _kind, going, failed = LINKED[what]
+        if fetch.get("state") == "loading":
+            self._linking["text"] = coming(tr(going), fetch)
+            self.linkChanged.emit()
+            return
+        self._linking = {}
+        self.linkChanged.emit()
+        if fetch.get("state") != "done":
+            self.app.links.drop(key)  # the hub forgets it
+            self.app.show_error(tr(failed, why=fetch.get("error", "")))
+        elif what == "photo":
+            self.choosePhoto(fetch["path"])
+        else:
+            self.chooseMusic(fetch["path"])
+
     @Slot(str)
     def pick(self, film_id: str) -> None:
         """A film from the list, or "" - a new one."""
@@ -970,6 +1378,8 @@ class FilmView(QObject):
         client, film = self.app.client, self._film
         fields: dict[str, Any] = {"idea": self._idea.strip(), "seconds": int(self._length), "shape": self._shape,
                                   "checks": self.checks, "sound": self.sound, "director": self.director}  # fmt: skip
+        if not film and not self.retakes:  # (63.1г) a film begun so: its look only marks the scenes
+            fields["retakes"] = False
         if self._photo:
             fields["photo_png"] = self._photo["png"]
         elif self._no_photo:
@@ -978,10 +1388,20 @@ class FilmView(QObject):
         added = {"voice": self._voice, "music": self._music if self._music != "file" else "",
                  "music_words": self._music_words}  # fmt: skip
         own = self._music_path if self._music == "file" else ""
+        # (63.2а) the mix's levels moved before the film is begun: the hub takes them of a film begun
+        mixed = {k: v for k, v in (("music_db", self._music_db), ("effects_db", self._effects_db)) if v}
+        if self._tempo != 1.0:  # (63.2в) the narrator's pace, the same way
+            mixed["voice_tempo"] = self._tempo
+        if self._subtitles:  # (63.2з)
+            mixed["subtitles"] = True
+        if self._bed_words:  # (63.2ж)
+            mixed["bed_words"] = self._bed_words
 
         def ask() -> dict[str, Any]:
             if not film.get("id"):
                 made = client.new_film({k: v for k, v in (fields | added).items() if k != "photo"})["film"]
+                if mixed:
+                    made = client.update_film(made["id"], mixed)["film"]
                 if own:
                     # the hub may refuse the file (no sound, too large) - the film is begun all the same: it is
                     # opened with the reason said, and the next click is about it (the Studio's audit, Б19: the
@@ -1014,7 +1434,13 @@ class FilmView(QObject):
         if not self.canShoot:
             return
         film_id, self._run = self._film["id"], {s["n"] for s in self._scenes() if s["status"] != "done"}
-        self._request(lambda: self.app.client.shoot_film(film_id), N_("Не снять: {error}"))
+        self._request(lambda: self.app.client.shoot_film(film_id), N_("Не снять: {error}"), self._card_said)
+
+    def _card_said(self, answer: dict[str, Any]) -> None:
+        """(63.1з) A shooting begun while another program holds the graphics card: the person is told at once -
+        the clip may come out slowly or not at all, and it is theirs to close that program."""
+        if said := card_taken(answer.get("card")):
+            self.app.flash(said, ms=CARD_FLASH_MS)
 
     @Slot(int)
     def shootScene(self, n: int) -> None:
@@ -1022,7 +1448,44 @@ class FilmView(QObject):
         if self.busy or not self.hasFilm:
             return
         film_id, self._run = self._film["id"], {n}
-        self._request(lambda: self.app.client.shoot_film(film_id, n), N_("Не снять: {error}"))
+        self._request(lambda: self.app.client.shoot_film(film_id, n), N_("Не снять: {error}"), self._card_said)
+
+    @Slot(int, str)
+    def rewriteScene(self, n: int, wish: str) -> None:
+        """(63.1д) Scene `n` written anew by the director's model as the person asks, in their own words."""
+        if self.busy or not self.hasFilm or not wish.strip():
+            return
+        film_id, self._run = self._film["id"], set()
+        self._request(lambda: self.app.client.rewrite_scene(film_id, n, wish.strip()),
+                      N_("Сцену не переписать: {error}"))  # fmt: skip
+
+    @Slot(int)
+    def lookScene(self, n: int) -> None:
+        """(63.1в) «Проверить сцену»: the director's model looks at scene `n`'s take as it lies; nothing is filmed."""
+        if self.busy or not self.hasFilm:
+            return
+        film_id, self._run = self._film["id"], set()
+        self._request(lambda: self.app.client.look_scene(film_id, n), N_("Сцену не проверить: {error}"))
+
+    @Slot(int)
+    def shootProposed(self, n: int) -> None:
+        """(63.1б) «Переснять по описанию режиссёра»: scene `n` filmed by what the look proposed for it."""
+        if self.busy or not self.hasFilm:
+            return
+        film_id, self._run = self._film["id"], {n}
+        self._request(lambda: self.app.client.shoot_proposed(film_id, n), N_("Не снять: {error}"),
+                      self._card_said)  # fmt: skip
+
+    @Slot(int, str)
+    def chooseTake(self, n: int, job_id: str) -> None:
+        """(63.1а) Another of scene `n`'s takes is its clip from now on - the hub says which scenes that leaves to be
+        filmed anew."""
+        if self.busy or not self.hasFilm:
+            return
+        film_id = self._film["id"]
+        # the take chosen goes into the player
+        self._request(lambda: self.app.client.choose_take(film_id, n, job_id), N_("Дубль не выбрать: {error}"),
+                      lambda _answer: self.show(n))  # fmt: skip
 
     @Slot()
     def stop(self) -> None:
@@ -1174,6 +1637,9 @@ class FilmView(QObject):
             self._take(payload["film"])
         elif kind == "film.deleted":
             self._dropped(str(payload.get("id") or ""))
+        elif kind == "film.tune" and payload.get("id") and payload.get("file"):  # (63.2б) its music is made
+            made = next((f for f in self._films if f["id"] == payload["id"]), {})
+            self._tunes[str(payload["id"])] = (made.get("music_words") or "", str(payload["file"]))
         elif kind == "sound.changed":  # (53.6) a part's download: how far, done, stopped
             self._take_sound(payload)
             return

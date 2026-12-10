@@ -145,7 +145,7 @@ def test_the_database_answers_while_the_hub_walks_its_folders(tmp_path, monkeypa
     db.call(migrate)
     for kept in ("snapshots/x", "computer/run/s.png", "blobs/" + "a" * 64, "attachments/c1/7/plan.txt",
                  "pasted/p.png", "media/2026-01/old.png", "terminals/t1.log",
-                 "replaced/c1/20250101-000000/.env"):  # fmt: skip
+                 "replaced/c1/20250101-000000/.env", "fetched/" + "f" * 32 + "/report.txt"):  # fmt: skip
         aged(tmp_path / kept, 400)
     db.call(lambda c: c.execute("INSERT INTO terminals (id, title, cwd, command, cols, rows, status, created_by,"
                                 " created_at, ended_at) VALUES ('t1', 'T', 'D:/', 'cmd', 80, 24, 'exited', 'app',"
@@ -171,9 +171,12 @@ def test_the_database_answers_while_the_hub_walks_its_folders(tmp_path, monkeypa
     for other in others:
         other.join()
     assert not held, f"the database waited while the hub walked data/{held[0]}"
-    assert sorted(walked) == ["attachments", "blobs", "computer", "media", "pasted", "replaced", "snapshots"]
-    assert removed == {"snapshots": 1, "screens": 1, "terminals": 1, "files": 1, "copies": 2, "pictures": 1,
+    assert sorted(walked) == ["attachments", "blobs", "computer", "fetched", "media", "pasted", "replaced",
+                              "snapshots"]  # fmt: skip
+    # (63.5) a file fetched by its link is a working copy as a pasted picture is: it goes by the same term
+    assert removed == {"snapshots": 1, "screens": 1, "terminals": 1, "files": 1, "copies": 3, "pictures": 1,
                        "replaced": 1, "goal_refs": 0}  # fmt: skip
+    assert not (tmp_path / "fetched" / ("f" * 32)).exists()  # and its emptied folder with it
     db.close()
 
 

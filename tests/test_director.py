@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from app.hub_client import HubClient, HubError
 from hub import director, retention, visual
 from hub.db import Database, migrate
 from hub.gateway.openai_compat import OpenAICompatProvider
@@ -107,6 +108,26 @@ def test_a_storyboard_is_read_made_to_fit_or_asked_again():
     assert strict(json.dumps(BOARD)) is None  # 15 s where 30 were asked: once more
     late = strict(json.dumps(BOARD))  # the second answer is taken as it is, and said
     assert len(late["scenes"]) == 4 and "15" in late["notes"][0] and "30" in late["notes"][0]
+
+
+def test_the_director_is_told_to_come_back_to_the_photo_after_a_chain_of_scenes():
+    """63.1е (DirectorIssues, problem 6): in a film of scenes each going on from the one before the colours greyed
+    and darkened - the scene «к фото» brought them back, and nothing told the director to write one. Now the
+    storyboard's rules say it: after two «продолжение» in a row the next scene ends on the product's photo, or begins
+    with it. Only of a film that can film so: with a photo, by a model that films «к фото». (63.8, the live film)
+    A model that films from a picture and not to one was told nothing - the fast one, whose three «продолжение»
+    in a row reddened the fox: it is told the one way back it has, a scene that begins with the photo."""
+    told = director.question("Ролик о лампе", 30, "wide", ["text", "picture", "frames"], True)[0]
+    assert 'After 2 "continue" scenes in a row make the next scene "frames"' in told  # the old code: no such rule
+    assert "the colours come back" in told and told.index("Colours drift") < told.index("Answer with the JSON")
+    for modes, photo in ((["text", "picture", "frames"], False), (["text", "picture"], False), (["text"], False)):
+        assert "Colours drift" not in director.question("Ролик о лампе", 30, "wide", modes, photo)[0], (modes, photo)
+    fast = director.question("Ролик о лампе", 30, "wide", ["text", "picture"], True)[0]
+    # the old code: no rule for such a model
+    assert 'After 2 "continue" scenes in a row begin the next scene with the product\'s photo ("picture")' in fast
+    assert 'the next scene "frames"' not in fast and "the colours come back" in fast  # no scene it cannot film
+    with_music = director.question("Ролик", 30, "wide", ["text", "picture", "frames"], True, music=True)[0]
+    assert with_music.index("Colours drift") < with_music.index("names the film's music")
 
 
 def test_the_director_writes_a_films_storyboard_from_the_idea_and_the_photo(hub):  # noqa: F811
@@ -681,7 +702,6 @@ def test_the_window_makes_a_film_through_the_hub_from_the_photo_to_the_joined_fi
     by hand, «Снять всё», «Собрать ролик» - one MP4 of every scene's frames (a real ffmpeg), given as a file. A scene
     changed after it was filmed is stale, those that go on from it too, the joined file forgotten; «Стоп» lets a
     hung director go; a film deleted takes its photo and its joined file with it. What cannot be done is said."""
-    from app.hub_client import HubClient, HubError
     from hub import ffmpeg
     from tests.test_ffmpeg import GREEN, ORANGE, _frames_of, _solid, animated_webp
     from tests.test_visual import PICTURE, FakeDrawSwap, _install
@@ -788,6 +808,7 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     how its answer is read: «stays», or why not with the prompt written anew; a guidance out of the room is brought
     into it; what is no verdict is asked again. The storyboard's own rule: a prompt begins with the motion. The
     frames of the engine's WebP are counted as ffmpeg numbers them."""
+    from common import i18n
     from hub import visual
     from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
     from tests.test_visual import PICTURE, STILL
@@ -798,6 +819,15 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert "6 frames" in system and "cfg" not in system and "cfg" not in form and form in system
     assert '"geometry"' in system and "changes its number" in system and "frame by frame" in system
     assert form.index('"seen"') < form.index('"ok"')  # what it saw is said before the verdict
+    # (63.8, the live film) the reason is asked in the window's language by its name: told «the language of what
+    # happens in the scene», a model on this computer gave three reasons of four in English
+    assert '"reason": "<one short sentence, in Russian>"' in form and "language of what happens" not in form
+    before = i18n.language()
+    try:
+        i18n.set_language("en")
+        assert "one short sentence, in English" in director.look_question(scene, photo=True, cfg=None)[2]
+    finally:
+        i18n.set_language(before)
     assert "3 frames" in director.look_question(scene, photo=True, cfg=None, frames=3)[0]  # a clip of three
     assert "Лампа загорается" in prompt and "the lamp lights up, warm glow" in prompt
     assert "last frame of the scene before" in prompt and "product's photo" in prompt
@@ -812,11 +842,17 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert '"cfg": <number>' in guided[2] and "2 to 6 (it was 5)" in guided[0]
 
     read = director.look_reader(None)
-    assert read('Fine.\n{"ok": true}') == {"ok": True, "why": "", "reason": "", "prompt": "", "cfg": None}
+    assert read('Fine.\n{"ok": true}') == {"ok": True, "why": "", "reason": "", "prompt": "", "cfg": None,
+                                           "score": None}  # fmt: skip
     no = read(json.dumps({"ok": False, "why": "motion", "reason": "  Лампа  не загорается ", "cfg": 9,
                           "prompt": "The lamp's glow  swells from dim to bright"}, ensure_ascii=False))  # fmt: skip
-    assert no == {"ok": False, "why": "motion", "reason": "Лампа не загорается", "cfg": None,
+    assert no == {"ok": False, "why": "motion", "reason": "Лампа не загорается", "cfg": None, "score": None,
                   "prompt": "The lamp's glow swells from dim to bright"}  # fmt: skip
+    # (63.1а) the take's mark, 0 to 10: asked for in both answers, brought into its room, and what is no number is none
+    assert form.count('"score": <0 to 10>') == 2 and '"score", 0 to 10' in system
+    assert [read(json.dumps({"ok": ok, "score": given}))["score"] for ok, given in (
+        (True, 9), (False, 6.26), (False, 14), (False, -2), (False, "7"), (False, "good"), (False, None),
+        (False, True), (False, float("nan")))] == [9.0, 6.3, 10.0, 0.0, 7.0, None, None, None, None]  # fmt: skip
     worded = read('{"ok": false, "why": "blurry"}')  # no words of its own, a fault not in the list
     assert (worded["why"], worded["prompt"]) == ("scene", "") and "описании" in worded["reason"]
     assert "движение" in read('{"ok": false, "why": "motion"}')["reason"]
@@ -962,6 +998,463 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
             near.close()
     finally:
         cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkeypatch):  # noqa: F811
+    """63.1а (DirectorIssues, problem 2): a scene the look rejected to the end kept the take filmed last - not the
+    best of the three. Now the look marks each take (0-10) and the scene keeps the one with the highest mark: its
+    clip, the prompt it was filmed from, the look's words on it; the next scene goes on from that one. The other
+    takes lie beside it (`takes`), and the person may choose one: the scenes that go on from the scene are stale
+    then, the joined film forgotten. A take is the scene's while what the video model was given stays: a prompt
+    changed by hand forgets them. «Переснять» by hand adds a take; the scene keeps four at most. A take that is not
+    the scene's own may be deleted in the Studio, and leaves the list; the cleanup of old pictures leaves them."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    filmed, video = [], state.visual.video
+
+    async def watched(spec, client):
+        job = await video(spec, client)
+        filmed.append((job["id"], spec.get("from_job")))
+        return job
+
+    monkeypatch.setattr(state.visual, "video", watched)
+
+    def no(score, prompt):
+        return json.dumps({"ok": False, "score": score, "why": "motion", "reason": f"Оценка {score}",
+                           "prompt": prompt}, ensure_ascii=False)  # fmt: skip
+
+    cloud = SeeingCloud([no(6, "the second prompt"), no(3, "the third prompt"), no(4, "a fourth, not filmed"),
+                         '{"ok": true, "score": 9}'])  # fmt: skip
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        film_id = _film_of(hub, PAIR, checks=True)
+        hub.portal.call(state.director.shoot, film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        first, second, third, next_one = (job for job, _from in filmed)
+        one = found["scenes"][0]
+        assert one["job_id"] == first  # the old code: the third, filmed last
+        assert (one["status"], one["tries"], one["verdict"], one["reason"]) == ("done", 2, "reject", "Оценка 6")
+        assert one["prompt"] == PAIR[0]["prompt"]  # the prompt the take that stays was filmed from
+        assert [(t["job"], t["score"], t["now"]) for t in one["takes"]] == [
+            (first, 6, True), (second, 3, False), (third, 4, False)]  # fmt: skip
+        assert [t["prompt"] for t in one["takes"]] == [PAIR[0]["prompt"], "the second prompt", "the third prompt"]
+        assert all(t["clip"].endswith(".webp") for t in one["takes"])
+        assert filmed[3] == (next_one, first)  # the scene after goes on from the best take
+        two = found["scenes"][1]
+        assert (two["verdict"], [(t["job"], t["score"], t["now"]) for t in two["takes"]]) == (
+            "ok", [(next_one, 9, True)])  # fmt: skip
+        kept = state.db.call(director.kept)
+        assert {first, second, third, next_one} <= kept  # the cleanup of old pictures leaves the takes
+        # (63.1и) the takes beside the scene's own are the film's, no videos of the Studio's list
+        listed = {j["id"] for j in hub.get("/v1/visual/jobs").json()["jobs"]}
+        assert {first, next_one} <= listed and not {second, third} & listed
+
+        # another take chosen by the person: the scene is that take, what goes on from it is stale
+        state.db.call(lambda conn: director.update_film(conn, film_id, file="2026-11/film-x.mp4"))
+        assert hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": "nosuchjob000"}).status_code == 404
+        assert hub.post(f"/v1/films/{film_id}/scenes/9/take", json={"job": third}).status_code == 404
+        chosen = hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": third})
+        assert chosen.status_code == 200, chosen.text
+        now = chosen.json()["film"]
+        assert (now["scenes"][0]["job_id"], now["scenes"][0]["prompt"], now["scenes"][0]["reason"]) == (
+            third, "the third prompt", "Оценка 4")  # fmt: skip
+        assert [t["now"] for t in now["scenes"][0]["takes"]] == [False, False, True]
+        assert (now["scenes"][0]["status"], now["scenes"][1]["status"], now["file"]) == ("done", "stale", "")
+        # the take of the second scene went on from the first take: with another one before it, it is no take of it
+        assert now["scenes"][1]["takes"] == []
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        back = window.choose_take(film_id, 1, first)["film"]  # as the window asks
+        assert [(t["job"], t["now"]) for t in back["scenes"][1]["takes"]] == [(next_one, True)]
+        assert back["scenes"][1]["status"] == "done"  # and its clip goes on from the scene before again
+
+        # a take that is not the scene's own is the Studio's to delete; the scene's own is not
+        assert hub.delete(f"/v1/visual/jobs/{first}").status_code == 409
+        assert hub.delete(f"/v1/visual/jobs/{second}").status_code == 200
+        left = hub.get(f"/v1/films/{film_id}").json()["film"]["scenes"][0]
+        assert [t["job"] for t in left["takes"]] == [first, third]
+
+        # «Переснять» by hand, the look off: one more take beside the others - four at most
+        state.db.call(lambda conn: director.update_film(conn, film_id, checks=0))
+        for _ in range(3):
+            hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+            more = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]
+        fresh = [job for job, _from in filmed[4:]]
+        assert [t["job"] for t in more["takes"]] == [third, *fresh] and len(more["takes"]) == director.TAKES
+        assert [t["now"] for t in more["takes"]] == [False, False, False, True] and more["job_id"] == fresh[-1]
+        assert more["takes"][-1]["score"] is None  # nobody looked at it
+
+        # while the film is at work a take is not chosen; a prompt changed by hand forgets the takes
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+        assert hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": third}).status_code == 409
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        edited = hub.put(f"/v1/films/{film_id}/scenes/1", json={"prompt": "another scene altogether"}).json()["film"]
+        assert edited["scenes"][0]["takes"] == [] and edited["scenes"][0]["status"] == "stale"
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_description_written_by_hand_is_not_rewritten_by_the_look_without_the_person(hub, monkeypatch):  # noqa: F811
+    """63.1б (DirectorIssues, problem 8): the look that rejects a take writes the scene's description anew and films
+    by it - and a description the person had written by hand was gone without a question. Now such a scene is not
+    filmed anew by itself: it keeps the person's description, says why the take is not good and what the look
+    proposes; «Переснять по описанию режиссёра» films it by the proposal - the description is the look's from then
+    on, and the next look may change it as any other. A description nobody touched is rewritten as before."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    no = json.dumps({**NO, "score": 4}, ensure_ascii=False)
+    cloud = SeeingCloud([no, '{"ok": true}', '{"ok": true}', no, '{"ok": true}'])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        film_id = _film_of(hub, PAIR, checks=True)
+        mine = "a brass lamp on my grandfather's desk, the camera pushes in slowly"
+        assert window.update_scene(film_id, 1, {"prompt": mine})["film"]["scenes"][0]["prompt"] == mine
+        window.shoot_film(film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        one = found["scenes"][0]
+        assert one["prompt"] == mine  # the old code: the look's prompt, and the scene filmed anew by it
+        assert [v["prompt"] for v in FakeDrawSwap.video] == [mine, PAIR[1]["prompt"]]  # one take, not two
+        assert (one["status"], one["tries"], one["verdict"], one["reason"]) == ("done", 0, "reject", NO["reason"])
+        assert (one["proposed"], one["edited"]) == (NO["prompt"], True) and found["error"] == ""
+        assert found["scenes"][1]["verdict"] == "ok" and found["scenes"][1]["edited"] is False
+
+        # the person's «да»: the scene is filmed by what the look proposed, and the description is the look's now
+        with pytest.raises(HubError, match="ничего не предлагал"):
+            window.shoot_proposed(film_id, 2)
+        window.shoot_proposed(film_id, 1)
+        again = _until(hub, film_id, lambda f: f["status"] == "ready")
+        one = again["scenes"][0]
+        assert FakeDrawSwap.video[-1]["prompt"] == NO["prompt"] and len(FakeDrawSwap.video) == 3
+        assert (one["prompt"], one["edited"], one["proposed"], one["verdict"]) == (NO["prompt"], False, "", "ok")
+
+        # a description nobody touched: the look rewrites it and films anew, as before
+        window.shoot_film(film_id)  # the second scene, stale after the first
+        usual = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][1]
+        assert (usual["prompt"], usual["tries"], usual["verdict"], usual["proposed"]) == (NO["prompt"], 1, "ok", "")
+
+        # what the look proposed is of the scene as it was: another change by hand forgets it
+        state.db.call(lambda conn: director.update_scene(conn, film_id, 2, proposed="an old proposal"))
+        changed = window.update_scene(film_id, 2, {"seconds": 2})["film"]["scenes"][1]
+        assert (changed["proposed"], changed["edited"]) == ("", False)  # its description was not touched
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_filmed_scene_is_looked_at_without_being_filmed_anew(hub, monkeypatch):  # noqa: F811
+    """63.1в (DirectorIssues, recommendation Д): «Проверить сцену» - the director's model looks at a scene already
+    filmed and says whether the take stays, its mark and why not. Nothing is filmed anew: what the look would film
+    by is the scene's `proposed`, the person's to film by. The film is at work meanwhile, the scene being looked at
+    named; «Стоп» ends the look and leaves the scene as it was. A scene not filmed, no such scene, no director's
+    model - refused in words. The look's cost is the film's; the film's own switch «Проверять сцены» may be off."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    cloud = SeeingCloud([json.dumps({**NO, "score": 4}, ensure_ascii=False), '{"ok": true, "score": 8}'])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        film_id = _film_of(hub, PAIR)  # «Проверять сцены» is off: nobody looks while it is filmed
+        window.shoot_film(film_id)
+        filmed = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert [s["verdict"] for s in filmed["scenes"]] == ["", ""] and cloud.asked == []
+
+        refused = hub.post(f"/v1/films/{film_id}/scenes/1/look")
+        assert refused.status_code == 422 and "Режиссёр" in refused.json()["detail"]  # the old code: 404, no such way
+        roles(hub, director="studio-cloud/eye")
+        began = hub.post(f"/v1/films/{film_id}/scenes/1/look")
+        assert began.status_code == 200, began.text
+        assert (began.json()["film"]["status"], began.json()["film"]["checking"]) == ("filming", 1)
+        with pytest.raises(HubError, match="фильм занят"):
+            window.look_scene(film_id, 2)
+        looked = _until(hub, film_id, lambda f: f["status"] == "ready")
+        one = looked["scenes"][0]
+        assert (one["status"], one["verdict"], one["reason"], one["tries"]) == ("done", "reject", NO["reason"], 0)
+        assert (one["prompt"], one["proposed"]) == (PAIR[0]["prompt"], NO["prompt"])  # proposed, not filmed by
+        assert [t["score"] for t in one["takes"]] == [4] and one["job_id"] == filmed["scenes"][0]["job_id"]
+        assert len(FakeDrawSwap.video) == 2 and looked["tokens"] == 920 and looked["error"] == ""
+        assert (looked["checking"], looked["scenes"][1]["status"]) == (0, "done")  # nothing else has changed
+        assert state.card.holder == ""
+        shown = [part["image_url"]["url"] for part in cloud.asked[0]["messages"][1]["content"][1:]]
+        assert len(shown) == 4 and "Лампа на столе" in cloud.asked[0]["messages"][1]["content"][0]["text"]
+
+        good = _until(hub, window.look_scene(film_id, 2)["film"]["id"], lambda f: f["status"] == "ready")
+        assert [(s["verdict"], s["proposed"]) for s in good["scenes"]] == [("reject", NO["prompt"]), ("ok", "")]
+        assert good["scenes"][1]["takes"][0]["score"] == 8
+
+        # «Стоп» while the director looks: at once, and the scene is as it was
+        window.look_scene(film_id, 1)
+        _until(hub, film_id, lambda f: f["checking"] == 1)
+        stopped = window.stop_film(film_id)["film"]
+        assert (stopped["status"], stopped["error"], stopped["checking"]) == ("ready", "", 0)
+        assert (stopped["scenes"][0]["verdict"], stopped["scenes"][0]["proposed"]) == ("reject", NO["prompt"])
+
+        # what cannot be looked at is said
+        assert hub.post(f"/v1/films/{film_id}/scenes/7/look").status_code == 404
+        window.update_scene(film_id, 2, {"prompt": "another scene"})  # stale: its clip is of the scene as it was
+        with pytest.raises(HubError, match="не снята"):
+            window.look_scene(film_id, 2)
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_look_may_only_mark_the_scenes_and_a_take_says_how_long_it_took(hub, monkeypatch):  # noqa: F811
+    """63.1г (DirectorIssues, problem 3): a strict look made a film three times as long to shoot, and the window
+    could say neither how long the retakes had taken nor leave them out. Now the film has a choice beside its
+    switch: the look films a bad take anew (as before) or only marks it - then nothing is filmed twice, the scene
+    says why its take is not good and what the look proposes, and the card stays the film's while a cloud director
+    looks. Each take says how long it took to film: the window adds up what the retakes cost."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    held, complete = [], state.judge.complete
+
+    async def watched(*args, **kwargs):
+        held.append(state.card.holder)
+        return await complete(*args, **kwargs)
+
+    monkeypatch.setattr(state.judge, "complete", watched)
+    no = json.dumps({**NO, "score": 4}, ensure_ascii=False)
+    cloud = SeeingCloud([no, '{"ok": true}', no, '{"ok": true}', '{"ok": true}'])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        film_id = _film_of(hub, PAIR, checks=True)
+        window.update_film(film_id, {"retakes": False})
+        window.shoot_film(film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert [v["prompt"] for v in FakeDrawSwap.video] == [s["prompt"] for s in PAIR]  # the old code: three takes
+        one = found["scenes"][0]
+        assert (one["status"], one["tries"], one["verdict"], one["reason"]) == ("done", 0, "reject", NO["reason"])
+        assert (one["prompt"], one["proposed"]) == (PAIR[0]["prompt"], NO["prompt"]) and found["error"] == ""
+        assert found["retakes"] is False and found["scenes"][1]["verdict"] == "ok"
+        assert held == ["studio", "studio"]  # a cloud's answer: the card stays the film's, as with retakes
+        assert all(t["took"] > 0 for s in found["scenes"] for t in s["takes"])
+
+        # the choice put back: a bad take is filmed anew, and both takes say how long they took
+        assert window.update_film(film_id, {"retakes": True})["film"]["retakes"] is True
+        window.shoot_film(film_id, 1)
+        again = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]
+        assert (again["tries"], again["verdict"], again["prompt"]) == (1, "ok", NO["prompt"])
+        assert len(again["takes"]) == 3 and all(t["took"] > 0 for t in again["takes"])
+
+        # a film begun says the choice at once; said nothing of it - the look films anew
+        made = window.new_film({"idea": "Ролик о лампе", "seconds": 15, "retakes": False})["film"]
+        assert made["retakes"] is False and window.new_film({"idea": "Ещё", "seconds": 15})["film"]["retakes"] is True
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_scene_is_written_anew_by_the_persons_wish_in_their_own_words(hub, monkeypatch):  # noqa: F811
+    """63.1д (DirectorIssues, recommendation И): a scene's description is English, for the video model - to change
+    the scene the person had to write English. Now they say what to change, in their own language, and the
+    director's model writes the scene anew: its description and what happens in it. The scene is stale then, as
+    after a change by hand - the scenes that go on from it too - and its description is the person's: the look does
+    not rewrite it. The director is told the film's idea, the scene as it is and the wish; an answer that is no
+    scene is asked once more; what did not come out is the film's error, and the scene stays; «Стоп» lets the
+    director go. No wish, no such scene, no director's model - refused in words."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    anew = {"words": "Лампа мигает дважды", "prompt": "The lamp blinks twice, then glows steadily; the camera holds"}
+    cloud = SeeingCloud(["I would make it blink.", json.dumps(anew, ensure_ascii=False)])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        film_id = _film_of(hub, PAIR)
+        window.shoot_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        wish = {"wish": "Пусть лампа мигнёт дважды"}
+
+        refused = hub.post(f"/v1/films/{film_id}/scenes/1/rewrite", json=wish)
+        assert refused.status_code == 422 and "Режиссёр" in refused.json()["detail"]  # the old code: 404, no such way
+        roles(hub, director="studio-cloud/eye")
+        began = hub.post(f"/v1/films/{film_id}/scenes/1/rewrite", json=wish)
+        assert began.status_code == 200, began.text
+        assert (began.json()["film"]["status"], began.json()["film"]["checking"]) == ("writing", 1)
+        with pytest.raises(HubError, match="фильм занят"):
+            window.rewrite_scene(film_id, 2, "Иначе")
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        one, two = found["scenes"]
+        assert (one["prompt"], one["words"]) == (anew["prompt"], anew["words"])
+        assert (one["status"], one["edited"], one["takes"], two["status"]) == ("stale", True, [], "stale")
+        assert (found["error"], found["checking"], found["tokens"]) == ("", 0, 2 * 920)
+        system, asked = cloud.asked[0]["messages"][0]["content"], cloud.asked[0]["messages"][1]["content"]
+        said = asked if isinstance(asked, str) else asked[0]["text"]
+        assert "Пусть лампа мигнёт дважды" in said and PAIR[0]["prompt"] in said and "Ролик о лампе" in said
+        assert "Begin with the motion" in system and '"prompt"' in system and '"words"' in system
+        assert "That is not the JSON" in cloud.asked[1]["messages"][-1]["content"]  # asked once more
+
+        # the director did not answer: the film says so, the scene stays as it was
+        monkeypatch.setattr(director, "WRITE_TIMEOUT_S", 0.5)
+        window.rewrite_scene(film_id, 2, "Пусть свет будет холоднее")
+        silent = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert silent["error"].startswith("сцена 2 не переписана")
+        assert silent["scenes"][1]["prompt"] == PAIR[1]["prompt"]
+
+        # «Стоп» lets the director go, with no error
+        monkeypatch.setattr(director, "WRITE_TIMEOUT_S", 120.0)
+        window.rewrite_scene(film_id, 2, "Пусть свет будет холоднее")
+        _until(hub, film_id, lambda f: f["checking"] == 2)
+        stopped = window.stop_film(film_id)["film"]
+        assert (stopped["status"], stopped["error"], stopped["checking"]) == ("ready", "", 0)
+
+        assert hub.post(f"/v1/films/{film_id}/scenes/1/rewrite", json={"wish": "   "}).status_code == 422
+        assert hub.post(f"/v1/films/{film_id}/scenes/9/rewrite", json=wish).status_code == 404
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_sound_switch_may_leave_the_filmed_scenes_to_be_filmed_anew(hub, monkeypatch):  # noqa: F811
+    """63.1ж (DirectorIssues, problem 13): «Со звуком» acts on the scenes filmed after it - a film switched to
+    silent kept its scenes with sound until each was filmed anew by hand. Now the switch may say so itself
+    (`reshoot`): the scenes filmed are stale then, their takes forgotten, the joined film too - «Продолжить» films
+    them as the switch says. Without it the scenes stay, as before; the switch not changed leaves them too."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    film_id = _film_of(hub, PAIR)
+    window.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready")
+    hub.app.state.db.call(lambda conn: director.update_film(conn, film_id, file="2026-11/film-x.mp4"))
+
+    kept = window.update_film(film_id, {"sound": False})["film"]  # as before: the scenes filmed stay
+    assert [s["status"] for s in kept["scenes"]] == ["done", "done"] and kept["sound"] is False
+    same = window.update_film(film_id, {"sound": False, "reshoot": True})["film"]  # nothing has changed: they stay
+    assert [s["status"] for s in same["scenes"]] == ["done", "done"] and same["file"] == "2026-11/film-x.mp4"
+    anew = window.update_film(film_id, {"sound": True, "reshoot": True})["film"]
+    assert [s["status"] for s in anew["scenes"]] == ["stale", "stale"]  # the old code: done - the word was not heard
+    assert (anew["sound"], anew["file"], [s["takes"] for s in anew["scenes"]]) == (True, "", [[], []])
+    window.shoot_film(film_id)  # «Продолжить» films them, as the switch says now
+    again = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert [s["status"] for s in again["scenes"]] == ["done", "done"] and len(FakeDrawSwap.video) == 4
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_scene_that_goes_on_does_not_show_the_frame_before_it_twice(hub, monkeypatch, tmp_path):  # noqa: F811
+    """63.1л (DirectorIssues, problem 7: «двоящийся кадр на стыке сцен»; measured on the stand's films of 2026-11,
+    cut to cut: at each joint of a «продолжение» the frames differed by a constant 1.2-1.4 where the scenes' own
+    frames differed by 2.7-5). A scene that goes on is given the last frame of the scene before and begins with it:
+    joined cut to cut, that picture stood for two frames at every such joint. Now the join looks at each such joint -
+    the clip's first frame against the frame it went on from - and leaves the repeated frame out: the film is that
+    one frame shorter, its sound's plan counts the scene so. A scene that begins with another picture is joined
+    whole; a film joined with a cross-fade is not looked at - the fade blends the two frames."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import BLUE, GREEN, ORANGE, _frames_of, _near, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    mid, plum = (200, 120, 40), (120, 30, 110)
+    clips = {
+        "a lamp": [ORANGE, mid, GREEN],  # the first scene ends on green ...
+        "it lights": [GREEN, plum, BLUE],  # ... the second goes on from that very frame ...
+        "it dims": [ORANGE, mid, GREEN],  # ... the third begins with another picture: the model moved at once
+    }
+    video = state.visual.video
+
+    async def filmed(spec, client):  # each scene's clip, as its video model would film it
+        FakeDrawSwap.filmed = animated_webp([_solid(c) for c in clips[spec["prompt"]]], 64, 64)
+        return await video(spec, client)
+
+    monkeypatch.setattr(state.visual, "video", filmed)
+    film_id = _film_of(hub, [
+        {"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25},
+        {"mode": "continue", "words": "Свет", "prompt": "it lights", "frames": 25},
+        {"mode": "continue", "words": "Гаснет", "prompt": "it dims", "frames": 25}])  # fmt: skip
+    window = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    window.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready")
+
+    def colours(name):
+        from PySide6.QtGui import QImage
+
+        (tmp_path / f"{name}.mp4").write_bytes(window.film_file(film_id))
+        frames = _frames_of(program, tmp_path / f"{name}.mp4", tmp_path / name)
+        return [(lambda p: (p.red(), p.green(), p.blue()))(QImage(str(f)).pixelColor(32, 32)) for f in frames]
+
+    window.join_film(film_id, 0)
+    assert _until(hub, film_id, lambda f: f["status"] == "ready")["error"] == ""
+    cut = colours("cut")
+    wanted = [ORANGE, mid, GREEN, plum, BLUE, ORANGE, mid, GREEN]  # green once: the old code - nine frames, twice
+    assert len(cut) == len(wanted) and all(_near(got, c) for got, c in zip(cut, wanted, strict=True)), cut
+
+
+def test_a_shooting_begun_says_who_else_holds_the_card(hub, monkeypatch):  # noqa: F811
+    """63.1з (DirectorIssues, recommendation Н2): the hub knows when another program holds the graphics card - a
+    game, another program's model - and a model's trial waits for it by name; a film's shooting and a video of the
+    Studio's began at once and said nothing, and the clip might not come out for want of memory. Now the answer to
+    «Снять» names that program and what it holds (`card`) - the window says it; the shooting begins all the same,
+    it is the person's to decide. Nobody else on the card - nothing is said."""
+    from tests.test_visual import CLIP_PLAN, _install, _wait
+
+    _install(hub, "film", LTX)
+    _install(hub, "clip", CLIP_PLAN)
+    state = hub.app.state
+    film_id = _film_of(hub, PAIR[:1])
+    other = {"kind": "model", "name": "llama-server", "gib": 15.8}
+    monkeypatch.setattr(state.card, "other", lambda: other)
+    began = hub.post(f"/v1/films/{film_id}/shoot")
+    assert began.status_code == 200 and began.json()["film"]["status"] == "filming"
+    assert began.json().get("card") == other  # the old code: no word of it
+    _until(hub, film_id, lambda f: f["status"] == "ready")
+    video = hub.post("/v1/visual/videos", json={"prompt": "it runs", "model": "clip", "seconds": 1})
+    assert video.status_code == 200 and video.json()["card"] == other
+    _wait(hub, video.json()["job"]["id"], "done")
+
+    monkeypatch.setattr(state.card, "other", lambda: None)
+    assert hub.post(f"/v1/films/{film_id}/shoot", json={"scene": 1}).json()["card"] is None
+    _until(hub, film_id, lambda f: f["status"] == "ready")
+    quiet = hub.post("/v1/visual/videos", json={"prompt": "it runs", "model": "clip", "seconds": 1})
+    assert quiet.json()["card"] is None
+    _wait(hub, quiet.json()["job"]["id"], "done")
 
 
 TRIO = [*PAIR, {"mode": "continue", "words": "Лампа гаснет", "prompt": "the lamp dims slowly", "frames": 25}]
