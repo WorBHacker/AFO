@@ -333,7 +333,7 @@ def test_a_window_drawn_by_the_processor_keeps_its_scene_when_hidden(qapp):  # n
 LIVE = """
 import json, os, sys, time
 os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
-from PySide6.QtCore import QMetaObject, QObject, QPoint, QPointF, QSettings, Qt, Slot
+from PySide6.QtCore import QMetaObject, QObject, QPoint, QPointF, QRectF, QSettings, Qt, Slot
 from app.ui import graphics
 found = graphics.found_adapters()
 warp = next(i for i, a in enumerate(found) if a["software"])
@@ -419,6 +419,46 @@ said["held"] = {"on": bool(side.property("held")), "lit": round(rim.property("li
                 "lines": [c.metaObject().className() for c in named("sidebarGrip").childItems()]}
 QTest.mouseMove(window, QPoint(700, 300))
 settle(0.5)
+# letters are drawn as curves, sharp, with no colour of the screen's points at their sides (Д15.7): over the title's
+# words no point's channels are far apart - the cream's own 17, the ground's 10; the old way's fringe: over 100
+from PySide6.QtQuick import QQuickWindow
+title = named("titleWords")
+box = title.mapRectToScene(QRectF(0, 0, 150, title.height())).toAlignedRect()
+shot = window.grabWindow()
+said["letters"] = [QQuickWindow.textRenderType().name,
+                   max(max(c) - min(c) for c in (shot.pixelColor(x, y).getRgb()[:3]
+                                                 for x in range(box.left(), box.right())
+                                                 for y in range(box.top(), box.bottom())))]
+# a button is a bead of glass (Д15.7): the input's «Параметры» - the light along its rim, up, against its fill
+chip = named("chatParams")
+at = chip.mapRectToScene(QRectF(0, 0, chip.width(), chip.height()))
+def lightness(x, y):
+    return shot.pixelColor(int(x), int(y)).lightness()
+said["beads"] = [sum(1 for o in window.findChildren(QObject) if o.objectName() == "beadGlass"),
+                 max(lightness(at.left() + 16 + i, at.top() + j) for i in range(8) for j in range(2))
+                 - lightness(at.left() + 16, at.center().y())]
+# what scrolls goes out softly at the edge it scrolls under (Д15.7): a white list of 800 points in a room of 200 - at
+# its start its top is whole and its bottom fades; scrolled on, its top fades too; its middle stays
+from PySide6.QtCore import QUrl
+from PySide6.QtQml import QQmlComponent
+from app.ui.main import QML_DIR
+rows = QQmlComponent(quick.engine)
+rows.setData(b'import QtQuick\\nimport "' + QUrl.fromLocalFile(str(QML_DIR)).toString().encode() + b'"\\n'
+             b'Flickable { id: rows; x: 700; y: 300; z: 1000; width: 120; height: 200; contentHeight: 800; clip: true;'
+             b' layer.enabled: Theme.effects; layer.effect: EdgeFade { scrolled: rows }'
+             b' Rectangle { width: 120; height: 800; color: "#ffffff" } }', QUrl())
+scrolled = rows.create()
+scrolled.setParentItem(window.contentItem())
+settle(0.5)
+def column():
+    seen = window.grabWindow()
+    return [seen.pixelColor(760, 300 + down).lightness() for down in (1, 100, 198)]
+said["fade"] = [column()]
+scrolled.setProperty("contentY", 300)
+settle(0.4)
+said["fade"].append(column())
+scrolled.setParentItem(None)
+settle(0.2)
 # the input's card (Д11): liquid glass lights its rim - its top edge against the glass 14 points in
 glassed = named("composer").findChild(QObject, "liveGlass")
 said["rims"] = sum(1 for o in window.findChildren(QObject) if o.objectName() == "liquidRim")
@@ -556,7 +596,13 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     the work area stay opaque; WM_NCACTIVATE reaches Windows (else it draws an inactive window's grey) - and as an
     active window's even when the window goes behind: seen live 2026-12-10, the glass of a window behind was a flat
     grey, and held for active it shows the desktop on -; its glass goes dark and light with the theme. On the old code:
-    an opaque window, no backdrop."""
+    an opaque window, no backdrop.
+    Д15.7 (the user, 2026-12-10, at 2560×1440 and 100 %: «какой-то синий линия у одной вершены слова afo», «вся
+    программа… как буд-то низко разрешение», «нужно стеклянная кнопки как у мака», «нужно плавный уход в верх а не
+    резкий»): letters are drawn as curves - no colour at their sides (the old way: red and blue over 100 of 255
+    apart); a button is a bead of glass, the light along its rim well brighter than its fill (the old hairline: +15);
+    what scrolls fades out at the edge it scrolls under and is whole at an end it stands at (the old code cut it
+    straight)."""
     done = subprocess.run([sys.executable, "-c", LIVE], cwd=PROJECT_ROOT, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
@@ -583,6 +629,13 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     assert over_chat and chat_bottom >= card_bottom, said
     assert said["rims"] >= 1 and said["rim_lit"] >= 90, said  # the rim's light: +234 of 765 at its brightest
     assert said["menu_edge"], said
+    way, fringe = said["letters"]
+    assert way == "CurveTextRendering" and fringe <= 45, said["letters"]
+    beads, rim_light = said["beads"]
+    assert beads >= 2 and rim_light >= 40, said["beads"]
+    (top, middle, bottom), (top_on, middle_on, bottom_on) = said["fade"]
+    assert top >= 250 and middle >= 250 and bottom <= 120, said["fade"]  # at its start: whole at the top
+    assert top_on <= 120 and middle_on >= 250 and bottom_on <= 120, said["fade"]  # scrolled on: soft at both
     assert said["warnings"] == []
 
 
@@ -644,11 +697,8 @@ quick.controller.openUi("settings-look")
 settle(2, lambda: win.property("opened"))
 settle(1.2)  # its spring, the lens settling
 glass = win.property("background").findChild(QObject, "liveGlass")
-composer = named("composer").findChild(QObject, "liveGlass")
-lying = composer.property("words").toVariant() if composer is not None else []
 said = {"api": window.rendererInterface().graphicsApi().name, "glass": glass is not None,
-        "mask": glass is not None and glass.findChild(QObject, "liquidWords") is not None,
-        "composer_words": len(lying or [])}
+        "masks": [o.objectName() for o in window.findChildren(QObject) if o.objectName() == "liquidWords"]}
 x0, y0, w, h = (win.property(k) for k in ("x", "y", "width", "height"))
 shot = window.grabWindow()
 # every word on the settings window over the white: its ink, and the glass round it - the median of the half of its
@@ -680,6 +730,13 @@ for item in drawn(win.property("contentItem")):
     ground = [sorted(p[i] for p in far)[len(far) // 2] for i in (1, 2, 3)]
     words.append([item.property("text")[:40], ink.name(), "#%02x%02x%02x" % tuple(ground)])
 said["words"] = words
+# one glass under words and between them (Д15.7): just left of the window's own title, «Настройки», as where nothing
+# lies - the old glass was denser under its words than between them
+named_so = next(i for i in drawn(win.property("contentItem"))
+                if i.inherits("QQuickText") and i.property("text") == "Настройки")
+at = named_so.mapToScene(QPointF(-5, named_so.height() / 2)).toPoint()
+c = shot.pixelColor(at)
+said["by_a_word"] = c.red() + c.green() + c.blue()
 # where nothing lies - under the page's last card, well in from the edge: 60 % of the white and 10 %
 spot = QPoint(int(x0 + w - 40), int(y0 + h - 20))
 said["free"] = []
@@ -755,14 +812,16 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     """Design.md, Д13 (the user's word, 2026-12-09: «нет отражения, нет изгибания света… как у Mac»; «не настолько
     прозрачным, чтобы текста не было видно… где-то 30–40 %», a slider): drawn by graphics, the settings window over a
     white work area - the brightest that can lie under its dark glass. At 60 % every word on it reads at 4.5:1 against
-    the glass round it: where words lie the glass holds its brightness in the band. Where nothing lies it shows the
-    slider's share of what is under it - at 60 % far brighter over the white than at 10 %. With the mouse beside its
-    right edge, away from the light up and to the left, the rim there lights up. The menus', windows' and the input's
-    glass each knows what lies on it (its words' mask; the input - its files, its text, its buttons). Its edge bends
-    gently and brings no colour out of what lies under it (the user, 2026-12-10: «искажение очень сильное… текст
-    искажается радужно»): black and white lines under its bottom edge stay black, white and grey there. On the old
-    code: the glass as dense at 60 % as ever, no mask, the rim the same wherever the mouse is, the edge turning what is
-    under it over and into a rainbow.
+    the glass round it: the glass holds its brightness in the band. It shows the slider's share of what is under it -
+    at 60 % brighter over the white than at 10 %. With the mouse beside its right edge, away from the light up and to
+    the left, the rim there lights up. Its edge bends gently and brings no colour out of what lies under it (the user,
+    2026-12-10: «искажение очень сильное… текст искажается радужно»): black and white lines under its bottom edge stay
+    black, white and grey there. On the old code: the glass as dense at 60 % as ever, the rim the same wherever the
+    mouse is, the edge turning what is under it over and into a rainbow.
+    Д15.7 (the user, 2026-12-10: under the words and icons of the search window «какой-то матовое поверхность нужно
+    это убрать нужно сделать чистым»): the glass no longer knows where words lie on it - no mask of them is made -
+    and is one glass under them and between them: beside the settings' own title it is as bright as where nothing
+    lies (the glass of Д13: 100 of 765 apart over the white).
     Д15.2 (the shots of 2026-12-10: the conversation's words were read through a menu between its own rows): what lies
     under the glass is taken at a quarter of its points and blurred hard - bars as tall as a line of words, black and
     white, under a question's glass leave its brightness all but even (21 of 765; the glass of Д13: 61)."""
@@ -772,15 +831,17 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
                           encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
     said = json.loads(done.stdout.strip().splitlines()[-1])
-    assert said["api"] == "Direct3D11" and said["glass"] and said["mask"] and said["composer_words"] == 3, said
+    assert said["api"] == "Direct3D11" and said["glass"] and said["masks"] == [], said
     assert len(said["words"]) >= 10, said
     for text, ink, ground in said["words"]:
         assert contrast(ink, ground) >= 4.5, (text, ink, ground, round(contrast(ink, ground), 2))
     sixty, ten = said["free"]
-    # the white under it is seen as dimmed as it is beside the window: about +40 of 255 a channel at 60 % against 10 %,
-    # and at 60 % no brighter than the dimmed white beside the window - bare, it showed through as light spots
-    assert sixty - ten >= 100, said["free"]
+    # the white under it shows - more of it at 60 % than at 10 % - as far as the band lets: no brighter than 55 of 255
+    # a channel, and no brighter than the dimmed white beside the window (bare, it showed through as light spots)
+    assert sixty - ten >= 15 and sixty <= 3 * 56, said["free"]
     assert sixty <= said["beside"] + 30, (said["free"], said["beside"])
+    # one glass under words and between them: beside the window's title as where nothing lies (the old glass: 100 apart)
+    assert abs(said["by_a_word"] - sixty) <= 15, (said["by_a_word"], sixty)
     near, far = said["rim"]
     assert near - far >= 40, said["rim"]
     rim, bend = said["lens"]  # at most 1.8 times larger at the very edge, never turned over (Д13.7)

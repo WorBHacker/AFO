@@ -16150,7 +16150,8 @@ def test_a_refused_term_of_keeping_goes_back_and_the_bounds_are_said(qapp):
         wait_until(lambda: not app.bg.busy and app.retention and days.property("text") == "90")
         bounds = quick.window.findChild(QObject, "retentionBounds").property("text")
         low, high = (f"{gb:g}".replace(".", ",") for gb in MAX_GB)
-        assert bounds == f"можно: от {DAYS[0]} до {DAYS[1]} дней, от {low} до {high} ГБ"
+        years = DAYS[1] // 365
+        assert bounds == f"Срок: от {DAYS[0]} до {DAYS[1]} дней (до {years} лет). Предел: от {low} до {high} ГБ"
         click(quick.window, days)
         typed(quick.window, [SELECT_ALL, Qt.Key.Key_3, Qt.Key.Key_Tab])  # on to the size's field
         wait_until(lambda: not app.bg.busy and ("refused", 3, 2.0) in client.log)
@@ -17847,11 +17848,11 @@ def test_a_button_shows_it_is_pressed(qapp):
         at = QPoint(round(middle.x()), round(middle.y()))
         QTest.mouseMove(quick.window, at)
         drawn()
-        hovered = button.property("background").property("color")
+        hovered = button.property("background").property("tone")
         QTest.mousePress(quick.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
         drawn()
         assert button.property("down")
-        assert button.property("background").property("color") != hovered, "pressed looks as under the mouse"
+        assert button.property("background").property("tone") != hovered, "pressed looks as under the mouse"
         away = button.mapToScene(QPointF(button.width() / 2, -40))
         QTest.mouseMove(quick.window, QPoint(round(away.x()), round(away.y())))
         QTest.mouseRelease(quick.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
@@ -18472,7 +18473,7 @@ def test_a_main_button_that_waits_for_words_stays_bright_and_puts_the_cursor_the
         window.grabWindow()
         accent = QColor(palette.current().accent_fill)
         assert draw.property("enabled") and draw.property("opacity") == 1
-        assert draw.property("background").property("color") == accent  # bright while it waits
+        assert draw.property("background").property("tone") == accent  # bright while it waits
         click(window, draw)
         wait_until(lambda: prompt.property("activeFocus"))
         assert client.visual_calls == []  # the cursor in the field, nothing drawn
@@ -18486,7 +18487,7 @@ def test_a_main_button_that_waits_for_words_stays_bright_and_puts_the_cursor_the
         send = next(b for b in window.findChildren(QObject) if b.metaObject().className().startswith("PlainButton")
                     and b.property("iconName") == "send" and b.property("visible"))  # fmt: skip
         assert not send.property("enabled") and send.property("opacity") == 1
-        assert send.property("background").property("color") == QColor(qml_colour(palette.current().item_hover))
+        assert send.property("background").property("tone") == QColor(qml_colour(palette.current().item_hover))
         assert quick.warnings == []
     finally:
         quick.close()

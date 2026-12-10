@@ -202,3 +202,16 @@ def test_the_hubs_refusals_in_plain_words():
         assert plain(back) == "the model did not start with the new settings — the earlier settings are back"
     finally:
         i18n.set_language("ru")
+
+
+def test_an_install_says_what_of_it_was_on_the_disk_before_it_began():
+    """Д15.7 (the user, 2026-12-10: «при нажатие на установить оно магическим образом полняется на 50 процентов»): an
+    install whose encoder and VAE another model already keeps begins at more than half - its line says why: «… уже
+    было на диске». One with nothing there says nothing of it."""
+    job = {"id": "j", "status": "downloading", "percent": 57.0, "done_bytes": 5_070_000_000,
+           "total_bytes": 8_900_000_000, "speed": 0, "plan": {"had_bytes": 5_070_000_000}}  # fmt: skip
+    line = install_view.job_state(job)["line"]
+    assert line.startswith("57 % · ") and line.endswith(f" · {install_view.gb(5_070_000_000)} уже было на диске")
+    assert "уже было" in install_view.job_state({**job, "status": "paused"})["line"]
+    for plan in ({}, {"had_bytes": 0}, None):
+        assert "уже было" not in install_view.job_state({**job, "plan": plan})["line"]

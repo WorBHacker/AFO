@@ -1481,7 +1481,10 @@ def test_a_picture_familys_encoder_and_vae_are_one_copy_for_its_models(hub, monk
     """47.3: picture models of one family share their encoder and VAE - the same repository, path and sha256. A new
     install takes the file where an earlier install keeps it (the four sets' own folders too) and downloads only its
     own model; one with nobody to take from downloads them into `pictures/_shared`. Removing a model deletes a shared
-    file only when no other install names it - counted from the installs, not kept in a counter."""
+    file only when no other install names it - counted from the installs, not kept in a counter.
+    Д15.7 (the user, 2026-12-10: «при нажатие на установить оно магическим образом полняется на 50 процентов»): what
+    of an install lay on the disk before its first byte came is written into its plan, `had_bytes` - the window says
+    it beside the percent. The first of a family: nothing; the next one: the encoder and the VAE."""
     monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
     catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
     catalog["pictures"] = [DRAW, {**DRAW, "id": "best", "tier": "quality", "name": "Best"}]
@@ -1500,11 +1503,17 @@ def test_a_picture_familys_encoder_and_vae_are_one_copy_for_its_models(hub, monk
     def parts(job: dict) -> list:
         return [(f["role"], f.get("at")) for f in job["files"] if f["role"] != "engine"]
 
+    def own(job: dict) -> int:  # its files but the engine: that one is the first install's to fetch, the next has it
+        return sum(f["size"] for f in job["files"] if f["role"] != "engine")
+
     draw = install("draw")  # nobody to take from: one copy for the family
     assert parts(draw) == [("diffusion-model", None), ("llm", str(words)), ("vae", str(vae))]
     assert vae.read_bytes() == PICTURES["test/Vae"]["split_files/vae/vae.safetensors"]
+    assert draw["plan"]["had_bytes"] == 0  # nothing of it was there
     best = install("best")
     assert parts(best) == parts(draw) and best["percent"] == 100.0
+    kept = words.stat().st_size + vae.stat().st_size
+    assert 0 < kept < own(best) and best["plan"]["had_bytes"] - kept in (0, best["total_bytes"] - own(best))
     assert sorted(p.name for p in (pictures / "best").iterdir()) == ["draw-Q4_0.gguf"]  # only its own model came
     command = lc.model_view(hub.config.read_text(encoding="utf-8"), "best")["command"]
     assert f'--llm "{words.as_posix()}"' in command and f'--vae "{vae.as_posix()}"' in command

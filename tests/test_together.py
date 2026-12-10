@@ -3646,7 +3646,8 @@ def test_a_found_model_clicked_in_the_search_shows_its_variants_to_install(insta
         assert wait_for(installs, film["id"], "done", "failed")["status"] == "done"
 
         # a set with a card among «Рисовать» - its own repository's variants too, the card's variant the card's install
-        click(window, item_saying(body, "Назад"))
+        assert item_saying(body, "Назад") is None  # one way back: the arrow by the title (Д15.7)
+        click(window, item_named(body, "sheetBack"))
         wait_until(lambda: view.repoName == "")
         click(window, item_saying(body, "Рисовать"))
         wait_until(lambda: not view.searching and any(r["repo"] == FOUND_DRAW["id"] for r in view.found), timeout=10)
@@ -3728,7 +3729,7 @@ def test_a_found_picture_model_says_what_goes_on_the_card_and_what_into_memory(i
             f"на видеокарте ≈ {gb(41_000)}, в памяти компьютера ≈ {gb(90_000)} — быстро (по расчёту, не проверялась) "
             f"· скачается ≈ {gb(41_000 + 90_000)}")  # fmt: skip
         assert item_saying(body, words["Film distilled · Q4_0"]) is not None
-        click(window, item_saying(body, "Назад"))
+        click(window, item_named(body, "sheetBack"))  # back to the list: the arrow by the title (Д15.7)
         wait_until(lambda: view.repoName == "")
 
         # a checked family whose model does not fit the card: all of it in the computer's memory, no «по расчёту»
@@ -3885,7 +3886,7 @@ def test_a_part_closed_on_hugging_face_is_said_before_anything_downloads(install
 
         # the token of an account that accepted the terms: the note goes, the install goes to the end
         token["now"] = "hf_good"
-        click(window, item_saying(body, "Назад"))
+        click(window, item_named(body, "sheetBack"))  # back to the list: the arrow by the title (Д15.7)
         wait_until(lambda: view.repoName == "")
         click(window, item_saying(body, FOUND_FILM["id"]))
         wait_until(lambda: view.repoName == FOUND_FILM["id"] and view.variants and not view.repoLoading, timeout=10)

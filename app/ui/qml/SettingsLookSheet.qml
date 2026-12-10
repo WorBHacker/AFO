@@ -57,13 +57,10 @@ SettingsPage {
             hint: Theme.effects ? qsTr("%1 % — сквозь стекло видно то, что под ним").arg(Theme.glass)
                                 : qsTr("Только когда окно рисует видеокарта")
             more: qsTr("Стекло панели, меню, окон и поля ввода живое, когда окно рисует видеокарта («Отрисовка → Видеокарта»). Сквозь левую панель в Windows 11 виден рабочий стол. Основной текст читается при любой прозрачности.")
-            Slider {
-                id: glassShare
+            GlassSlider {
                 objectName: "glass"
                 enabled: Theme.effects
-                opacity: enabled ? 1 : 0.45
                 implicitWidth: 200
-                implicitHeight: 28
                 from: Theme.glassBounds.from
                 to: Theme.glassBounds.to
                 stepSize: Theme.glassBounds.step
@@ -71,33 +68,6 @@ SettingsPage {
                 value: Theme.glass
                 onMoved: App.setGlass(Math.round(value))
                 Accessible.name: qsTr("Прозрачность стекла")
-                background: Item {
-                    x: glassShare.leftPadding
-                    y: glassShare.topPadding + (glassShare.availableHeight - height) / 2
-                    width: glassShare.availableWidth
-                    height: 4
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: height / 2
-                        color: Theme.p.hairline_strong
-                    }
-                    Rectangle {
-                        width: glassShare.visualPosition * parent.width
-                        height: parent.height
-                        radius: height / 2
-                        color: Theme.p.accent_fill
-                    }
-                }
-                handle: Rectangle {
-                    x: glassShare.leftPadding + glassShare.visualPosition * (glassShare.availableWidth - width)
-                    y: glassShare.topPadding + (glassShare.availableHeight - height) / 2
-                    width: glassShare.pressed || glassShare.hovered ? 16 : 14
-                    height: width
-                    radius: width / 2
-                    color: Theme.dark ? Theme.p.text_soft : Theme.p.segment_on
-                    border.color: Theme.p.hairline_strong
-                    Behavior on width { NumberAnimation { duration: Theme.move.fast } }
-                }
             }
         }
         // less motion (Д1.5) by the person's word: at once, the window is not opened again

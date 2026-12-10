@@ -249,13 +249,12 @@ class Theme(QObject):
 
     @Property(int, notify=glassChanged)
     def glass(self) -> int:
-        """Liquid glass's see-through where no words lie on it, in % (Design.md, Д13): GLASS_MIN to GLASS_MAX."""
+        """Liquid glass's see-through, in % (Design.md, Д13): GLASS_MIN to GLASS_MAX."""
         return self._glass
 
     @Property(list, notify=changed)
     def glassBand(self) -> list:
-        """Where words lie on liquid glass its brightness, in linear light, is held within [low, high]
-        (palette.liquid_band)."""
+        """Liquid glass's brightness, in linear light, is kept within [low, high] all over it (palette.liquid_band)."""
         return list(palette.current().liquid_band)
 
     @Property(float, notify=changed)
@@ -263,10 +262,15 @@ class Theme(QObject):
         """Liquid glass's own light at its top (palette.liquid_sheen, Д15.2)."""
         return palette.current().liquid_sheen
 
-    @Property(float, constant=True)
-    def glassVivid(self) -> float:
-        """How many times as colourful what shows through liquid glass is (palette.LIQUID_VIVID, Д15.2)."""
-        return palette.LIQUID_VIVID
+    @Property(float, notify=changed)
+    def glassGleam(self) -> float:
+        """The light liquid glass's edge catches (palette.liquid_gleam, Д15.7)."""
+        return palette.current().liquid_gleam
+
+    @Property(float, notify=changed)
+    def beadGleam(self) -> float:
+        """The light along the rim of a bead of glass - a button, a knob (palette.bead_gleam, Д15.7)."""
+        return palette.current().bead_gleam
 
     @Property("QVariantMap", constant=True)
     def glassBounds(self) -> dict:

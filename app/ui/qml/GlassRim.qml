@@ -52,7 +52,7 @@ Item {
         readonly property size extent: Qt.size(width, height)
         readonly property real radius: rim.radius
         readonly property real glow: Theme.gap.md
-        readonly property real strength: Theme.p.dark ? 0.32 : 0.9
+        readonly property real strength: Theme.p.dark ? 0.42 : 0.9
         readonly property color light: "#ffffff"
         readonly property point pointer: rim.beam ? rim.beamAt
                                          : rim.follower ? rim.mapFromItem(rim.scope || rim, rim.follower.point.position)
@@ -61,7 +61,9 @@ Item {
         Behavior on lit { NumberAnimation { duration: Theme.move.normal } }
         property real wide: rim.beam ? 1 : 0
         Behavior on wide { NumberAnimation { duration: Theme.move.normal } }
-        readonly property real tinted: 0.45
+        // a little of the colour under the rim: more of it drew those colours again along the whole edge - «радужное
+        // переливание» (the user, 2026-12-10)
+        readonly property real tinted: 0.15
         readonly property var seen: rim.seen
         fragmentShader: "shaders/rim.frag.qsb"
     }

@@ -48,30 +48,29 @@ AbstractButton {
     // fill lighter at the top than at the bottom - the ordinary one see-through over what it lies on, the main one
     // lavender glass; `color` is what its state lays on that, as before. Under the mouse or held down the ordinary
     // one is lit evenly: with the bottom's shade under the state's tint a «dangerous» one's words fell below 4.5:1.
-    // A quiet one is words alone at rest - glass only under the mouse. The processor draws it too: two colours, no
-    // shader
-    background: Rectangle {
+    // A quiet one is words alone at rest - glass only under the mouse.
+    // Д15.7 (the user, 2026-12-10: «нужно стеклянная кнопки как у мака… у нас всё матовая»): a bead of glass (Bead.qml)
+    // - a capsule; drawn by graphics, the light runs along its rim, brightest up and to the left, brighter under the
+    // mouse. The processor draws the two colours and the hairline, no shader
+    background: Bead {
         id: ground
-        radius: Theme.radius.md
         // held down, the glass gives way under the finger - its shape alone, the words stand (Д15.4); less motion
         // asked - it stays
         scale: button.down && !Theme.still ? 0.96 : 1
-        color: button.primary
+        readonly property color tone: button.primary
                ? (!button.enabled ? Theme.p.item_hover
                   : button.down ? Qt.darker(Theme.p.accent_hover, 1.15) : button.hovered ? Theme.p.accent_hover : Theme.p.accent_fill)
                : (button.down ? Theme.p.item_selected : button.hovered ? Theme.p.item_hover : "transparent")
         readonly property bool glass: button.primary || button.kind !== "quiet" || button.hovered || button.down
-        readonly property color upper: button.primary ? color : Qt.tint(Theme.p.glass_button, color)
-        readonly property color lower: button.primary ? Qt.darker(color, 1.14)
+        readonly property color upper: button.primary ? tone : Qt.tint(Theme.p.glass_button, tone)
+        readonly property color lower: button.primary ? Qt.darker(tone, 1.14)
                                        : button.hovered || button.down ? upper : Theme.p.glass_button_low
-        gradient: glass ? fill : null
-        border.color: button.primary || button.kind === "quiet" ? "transparent"
-                      : button.kind === "danger" ? Theme.p.error_line : Theme.p.hairline_strong
-        Gradient {
-            id: fill
-            GradientStop { position: 0; color: ground.upper }
-            GradientStop { position: 1; color: ground.lower }
-        }
+        fill: glass ? upper : "transparent"
+        low: glass ? lower : "transparent"
+        edge: button.primary || button.kind === "quiet" ? "transparent"
+              : button.kind === "danger" ? Theme.p.error_line : Theme.p.hairline_strong
+        light: button.kind === "danger" ? Theme.p.error : "#ffffff"
+        lit: button.hovered
     }
     contentItem: Item {
         Row {

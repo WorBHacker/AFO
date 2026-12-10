@@ -129,6 +129,4 @@ Item {
             onClicked: Window.window.close()
         }
     }
-
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.p.hairline }
 }

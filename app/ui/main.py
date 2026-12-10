@@ -98,6 +98,18 @@ def native_frame_touches(window: QWindow, *, glass: bool = False, dark: bool = T
         log.info("no DWM window touches (%s)", exc)
 
 
+def crisp_text() -> None:
+    """A window drawn by graphics draws its letters as curves, on the card itself (Design.md, Д15.7). Qt Quick's usual
+    way there - letters from a small ready picture of each (a distance field) - is soft at a screen's own 100 %, and it
+    smooths them by the screen's coloured points: a blue line down the left of each letter, a red one down its right,
+    worst over a see-through panel. The user, 2026-12-10, at 2560×1440 and 100 %: «какой-то синий линия у одной вершены
+    слова afo», «вся программа… как буд-то низко разрешение… вижу HD графику». Measured on Direct3D with the window's
+    own font: the letters' edges 13 % sharper, no colour at them (red and blue 126 of 255 apart before, 9 now - the
+    cream's own). Windows' own letters (as the processor's window draws them) keep the coloured edges - Qt takes no
+    word against them there. Before the first window is made."""
+    QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.CurveTextRendering)
+
+
 def see_through_surface() -> None:
     """The desktop under the side panel (Д15.1): the window's surface keeps its alpha - Qt then shows it through
     DirectComposition. Set before the window is made."""
@@ -215,6 +227,8 @@ class QuickApp:
         context.setContextProperty("StartHidden", hidden)
         if self.theme.systemGlass:  # the desktop under the side panel (Д15.1): a see-through window
             see_through_surface()
+        if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics: letters as curves, sharp (Д15.7)
+            crisp_text()
         self.engine.load(str(QML_DIR / "Main.qml"))
         roots = self.engine.rootObjects()
         if not roots:

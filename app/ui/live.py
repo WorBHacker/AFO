@@ -174,6 +174,11 @@ class Live(QObject):
     def frames(self, name: str) -> int:
         return DRAWINGS[name].frames if name in DRAWINGS else 1
 
+    @Property(float, constant=True)
+    def orbRoom(self) -> float:
+        """The orb's picture in its own squares (ORB_ROOM): WorkOrb.qml lays it so, the orb in its middle."""
+        return ORB_ROOM
+
     @Slot(str, result=int)
     def still(self, name: str) -> int:
         return DRAWINGS[name].still if name in DRAWINGS else 0
@@ -185,11 +190,16 @@ class Live(QObject):
 # and the mark under it (a camera, a picture) are made of particles - the user's word: «проценты… и значок камеры нужно
 # сделать из этих маленьких частиц». A figure that changes gathers from the ball's points (`more`: how far, 0-20, and
 # the percent before); the ones that stay, stay. The particles answer the mouse: near the cursor they give way, a press
-# throws them out and they spring back. A model loading - no percent: a ring circles, the mark in it. It did not come
-# out: the points settle at the bottom. Each colour's points are drawn by one call (drawPoints with a round pen).
+# opens them wider there - where the cursor is - and they spring back (the user, 2026-12-10: «при наведение и нажатие
+# оно раскрывается не тому адрессу» - a press threw them out from the ball's middle, wherever the cursor was). A model
+# loading - no percent: a ring circles, the mark in it. It did not come out: the points settle at the bottom. Each
+# colour's points are drawn by one call (drawPoints with a round pen).
+# The picture is ORB_ROOM times the orb's own square, the orb in its middle (WorkOrb.qml lays it so): the points the
+# mouse moves fly past the orb's square and were cut at its edge - «при расширение оно как будто в рамке».
 
 ORB_TURN = 360  # frames of one turn: twelve seconds at the orb's 30 a second
-ORB_RADIUS = 0.36  # of the square: room round the ball for the points that stray and the ones the mouse throws out
+ORB_ROOM = 1.5  # the picture's side in the orb's own squares
+ORB_RADIUS = 0.36 / ORB_ROOM  # of the picture's side: 0.36 of the orb's square, as it was
 ORB_SHELL = (1800, 3600)  # points of the ball: the processor draws the window, graphics draw it
 ORB_INSIDE = (600, 1200)
 ORB_STRAYS = 60
@@ -246,7 +256,7 @@ def _strays() -> tuple[tuple[float, float, float, float], ...]:
 
 def _pitch(side: int) -> float:
     """The particles' spacing in the figures and the mark: a dot and a gap."""
-    return side / 200 * 2.7
+    return side / (200 * ORB_ROOM) * 2.7
 
 
 def _sampled(path: QPainterPath, pitch: float) -> list[tuple[float, float]]:
@@ -348,10 +358,10 @@ def orb(
     """`level`: the work's percent 0-100; LOADING - the particles circle inside; FAILED - the points settled at the
     bottom. colours: the points, the lit edge and the figures (the error's colour, failed). `more`: the figures gathered
     (0-20), the percent before (or -1), the mark ("video" 1, "image" 2, none 0), the cursor's place in hundredths of the
-    square (x, y; -1 - not over it), the press thrown (0-20)."""
+    picture (x, y; -1 - not over it), the press thrown (0-20). `side`: the picture's - ORB_ROOM of the orb's square."""
     gathered, before, mark, aim_x, aim_y, thrown = (tuple(more) + (GATHERED, -1, 0, -1, -1, 0)[len(more) :])[:6]
     dot, lit = colours[0], colours[1] if len(colours) > 1 else colours[0]
-    middle, unit = side / 2, side / 200  # the dots' widths are for an orb of 200 pixels
+    middle, unit = side / 2, side / (200 * ORB_ROOM)  # the dots' widths are for an orb of 200 pixels
     radius = side * ORB_RADIUS * (1 + 0.02 * math.sin(2 * math.pi * frame / 90))  # it breathes every three seconds
     shell = _shell(ORB_SHELL[_effects()])
     if level == FAILED:  # settled: a low heap at the bottom, dim
@@ -365,22 +375,21 @@ def orb(
         _points(painter, heap, _mixed(dot, dot, 0, 0.45), 1.2 * unit)
         return
 
-    # the mouse: near the cursor the points give way; a press throws them out from the middle
-    reach = radius * 0.5
+    # the mouse: near the cursor the points give way; a press opens them wider there, each thrown its own way off.
+    # A press with no cursor over the orb (a finger): from the ball's middle
+    thrown_by = max(0, thrown) / 20
+    reach = radius * (0.5 + 0.7 * thrown_by)
     aim = (side * aim_x / 100, side * aim_y / 100) if aim_x >= 0 and aim_y >= 0 else None
-    throw = max(0, thrown) / 20 * radius * 0.45
+    if aim is None and thrown_by:
+        aim = (middle, middle)
 
     def moved(x: float, y: float, i: int) -> QPointF:
-        if throw:
-            dx, dy = x - middle, y - middle
-            far = math.hypot(dx, dy) or 1.0
-            push = throw * (0.55 + 0.45 * ((i * 2654435761) % 997) / 997)
-            x, y = x + dx / far * push, y + dy / far * push
         if aim is not None:
             dx, dy = x - aim[0], y - aim[1]
             far = math.hypot(dx, dy)
             if far < reach:
-                push = (1 - far / reach) ** 2 * radius * 0.24
+                own = 0.55 + 0.45 * ((i * 2654435761) % 997) / 997
+                push = (1 - far / reach) ** 2 * radius * (0.24 + 0.6 * thrown_by * own)
                 far = far or 1.0
                 x, y = x + dx / far * push, y + dy / far * push
         return QPointF(x, y)
@@ -615,12 +624,22 @@ class CubeLayer:
     vertices: list[QPointF]
 
 
-def _cube(ms: float, side: int, scale: float = 1.0) -> tuple[float, QPointF, list[CubeLayer]]:
-    """The cube and its echoes at `ms`, front (0) to back; how near (0-1) and where the middle is."""
+LEAN_YAW, LEAN_PITCH, LEAN_SHIFT, LEAN_ECHO = 0.6, 0.45, 0.03, 0.12  # the cube after the mouse: radians, of the side
+
+
+def _cube(
+    ms: float, side: int, scale: float = 1.0, lean: tuple[float, float] = (0.0, 0.0), pressed: float = 0.0
+) -> tuple[float, QPointF, list[CubeLayer]]:
+    """The cube and its echoes at `ms`, front (0) to back; how near (0-1) and where the middle is. `lean`: where the
+    mouse is from the square's middle, -1..1 each way - the cube turns its front after it (the echoes each a little
+    less: they trail) and shifts a little that way; `pressed`, 0-1: held down, it comes near. The user's word,
+    2026-12-10: «у куба нет интерактивности» - their own files have none, their answer: it turns after the mouse."""
     n = _nearness(ms)
+    n += (1 - n) * min(1.0, max(0.0, pressed))
     focal = FOCAL * side * scale
     middle = QPointF(
-        side / 2 + 0.015 * side * _swing("sway_x", ms), side / 2 + 0.015 * side * _swing("sway_y", ms, 1.3)
+        side / 2 + 0.015 * side * _swing("sway_x", ms) + LEAN_SHIFT * side * lean[0],
+        side / 2 + 0.015 * side * _swing("sway_y", ms, 1.3) + LEAN_SHIFT * side * lean[1],
     )
     roll = math.radians(20) * _swing("roll", ms)
     cr, sr = math.cos(roll), math.sin(roll)
@@ -638,6 +657,9 @@ def _cube(ms: float, side: int, scale: float = 1.0) -> tuple[float, QPointF, lis
         te = ms - i * ECHO_LAG
         yaw = 0.5 * _swing("far_yaw", te) * (1 - n) + (math.pi / 4 + 0.35 * _swing("spin", te)) * n
         pitch = 0.35 * _swing("far_pitch", te, 0.8) * (1 - n) + (-CORNER_PITCH + 0.2 * _swing("tilt", te)) * n
+        trails = 1 - LEAN_ECHO * i
+        yaw -= LEAN_YAW * lean[0] * trails  # its front goes where the mouse is: right of the middle - to the right
+        pitch -= LEAN_PITCH * lean[1] * trails  # under the middle - down
         cy, sy, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
         depth = z_base * ECHO_DEPTH**i
         points = []
@@ -695,7 +717,8 @@ def figure(
     painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...], more: tuple[int, ...]
 ) -> None:
     """colours: the lines (cream in the dark theme, plum in the light), then the light's: warm, haze, cool, violet,
-    cyan (Theme.prism); without them, theirs."""
+    cyan (Theme.prism); without them, theirs. `more`: the mouse from the square's middle in hundredths, -100..100
+    across and down, and how far it is pressed, 0-20 (GlowFigure.qml) - the cube leans after it and comes near."""
     line = colours[0]
     warm, haze, cool, violet, cyan = colours[1:6] if len(colours) == 6 else tuple(QColor(c) for c in PRISM)
     dark = line.lightnessF() > 0.5  # light adds up on the dark theme's ground; on the light one it lies over it
@@ -704,7 +727,8 @@ def figure(
     )
     strength = 1.0 if dark else 0.75
     ms = frame * 1000 / FIGURE_SPEED
-    n, middle, layers = _cube(ms, side)
+    lean_x, lean_y, press = (*more, 0, 0, 0)[:3]
+    n, middle, layers = _cube(ms, side, lean=(lean_x / 100, lean_y / 100), pressed=press / 20)
 
     def tint(colour: QColor, alpha: float) -> QColor:
         return _mixed(colour, colour, 0, alpha * strength)

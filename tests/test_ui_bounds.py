@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
-from app.palette import DARK, LIGHT, LIQUID_VIVID
+from app.palette import DARK, LIGHT
 from common.paths import data_paths
 from tests import test_ui as T
 from tests.test_ui import FakeClient, item_named, opened, qapp, wait_until  # noqa: F401 - the qapp fixture
@@ -98,8 +98,9 @@ def test_buttons_are_lit_glass_lighter_at_the_top_than_at_the_bottom(quick, them
     QTest.mouseMove(quick.window, QPoint(5, 5))  # off every button
     QGuiApplication.processEvents()
 
-    def ends(item, inset=9, down=3):
-        """The fill's lightness near its top and near its bottom, left of its words."""
+    def ends(item, inset=18, down=3):
+        """The fill's lightness near its top and near its bottom, left of its words - past its rounded end: a button
+        is a capsule (Д15.7)."""
         shot = quick.window.grabWindow()
         rect = box(item)
         x = round(rect.left() + inset)
@@ -117,7 +118,7 @@ def test_buttons_are_lit_glass_lighter_at_the_top_than_at_the_bottom(quick, them
             yield from drawn(child)
 
     plate = next(i for i in drawn(stand) if i.objectName() == "segmentPlate" and i.property("plate"))
-    top, bottom = ends(plate, inset=5)
+    top, bottom = ends(plate, inset=16)
     assert top - bottom >= 2, ("the chosen plate", top, bottom)
     for name in ("quiet", "icon"):  # at rest - nothing of their own
         assert ends(stand.findChild(QObject, name), inset=3) == (around, around), name
@@ -165,6 +166,138 @@ def test_the_inputs_parameters_close_on_a_press_beside_them_inside_the_input_too
     click(chip)
     wait_until(lambda: panel.property("opened"))
     assert quick.warnings == []
+
+
+def close_popups(window):
+    for popup in window.findChildren(QObject):  # the question about a new program stands over the window at first
+        if popup.inherits("QQuickPopup") and popup.property("opened"):
+            QMetaObject.invokeMethod(popup, "close")
+            wait_until(lambda p=popup: not p.property("visible"))
+
+
+def test_the_search_windows_chosen_row_is_lit_follows_the_mouse_and_a_click_runs_it(quick):
+    """The user, 2026-12-10 (the test copy): «проблемы у окон поиска. перое свечение». Inside a row of the search
+    window - a component of its own - the name `palette`, the window's id, meant the row's own palette (every item has
+    one): no row was the chosen one as it opened, the mouse over the list lit nothing or every row at once, and a
+    click on a row ran nothing (QML: «Property 'run' of object QQuickPalette is not a function»). Now the first row is
+    lit as it opens, the mouse moves the choice to the row under it - one row -, and a click runs that row: «Перейти
+    к проектам» shows the projects."""
+    from PySide6.QtCore import Qt
+
+    window = quick.window
+    window.show()
+    close_popups(window)
+    finder = window.findChild(QObject, "palette")
+    open_popup(quick, finder)
+
+    def rows(item=None):
+        found = []
+        for child in (item or finder.property("contentItem")).childItems():
+            if child.property("chosen") is not None and child.property("row") is not None:
+                found.append(child)
+            found += rows(child)
+        return found
+
+    wait_until(lambda: len(rows()) >= 3)
+    assert [bool(r.property("chosen")) for r in rows()][:3] == [True, False, False]
+    target = next(r for r in rows() if any(t.property("text") == "Перейти к проектам" for t in texts_in(r)))
+    QTest.mouseMove(window, box(target).center().toPoint())
+    wait_until(lambda: target.property("chosen"))
+    assert sum(bool(r.property("chosen")) for r in rows()) == 1  # one row lit: the one under the mouse
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, box(target).center().toPoint())
+    wait_until(lambda: not finder.property("visible") and quick.controller.property("mode") == "projects")
+    assert quick.warnings == []
+
+
+def test_the_work_area_has_its_free_corner_rounded_as_the_panel_beside_it(quick):
+    """The user, 2026-12-10: «другие проблемы не решены типа округлость в область чата» - beside the floating side
+    panel with its rounded corners the work area was a box with square ones. Its free corner, the top left one, is
+    rounded as the panel's are, and a hairline runs along its top and round that corner: on the corner's line a point
+    is lighter than the work area inside. On the old code the corner is square - no line there."""
+    window = quick.window
+    window.show()
+    close_popups(window)
+    work, side = window.findChild(QObject, "workArea"), window.findChild(QObject, "sidebar")
+    radius = work.property("topLeftRadius")
+    assert radius == side.property("radius") and radius >= 12
+    shot = window.grabWindow()
+    rect = box(work)
+    on_line = radius - radius / math.sqrt(2)  # where the corner's line crosses its diagonal
+    x, y = round(rect.left() + on_line), round(rect.top() + on_line)
+    line = max(shot.pixelColor(x + dx, y + dy).lightness() for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+    inside = shot.pixelColor(round(rect.left() + radius), round(rect.top() + radius)).lightness()
+    assert line >= inside + 4, (line, inside)
+    top = max(shot.pixelColor(round(rect.left() + 200), round(rect.top()) + dy).lightness() for dy in (0, 1))
+    assert top >= inside + 4, (top, inside)  # and along its top
+
+
+def test_the_place_to_let_files_go_has_a_windows_hairline_and_no_frame_in_the_accent(quick):
+    """The user, 2026-12-10: «у загрузки файлов почему-то феолитовая контуры нужно как с другиеми окнами». The place to
+    let dragged files go over the input had a frame in the accent, a point and a half thick, over a lavender tint; it
+    has a window's hairline now and nothing of the accent but its arrow."""
+    window = quick.window
+    window.show()
+    zone = item_named(window.contentItem(), "dropZone")  # not seen until files are dragged over the input
+    accent = QColor(quick.theme.p["accent"])
+
+    def edges(item):
+        from PySide6.QtQml import QQmlProperty
+
+        found = []
+        if item.metaObject().className().startswith("QQuickRectangle"):
+            colour, width = (QQmlProperty(item, "border." + part).read() for part in ("color", "width"))
+            if width > 0 and QColor(colour).alpha() > 0:
+                found.append((QColor(colour), width))
+        for child in item.childItems():
+            found += edges(child)
+        return found
+
+    assert edges(zone), "its own hairline"
+    for colour, width in edges(zone):
+        assert colour.rgb() != accent.rgb() and width <= 1, (colour.name(), width)
+
+
+def test_a_works_glow_stays_inside_the_buttons_rounded_shape(quick):
+    """The user, 2026-12-10: «не правльное расприделение заполнение прогресси» - an install just begun: the glow that
+    says how far the work has come was a shape of its own, as wide as the work, and stuck out past the button's
+    rounded left end. It has the button's own shape now, cut straight at its front: by the left end, outside the
+    rounding, the ground shows as beside the button - and inside the rounding the glow is there."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent
+
+    component = QQmlComponent(quick.engine)
+    component.setData(
+        b"""import QtQuick
+Rectangle {
+    width: 400; height: 80; color: Theme.p.window
+    ProgressButton { objectName: "work"; x: 40; y: 24; kind: "plain"; word: "A"; goingWord: "Install"
+                     phase: "going"; percent: 6 }
+}""",
+        QUrl.fromLocalFile(str(Path(T.__file__).parent.parent / "app/ui/qml/_.qml")),
+    )
+    stand = component.create(quick.engine.rootContext())
+    assert stand is not None, component.errorString()
+    stand.setParentItem(quick.window.contentItem())
+    stand.setZ(1000)
+    stand.setX(320)
+    stand.setY(420)
+    quick.window.show()
+    button = stand.findChild(QObject, "work")
+    glow = item_named(button, "progressGlow")
+    wait_until(lambda: abs(glow.property("width") - 0.06 * button.property("capsuleWidth")) < 0.5)
+    shot = quick.window.grabWindow()
+    rect = box(button)
+    left, top = round(rect.left()), round(rect.top())
+    beside = shot.pixelColor(left - 6, top + 4)
+    assert shot.pixelColor(left + 1, top + 4) == beside  # outside the rounded end: no glow
+    assert shot.pixelColor(left + 1, top + 28) == beside
+    middle = shot.pixelColor(left + 3, top + 16)  # inside it, at the end's middle: the glow over the button's fill
+    button.setProperty("percent", 0)
+    wait_until(lambda: glow.property("width") < 0.5)
+    assert quick.window.grabWindow().pixelColor(left + 3, top + 16) != middle
+    assert quick.warnings == []
+    stand.setParentItem(None)
+    stand.deleteLater()
 
 
 def test_a_question_keeps_a_long_title_and_its_answers_inside_the_card(quick):
@@ -524,52 +657,50 @@ def brightness(colour):
     return 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2]
 
 
-def liquid(palette, under, share, held=True, top=True):
+LIQUID_KNEE = 0.6  # shaders/liquid.frag: how far towards the band's edge the brightness is left as it is
+
+
+def liquid(palette, under, share, top=True):
     """What shaders/liquid.frag draws inside the glass (no nearer its edge than `clear`), over an opaque colour under
     it (r, g, b): the glass's own colour - frost over frost_dim over the window, at its `top` lighter by the palette's
-    liquid_sheen - with `share` of what is under it, LIQUID_VIVID times as colourful; `held` - where words lie: its
-    brightness, in linear light, eased into the palette's liquid_band (ever slower towards the band's edges, never past
-    them), at the glass's own hue and half the hue of what is under it. Encoded and cut to 0-255, as the window's
-    picture keeps it."""
+    liquid_sheen - with `share` of what is under it; its brightness, in linear light, kept in the palette's
+    liquid_band all over the glass - as it is through LIQUID_KNEE of the way from the glass's own to the band's edge,
+    past that ever slower towards the edge, never past it -, its hue kept as far as that brightness lets. Encoded and
+    cut to 0-255, as the window's picture keeps it."""
     own = [v / 255 for v in QColor(over(palette.frost, over(palette.frost_dim, palette.window))).getRgb()[:3]]
     own = [v + (1 - v) * palette.liquid_sheen * (1 if top else 0) for v in own]
     seen = [v / 255 for v in under]
-    grey = brightness(seen)
-    seen = [min(1.0, max(0.0, grey + (v - grey) * LIQUID_VIVID)) for v in seen]
     glass = [linear(o + (u - o) * share) for o, u in zip(own, seen, strict=True)]
-    if held:
-        mine = [linear(v) for v in own]
-        now, base = brightness(glass), brightness(mine)
-        low, high = min(palette.liquid_band[0], base), max(palette.liquid_band[1], base)
-        if now > base:
-            room = max(high - base, 0.0001)
-            wanted = base + room * (1 - math.exp(-(now - base) / room))
-        else:
-            room = max(base - low, 0.0001)
-            wanted = base - room * (1 - math.exp(-(base - now) / room))
-        hue = [g - now for g in glass]
-        fits = min(1.0, wanted / max(-min(hue), 0.0001), (1 - wanted) / max(max(hue), 0.0001))
-        glass = [
-            0.5 * m * wanted / max(base, 0.0001) + 0.5 * (wanted + h * fits) for m, h in zip(mine, hue, strict=True)
-        ]
-    return "#" + "".join(f"{round(encoded(v) * 255):02x}" for v in glass)
+    now, base = brightness(glass), brightness([linear(v) for v in own])
+    low, high = min(palette.liquid_band[0], base), max(palette.liquid_band[1], base)
+    room = max(high - base, 0.0001) if now > base else max(base - low, 0.0001)
+    way = abs(now - base) / room
+    if way > LIQUID_KNEE:
+        way = LIQUID_KNEE + (1 - LIQUID_KNEE) * (1 - math.exp(-(way - LIQUID_KNEE) / (1 - LIQUID_KNEE)))
+    wanted = base + room * way if now > base else base - room * way
+    hue = [(g - now) * min(1.0, wanted / max(now, 0.0001)) for g in glass]
+    fits = min(1.0, wanted / max(-min(hue), 0.0001), (1 - wanted) / max(max(hue), 0.0001))
+    return "#" + "".join(f"{round(encoded(wanted + h * fits) * 255):02x}" for h in hue)
 
 
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_words_read_on_liquid_glass_at_every_share_whatever_lies_under_it(palette):
     """Design.md, Д13 (the user's word, 2026-12-09: «не настолько прозрачным, чтобы текста не было видно… где-то
-    30–40 %», and a slider): drawn by graphics, liquid glass shows `share` of what lies under it - 10 to 60 % - but
-    where words lie on it its brightness is held in the palette's band. Over any colour under it (a 9×9×9 cube), at
-    every share of the slider, every colour of words reads at 4.5:1 there - on the glass, on a row under the mouse, on
-    a chosen row (the navigator's chat, Д14), (text, text_soft, muted) on a row of choices. Faint words are not among
-    them: drawn by graphics they are drawn as muted (Theme). The glass's own colour lies in the band; and where no words
-    lie it is see-through: white and black under it differ at 35 % by a third of the way at least, at 60 % by more than
-    at 10 %."""
+    30–40 %», and a slider): drawn by graphics, liquid glass shows `share` of what lies under it - 10 to 60 % - its
+    brightness held in the palette's band. Over any colour under it (a 9×9×9 cube), at every share of the slider,
+    every colour of words reads at 4.5:1 on it - on the glass, on a row under the mouse, on a chosen row (the
+    navigator's chat, Д14), (text, text_soft, muted) on a row of choices. Faint words are not among them: drawn by
+    graphics they are drawn as muted (Theme). The glass's own colour lies in the band.
+    Д15.7 (the user, 2026-12-10: under the words and icons «какой-то матовое поверхность нужно это убрать нужно сделать
+    чистым», «мне не нужно чтобы было прозрачно»): the band holds all over the glass - there is no denser place under
+    words, so every point of it is a ground words read on. It still shows what lies under it: white and black under
+    it differ at every share - by 15 steps of 255 at the least -, and what is no brighter than the glass's own colour
+    by more than LIQUID_KNEE of the way to the band's edge shows as it is."""
     steps = (0, 32, 64, 96, 128, 160, 192, 224, 255)
     unders = [(r, g, b) for r in steps for g in steps for b in steps]
     low, high = palette.liquid_band
     for top in (True, False):  # the glass's own colour, with its light at the top and without, lies in the band
-        own = QColor(liquid(palette, QColor(palette.window).getRgb()[:3], 0, held=False, top=top)).getRgb()[:3]
+        own = QColor(liquid(palette, QColor(palette.window).getRgb()[:3], 0, top=top)).getRgb()[:3]
         assert low <= brightness([linear(v / 255) for v in own]) <= high, (top, own)
     for share in range(10, 61, 5):
         for under in unders:
@@ -586,10 +717,17 @@ def test_words_read_on_liquid_glass_at_every_share_whatever_lies_under_it(palett
                     assert found >= 4.5, f"{ink} on a row of choices over {under} at {share} %: {found:.2f}"
 
     def apart(share):
-        white, black = (QColor(liquid(palette, under, share, held=False)) for under in ((255,) * 3, (0,) * 3))
+        white, black = (QColor(liquid(palette, under, share)) for under in ((255,) * 3, (0,) * 3))
         return white.lightness() - black.lightness()
 
-    assert apart(0.35) >= 255 / 3 and apart(0.6) > apart(0.35) > apart(0.1), [apart(s) for s in (0.1, 0.35, 0.6)]
+    assert min(apart(s) for s in (0.1, 0.35, 0.6)) >= 15, [apart(s) for s in (0.1, 0.35, 0.6)]
+    # near the glass's own colour what is under it shows as it is: the window's own colour under it, at any share
+    plain = QColor(palette.window).getRgb()[:3]
+    for share in (0.1, 0.35, 0.6):
+        own = [v / 255 for v in QColor(over(palette.frost, over(palette.frost_dim, palette.window))).getRgb()[:3]]
+        mixed = [round((o + (u / 255 - o) * share) * 255) for o, u in zip(own, plain, strict=True)]
+        shown = QColor(liquid(palette, plain, share, top=False)).getRgb()[:3]
+        assert all(abs(a - b) <= 1 for a, b in zip(shown, mixed, strict=True)), (share, shown, mixed)
 
 
 # Windows 11's Acrylic as measured on the probe's real screen shots over stripes of six colours (Design.md, Д7.4; the
@@ -816,7 +954,9 @@ def every_kind(qapp):  # noqa: F811
 def test_every_mode_holds_together_in_the_narrowest_window(every_kind):
     """Design.md, Д4.5 (З15, З19, З21): in the smallest window (900×560) each mode's input and what stands over it do
     not run into each other, no words leave the window, nothing to press lies under its bottom edge out of reach, and
-    every button keeps its whole label. Real QML."""
+    every button keeps its whole label. Real QML.
+    Д15.7 (the user, 2026-12-10, of the film's form: «не правильный боковой панел перекрутка не правильно сложано»): a
+    form's scroll bar stands in a lane of its own, right of its fields - it lay over their right ends."""
     from PySide6.QtCore import QPointF
 
     quick = every_kind
@@ -839,6 +979,12 @@ def test_every_mode_holds_together_in_the_narrowest_window(every_kind):
 
     def bottom(item):
         return item.mapToItem(root, QPointF(0, item.height())).y()
+
+    def lane(flick, where):
+        bar = next(c for c in flick.childItems() if c.inherits("QQuickScrollBar"))
+        fields = flick.property("contentItem").childItems()[0]
+        assert fields.height() > flick.height(), where  # it scrolls here: the bar is in sight
+        assert box(bar).left() >= box(fields).right(), where
 
     # «Чаты»: the approval card ends above the input, folded and opened (З15: it covered the chat and the input)
     opened(app)
@@ -882,9 +1028,11 @@ def test_every_mode_holds_together_in_the_narrowest_window(every_kind):
         whole(kind)
         form = item_named(studio, "studioForm")
         assert bottom(form) <= top(machine), kind
+        lane(item_named(studio, "formFlick"), kind)
     T.click(window, T.item_saying(item_named(studio, "studioKind"), "Режиссёр"))
     director = item_named(studio, "directorView")
     wait_until(lambda: director.isVisible() and not app.bg.busy)
     whole("the director")
     assert bottom(item_named(director, "filmForm")) <= top(machine)
+    lane(item_named(director, "filmFlick"), "the director")
     assert quick.warnings == []

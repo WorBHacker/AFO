@@ -6,7 +6,7 @@ import math
 import time
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QUrl
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSize, Qt, QUrl
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -94,17 +94,27 @@ def test_the_orb_is_drawn_turning_lit_filled_its_figures_and_mark_of_particles_a
     """Д10.1, Д10.1б: the orb's frames - a ball of points that turns (its frames differ), lit on one edge in the second
     colour; its percent fills it from the bottom (more of the lower half at 90 than at 10). The percent and the mark
     are its particles (the user's word, «из этих маленьких частиц»): bright points where «45%» and the camera stand,
-    still on the ball while they gather; a figure that stays is not gathered anew. Near the cursor the points give way;
-    a press throws them out past the ball. Failed, the points lie at the bottom."""
-    from app.ui.live import FAILED, frame_image
+    still on the ball while they gather; a figure that stays is not gathered anew. Near the cursor the points give way.
+    Failed, the points lie at the bottom.
+    Д15.7 (the user, 2026-12-10: «при наведение и нажатие оно раскрывается не тому адрессу. при расширение оно как
+    будто в рамке»): a press opens the points wider where the cursor is - left of the middle, there and not on the far
+    side (the old code threw them out from the ball's middle wherever the cursor was) - and the picture is larger than
+    the orb's own square, the orb in its middle: the points a press moves fly past that square and none reaches the
+    picture's edge (the old picture was the square: they were cut at it)."""
+    from app.ui.live import FAILED, ORB_ROOM, frame_image
     from app.ui.theme import load_fonts
 
     load_fonts()
     lavender, cream = ("#b8a4e3", "#f3ede2")
     gathered = (20, -1, 1, -1, -1, 0)  # a camera; no mouse
+    wide = round(200 * ORB_ROOM)  # the picture of an orb of 200
+    edge = (wide - 200) // 2
 
-    def image(level, more=gathered, frame=0):
-        return frame_image("orb", frame, level, (lavender, cream), 200, more)
+    def whole(level, more=gathered, frame=0):
+        return frame_image("orb", frame, level, (lavender, cream), wide, more)
+
+    def image(level, more=gathered, frame=0):  # the orb's own square, in the picture's middle
+        return whole(level, more, frame).copy(edge, edge, 200, 200)
 
     def drawn(picture, top, bottom, left=0, right=200):
         return sum(picture.pixelColor(x, y).alpha() > 60 for y in range(top, bottom) for x in range(left, right, 2))
@@ -131,9 +141,26 @@ def test_the_orb_is_drawn_turning_lit_filled_its_figures_and_mark_of_particles_a
     near = (90, 110, 90, 110)  # round the middle
     touched = image(45, (20, -1, 1, 50, 50, 0))
     assert drawn(touched, *near) < drawn(shown, *near) / 2  # under the cursor the points have given way
-    thrown = image(45, (20, -1, 1, -1, -1, 20))
-    beyond = sum(drawn(p, 0, 12) + drawn(p, 188, 200) for p in (thrown,))
-    assert beyond > sum(drawn(p, 0, 12) + drawn(p, 188, 200) for p in (shown,)) + 30  # thrown out past the ball
+    # a press left of the middle (35 of the picture's hundred across: 55 of the square's 200): it opens there, wider
+    # than under the cursor alone - and not on the far side
+    here, there = (80, 120, 35, 75), (80, 120, 125, 165)
+    hovered, pressed = image(45, (20, -1, 1, 35, 50, 0)), image(45, (20, -1, 1, 35, 50, 20))
+    assert drawn(pressed, *here) < drawn(hovered, *here) < drawn(shown, *here), "it opens where the cursor is"
+    assert drawn(pressed, *here) < drawn(shown, *here) / 3
+    assert drawn(pressed, *there) > drawn(shown, *there) * 0.8, "the far side stays"
+    # pressed by the ball's edge the points fly past the orb's square - and none is cut: the picture's edge is clear
+    flown = whole(45, (20, -1, 1, 28, 50, 20))
+
+    def lit(picture, x, y):
+        return picture.pixelColor(x, y).alpha() > 60
+
+    def past(picture):  # left of the orb's own square
+        return sum(lit(picture, x, y) for y in range(wide) for x in range(edge))
+
+    assert past(flown) > past(whole(45)) + 20, (past(flown), past(whole(45)))
+    rim = [(x, y) for x in range(wide) for y in (0, 1, wide - 2, wide - 1)]
+    rim += [(x, y) for y in range(wide) for x in (0, 1, wide - 2, wide - 1)]
+    assert not any(lit(flown, x, y) for x, y in rim)
     assert drawn(image(FAILED), 0, 120) == 0 and drawn(image(FAILED), 150, 200) > 200
 
 
@@ -819,6 +846,95 @@ def test_the_glowing_figure_is_the_user_s_cube_in_its_mirror_tunnel_breathing_fa
         assert max(picture.pixelColor(side // 2, y).alpha() for y in (0, side - 1)) < 8
 
 
+def test_the_cube_turns_its_front_after_the_mouse_and_comes_near_when_pressed(qapp):  # noqa: F811
+    """Design.md, Д15.7 (the user, 2026-12-10: «у куба нет интерактивности»; their own files of the cube answer no
+    mouse - their answer to the question how it should: it turns after the mouse). The cube turns its front face to
+    where the cursor is - right of the middle: to the right, under it: down -, shifts a little that way, and held down
+    it comes near (the form at the eye, whatever its phase); its echoes turn a little less each - they trail. A large
+    figure in the window follows the mouse softly and springs back when it is let go; a mark of 22 points beside a
+    line of words does not. On the old code the cube takes no word of the mouse."""
+    from app import palette
+    from app.ui.main import QuickApp
+    from tests.test_ui import item_named
+
+    side, far_ms = 300, 1600
+
+    def lead(layer):  # how far its front face's middle lies from its back face's: across, down
+        xs, ys = [v.x() for v in layer.vertices], [v.y() for v in layer.vertices]
+        return sum(xs[:4]) / 4 - sum(xs[4:]) / 4, sum(ys[:4]) / 4 - sum(ys[4:]) / 4
+
+    n, middle, rest = live._cube(far_ms, side)
+    assert n == 0 and all(len(layer.vertices) == 8 for layer in rest)
+    _n, right_middle, right = live._cube(far_ms, side, lean=(1.0, 0.0))
+    _n, low_middle, low = live._cube(far_ms, side, lean=(0.0, 1.0))
+    assert lead(right[0])[0] > lead(rest[0])[0] + side * 0.04  # its front to the right
+    assert lead(low[0])[1] > lead(rest[0])[1] + side * 0.03  # its front down
+    assert right_middle.x() > middle.x() + 3 and low_middle.y() > middle.y() + 3
+    turned = [lead(a)[0] - lead(b)[0] for a, b in zip(right, rest, strict=True)]
+    assert turned[0] > 0 and turned[-1] / turned[0] < 0.75  # the last echo turns less than the cube: it trails
+    assert live._cube(far_ms, side, pressed=1.0)[0] == 1 and 0 < live._cube(far_ms, side, pressed=0.5)[0] < 1
+
+    colours = (palette.DARK.text, *palette.DARK.prism)
+    frame = round(far_ms * live.DRAWINGS["figure"].speed / 1000)
+    plain = live.frame_image("figure", frame, -1, colours, 180)
+    assert bytes(live.frame_image("figure", frame, -1, colours, 180, (0, 0, 0)).constBits()) == bytes(plain.constBits())
+    for more in ((100, 0, 0), (0, -100, 0), (0, 0, 20)):
+        assert bytes(live.frame_image("figure", frame, -1, colours, 180, more).constBits()) != bytes(plain.constBits())
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        window.show()
+        box = made(quick, """Item {
+            x: 300; y: 300; width: 400; height: 240
+            GlowFigure { objectName: "large"; width: 200; height: 200 }
+            GlowFigure { objectName: "mark"; x: 260; width: 22; height: 22 }
+        }""")  # fmt: skip
+        box.setZ(1000)  # over the window's own items: the mouse is its
+        window.grabWindow()
+        large, mark = (box.findChild(QObject, name) for name in ("large", "mark"))
+        assert list(large.property("more").toVariant()) == [0, 0, 0] and not mark.property("more").toVariant()
+        wait_until(lambda: large.property("scale") == 1)  # it has come in
+        at = large.mapToScene(QPointF(180, 100)).toPoint()  # right of its middle
+        QTest.mouseMove(window, QPoint(20, 20))
+        QTest.mouseMove(window, at)
+        wait_until(lambda: large.property("leanX") > 0.7, timeout=3)
+        across, _down, _held = large.property("more").toVariant()
+        assert across > 70 and abs(large.property("leanY")) < 0.2
+        assert "/-1/" in item_named(large, "liveImage").property("source").toString()
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        wait_until(lambda: list(large.property("more").toVariant())[2] > 10)  # held down: it comes near
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        QTest.mouseMove(window, QPoint(20, 20))
+        wait_until(lambda: list(large.property("more").toVariant()) == [0, 0, 0], timeout=4)  # let go: back
+        app.setMotion("off")  # less motion: it answers nothing
+        QTest.mouseMove(window, at)
+        QTest.qWait(200)
+        assert not large.property("touched") and not large.property("more").toVariant()
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_the_lines_the_window_draws_itself_are_smoothed_where_graphics_draw_it():
+    """The user, 2026-12-10, of the player's seek line with its wave: «не плавная… как будто низко разрешение кривая»
+    - on a 2560×1440 screen at 100 %. Drawn by graphics, the shapes' plain renderer smooths nothing: a curve stands in
+    steps. Every shape of the window asks for the curve renderer: the seek line's wave, the tree's rail, a file's
+    page, a tick's check."""
+    import re
+
+    from app.ui.main import QML_DIR
+
+    for path in sorted(QML_DIR.glob("*.qml")):
+        source = path.read_text(encoding="utf-8")
+        for found in re.finditer(r"^( *)(?:component \w+: )?Shape \{", source, re.MULTILINE):
+            block = source[found.end() :]
+            closing = re.search(rf"^{found.group(1)}\}}", block, re.MULTILINE)
+            assert "preferredRendererType: Shape.CurveRenderer" in block[: closing.start()], path.name
+
+
 def test_what_is_made_again_has_the_glowing_figure_over_it(qapp):  # noqa: F811
     """Д10.5: the Studio's video being improved - the player dims, the figure over it, both gone when it is done; a
     scene of «Режиссёр» being shot (or shot again) - the figure over its card's frame, the old frame dim; a film's
@@ -1175,7 +1291,8 @@ def test_the_living_elements_draw_their_frames_at_the_screen_s_pixels_and_the_gl
             DotLoader { objectName: "dots"; x: 440; y: 380; kind: "lava"; size: "lg" }
         }""")  # fmt: skip
         window.grabWindow()
-        for name, side in (("orb", 420 * density), ("figure", 360 * density), ("dots", 64)):
+        # the orb's picture is larger than its square - room for the points the mouse moves (live.ORB_ROOM, Д15.7)
+        for name, side in (("orb", 420 * live.ORB_ROOM * density), ("figure", 360 * density), ("dots", 64)):
             image = item_named(item_named(box, name), "liveImage")
             wait_until(lambda image=image: image.property("implicitWidth") > 0)  # its frame came
             assert image.property("sourceSize").toTuple() == (round(side), round(side)), name

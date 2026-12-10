@@ -2598,6 +2598,13 @@ class Installer:
         await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(_check_rooms, folder, files)
         await self._set(job_id, status="downloading", error="")
+        if "had_bytes" not in (found.get("plan") or {}):
+            # what of it lay on the disk before its first byte came - parts it shares with another model (47.3),
+            # files left by an install before it - counts as done at once: the window says so (the user, 2026-12-10:
+            # «при нажатие на установить оно магическим образом полняется на 50 процентов»). Written down once: a
+            # download going on after a pause has its own files there
+            found["plan"] = {**(found.get("plan") or {}), "had_bytes": await asyncio.to_thread(_had, folder, files)}
+            await self._set(job_id, plan=found["plan"])
         done = sum(f["size"] for f in files if f["done"])
         try:
             for at, f in enumerate(files):
@@ -3320,6 +3327,20 @@ def _left(dest: Path, f: dict[str, Any]) -> int:
 
 def _whole(path: Path, size: int) -> bool:
     return path.is_file() and path.stat().st_size == size
+
+
+def _had(folder: Path, files: list[dict[str, Any]]) -> int:
+    """The bytes of an install's files that lie whole on the disk before it downloads anything: those marked done as
+    it was made (parts shared with another model) and those found where they go. A file of a name that failed the
+    check has no place - none of it is there."""
+    had = 0
+    for f in files:
+        try:
+            there = f["done"] or _whole(_dest(folder, f), f["size"])
+        except InstallError:
+            there = False
+        had += f["size"] if there else 0
+    return had
 
 
 def _real_place(path: Path) -> Path:

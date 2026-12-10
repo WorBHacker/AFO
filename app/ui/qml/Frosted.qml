@@ -35,10 +35,8 @@ Rectangle {
     Loader {
         active: Theme.effects && frosted.visible && !frosted.overPopup
         anchors.fill: parent
-        // as dense as words need where the dialog's content lies (Д13)
         sourceComponent: LiveGlass {
             radius: frosted.radius
-            words: frosted.popup && frosted.popup.contentItem ? [frosted.popup.contentItem] : []
             scope: frosted.parent  // the dialog: its content too (Д14)
             veil: frosted.popup && frosted.popup.modal ? Theme.p.scrim : "transparent"  // the window behind it is dimmed
         }

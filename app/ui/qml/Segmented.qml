@@ -41,34 +41,31 @@ Flow {
             ToolTip.delay: 500
             ToolTip.text: option.modelData.tip || ""
             background: Item {
-                Rectangle {  // its piece of the track, over the gap to the next option too
+                Rectangle {  // its piece of the track, over the gap to the next option too: the track is a capsule
                     objectName: "segmentTrack"
                     visible: !segmented.quiet
                     width: parent.width + (option.last ? 0 : segmented.spacing)
                     height: parent.height
                     color: Theme.p.segment_track
-                    topLeftRadius: option.first ? Theme.radius.md : 0
-                    bottomLeftRadius: option.first ? Theme.radius.md : 0
-                    topRightRadius: option.last ? Theme.radius.md : 0
-                    bottomRightRadius: option.last ? Theme.radius.md : 0
+                    topLeftRadius: option.first ? height / 2 : 0
+                    bottomLeftRadius: option.first ? height / 2 : 0
+                    topRightRadius: option.last ? height / 2 : 0
+                    bottomRightRadius: option.last ? height / 2 : 0
                 }
-                Rectangle {  // the chosen one's plate; under the mouse - a lighter ground
+                Bead {  // the chosen one's plate; under the mouse - a lighter ground
                     id: chosenPlate
                     objectName: "segmentPlate"
                     readonly property bool plate: option.chosen && !segmented.quiet
+                    readonly property color tone: plate ? Theme.p.segment_on : option.hovered ? Theme.p.item_hover
+                                                                                               : "transparent"
                     anchors.fill: parent
                     anchors.margins: segmented.quiet ? 0 : Theme.gap.xxs
-                    radius: Theme.radius.md - (segmented.quiet ? 0 : Theme.gap.xxs)
-                    color: plate ? Theme.p.segment_on : option.hovered ? Theme.p.item_hover : "transparent"
-                    // the plate is a lit glass drop on the track (Д15.3): lighter at the top than at the bottom
-                    gradient: plate ? fill : null
-                    border.width: plate ? 1 : 0
-                    border.color: Theme.p.hairline_strong
-                    Gradient {
-                        id: fill
-                        GradientStop { position: 0; color: Qt.lighter(chosenPlate.color, 1.1) }
-                        GradientStop { position: 1; color: Qt.darker(chosenPlate.color, 1.06) }
-                    }
+                    // the plate is a bead of glass on the track (Д15.3, Д15.7): lighter at the top than at the bottom,
+                    // its rim lit where graphics draw the window
+                    fill: plate ? Qt.lighter(tone, 1.1) : tone
+                    low: plate ? Qt.darker(tone, 1.06) : tone
+                    edge: plate ? Theme.p.hairline_strong : "transparent"
+                    lit: option.hovered
                 }
             }
             contentItem: Text {

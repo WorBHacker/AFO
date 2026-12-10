@@ -2,8 +2,12 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // Ctrl+K: type to find an action, a chat, a model or a budget; ↑↓ to move, Enter to run, Esc to close.
+// Its id is not «palette»: every item has a `palette` of its own (its colours), and inside a row - a component of
+// its own - that name meant the row's: the chosen row was never lit, the mouse over the list lit nothing or all of
+// them, and a click on a row ran nothing («Property 'run' of object QQuickPalette is not a function»; the user,
+// 2026-12-10: «проблемы у окон поиска. перое свечение»).
 Popup {
-    id: palette
+    id: finder
     objectName: "palette"
     property var items: []
     property int current: -1
@@ -46,11 +50,11 @@ Popup {
         App.runCommand(id)
     }
 
-    background: Frosted { popup: palette }
+    background: Frosted { popup: finder }
 
     contentItem: Column {
         Item {
-            width: palette.width
+            width: finder.width
             height: 54
             Icon { x: 18; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 18 }
             TextField {
@@ -66,11 +70,11 @@ Popup {
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.xl
                 background: null
-                onTextChanged: palette.refresh()
-                Keys.onUpPressed: palette.move(-1)
-                Keys.onDownPressed: palette.move(1)
-                Keys.onReturnPressed: palette.run(palette.current)
-                Keys.onEnterPressed: palette.run(palette.current)
+                onTextChanged: finder.refresh()
+                Keys.onUpPressed: finder.move(-1)
+                Keys.onDownPressed: finder.move(1)
+                Keys.onReturnPressed: finder.run(finder.current)
+                Keys.onEnterPressed: finder.run(finder.current)
             }
             Kbd { text: "Esc"; anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.p.hairline }
@@ -79,13 +83,13 @@ Popup {
         ListView {
             id: list
             x: 8
-            width: palette.width - 16
-            height: Math.min(contentHeight + 12, 430, (palette.parent ? palette.parent.height : 600) - palette.y - 74)  // ends inside the window
+            width: finder.width - 16
+            height: Math.min(contentHeight + 12, 430, (finder.parent ? finder.parent.height : 600) - finder.y - 74)  // ends inside the window
             topMargin: 6
             bottomMargin: 6
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            model: palette.items
+            model: finder.items
             ScrollBar.vertical: ThinScrollBar {}
             delegate: Loader {
                 required property var modelData
@@ -97,8 +101,8 @@ Popup {
         }
 
         Text {
-            visible: palette.items.length === 0
-            width: palette.width
+            visible: finder.items.length === 0
+            width: finder.width
             height: 64
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
@@ -131,11 +135,11 @@ Popup {
             id: entry
             property var info: ({})
             property int row: -1
-            readonly property bool chosen: row === palette.current
+            readonly property bool chosen: row === finder.current
             height: 40
             hoverEnabled: true
-            onHoveredChanged: if (hovered) palette.current = row
-            onClicked: palette.run(row)
+            onHoveredChanged: if (hovered) finder.current = row
+            onClicked: finder.run(row)
             background: Rectangle { radius: Theme.radius.md; color: entry.chosen ? Theme.p.item_selected : "transparent" }
             contentItem: Item {
                 Icon {

@@ -215,19 +215,24 @@ Item {
         y: studio.form.y
         width: studio.form.width
         height: studio.form.height
+        // its bar stands in a lane of its own, right of the fields, and the form goes out softly at the edge it
+        // scrolls under (as the film's form, DirectorView.qml; Д15.7)
         Flickable {
             id: formFlick
+            objectName: "formFlick"
             x: 12
             y: 4
-            width: parent.width - 24
+            width: parent.width - 14
             height: formActions.y - y - 10
             contentHeight: column.height + 8
             clip: true
+            layer.enabled: Theme.effects
+            layer.effect: EdgeFade { scrolled: formFlick }
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}  // it scrolls, and says so (З25)
             Column {
                 id: column
-                width: parent.width
+                width: parent.width - 10
                 spacing: Theme.gap.xl
                 Label { text: qsTr("Что сделать") }
                 Rectangle {

@@ -6,12 +6,16 @@ import QtQuick.Controls.Basic
 // `opened` while it is the page seen, `aboutToShow` as it is about to be seen (its data asked of the hub), `shown` once
 // it is (a sheet's `opened` - an item cannot have a signal and a property of one name), `closed` when it is not seen
 // any more - another page chosen or the window closed: «Подключения» lock their keys then. `backTo`: the page it was
-// opened from - an arrow by the title goes back. Its content is a column, as a sheet's.
+// opened from - an arrow by the title goes back. `backAct`: a step back inside the page itself (a model's variants
+// open in «Установка моделей») - while it is set that one arrow does it, said by `backTip`: no second «Назад» in the
+// page. Its content is a column, as a sheet's.
 Item {
     id: page
     property string title
     property string iconName
     property var backTo: null
+    property var backAct: null
+    property string backTip
     // the window's list of sections: the button's name, a dot when something here wants the person
     property string navName
     property bool warn: false
@@ -54,16 +58,16 @@ Item {
         height: 60
         Row {
             id: headRow
-            x: page.backTo ? 10 : 24
+            x: page.backTo || page.backAct ? 10 : 24
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.gap.lg
             IconButton {
                 objectName: "sheetBack"
-                visible: !!page.backTo
+                visible: !!page.backTo || !!page.backAct
                 iconName: "back"
-                tip: qsTr("Назад: %1").arg(page.backTo ? page.backTo.title : "")
+                tip: page.backAct ? page.backTip : qsTr("Назад: %1").arg(page.backTo ? page.backTo.title : "")
                 anchors.verticalCenter: parent.verticalCenter
-                onClicked: page.backTo.open()
+                onClicked: page.backAct ? page.backAct() : page.backTo.open()
             }
             Icon { name: page.iconName; size: 18; tint: Theme.p.text; anchors.verticalCenter: parent.verticalCenter }
             Text {
@@ -97,6 +101,9 @@ Item {
         contentHeight: body.height + 32
         boundsBehavior: Flickable.StopAtBounds
         clip: true
+        // what scrolls goes out softly under the title and at the bottom (EdgeFade.qml, Д15.7)
+        layer.enabled: Theme.effects
+        layer.effect: EdgeFade { scrolled: flick }
         ScrollBar.vertical: ThinScrollBar {}
         Column {
             id: body

@@ -87,7 +87,6 @@ Popup {
             sourceComponent: LiveGlass {
                 radius: ground.radius
                 edge: Theme.p.hairline_strong
-                words: [menu.contentItem]  // as dense as words need where the rows lie (Д13)
                 scope: ground.parent  // the menu: its rows too (Д14)
             }
         }

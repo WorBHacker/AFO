@@ -49,6 +49,7 @@ AbstractButton {
                 anchors.fill: parent
                 visible: tick.mark === "all"
                 antialiasing: true
+                preferredRendererType: Shape.CurveRenderer  // drawn by graphics, the check smoothed (Д15.7)
                 // its ends and its corner as parts of the side: what the line covers (with its round ends) is as far
                 // from the box's left as from its right, from its top as from its bottom
                 ShapePath {

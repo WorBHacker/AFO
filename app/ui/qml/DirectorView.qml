@@ -122,7 +122,7 @@ Item {
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
         }
-        Slider {
+        GlassSlider {
             id: levelSlider
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(80, level.width - 96 - 132 - 2 * level.spacing)
@@ -732,18 +732,25 @@ Item {
         y: director.side.y
         width: director.side.width
         height: director.side.height
+        // its bar stands in a lane of its own, right of the fields - it lay over their right ends -, and the form goes
+        // out softly under the choice above it and at the bottom (the user, 2026-12-10: «не правильный боковой панел
+        // перекрутка не правильно сложано», «нужно плавный уход в верх а не резкий»; EdgeFade.qml)
         Flickable {
+            id: filmFlick
+            objectName: "filmFlick"
             x: 12
             y: 4
-            width: parent.width - 24
+            width: parent.width - 14
             height: parent.height - 4
             contentHeight: column.height + 8
             clip: true
+            layer.enabled: Theme.effects
+            layer.effect: EdgeFade { scrolled: filmFlick }
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
             Column {
                 id: column
-                width: parent.width
+                width: parent.width - 10
                 spacing: Theme.gap.xl
                 Column {  // (step О6) the films or the parts of sound that did not come: why, and «Повторить»
                     visible: Films.loadError !== ""

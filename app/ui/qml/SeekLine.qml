@@ -7,7 +7,7 @@ import QtQuick.Shapes
 // stands. Paused: just behind the head a wave rises - one hump up and one dip down - squeezes in, past where it stays,
 // till the line nearly loops over itself, and springs back into a narrow high wave that stands while it is paused.
 // Played again: the wave opens wide and low and smooths out. Held by the hand: squeezed. Less motion: no wave, only the
-// colour. Drawn by the processor as well: a Shape.
+// colour. Drawn by the processor as well: a Shape - by graphics with the curve renderer, its line smoothed.
 Slider {
     id: seek
     property bool going: false  // its player plays
@@ -57,6 +57,9 @@ Slider {
             id: played
             objectName: "seekPlayed"
             anchors.fill: parent
+            // drawn by graphics the plain renderer left the wave in steps, as a jag: «не плавная… как будто
+            // низко разрешение кривая» (the user, 2026-12-10) - the curve renderer smooths it
+            preferredRendererType: Shape.CurveRenderer
             // the room the wave takes, the head's short flat after it; the line too short - the wave shrinks with it
             readonly property real wide: Math.max(1, Math.min(seek.bendWidth, (groove.at - 1) * 0.7))
             readonly property real flat: Math.min(4, Math.max(0, groove.at - 1 - wide))

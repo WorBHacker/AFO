@@ -223,6 +223,8 @@ Item {
         width: parent.width - 16
         height: parent.height - y
         clip: true
+        layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
+        layer.effect: EdgeFade { scrolled: results }
         model: Projects.searchRows
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ThinScrollBar {}
@@ -367,6 +369,8 @@ Item {
         width: parent.width - 16
         height: parent.height - y
         clip: true
+        layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
+        layer.effect: EdgeFade { scrolled: tree }
         model: Projects.treeModel
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ThinScrollBar {}

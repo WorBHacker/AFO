@@ -35,13 +35,12 @@ Drawer {
         color: Theme.p.panel
         // drawn by graphics: liquid glass, as the windows in the middle and the menus (Д15.2, the user's word
         // 2026-12-10: «все всплывающие окно и тд должен имеет liquid glass») - the window under the panel seen through
-        // it as it changes, as dense as words need where the panel's content lies; its rim's light follows the mouse
-        // over the whole panel - its rows are the popup's: the mouse is followed on the popup
+        // it as it changes; its rim's light follows the mouse over the whole panel - its rows are the popup's: the
+        // mouse is followed on the popup
         Loader {
             active: Theme.effects && ground.visible
             anchors.fill: parent
             sourceComponent: LiveGlass {
-                words: sheet.contentItem ? [sheet.contentItem] : []
                 scope: ground.parent
                 veil: Theme.p.scrim  // the window behind the panel is dimmed
             }
@@ -99,6 +98,9 @@ Drawer {
             contentHeight: body.height + 32
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+            // what scrolls goes out softly under the title and at the bottom (EdgeFade.qml, Д15.7)
+            layer.enabled: Theme.effects
+            layer.effect: EdgeFade { scrolled: flick }
             ScrollBar.vertical: ThinScrollBar {}
             Column {
                 id: body

@@ -55,7 +55,7 @@ Glass {
         y: 50
         width: parent.width - 16
         height: 38
-        radius: Theme.radius.md
+        radius: height / 2  // a capsule, as a row of choices (Segmented.qml, Д15.7)
         // over the desktop (Д15.1) a track on the glass, see-through as the glass is: the window's own colour stood
         // there as a dark box
         color: sidebar.desk ? Theme.p.segment_track : Theme.p.window
@@ -102,10 +102,13 @@ Glass {
                         enabled: !Theme.still
                         NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic }
                     }
-                    background: Rectangle {
-                        radius: Theme.radius.md - 3
-                        color: tab.chosen ? Theme.p.card_hover : (tab.hovered ? Theme.p.item_hover : "transparent")
-                        border.color: tab.chosen ? Theme.p.hairline : "transparent"
+                    background: Bead {  // the chosen one - a bead of glass on the track (Д15.7)
+                        readonly property color tone: tab.chosen ? Theme.p.card_hover
+                                                                 : (tab.hovered ? Theme.p.item_hover : "transparent")
+                        fill: tab.chosen ? Qt.lighter(tone, 1.1) : tone
+                        low: tab.chosen ? Qt.darker(tone, 1.06) : tone
+                        edge: tab.chosen ? Theme.p.hairline : "transparent"
+                        lit: tab.hovered
                     }
                     contentItem: Item {
                         Row {
@@ -270,12 +273,15 @@ Glass {
             }
         }
         ListView {
+            id: sessions
             objectName: "projectChatList"
             visible: !projectChats.folded
             y: projectChatTop.y + projectChatTop.height + 4
             width: parent.width
             height: parent.height - y
             clip: true
+            layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
+            layer.effect: EdgeFade { scrolled: sessions }
             model: App.projectChatModel  // rows that change in place: the list keeps its place (as «Чаты» below)
             spacing: Theme.gap.xxs
             boundsBehavior: Flickable.StopAtBounds
@@ -401,6 +407,8 @@ Glass {
         width: parent.width - 16
         height: footer.y - y - 8
         clip: true
+        layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
+        layer.effect: EdgeFade { scrolled: tasks }
         model: Autonomy.tasks
         spacing: Theme.gap.xxs
         boundsBehavior: Flickable.StopAtBounds
@@ -472,6 +480,8 @@ Glass {
         width: parent.width - 16
         height: footer.y - y - 8
         clip: true
+        layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
+        layer.effect: EdgeFade { scrolled: chats }
         // a model of rows, not a list: a list given anew with every change - an answer starting or ending in any
         // chat - took the view back to its top under a reader who had scrolled down
         model: App.chatModel

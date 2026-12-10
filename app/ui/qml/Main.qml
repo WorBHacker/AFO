@@ -135,13 +135,18 @@ Window {
                                          + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
 
             // the work area (Д1.2): a solid colour under the chat, the agent, the Studio and the project - no spot
-            // there
+            // there. A sheet under the title bar, beside the floating panel: its free corner - the top left one -
+            // rounded as the panel's are, a hairline along its top and its left side (the user, 2026-12-10: «другие
+            // проблемы не решены типа округлость в область чата» - a box with square corners stood beside the rounded
+            // panel). A point past the window's right and bottom edges: the hairline does not come back along them
             Rectangle {
                 objectName: "workArea"
                 y: titleBar.height
-                width: parent.width
-                height: parent.height - titleBar.height
+                width: parent.width + 1
+                height: parent.height - titleBar.height + 1
+                topLeftRadius: Theme.radius.xl
                 color: Theme.p.window
+                border.color: Theme.p.hairline
             }
             TitleBar {
                 id: titleBar

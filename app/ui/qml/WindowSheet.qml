@@ -116,6 +116,9 @@ Popup {
             contentHeight: body.height + 32
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+            // what scrolls goes out softly under the title and at the bottom (EdgeFade.qml, Д15.7)
+            layer.enabled: Theme.effects
+            layer.effect: EdgeFade { scrolled: flick }
             ScrollBar.vertical: ThinScrollBar {}
             Column {
                 id: body
