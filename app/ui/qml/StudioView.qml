@@ -142,6 +142,8 @@ Item {
     DirectorView {
         id: filmSide
         visible: studio.visible && !studio.byHand
+        // its orb comes out of the Studio's particles as they close on their ball (Д15.9)
+        held: studioField.falling && studioField.gather < 0.6
         width: parent.width
         height: parent.height
         side: studio.form
@@ -169,8 +171,9 @@ Item {
         // stand, and that comes out of the ball (Д15.9)
         working: studio.visible && (!studio.byHand ? filmSide.working
                                     : !studio.audio && Visual.busy && Visual.failure === "" && canvas.empty)
-        ball: !studio.byHand ? filmSide.workAt
-                             : Qt.point(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2 - 24)
+        ball: !studio.byHand ? filmSide.workAt  // the card's tile: over the words under it
+                             : Qt.point(canvas.x + canvas.width / 2,
+                                        canvas.y + (canvas.height - workCard.height + workCard.cardHeight) / 2)
         ballRadius: !studio.byHand ? filmSide.workRadius : 0.38 * Math.min(workCard.cardWidth, workCard.cardHeight)
     }
 

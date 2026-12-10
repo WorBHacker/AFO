@@ -1774,3 +1774,87 @@ def test_a_work_begun_the_studios_particles_fall_into_a_ball_and_the_card_comes_
     finally:
         app.setMotion("system")
         quick.close()
+
+
+def test_a_film_begun_the_studios_particles_fall_into_the_films_orb_and_it_comes_out_of_them(qapp):  # noqa: F811
+    """Д15.9, «Режиссёр» (the user: «при нажатие на снимать видео… вместо него появится сам орбитальный шар… все частицы
+    в поле нужно сжимать на орбитальный шар»): a film's scenes begin to be shot over the empty canvas - the orb does
+    not stand there at once: the Studio's particles fall together where its ball will be (its middle, its radius), the
+    projector out of the way and the film's words already said under it; the orb waits for them and comes out of
+    them as they close; then the orb stands and the field is gone. On the old code the orb stands at once."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, film_scenes, item_named, send
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.setMotion("on")
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, window, films = app.visual_view, quick.window, app.film_view
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels and view.hasVideo)
+        window.resize(1280, 860)
+        window.show()
+        window.requestActivate()
+        wait_until(window.isActive)
+        root = window.contentItem()
+        films.setKind("director")
+        lamp = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+        films.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        field, orb = item_named(root, "studioField"), item_named(root, "filmOrb")
+        picture, scene = item_named(field, "fieldImage"), item_named(root, "filmScene")
+        wait_until(lambda: field.property("visible") and field.property("opacity") == 1)
+        assert scene.property("visible") and scene.property("opacity") == 1 and not orb.property("visible")
+
+        send(app, "film.changed", {"film": {**lamp, "status": "filming", "updated_at": "2026-12-11T10:00:00.000Z",
+                                            "scenes": film_scenes("filming", "new", "new", "new")}})  # fmt: skip
+        wait_until(lambda: field.property("falling"))
+        far, close, end = [], [], time.monotonic() + 4
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            if not field.property("falling"):
+                break
+            seen = (
+                field.property("gather"),
+                orb.property("active"),
+                orb.property("opacity"),
+                scene.property("opacity"),
+                item_named(root, "filmStatus").property("visible"),
+                item_named(root, "filmCanvasText").property("text"),
+                field.property("opacity"),
+            )
+            (far if seen[0] < 0.55 else close).append(seen)
+            time.sleep(0.005)
+        assert len(far) > 5 and len(close) > 3, (len(far), len(close))
+        assert not any(one[1] or one[2] > 0 for one in far), "the orb waits for the particles"
+        assert all(one[3] == 0 and not one[4] for one in far + close), "the projector and the line over the scenes"
+        assert all(one[5].startswith("Снимаю сцену 1 из 4") for one in far + close), far[0][5]
+        assert all(one[6] > 0.9 for one in far + close), "the field does not go out on its way"
+        assert close[-1][1] and close[-1][2] > 0, "it comes out of them as they close"
+        # where they fall: the orb's own ball - its middle, 0.36 of its square (live.ORB_RADIUS of its picture)
+        said = more(picture)
+        at = orb.mapToItem(field, QPointF(orb.width() / 2, orb.height() / 2))
+        assert abs(said[9] * field.width() / 1000 - at.x()) < 3 and abs(said[10] * field.height() / 1000 - at.y()) < 3
+        assert abs(said[11] * field.width() / 1000 - live.ORB_RADIUS * live.ORB_ROOM * orb.width()) < 1, said
+        wait_until(lambda: orb.property("opacity") == 1 and not field.property("visible"), timeout=4)
+        assert not picture.property("going")
+
+        app.setMotion("off")  # less motion: nothing falls - the orb stands at once, as it did
+        send(app, "film.changed", {"film": {**lamp, "status": "ready", "updated_at": "2026-12-11T10:00:05.000Z",
+                                            "scenes": film_scenes("new", "new", "new", "new")}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and films.state != "filming" and not orb.property("visible"), timeout=4)
+        send(app, "film.changed", {"film": {**lamp, "status": "filming", "updated_at": "2026-12-11T10:00:09.000Z",
+                                            "scenes": film_scenes("filming", "new", "new", "new")}})  # fmt: skip
+        wait_until(lambda: orb.property("active"))
+        assert not field.property("falling") and field.property("gather") == 0
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
