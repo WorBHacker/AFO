@@ -16,6 +16,11 @@ ListView {
     onTopMarginChanged: if (contentHeight + topMargin + bottomMargin <= height) contentY = -topMargin
     bottomMargin: 24
     clip: true
+    // the conversation goes out softly at the edge it scrolls under, as every list does (EdgeFade.qml; the user,
+    // 2026-12-10: «Беседа чата и редактор кода пока уходят под край резко» - Д15.8); the processor's way - EdgeShade
+    layer.enabled: Theme.effects
+    layer.effect: EdgeFade { scrolled: list }
+    EdgeShade { parent: list; scrolled: list }
     // rows this far out of view stay laid out, so their heights are real: a list of estimates moves under the reader
     cacheBuffer: 20000
     // a row that leaves is used again for one that comes in, not made anew (2026-11-05: the longest frames while

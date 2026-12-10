@@ -228,6 +228,7 @@ Item {
             clip: true
             layer.enabled: Theme.effects
             layer.effect: EdgeFade { scrolled: formFlick }
+            EdgeShade { parent: formFlick; scrolled: formFlick; tone: onPanel }  // the processor's (Д15.8)
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}  // it scrolls, and says so (З25)
             Column {

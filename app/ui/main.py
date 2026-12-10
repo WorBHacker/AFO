@@ -52,7 +52,9 @@ def use_software_rendering() -> None:
 
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20  # the system backdrop's own tint: dark or light
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWA_CAPTION_COLOR = 35
 DWMWA_SYSTEMBACKDROP_TYPE = 38
+DWMWA_COLOR_NONE = -2  # 0xFFFFFFFE: no colour of the system's own there
 DWMSBT_TRANSIENTWINDOW = 3  # Acrylic: what lies behind the window, blurred (Mica shows only the wallpaper's colour)
 
 
@@ -63,12 +65,18 @@ def dwm_attribute(window: QWindow, attribute: int, value: int) -> int:
                                                       ctypes.sizeof(number))  # fmt: skip
 
 
-def native_frame_touches(window: QWindow, *, glass: bool = False, dark: bool = True) -> None:
+def native_frame_touches(window: QWindow, *, glass: bool = False, dark: bool = True) -> dict[str, int]:
     """A frameless window on Windows 11 still gets the system's rounded corners and its shadow. `glass` (Design.md,
     Д15.1): Windows' Acrylic behind the whole window - it shows where the window is see-through, under the side
-    panel's shape -, tinted dark or light as the theme."""
+    panel's shape -, tinted dark or light as the theme. And no title bar colour of Windows' own (Д15.8): the
+    window has a caption for the snapping (snap.py) and is held for an active one, so with «цвет на заголовках
+    окон» on in Windows its top 31 points were painted in the person's accent colour - a band seen through the
+    panel's top (the user, 2026-12-10: «не исчез синий полос в верхний часть левой панели»; on their screen
+    41,48,60 over 61,60,64). What the glass asked of Windows and its answers (0 - done): the tests read them,
+    the caption's colour cannot be read back."""
+    asked: dict[str, int] = {}
     if sys.platform != "win32":
-        return
+        return asked
     try:
         hwnd = int(window.winId())
         dwm = ctypes.windll.dwmapi
@@ -87,7 +95,9 @@ def native_frame_touches(window: QWindow, *, glass: bool = False, dark: bool = T
                 ("dark", dwm_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(dark))),
                 ("frame", dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(-1, -1, -1, -1)))),
                 ("backdrop", dwm_attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)),
+                ("caption", dwm_attribute(window, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE)),
             ):
+                asked[name] = said & 0xFFFFFFFF
                 if said:
                     log.info("DWM refused the glass's %s: 0x%08x", name, said & 0xFFFFFFFF)
         else:
@@ -96,6 +106,7 @@ def native_frame_touches(window: QWindow, *, glass: bool = False, dark: bool = T
             log.info("DWM refused a window touch: 0x%08x", refused & 0xFFFFFFFF)
     except (OSError, AttributeError) as exc:
         log.info("no DWM window touches (%s)", exc)
+    return asked
 
 
 def crisp_text() -> None:
@@ -239,7 +250,7 @@ class QuickApp:
             self.window.setPersistentGraphics(False)  # the window gives its video memory back - device, swap chain,
             self.window.setPersistentSceneGraph(False)  # textures - and takes it again when shown
         glass = self.theme.systemGlass
-        native_frame_touches(self.window, glass=glass, dark=self.theme.dark)
+        self.glass_asked = native_frame_touches(self.window, glass=glass, dark=self.theme.dark)
         if glass:  # Windows' glass is tinted as the theme: dark or light, changed with it
             self.theme.changed.connect(self._glass_tint)
         # Windows' snapping to edges and corners, Win+arrows; with the glass, Windows hears the window is active

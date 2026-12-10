@@ -6,8 +6,10 @@ import QtQuick
 // round it (`edge`), and the light a rounded piece of glass catches - a thin bright line along its rim, strongest up
 // and to the left, a fainter one down and to the right, a soft light a few points in; under the mouse (`lit`) the rim
 // brighter. Nothing under it is taken or bent: it lies on a flat card, and a window shows dozens of them. The
-// processor draws the same two colours and the hairline, no light (a Rectangle; Д15.3). Either is made only while the
-// bead is seen and has a colour: the window holds hundreds of buttons, most of them in pages not open.
+// processor draws the same two colours and the hairline (a Rectangle; Д15.3) and lays the same light over them as a
+// picture (ground.py's bead_light - the shader's arithmetic; Д15.8, the user, 2026-12-10: «В режиме «Процессор» света
+// на кнопках … нет»): made for the bead's height, its middle column stretched along a wider bead. Either is made
+// only while the bead is seen and has a colour: the window holds hundreds of buttons, most of them in pages not open.
 Item {
     id: bead
     property real radius: height / 2
@@ -56,6 +58,21 @@ Item {
                 GradientStop { position: 1; color: bead.low }
             }
             border.color: bead.edge
+            BorderImage {
+                objectName: "beadLight"
+                readonly property int rounded: Math.ceil(Math.min(bead.radius, parent.width / 2, parent.height / 2))
+                // the picture's ends hold the corner and the soft light's reach; what is between them stretches
+                readonly property int end: Math.max(rounded, Math.ceil(Math.min(Theme.gap.md, parent.height * 0.35))) + 1
+                readonly property bool stretched: parent.width >= 2 * end + 1
+                anchors.fill: parent
+                visible: bead.gleam > 0 && parent.width >= 4 && parent.height >= 4
+                border.left: stretched ? end : 0
+                border.right: stretched ? end : 0
+                source: !visible ? ""
+                        : "image://ground/bead/" + (stretched ? 2 * end + 1 : Math.round(parent.width)) + "/"
+                          + Math.round(parent.height) + "/" + rounded + "/" + (bead.lit ? 1 : 0) + "/"
+                          + Math.round(bead.gleam * 100) + "/" + String(bead.light).substring(1)
+            }
         }
     }
 }

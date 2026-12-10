@@ -498,7 +498,8 @@ def alphas():
             "corner": shot.pixelColor(sx + 1, sy + 1).alpha(), "work": shot.pixelColor(900, 560).alpha(),
             "title": shot.pixelColor(900, 20).alpha()}
 said["desk"] = {"on": quick.theme.property("systemGlass"), "alpha": window.format().alphaBufferSize(),
-                "backdrop": dwm(38), "dark": dwm(20), "usual": alphas()}
+                "backdrop": dwm(38), "dark": dwm(20), "usual": alphas(),
+                "caption": getattr(quick, "glass_asked", {}).get("caption", -1)}
 quick.controller.setGlass(60)
 settle(0.4)
 said["desk"]["sixty"] = alphas()["panel"]
@@ -538,6 +539,10 @@ said.update({"scales": [min(scales), max(scales)], "red": after.red() - before.r
              "glass": win.property("background").findChild(QObject, "liveGlass") is not None})
 card = named("composer").findChild(QObject, "liveGlass")
 chat = card.property("under") if card else None
+# the conversation goes out softly at its edge too (Д15.8): its own layer, through the fade
+from PySide6.QtQml import QQmlProperty
+said["chat_fades"] = bool(chat is not None and QQmlProperty(chat, "layer.enabled").read()
+                          and QQmlProperty(chat, "layer.effect").read() is not None)
 said["input"] = [chat is not None and chat.inherits("QQuickListView"),
                  round(chat.mapToScene(QPointF(0, chat.height())).y()) if chat else 0,
                  round(card.mapToScene(QPointF(0, card.height())).y()) if card else 0]
@@ -616,6 +621,9 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
         assert usual["margin"] == usual["corner"] == usual["work"] == usual["title"] == 255, desk
         assert desk["dark"] == 1 and desk["light"] == 0 and desk["activations"] == 1, desk
         assert desk["let_go"] == 1 and desk["behind"] == 1, desk  # behind too, an active window's glass: live
+        # Windows was asked to paint no title bar colour of its own over the glass, and did not refuse (Д15.8):
+        # the person's accent colour stood as a band at the top of the see-through panel
+        assert desk["caption"] == 0, desk
     # Д15.2: a question over the settings window - no hole through the settings; alone - live glass; the inspector too
     assert said["over"] == [True, False] and said["alone"] == [False, True] and said["sheet"], said
     assert said["red"] > 8 and said["glass"] and said["taken"] == 0, said  # live: about +19 of 255 through the tint
@@ -626,6 +634,7 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     assert held["on"] and held["lit"] == 1 and held["wide"] == 1 and held["lines"] == [], held
     assert held["by"] >= 30 and held["along"] >= 15 and held["corner"], held
     over_chat, chat_bottom, card_bottom = said["input"]
+    assert said["chat_fades"], "the conversation goes out softly at its edge (Д15.8)"
     assert over_chat and chat_bottom >= card_bottom, said
     assert said["rims"] >= 1 and said["rim_lit"] >= 90, said  # the rim's light: +234 of 765 at its brightest
     assert said["menu_edge"], said

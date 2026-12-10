@@ -19,7 +19,9 @@ Item {
     property int mentionIndex: 0
     // how many of «Параметры» are not as a new chat has them: projects attached, a goal at work
     readonly property int paramsSet: (App.chatProjects.length > 0 ? 1 : 0) + (Goal.shown ? 1 : 0)
-    implicitHeight: card.y + card.height + 20
+    // under the card - its room to the work area's own bottom edge, which stands a margin in from the window's (Д15.8:
+    // the card kept its place in the window)
+    implicitHeight: card.y + card.height + Theme.gap.xl
     // drawn by graphics (Design.md, Д7.2): the card is live glass over `conversation` - the chat, which runs on under
     // it down to `underCard` (Main.qml): what the card covers of the composer. None while a line stands over the card
     // (a question, a project to attach, a warning): the chat would show between them

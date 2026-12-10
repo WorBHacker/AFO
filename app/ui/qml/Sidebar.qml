@@ -282,6 +282,7 @@ Glass {
             clip: true
             layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
             layer.effect: EdgeFade { scrolled: sessions }
+            EdgeShade { parent: sessions; scrolled: sessions; tone: onPanel }  // the processor's (Д15.8)
             model: App.projectChatModel  // rows that change in place: the list keeps its place (as «Чаты» below)
             spacing: Theme.gap.xxs
             boundsBehavior: Flickable.StopAtBounds
@@ -409,6 +410,7 @@ Glass {
         clip: true
         layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
         layer.effect: EdgeFade { scrolled: tasks }
+        EdgeShade { parent: tasks; scrolled: tasks; tone: onPanel }  // the processor's (Д15.8)
         model: Autonomy.tasks
         spacing: Theme.gap.xxs
         boundsBehavior: Flickable.StopAtBounds
@@ -482,6 +484,7 @@ Glass {
         clip: true
         layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
         layer.effect: EdgeFade { scrolled: chats }
+        EdgeShade { parent: chats; scrolled: chats; tone: onPanel }  // the processor's (Д15.8)
         // a model of rows, not a list: a list given anew with every change - an answer starting or ending in any
         // chat - took the view back to its top under a reader who had scrolled down
         model: App.chatModel

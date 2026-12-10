@@ -101,6 +101,7 @@ Drawer {
             // what scrolls goes out softly under the title and at the bottom (EdgeFade.qml, Д15.7)
             layer.enabled: Theme.effects
             layer.effect: EdgeFade { scrolled: flick }
+            EdgeShade { parent: flick; scrolled: flick; tone: onFrost }  // the processor's (Д15.8)
             ScrollBar.vertical: ThinScrollBar {}
             Column {
                 id: body

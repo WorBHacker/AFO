@@ -225,6 +225,7 @@ Item {
         clip: true
         layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
         layer.effect: EdgeFade { scrolled: results }
+        EdgeShade { parent: results; scrolled: results; tone: onPanel }  // the processor's (Д15.8)
         model: Projects.searchRows
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ThinScrollBar {}
@@ -371,6 +372,7 @@ Item {
         clip: true
         layer.enabled: Theme.effects  // its rows go out softly at the edge they scroll under (EdgeFade.qml, Д15.7)
         layer.effect: EdgeFade { scrolled: tree }
+        EdgeShade { parent: tree; scrolled: tree; tone: onPanel }  // the processor's (Д15.8)
         model: Projects.treeModel
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ThinScrollBar {}

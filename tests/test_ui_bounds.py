@@ -126,10 +126,122 @@ def test_buttons_are_lit_glass_lighter_at_the_top_than_at_the_bottom(quick, them
     QTest.mouseMove(quick.window, box(icon).center().toPoint())
     wait_until(lambda: icon.property("hovered"))
     top, bottom = ends(icon, inset=3, down=11)  # beside the mark, clear of the rounded corners
-    assert top == bottom != around, ("a mark under the mouse: glass lit evenly", top, bottom, around)
+    glass = icon.property("background")  # one colour top to bottom; the rim's light is from the upper left (Д15.8)
+    assert glass.property("fill") == glass.property("low") and glass.property("fill").alpha() > 0
+    assert top >= bottom and top != around, ("a mark under the mouse: glass", top, bottom, around)
     assert quick.warnings == []
     stand.setParentItem(None)
     stand.deleteLater()
+
+
+def test_the_processor_lights_a_beads_rim_with_a_picture_of_the_shaders_light(quick):
+    """The user, 2026-12-10: «В режиме «Процессор» света на кнопках и плавного ухода нет» (Design.md, Д15.8). Drawn by
+    the processor a bead of glass has the light on its rim too - a picture of what the shader adds where graphics
+    draw (ground.py's bead_light), laid over the button's two colours: its top edge is far brighter than its body and
+    brighter than its bottom edge; under the mouse the rim is brighter still. A wide button stretches the picture's
+    middle column - one picture for every width of a height. On the old code a button is two colours and a hairline."""
+    from PySide6.QtCore import QPoint, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlProperty
+
+    from app.ui import ground
+
+    quick.theme.setMode("dark")
+    component = QQmlComponent(quick.engine)
+    component.setData(BUTTONS.encode(), QUrl.fromLocalFile(str(Path(T.__file__).parent.parent / "app/ui/qml/_.qml")))
+    stand = component.create(quick.engine.rootContext())
+    assert stand is not None, component.errorString()
+    stand.setParentItem(quick.window.contentItem())
+    stand.setZ(1000)
+    stand.setX(320)
+    stand.setY(420)
+    QTest.mouseMove(quick.window, QPoint(5, 5))  # off every button
+    QGuiApplication.processEvents()
+    plain = stand.findChild(QObject, "plain")
+
+    def rim():
+        shot = quick.window.grabWindow()
+        rect = box(plain)
+        x = round(rect.left()) + 18  # where its straight edges begin, past its rounded end; its word is lower
+        top = max(shot.pixelColor(x, round(rect.top()) + dy).lightness() for dy in (0, 1))
+        bottom = max(shot.pixelColor(x, round(rect.bottom()) - dy).lightness() for dy in (1, 2))
+        return top, shot.pixelColor(x, round(rect.top()) + 6).lightness(), bottom
+
+    wait_until(lambda: rim()[0] > rim()[1] + 40)  # the picture comes a moment after the button
+    top, body, bottom = rim()
+    assert top >= body + 40 and bottom >= body + 10 and top >= bottom + 15, (top, body, bottom)
+    light = item_named(plain, "beadLight")
+    assert light is not None and "image://ground/bead/" in light.property("source").toString()
+    assert QQmlProperty(light, "border.left").read() > 0, "a wide bead stretches the picture's middle"
+    QTest.mouseMove(quick.window, box(plain).center().toPoint())
+    wait_until(lambda: plain.property("hovered"))
+    wait_until(lambda: rim()[0] > top)
+    # the picture is the shader's arithmetic: clear in the middle, lit at the top of its rim, less at the bottom
+    made = ground.bead_light(35, 32, 16, False, 50, "ffffff")
+    assert made.pixelColor(17, 16).alpha() == 0 and made.pixelColor(17, 0).alpha() > made.pixelColor(17, 31).alpha() > 0
+    assert made.pixelColor(0, 0).alpha() == 0, "outside the rounded corner - nothing"
+    assert quick.warnings == []
+    stand.setParentItem(None)
+    stand.deleteLater()
+
+
+SCROLLED = """import QtQuick
+Flickable {
+    id: rows
+    width: 120
+    height: 200
+    contentHeight: 800
+    clip: true
+    Rectangle { width: 120; height: 800; color: "#ffffff" }
+    EdgeShade { parent: rows; scrolled: rows; tone: "#000000" }
+}
+"""
+
+
+def test_what_scrolls_goes_out_softly_where_the_processor_draws_too(quick):
+    """The user, 2026-12-10: «В режиме «Процессор» … плавного ухода нет» (Д15.8). The processor has no layers'
+    shaders, so the ground's colour is laid over the edge of what scrolls (EdgeShade.qml): a white list of 800 points
+    in a room of 200 over black - at its start its top is whole and its bottom goes out; scrolled on, both go out;
+    at its end its bottom is whole. And every area that fades where graphics draw (EdgeFade) has the processor's edge
+    too - the conversation and the code among them. On the old code the processor cuts them all straight."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent
+
+    qml = Path(T.__file__).parent.parent / "app/ui/qml"
+    component = QQmlComponent(quick.engine)
+    component.setData(SCROLLED.encode(), QUrl.fromLocalFile(str(qml / "_.qml")))
+    stand = component.create(quick.engine.rootContext())
+    assert stand is not None, component.errorString()
+    stand.setParentItem(quick.window.contentItem())
+    stand.setZ(1000)
+    stand.setX(700)
+    stand.setY(440)  # clear of the shadow under the request's card at the conversation's top
+
+    def column():
+        QGuiApplication.processEvents()
+        shot = quick.window.grabWindow()
+        return [shot.pixelColor(760, 440 + down).lightness() for down in (2, 100, 198)]
+
+    top, middle, bottom = column()
+    assert top == middle == 255 and bottom <= 60, (top, middle, bottom)
+    stand.setProperty("contentY", 300)
+    top, middle, bottom = column()
+    assert top <= 60 and middle == 255 and bottom <= 60, (top, middle, bottom)
+    stand.setProperty("contentY", 600)
+    top, middle, bottom = column()
+    assert top <= 60 and middle == bottom == 255, (top, middle, bottom)
+    stand.setParentItem(None)
+    stand.deleteLater()
+    faded = {}
+    for file in sorted(qml.glob("*.qml")):
+        source = file.read_text("utf-8")
+        areas = set(re.findall(r"layer\.effect: EdgeFade \{ scrolled: (\w+) \}", source))
+        if areas and file.name != "EdgeFade.qml":
+            faded[file.name] = areas
+            assert areas <= set(re.findall(r"EdgeShade \{[^}]*scrolled: (\w+)", source)), file.name
+    assert {"ChatView.qml", "CodeView.qml", "CodeEditor.qml", "Sidebar.qml", "SettingsPage.qml"} <= set(faded), faded
+    chat = quick.window.findChild(QObject, "chatView")
+    assert chat is not None and item_named(chat, "edgeShadeUpper") is not None
+    assert quick.warnings == []
 
 
 def test_the_inputs_parameters_close_on_a_press_beside_them_inside_the_input_too(quick):
@@ -209,26 +321,41 @@ def test_the_search_windows_chosen_row_is_lit_follows_the_mouse_and_a_click_runs
     assert quick.warnings == []
 
 
-def test_the_work_area_has_its_free_corner_rounded_as_the_panel_beside_it(quick):
+def test_the_work_area_is_a_sheet_rounded_at_all_four_corners_a_margin_in_from_the_windows_edges(quick):
     """The user, 2026-12-10: «другие проблемы не решены типа округлость в область чата» - beside the floating side
-    panel with its rounded corners the work area was a box with square ones. Its free corner, the top left one, is
-    rounded as the panel's are, and a hairline runs along its top and round that corner: on the corner's line a point
-    is lighter than the work area inside. On the old code the corner is square - no line there."""
+    panel with its rounded corners the work area was a box with square ones. Then, with its one free corner rounded:
+    «эти части тоже должно быть округлыми. короче область разговора должно быть округлым» (Д15.8). It is a sheet
+    rounded as the panel is, at all four corners, the panel's margin in from the window's right and bottom edges, a
+    hairline round it: on each corner's line a point is lighter than the work area inside. The window's own buttons
+    stay in the window's corner. On the old code three corners are square and the sheet runs past the window's edges."""
     window = quick.window
     window.show()
     close_popups(window)
     work, side = window.findChild(QObject, "workArea"), window.findChild(QObject, "sidebar")
-    radius = work.property("topLeftRadius")
-    assert radius == side.property("radius") and radius >= 12
-    shot = window.grabWindow()
+    radius, margin = work.property("radius"), side.property("x")
+    assert radius == side.property("radius") and radius >= 12 and margin >= 4
     rect = box(work)
-    on_line = radius - radius / math.sqrt(2)  # where the corner's line crosses its diagonal
-    x, y = round(rect.left() + on_line), round(rect.top() + on_line)
-    line = max(shot.pixelColor(x + dx, y + dy).lightness() for dx in (-1, 0, 1) for dy in (-1, 0, 1))
-    inside = shot.pixelColor(round(rect.left() + radius), round(rect.top() + radius)).lightness()
-    assert line >= inside + 4, (line, inside)
-    top = max(shot.pixelColor(round(rect.left() + 200), round(rect.top()) + dy).lightness() for dy in (0, 1))
-    assert top >= inside + 4, (top, inside)  # and along its top
+    assert rect.right() == window.width() - margin and rect.bottom() == window.height() - margin, rect
+    assert rect.bottom() == box(side).bottom(), "it ends where the panel beside it ends"
+    shot = window.grabWindow()
+    on_line = radius - radius / math.sqrt(2)  # where a corner's line crosses its diagonal
+    inside = shot.pixelColor(round(rect.center().x()), round(rect.top() + radius)).lightness()
+
+    def lit(x, y):
+        return max(shot.pixelColor(round(x) + dx, round(y) + dy).lightness() for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+
+    corners = {"top left": (rect.left() + on_line, rect.top() + on_line),
+               "top right": (rect.right() - 1 - on_line, rect.top() + on_line),
+               "bottom left": (rect.left() + on_line, rect.bottom() - 1 - on_line),
+               "bottom right": (rect.right() - 1 - on_line, rect.bottom() - 1 - on_line)}  # fmt: skip
+    for name, (x, y) in corners.items():
+        assert lit(x, y) >= inside + 4, (name, lit(x, y), inside)
+    sides = {"top": (rect.left() + 200, rect.top()), "right": (rect.right() - 1, rect.top() + 200),
+             "bottom": (rect.left() + 200, rect.bottom() - 1)}  # fmt: skip
+    for name, (x, y) in sides.items():
+        assert lit(x, y) >= inside + 4, (name, lit(x, y), inside)
+    buttons = box(item_named(window.contentItem(), "titleButtons"))
+    assert window.width() - buttons.right() < margin, buttons  # not moved in with the sheet
 
 
 def test_the_place_to_let_files_go_has_a_windows_hairline_and_no_frame_in_the_accent(quick):

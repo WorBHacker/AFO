@@ -15,6 +15,9 @@ blurred, dimmed and tinted so that its words read on anything (Frost, Frosted.qm
 
 from __future__ import annotations
 
+import math
+from functools import lru_cache
+
 from PySide6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, Slot
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QRadialGradient, QTransform
 from PySide6.QtQuick import QQuickImageProvider
@@ -99,6 +102,75 @@ def shadow(corner: int, strength: float) -> QImage:
     return image
 
 
+@lru_cache(maxsize=4)
+def _painted(theme: str, width: int, height: int) -> QImage:
+    return picture(palette.PALETTES.get(theme, palette.DARK), width, height)
+
+
+def corner_ground(theme: str, width: int, height: int, x: int, y: int, radius: int, which: str) -> QImage:
+    """The window's ground at a corner of the work area, outside the corner's rounding: a square of the ground
+    painted for a window `width` x `height`, at (x, y), with the quarter of a disc that is the sheet's own cut
+    out. `which` - "tl", "tr", "bl", "br". Laid over the corner it hides what a view in the work area painted
+    past the rounding (Design.md, Д15.8: a project's file and the terminal fill the area to its edges - their
+    square corners stood over the sheet's round ones). The ground differs corner to corner - 38,34,47 at the
+    top left of «Ночь», 44,40,55 at the top right, the window's 27,24,34 at the bottom right - so it is the
+    ground itself, not one colour."""
+    part = _painted(theme, width, height).copy(QRect(x, y, radius, radius))
+    part = part.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    painter = QPainter(part)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(Qt.GlobalColor.black)
+    middle = QPointF(radius if which[1] == "l" else 0, radius if which[0] == "t" else 0)  # inside the sheet
+    painter.drawEllipse(middle, radius, radius)
+    painter.end()
+    return part
+
+
+@lru_cache(maxsize=512)
+def bead_light(width: int, height: int, radius: int, lit: bool, gleam: int, colour: str) -> QImage:
+    """The light a bead of glass catches (Bead.qml), for the processor: what shaders/bead.frag adds to a button's
+    own colour where graphics draw the window - a thin bright line along its rim, strongest up and to the left,
+    a fainter one down and to the right, a soft light a few points in; under the mouse (`lit`) the rim brighter.
+    The same arithmetic, point by point: the user asked for the light where the processor draws too (Design.md,
+    Д15.8: «В режиме «Процессор» света на кнопках … нет»). `gleam` - its strength in hundredths; the rest of the
+    picture is clear. A bead wider than its picture stretches the picture's middle column (BorderImage)."""
+    image = QImage(max(width, 1), max(height, 1), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    half_x, half_y = image.width() / 2, image.height() / 2
+    corner = min(float(radius), half_x, half_y)
+    bevel = max(min(palette.GAPS["md"], image.height() * 0.35), 1.0)
+    light = QColor("#" + colour)
+    towards = (-0.55 / math.hypot(0.55, 1.0), -1.0 / math.hypot(0.55, 1.0))  # where the light comes from
+
+    def box(x: float, y: float) -> float:  # how far outside the rounded shape a point is; inside - below zero
+        qx, qy = abs(x) - half_x + corner, abs(y) - half_y + corner
+        return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - corner
+
+    def smooth(edge: float, x: float) -> float:
+        t = min(max(x / edge, 0.0), 1.0)
+        return t * t * (3 - 2 * t)
+
+    for row in range(image.height()):
+        for column in range(image.width()):
+            x, y = column + 0.5 - half_x, row + 0.5 - half_y
+            away = box(x, y)
+            if away > 0.5:
+                continue
+            nx, ny = box(x + 0.5, y) - box(x - 0.5, y), box(x, y + 0.5) - box(x, y - 0.5)
+            length = math.hypot(nx, ny)
+            facing = (nx * towards[0] + ny * towards[1]) / length if length > 0 else 0.0
+            near, far = max(facing, 0.0), max(-facing, 0.0)
+            line, soft = 1 - smooth(1.2, -away), 1 - smooth(bevel, -away)
+            shine = line * (0.2 + 0.8 * near * near + 0.5 * far * far + 0.35 * lit)
+            shine += soft * soft * (0.28 * near + 0.1 * far + 0.08 * lit)
+            part = min(max(shine, 0.0), 1.0) * gleam / 100 * min(max(0.5 - away, 0.0), 1.0)
+            if part > 0:
+                image.setPixelColor(column, row, QColor(light.red(), light.green(), light.blue(), round(255 * part)))
+    return image
+
+
 def frosted(image: QImage, theme: palette.Palette) -> QImage:
     """The window, blurred (a 24th of its size and back, through a 6th: soft, no blocks), dimmed and tinted."""
     width, height = image.width(), image.height()
@@ -131,7 +203,10 @@ def cut(image: QImage, rect: QRect, radius: float) -> QImage:
 
 class GroundProvider(QQuickImageProvider):
     """«image://ground/dark» or «…/light» - the ground at the size asked (the window's); «…/shadow/20/dark» - a
-    shadow for corners of 20. `made` counts the grounds painted."""
+    shadow for corners of 20; «…/bead/35/32/16/0/60/ffffff» - the light on a bead of glass 35 x 32 with corners
+    of 16, not under the mouse, at 0.60, white (bead_light); «…/corner/dark/1280/820/1412/52/20/tr» - the ground
+    of a 1280 x 820 window at that point, outside a rounding of 20 (corner_ground). `made` counts the grounds
+    painted."""
 
     def __init__(self):
         super().__init__(QQuickImageProvider.ImageType.Image)
@@ -141,6 +216,12 @@ class GroundProvider(QQuickImageProvider):
     def requestImage(self, name: str, size: QSize, requested: QSize) -> QImage:
         if name.startswith("frost/"):
             return self.frozen.get(name, QImage(1, 1, QImage.Format.Format_ARGB32_Premultiplied))
+        if name.startswith("bead/"):
+            _, width, height, radius, lit, gleam, colour = name.split("/")
+            return bead_light(int(width), int(height), int(radius), lit == "1", int(gleam), colour)
+        if name.startswith("corner/"):
+            _, theme, width, height, x, y, radius, which = name.split("/")
+            return corner_ground(theme, int(width), int(height), int(x), int(y), int(radius), which)
         if name.startswith("shadow/"):
             _, corner, theme = name.split("/")
             return shadow(int(corner), SHADOW.get(theme, SHADOW["dark"]))

@@ -99,6 +99,11 @@ class Palette:
     # a bead of glass (Д15.7: a button, a chosen plate, a knob - Bead.qml): how strong the light along its rim is at
     # its brightest, up and to the left; the sides between get a fifth of it
     bead_gleam: float
+    # a switch's knob (Д15.8, OnOff.qml): a light drop of glass on its track, lighter at its top than at its
+    # bottom, the same in both states - as a Mac's; on its way it clears, the track's colour seen through it
+    knob: str
+    knob_low: str
+    knob_shade: str  # its shade on the track, a point lower
     # text
     text: str
     text_soft: str  # long-form answer text
@@ -160,6 +165,9 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     glass_button="rgba(243, 237, 226, 0.06)",  # 0.085 left a «dangerous» button's words 4.2 on liquid glass over white
     glass_button_low="rgba(243, 237, 226, 0.02)",
     bead_gleam=0.5,
+    knob="#f3ede2",
+    knob_low="#d6cfc4",
+    knob_shade="rgba(0, 0, 0, 0.35)",
     text="#f3ede2",
     text_soft="#ddd6cb",
     muted="#ada5b8",
@@ -219,6 +227,9 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     glass_button="rgba(255, 255, 255, 0.85)",
     glass_button_low="rgba(35, 31, 41, 0.04)",  # a shade: on a white card a lighter bottom would not be seen at all
     bead_gleam=0.9,
+    knob="#ffffff",
+    knob_low="#ece9f0",
+    knob_shade="rgba(35, 31, 41, 0.22)",
     text="#231f29",
     text_soft="#35303d",
     muted="#5a5364",

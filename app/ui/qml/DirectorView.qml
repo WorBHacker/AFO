@@ -746,6 +746,7 @@ Item {
             clip: true
             layer.enabled: Theme.effects
             layer.effect: EdgeFade { scrolled: filmFlick }
+            EdgeShade { parent: filmFlick; scrolled: filmFlick; tone: onPanel }  // the processor's (Д15.8)
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
             Column {
