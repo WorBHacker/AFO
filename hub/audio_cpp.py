@@ -18,6 +18,7 @@ sound effects (MOSS-SoundEffect v2), and the listener (CED small: it says what i
 
 from __future__ import annotations
 
+import array
 import contextlib
 import functools
 import json
@@ -97,6 +98,15 @@ VOICES: dict[str, str] = {
 SPEECH_CPS = 12.0  # characters of Russian a second the voices read (53.1: 148 in 10.6-12.3 s)
 EFFECT_S = (0.1, 30.0)  # a sound effect's length, as the model takes it
 MUSIC_S = (5.0, 240.0)  # music asked for at once
+# (63.8, the live film; DirectorIssues: problem 237) ACE-Step ends a piece by itself before the length asked -
+# measured on fourteen pieces of 6 to 96 s: its sound stops at 0.72 to 1.0 of the length, a calm guitar the
+# soonest, and the rest of the file is silence: a film's last quarter went without its music. A piece is asked
+# this much longer and cut to the length; one whose sound still ends before it - once more, longer yet. The
+# engine makes any length in 10-14 s
+MUSIC_OVER = (1.6, 2.4)
+MUSIC_END_S = 0.8  # a piece cut to its length goes out in this long: a cut clicks
+QUIET_DB = -45.0  # below this, of the full scale, a piece sounds no more
+QUIET_STEP_S = 0.05  # the end of a piece's sound is found to this
 SEED = 7  # the same words give the same sound: a piece made is kept and not made twice
 SAY_TAKES = 3  # a line that came in another voice, or far too long, is read again - by the next seed
 PITCH_OFF = 0.25  # how far a line's pitch may be from its voice's clip
@@ -350,6 +360,56 @@ def amiss(path: Path, *, text: str, voice: str) -> float:
     if now is None or seconds >= say_seconds(text) - 0.2:  # at the end of its tokens: it did not stop by itself
         return 1.0 + (0.0 if now is None or not usual else abs(now / usual - 1))
     return abs(now / usual - 1) if usual else 0.0
+
+
+def _samples(raw: bytes) -> array.array:
+    """A WAV's frames of 16 bits as numbers."""
+    found = array.array("h")
+    found.frombytes(raw)
+    if sys.byteorder == "big":
+        found.byteswap()
+    return found
+
+
+def sounds_until(path: Path) -> float | None:
+    """Where a WAV's sound ends, seconds from its beginning (blocking): the end of its last QUIET_STEP_S that is
+    louder than QUIET_DB; 0.0 - silence all through. None - not 16 bits a sample: not measured."""
+    with contextlib.closing(wave.open(str(path), "rb")) as sound:
+        rate, channels, frames = sound.getframerate(), sound.getnchannels(), sound.getnframes()
+        if sound.getsampwidth() != 2 or not rate:
+            return None
+        samples = _samples(sound.readframes(frames))
+    quiet = 32768 * 10 ** (QUIET_DB / 20)
+    step = max(1, int(rate * QUIET_STEP_S)) * channels
+    for end in range(len(samples), 0, -step):
+        piece = samples[max(0, end - step) : end]
+        if max(piece) > quiet or -min(piece) > quiet:
+            return end / channels / rate
+    return 0.0
+
+
+def cut_to(path: Path, seconds: float, fade: float) -> None:
+    """A WAV cut to `seconds` and going out over its last `fade` of them (blocking), in its place; one no
+    longer than that only goes out. A sound of 16 bits; another is cut and not faded."""
+    with contextlib.closing(wave.open(str(path), "rb")) as sound:
+        params = sound.getparams()
+        keep = min(sound.getnframes(), max(1, round(seconds * params.framerate)))
+        raw = sound.readframes(keep)
+    if params.sampwidth == 2:
+        samples, channels = _samples(raw), params.nchannels
+        ramp = min(keep, round(fade * params.framerate))
+        for n in range(ramp):  # the last frame is silence, the first of them all but whole
+            at, share = (keep - ramp + n) * channels, (ramp - 1 - n) / ramp
+            for k in range(channels):
+                samples[at + k] = int(samples[at + k] * share)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        raw = samples.tobytes()
+    part = path.with_name(path.name + ".cut")
+    with contextlib.closing(wave.open(str(part), "wb")) as sound:
+        sound.setparams(params)
+        sound.writeframes(raw)
+    os.replace(part, path)
 
 
 def music_args(models: Path, backend: str, *, words: str, seconds: float, take: int = 0) -> list[str]:

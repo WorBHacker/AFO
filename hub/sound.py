@@ -364,10 +364,32 @@ class Sound:
 
     async def music(self, target: Path, cancel: asyncio.Event, *, words: str, seconds: float,
                     take: int = 0) -> Path:  # fmt: skip
-        """Music without words by its description into `target` (WAV). Inside `working`. `take` - which making of
-        it: each is another piece."""
-        args = lambda b: audio_cpp.music_args(self.models, b, words=words, seconds=seconds, take=take)  # noqa: E731
-        return await self._make("music", target, cancel, args)
+        """Music without words by its description into `target` (WAV), `seconds` long. Inside `working`. `take` -
+        which making of it: each is another piece. (63.8; DirectorIssues: problem 237) The engine's music ends by
+        itself before the length asked, the rest of its file silence: it is asked longer (`MUSIC_OVER`), where its
+        sound ends is measured, and it is cut to the length, going out. One that still ends before the length is
+        asked once more, longer yet; the one that sounds the longest is the piece."""
+        tries: list[tuple[float, float, Path]] = []  # sounds until, asked for, the file
+        try:
+            for n, over in enumerate(audio_cpp.MUSIC_OVER):
+                asked = min(audio_cpp.MUSIC_S[1], max(audio_cpp.MUSIC_S[0], seconds * over))
+                if tries and asked <= tries[-1][1] + 0.05:
+                    break  # the engine's longest was asked already
+                piece = target.with_name(f"{target.stem}.long{n}{target.suffix}")
+                args = lambda b, s=asked: audio_cpp.music_args(self.models, b, words=words, seconds=s, take=take)  # noqa: E731
+                await self._make("music", piece, cancel, args)
+                until = await asyncio.to_thread(audio_cpp.sounds_until, piece)
+                tries.append((asked if until is None else until, asked, piece))
+                if until is None or until >= seconds:
+                    break
+            piece = max(tries, key=lambda t: t[0])[2]
+            await asyncio.to_thread(audio_cpp.cut_to, piece, seconds, audio_cpp.MUSIC_END_S)
+            await asyncio.to_thread(os.replace, piece, target)
+        finally:
+            for _until, _asked, piece in tries:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(piece.unlink, True)
+        return target
 
     async def effect(self, target: Path, cancel: asyncio.Event, *, words: str, seconds: float,
                      take: int = 0) -> Path:  # fmt: skip

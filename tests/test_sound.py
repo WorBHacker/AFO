@@ -239,9 +239,58 @@ def test_a_sound_part_comes_with_the_engine_and_a_piece_is_made_holding_the_card
 
     hub.portal.call(music)
     asked = hub.asked()[-1]
-    assert (asked["family"], asked["seconds"], asked["lyrics"]) == ("ace_step", 7.0, "[instrumental]")
+    # (63.8) asked longer than the piece is to be - the engine's music ends by itself before the length asked
+    assert (asked["family"], asked["seconds"], asked["lyrics"]) == ("ace_step", 11.2, "[instrumental]")
     assert "calm piano" in asked["text"] and "no vocals" in asked["text"]
     assert sound.seconds_of(tmp_path / "music.wav") == pytest.approx(7.0, abs=0.01)
+
+
+def test_made_music_sounds_to_the_end_of_its_length(stand, tmp_path, monkeypatch):
+    """63.8 (DirectorIssues: problem 237; the live film on real models): the engine's music ended by itself at
+    0.72 to 1.0 of the length asked - the rest of its file was silence, and a film's last quarter went without
+    its music. The stand-in's music ends so ($FAKE_AUDIO_ENDS). Now a piece is asked longer, where its sound ends
+    is measured, and it is cut to its length and goes out there: it sounds to its end. One whose sound still ends
+    before the length is asked once more, longer yet, and the one that sounds the longest is the piece; no try's
+    file is left. A film's music made the way before is not the film's any more: it is made anew."""
+    from hub import director
+
+    hub = stand  # noqa: F811
+    install(hub, "music")
+    service = hub.app.state.sound
+
+    def made(name, ends):
+        monkeypatch.setenv("FAKE_AUDIO_ENDS", str(ends))
+        before, path = len(hub.asked()), tmp_path / name
+
+        async def music():
+            cancel = asyncio.Event()
+            async with service.working(cancel):
+                return await service.music(path, cancel, words="calm guitar", seconds=10)
+
+        hub.portal.call(music)
+        return path, [a["seconds"] for a in hub.asked()[before:]]
+
+    def loudest(path, begins, ends):
+        with wave.open(str(path), "rb") as piece:
+            rate = piece.getframerate()
+            piece.setpos(int(begins * rate))
+            raw = piece.readframes(int((ends - begins) * rate))
+        return max(abs(v) for v in struct.unpack(f"<{len(raw) // 2}h", raw))
+
+    path, asked = made("early.wav", 0.72)
+    assert asked == [16.0]  # the old code: 10.0, and silence from 7.2 s on
+    assert sound.seconds_of(path) == pytest.approx(10.0, abs=0.01)
+    assert loudest(path, 7.5, 9.0) > 8000 and audio_cpp.sounds_until(path) > 9.5  # it sounds where it was silent
+    assert loudest(path, 9.6, 9.9) < 5000 and loudest(path, 9.97, 10.0) < 600  # and goes out: a cut clicks
+    path, asked = made("twice.wav", 0.5)  # sixteen seconds that sound for eight: asked once more
+    assert asked == [16.0, 24.0] and loudest(path, 8.5, 9.0) > 8000
+    path, asked = made("short.wav", 0.3)  # neither reaches the length: the one that sounds longer is the piece
+    assert asked == [16.0, 24.0] and audio_cpp.sounds_until(path) == pytest.approx(7.2, abs=0.06)
+    assert sorted(p.name for p in tmp_path.glob("*.wav*")) == ["early.wav", "short.wav", "twice.wav"]
+    assert hub.app.state.card.holder == ""
+    before = hashlib.sha256(repr(("calm guitar", 10)).encode()).hexdigest()[:10]  # how the join named it
+    named = hub.app.state.director._piece("f1", "music", *director.music_key("calm guitar", 10.2)).name
+    assert named.startswith("film-f1-music-") and before not in named
 
 
 def test_a_sound_part_whose_licence_forbids_commercial_use_is_fetched_only_with_consent(stand, monkeypatch):
@@ -656,7 +705,8 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
             ("qwen3_tts", "Дождь не страшен."), ("qwen3_tts", "Наш дождевик не промокает.")]  # fmt: skip
         assert {a["voice"] for a in made if a["family"] == "qwen3_tts"} == {"serena"}
         tune = next(a for a in made if a["family"] == "ace_step")
-        assert tune["text"].startswith("calm piano, slow") and tune["seconds"] == pytest.approx(9.1, abs=0.1)
+        # (63.8) the film is 9.1 s long: its music is asked longer and cut to it - the engine's ends by itself
+        assert tune["text"].startswith("calm piano, slow") and tune["seconds"] == pytest.approx(9.1 * 1.6, abs=0.1)
         assert [a["seconds"] for a in made if a["family"] == "moss_soundeffect"] == [pytest.approx(3.0, abs=0.1)] * 2
         film = media / joined["file"]
         assert "Audio: aac" in _said(program, "-i", str(film))
@@ -972,7 +1022,8 @@ def test_a_films_music_is_made_and_heard_before_the_film_is_joined(stand, monkey
         assert done["error"] == "" and done["file"] == "" and f.card.holder == "" and f.card.free.is_set()
         made = f.asked("ace_step")
         assert len(made) == 1 and made[0]["text"].startswith("calm piano")
-        assert made[0]["seconds"] == pytest.approx(6.1, abs=0.1)  # the film's length by its two scenes
+        # the film's length by its two scenes - 6.1 s -, asked longer (63.8); the piece itself is cut to it (below)
+        assert made[0]["seconds"] == pytest.approx(6.1 * 1.6, abs=0.1)
 
         again = f.client.tune_film(f.film)  # it is there: named at once, nothing is made
         tune = f.media / again["tune"]
@@ -2141,7 +2192,7 @@ def test_the_studios_pieces_of_sound_are_made_listed_stopped_and_removed(stand, 
     asked = hub.asked()[-3:]
     assert [(a["family"], a["seed"]) for a in asked] == [("qwen3_tts", "7"), ("ace_step", "7"),
                                                         ("moss_soundeffect", "7")]  # fmt: skip
-    assert asked[0]["voice"] == "serena" and asked[1]["seconds"] == 6.0 and asked[2]["seconds"] == 2.0
+    assert asked[0]["voice"] == "serena" and asked[1]["seconds"] == 9.6 and asked[2]["seconds"] == 2.0  # (63.8)
     told = [p["piece"]["status"] for kind, p in hub.seen if kind == "sound.piece" and p["piece"]["id"] == music["id"]]
     assert told[0] == "queued" and told[-2:] == ["running", "done"]
 
