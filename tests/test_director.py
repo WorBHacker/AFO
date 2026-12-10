@@ -114,12 +114,18 @@ def test_the_director_is_told_to_come_back_to_the_photo_after_a_chain_of_scenes(
     """63.1е (DirectorIssues, problem 6): in a film of scenes each going on from the one before the colours greyed
     and darkened - the scene «к фото» brought them back, and nothing told the director to write one. Now the
     storyboard's rules say it: after two «продолжение» in a row the next scene ends on the product's photo, or begins
-    with it. Only of a film that can film so: with a photo, by a model that films «к фото»."""
+    with it. Only of a film that can film so: with a photo, by a model that films «к фото». (63.8, the live film)
+    A model that films from a picture and not to one was told nothing - the fast one, whose three «продолжение»
+    in a row reddened the fox: it is told the one way back it has, a scene that begins with the photo."""
     told = director.question("Ролик о лампе", 30, "wide", ["text", "picture", "frames"], True)[0]
     assert 'After 2 "continue" scenes in a row make the next scene "frames"' in told  # the old code: no such rule
     assert "the colours come back" in told and told.index("Colours drift") < told.index("Answer with the JSON")
-    for modes, photo in ((["text", "picture", "frames"], False), (["text", "picture"], True), (["text"], False)):
+    for modes, photo in ((["text", "picture", "frames"], False), (["text", "picture"], False), (["text"], False)):
         assert "Colours drift" not in director.question("Ролик о лампе", 30, "wide", modes, photo)[0], (modes, photo)
+    fast = director.question("Ролик о лампе", 30, "wide", ["text", "picture"], True)[0]
+    # the old code: no rule for such a model
+    assert 'After 2 "continue" scenes in a row begin the next scene with the product\'s photo ("picture")' in fast
+    assert 'the next scene "frames"' not in fast and "the colours come back" in fast  # no scene it cannot film
     with_music = director.question("Ролик", 30, "wide", ["text", "picture", "frames"], True, music=True)[0]
     assert with_music.index("Colours drift") < with_music.index("names the film's music")
 
@@ -784,6 +790,7 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     how its answer is read: «stays», or why not with the prompt written anew; a guidance out of the room is brought
     into it; what is no verdict is asked again. The storyboard's own rule: a prompt begins with the motion. The
     frames of the engine's WebP are counted as ffmpeg numbers them."""
+    from common import i18n
     from hub import visual
     from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
     from tests.test_visual import PICTURE, STILL
@@ -794,6 +801,15 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert "6 frames" in system and "cfg" not in system and "cfg" not in form and form in system
     assert '"geometry"' in system and "changes its number" in system and "frame by frame" in system
     assert form.index('"seen"') < form.index('"ok"')  # what it saw is said before the verdict
+    # (63.8, the live film) the reason is asked in the window's language by its name: told «the language of what
+    # happens in the scene», a model on this computer gave three reasons of four in English
+    assert '"reason": "<one short sentence, in Russian>"' in form and "language of what happens" not in form
+    before = i18n.language()
+    try:
+        i18n.set_language("en")
+        assert "one short sentence, in English" in director.look_question(scene, photo=True, cfg=None)[2]
+    finally:
+        i18n.set_language(before)
     assert "3 frames" in director.look_question(scene, photo=True, cfg=None, frames=3)[0]  # a clip of three
     assert "Лампа загорается" in prompt and "the lamp lights up, warm glow" in prompt
     assert "last frame of the scene before" in prompt and "product's photo" in prompt

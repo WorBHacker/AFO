@@ -400,10 +400,18 @@ def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model
     assert len(table) > 400 and all(name == name.strip() and name for name in table.values())
     assert set(table) >= hearing.BROAD | hearing.LOW  # what the measure knows by name is named in Russian too
     assert not [name for name in table.values() if not i18n_catalog.RUSSIAN.search(name)]
+    # (63.8, the live film) the model named one sound of four in English though told the language: such words are
+    # not the card's - the listener's own names are, and why it does not fit is said in the usual words
+    foreign = {"fits": False, "heard": "heartbeat, muffled throbbing", "why": "a heartbeat instead of rain"}
+    assert hearing.verdict(rain, bands, foreign) == {"heard": "дождь по поверхности, дождь", "mark": 1,
+                                                     "bad": "слышно не то, что в описании"}  # fmt: skip
+    half = {"fits": False, "heard": "heartbeat", "why": "ждали дождь, слышен стук сердца"}
+    assert hearing.verdict(rain, bands, half)["bad"] == "ждали дождь, слышен стук сердца"  # its Russian stays
     before = i18n.language()
     try:
         i18n.set_language("en")
         assert hearing.verdict(rain, bands, None)["heard"] == "Rain on surface, Rain"
+        assert hearing.verdict(rain, bands, foreign)["heard"] == "heartbeat, muffled throbbing"
     finally:
         i18n.set_language(before)
 
