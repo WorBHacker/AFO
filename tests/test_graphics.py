@@ -951,3 +951,104 @@ def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
         assert chat.mapToScene(QPointF(0, chat.height())).y() <= composer.mapToScene(QPointF(0, 0)).y() + 0.5
     finally:
         quick.close()
+
+
+RAIL = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
+from PySide6.QtCore import QObject, QPointF, QSettings, Qt, Slot
+from tests.test_ui import FakeClient  # the hub's stand-in with a project; as it is read it asks for the processor -
+from app.ui import graphics  # so graphics are asked for after it
+found = graphics.found_adapters()
+warp = next(i for i, a in enumerate(found) if a["software"])
+graphics.use(graphics.Drawing("integrated", warp, found[warp]["name"], "the test"))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from app.ui.main import QuickApp
+from common.paths import data_paths
+paths = data_paths().ensure()
+ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+ini.setValue("ui/theme", "dark")
+ini.setValue("ui/motion", "off")  # every row and the dot in their places at once
+ini.sync()
+quick = QuickApp(app, paths, connect=False, hidden=True)
+window, controller = quick.window, quick.controller
+window.setFlags(window.flags() | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+window.setOpacity(0.0)  # seen by nobody, drawn all the same
+window.resize(1200, 800)
+
+
+class Frames(QObject):
+    n = 0
+    @Slot()
+    def seen(self):
+        self.n += 1
+
+
+def settle(seconds, until=lambda: False):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not until():
+        app.processEvents()
+        time.sleep(0.01)
+
+
+frames = Frames()
+window.frameSwapped.connect(frames.seen)
+controller.attach(FakeClient(), start_events=False)
+settle(10, lambda: not controller.bg.busy)
+controller.setMode("projects")
+window.show()
+settle(30, lambda: frames.n > 0)  # a window on graphics is not grabbed before its first frame: that waits for ever
+projects = controller.projects
+projects.openProject("p1")
+settle(10, lambda: len(projects.tree.rows) == 3)
+projects.toggleDir(0)
+settle(10, lambda: len(projects.tree.rows) == 5)
+projects.openFile("src/app.py", False)  # the dot at the third row, a level deeper
+settle(10, lambda: projects.railRow == 2 and projects.openPath == "src/app.py")
+settle(0.6)
+tree = next(o for o in window.findChildren(QObject) if o.objectName() == "projectTree")
+room = tree.property("contentItem")
+shot = window.grabWindow()
+
+
+def light(x, y):
+    place = room.mapToScene(QPointF(x, y + tree.property("originY")))
+    return sum(shot.pixelColor(int(place.x()), int(place.y())).getRgb()[:3])
+
+
+def lifts(x, ys, beside):  # the line over the ground beside it, down a stretch of it
+    return [light(x, y) - light(beside, y) for y in ys]
+
+
+said = {"api": window.rendererInterface().graphicsApi().name, "drawn": frames.n > 0, "row": projects.railRow,
+        # the faint part down the last two rows, through their joint - over the ground beside it; the strong part at
+        # the tree's top and down the deeper rows to the dot, through their joint - its own light
+        "faint": [lifts(x, range(3 * 26 + 10, 5 * 26 - 2), 8) for x in (3, 4)],
+        "strong": [[light(x, y) for y in range(2, 24)] for x in (3, 4)],
+        "joint": [[light(x, y) for y in range(26 + 10, 2 * 26 + 8)] for x in (17, 18)],
+        "warnings": quick.warnings}
+print(json.dumps(said))
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Direct3D: Windows")
+def test_the_trees_rail_drawn_by_direct3d_is_one_line_with_no_dot_at_the_rows_joints():
+    """Design.md, Д15.8 (the user, 2026-12-10, looking at the window drawn by their card: «у линий в папках почему
+    есть точки»): the tree's rail was a piece a row, and the pieces of the see-through line overlapped where they met
+    - a brighter dot every 26 points, drawn by graphics as by the processor. One path now: down a straight stretch of
+    it - the faint part through the last rows' joint, the strong part above the dot through the first rows' - its
+    light over the ground beside it is the same at every point. On the old code: +80 of 765 at a joint."""
+    done = subprocess.run([sys.executable, "-c", RAIL], cwd=PROJECT_ROOT, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    assert said["api"] == "Direct3D11" and said["drawn"] and said["row"] == 2, said
+    for part, least in (("faint", 40), ("strong", 450), ("joint", 450)):
+        columns = said[part]  # the line's two points
+        assert max(min(column) for column in columns) >= least, (part, columns)
+        for column in columns:
+            assert max(column) - min(column) <= 12, (part, column)
+    assert said["warnings"] == []

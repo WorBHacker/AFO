@@ -57,6 +57,7 @@ class Projects(QObject):
         self._git: dict[str, Any] = {}
         self._marks: dict[str, str] = {}
         self._file: dict[str, Any] = {}
+        self._rail = ""  # the tree's row clicked last - a file's or a folder's path: where the rail's dot stands
         self._file_data: dict[str, Any] | None = None  # the hub's answer, kept to colour again on a theme switch
         self._shown: dict[str, Any] = {}  # what the viewer shows: see fileShown
         self._diff_text = ""
@@ -138,19 +139,32 @@ class Projects(QObject):
         """For the tree's rows: `file` carries the whole text and its HTML, too much to hand to every row."""
         return self._file.get("path", "")
 
-    def _open_row(self) -> int:
-        path = self._file.get("path", "")
-        return next((i for i, row in enumerate(self.tree.rows) if not row["dir"] and row["path"] == path), -1)
+    # --- the tree's rail (Design.md, Д10.4, Д15.8; project_rows.rail_*) ---
+
+    def _depths(self) -> list[int]:
+        return [row["depth"] for row in self.tree.rows]
 
     @Property(int, notify=railChanged)
-    def openRow(self) -> int:
-        """The open file's row in the tree, -1 - not in it (its folder closed): the rail's dot (Design.md, Д10.4)."""
-        return self._open_row() if self._file.get("path") else -1
+    def railRow(self) -> int:
+        """The row the rail's dot stands at: the one the person clicked last in the tree - a file opened, a folder
+        opened or closed -, or the file shown when nothing was clicked yet (opened another way, kept from the last
+        time). Hidden in a folder closed since - that folder's row. -1 - no such row: the faint line alone."""
+        return project_rows.rail_row(self.tree.rows, self._rail or self._file.get("path", ""))
 
-    @Property(int, notify=railChanged)
-    def openDepth(self) -> int:
-        row = self._open_row() if self._file.get("path") else -1
-        return self.tree.rows[row]["depth"] if row >= 0 else 0
+    @Property(str, notify=railChanged)
+    def railLine(self) -> str:
+        """The whole rail, one path (SVG) - the tree's own height."""
+        depths = self._depths()
+        return self._memo("rail", (depths,), lambda: project_rows.rail_path(depths))
+
+    @Slot(float, result=str)
+    def railPath(self, upto: float) -> str:
+        """The rail's strong part: from the tree's top to the height `upto` (where the dot is now, on its way too)."""
+        return project_rows.rail_path(self._depths(), upto)
+
+    @Slot(float, result=float)
+    def railX(self, y: float) -> float:
+        return project_rows.rail_at(self._depths(), y)
 
     @Property(list, notify=searchChanged)
     def searchRows(self) -> list:
@@ -362,6 +376,7 @@ class Projects(QObject):
         self._search_gen += 1
         self._search, self._searching, self._search_args = None, False, ("", False, False)
         self.searchChanged.emit()
+        self._rail = ""
         self.tree.reset([])
         self._git, self._marks = {}, {}
         self.closeView()
@@ -448,6 +463,8 @@ class Projects(QObject):
         if not 0 <= index < len(self.tree.rows) or not self.tree.rows[index]["dir"] or not self.current:
             return
         row = self.tree.rows[index]
+        self._rail = row["path"]  # the row clicked last: the rail's dot goes there
+        self.railChanged.emit()
         if row["open"]:
             end = index + 1
             while end < len(self.tree.rows) and self.tree.rows[end]["depth"] > row["depth"]:
@@ -512,6 +529,8 @@ class Projects(QObject):
 
     @Slot(str, bool)
     def openFile(self, path: str, diff: bool = False) -> None:
+        self._rail = path  # the person went to this file: the rail's dot goes to its row at once
+        self.railChanged.emit()
         self.app.editor.show(self.currentId, path)  # its tab, when it has one (14.4): the others keep their edits
         self.app.show_project_view()  # over a session of the project, the file shows (2026-10-29)
         if self._goto is not None and self._goto[0] != path:
@@ -743,6 +762,8 @@ class Projects(QObject):
     @Slot(str, int)
     def openFileAt(self, path: str, line: int) -> None:
         """Opens the file (or keeps it open) and shows the line - in its editor's tab too, when it has one."""
+        self._rail = path  # gone to from a search or a list: the rail's dot goes to its row as from the tree
+        self.railChanged.emit()
         self.app.editor.show(self.currentId, path)
         self.app.editor.goto(self.currentId, path, line)
         self.app.show_project_view()

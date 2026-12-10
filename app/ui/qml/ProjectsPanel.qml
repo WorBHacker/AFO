@@ -5,43 +5,13 @@ import QtQuick.Shapes
 // The projects side of the sidebar: which project (a menu with the list and "add"), then its file tree. Folders
 // open on a click and load then; files changed in git carry their mark. «Файлы» folds on a click of its head
 // (Design.md, Д4.3); `need` - how tall the files want to be, so that the project's chats stand right under them.
-// The tree's rail (Д10.4, the user's example): a thin line down its left, each row its piece - straight, or bending
-// from the row above's indent to its own where a nested list begins or ends; the open file's dot on it, the line
-// above the dot darker; another file opened - the dot goes there on a spring; a folder opened - its rows come one
-// after another, a little from the right.
+// The tree's rail (Д10.4, the user's example; Д15.8): ONE thin line down its left, bending from the row above's
+// place to a row's own where a nested list begins or ends; strong from the tree's top down to the row the person
+// clicked last - a file opened, a folder opened or closed -, one dot there, faint below it: how far down the tree
+// they went. Another row clicked - the dot and the strong part glide there along the line. A folder opened - its
+// rows come one after another, a little from the right.
 Item {
     id: panel
-    // a row's piece of the rail: from `from` (the row above's place) bending to `to`, then straight down to `end`
-    // (the darker piece ends at the dot: a clip does not cut a Shape the processor draws). Two points wide, on whole
-    // points - a line of one point at 8 % was «не чёткий… слышком тонький» (the user, 2026-12-10); drawn by graphics
-    // its bend is smoothed by the curve renderer, the plain one left it in steps
-    component RailPiece: Shape {
-        id: piece
-        property real from
-        property real to
-        property color ink
-        property real end: height
-        readonly property real bend: from === to ? 0 : 8
-        width: parent ? parent.width : 0
-        height: 26
-        preferredRendererType: Shape.CurveRenderer
-        ShapePath {
-            strokeColor: piece.ink
-            strokeWidth: 2
-            fillColor: "transparent"
-            startX: piece.from
-            startY: 0
-            PathCubic {
-                x: piece.to
-                y: piece.bend
-                control1X: piece.from
-                control1Y: piece.bend / 2
-                control2X: piece.to
-                control2Y: piece.bend / 2
-            }
-            PathLine { x: piece.to; y: Math.max(piece.bend, piece.end) }
-        }
-    }
     signal projectMenuRequested(Item anchor)
     signal addRequested()
     property bool folded: false
@@ -376,10 +346,6 @@ Item {
         model: Projects.treeModel
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ThinScrollBar {}
-        // the rail's place at a depth: left of the row's chevron
-        function rail(depth) { return 4 + depth * 14 }
-        // the open file's dot, in the list's own height: the line above it is darker
-        readonly property real dotAt: railDot.visible ? railDot.y + railDot.height / 2 : -1
         // a folder opened: its rows come one after another, a little from the right (at most twelve wait their turn)
         add: Transition {
             id: adding
@@ -402,32 +368,69 @@ Item {
             NumberAnimation { property: "opacity"; to: 1; duration: Theme.move.fast }
             NumberAnimation { property: "x"; to: 0; duration: Theme.move.fast }
         }
-        Rectangle {  // the open file's dot on the rail
+        // The rail: one line for the whole tree, in the rows' own room (it scrolls with them) - its path from the
+        // rows' depths (Projects.railLine; app/ui/project_rows.py). A piece a row it was, and where two pieces of the
+        // see-through line met they overlapped: a brighter dot at every joint (the user, 2026-12-10: «у линий в
+        // папках почему есть точки»). Two points wide, on whole points - a line of one point at 8 % was «не чёткий…
+        // слышком тонький» (the user, the same day); drawn by graphics its bends are smoothed by the curve renderer
+        Shape {
+            id: railLine
+            objectName: "railLine"
+            // declared in a list, an item is the list's own child: it would stand still while the rows scroll - as the
+            // dot of Д10.4 did
+            parent: tree.contentItem
+            y: tree.originY
+            z: 2
+            width: tree.width
+            height: tree.count * 26
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: Theme.p.hairline_strong
+                strokeWidth: 2
+                fillColor: "transparent"
+                capStyle: ShapePath.FlatCap
+                PathSvg { path: Projects.railLine }
+            }
+        }
+        // its strong part: the same line from the tree's top down to the dot, where the dot is now - on its way too
+        Shape {
+            objectName: "railStrong"
+            parent: tree.contentItem
+            y: tree.originY
+            z: 3  // over the whole line: given to the rows' room, the three come in no order of their own
+            visible: railDot.shown
+            width: tree.width
+            height: tree.count * 26
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: Theme.p.text_soft
+                strokeWidth: 2
+                fillColor: "transparent"
+                capStyle: ShapePath.FlatCap
+                // the whole line is read too: the tree changed - the part is drawn anew
+                PathSvg { path: railDot.shown && Projects.railLine !== "" ? Projects.railPath(railDot.at) : "" }
+            }
+        }
+        Rectangle {  // the one dot: at the row clicked last
             id: railDot
             objectName: "railDot"
-            property bool placed: false  // set the moment after it shows: it does not fly in from the top
-            z: 2
-            visible: Projects.openRow >= 0
+            readonly property bool shown: Projects.railRow >= 0
+            // how far down the tree it stands; no row for it - back at the top, and the strong part grows from there
+            // the next time
+            property real at: shown ? Projects.railRow * 26 + 13 : 0
+            Behavior on at {
+                enabled: !Theme.still
+                NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic }  // as the rows move
+            }
+            parent: tree.contentItem
+            z: 4
+            visible: shown
             width: 6
             height: width
             radius: width / 2
             color: Theme.p.accent
-            x: tree.rail(Projects.openDepth) - width / 2
-            y: Projects.openRow * 26 + 13 - height / 2
-            Behavior on y {
-                enabled: railDot.placed && !Theme.still
-                SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.25 }
-            }
-            Behavior on x {
-                enabled: railDot.placed && !Theme.still
-                SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.25 }
-            }
-            onVisibleChanged: {
-                placed = false
-                if (visible)
-                    Qt.callLater(() => railDot.placed = railDot.visible)
-            }
-            Component.onCompleted: if (visible) Qt.callLater(() => railDot.placed = railDot.visible)
+            x: (Projects.railLine !== "" ? Projects.railX(at) : 4) - width / 2  // on the line, on a bend too
+            y: tree.originY + at - height / 2
         }
         delegate: AbstractButton {
             id: node
@@ -440,35 +443,15 @@ Item {
             required property bool open
             required property string status
             required property bool secret
-            required property int above
             readonly property bool selected: !dir && Projects.openPath === path
             readonly property int indent: 10 + depth * 14
-            // how much of its piece of the rail lies above the open file's dot: drawn darker
-            readonly property real dark: Math.max(0, Math.min(height, tree.dotAt - y))
             width: tree.width
             height: 26
             hoverEnabled: true
             onClicked: dir ? Projects.toggleDir(index) : Projects.openFile(path, false)
-            background: Item {
-                Rectangle {
-                    anchors.fill: parent
-                    radius: Theme.radius.sm
-                    color: node.selected ? Theme.p.item_selected : (node.hovered ? Theme.p.item_hover : "transparent")
-                }
-                RailPiece {
-                    objectName: "railPiece"
-                    from: tree.rail(node.above < 0 ? node.depth : node.above)
-                    to: tree.rail(node.depth)
-                    ink: Theme.p.hairline_strong
-                }
-                RailPiece {  // above the open file's dot: darker
-                    objectName: "railDark"
-                    visible: node.dark > 0
-                    from: tree.rail(node.above < 0 ? node.depth : node.above)
-                    to: tree.rail(node.depth)
-                    end: node.dark
-                    ink: Theme.p.text_soft
-                }
+            background: Rectangle {
+                radius: Theme.radius.sm
+                color: node.selected ? Theme.p.item_selected : (node.hovered ? Theme.p.item_hover : "transparent")
             }
             contentItem: Item {
                 Icon {

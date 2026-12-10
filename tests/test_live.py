@@ -693,37 +693,44 @@ def test_every_waiting_word_of_the_window_has_its_dots():
     assert missing == []
 
 
-def test_the_tree_keeps_for_each_row_the_depth_of_the_row_above():
-    """Д10.4: the rail's piece of a row bends from the row above's indent - each row knows it («above», -1 the first),
-    through a reset, a folder opened (rows put in) and closed (taken out), and the tree read anew."""
-    from app.ui.models import TreeModel
+def test_the_trees_rail_is_one_path_that_bends_where_a_row_lies_deeper_or_shallower():
+    """Д15.8 (the user, 2026-12-10: «у линий в папках почему есть точки»): the rail was a piece a row, and where two
+    pieces of the see-through line met they overlapped - a dot at every joint. It is one path now, made from the
+    rows' depths: rows of one depth are one straight line, a row deeper or shallower than the one above bends it over
+    its first eight points; its strong part is the same path cut at a height - on a bend, on the curve itself. The dot
+    stands at the row of a path - or, the row hidden in a closed folder or gone, at the nearest folder seen above."""
+    from app.ui import project_rows as rows
 
-    def row(path, depth):
-        return {"key": path, "path": path, "name": path, "depth": depth, "dir": False}
+    depths = [0, 1, 1, 0]
+    assert (rows.RAIL_ROW, rows.rail_x(0), rows.rail_x(1)) == (26, 4, 18)
+    assert rows.rail_path(depths) == "M 4 0 V 26 C 4 30 18 30 18 34 V 78 C 18 82 4 82 4 86 V 104"
+    assert rows.rail_path([0, 0, 0]) == "M 4 0 V 78"  # no joints to show
+    assert rows.rail_path([]) == "" and rows.rail_path(depths, 0) == ""
+    assert rows.rail_path(depths, 13) == "M 4 0 V 13"
+    assert rows.rail_path(depths, 39) == "M 4 0 V 26 C 4 30 18 30 18 34 V 39"
+    assert rows.rail_path(depths, 30) == "M 4 0 V 26 C 4 28 7.5 29 11 30"  # half the bend: the curve's own half
+    assert rows.rail_path(depths, 5000) == rows.rail_path(depths)
+    assert [rows.rail_at(depths, y) for y in (13, 39, 86, 1000)] == [4, 18, 4, 4] and rows.rail_at([], 5) == 4
+    assert rows.rail_at(depths, 30) == pytest.approx(11, abs=0.01) and 4 < rows.rail_at(depths, 28) < 11
 
-    def above(tree):
-        return [r["above"] for r in tree.rows]
-
-    tree = TreeModel()
-    tree.reset([row("a", 0), row("b", 0)])
-    assert above(tree) == [-1, 0]
-    tree.insert(1, [row("a/x", 1), row("a/y", 1)])
-    assert above(tree) == [-1, 0, 1, 1]
-    tree.insert(2, [row("a/x/z", 2)])
-    assert above(tree) == [-1, 0, 1, 2, 1]
-    tree.remove(1, 3)
-    assert above(tree) == [-1, 0]
-    tree.sync([row("a", 0), row("a/x", 1), row("b", 0)])
-    assert above(tree) == [-1, 0, 1]
+    tree = [{"path": "src"}, {"path": "src/app.py"}, {"path": "README.md"}]
+    assert rows.rail_row(tree, "src/app.py") == 1 and rows.rail_row(tree, "README.md") == 2
+    assert rows.rail_row(tree, "src/deep/x.txt") == 0  # its folders closed or gone: the nearest one seen
+    assert rows.rail_row(tree, "gone.txt") == -1 and rows.rail_row(tree, "") == -1
 
 
-def test_the_tree_has_a_rail_with_the_open_file_s_dot_and_its_folders_come_in_row_by_row(qapp):  # noqa: F811
-    """Д10.4 (the user's example, a rail in the navigator): a thin line down the tree's left, each row its piece; the
-    first row of a nested list bends it from its folder's place to its own indent; the open file has a dot on the
-    rail, the line above the dot darker, below it the hairline; another file opened - the dot goes there on a spring;
-    a folder opened - its rows come in one after another."""
+def test_the_trees_rail_is_strong_down_to_the_row_clicked_last_with_one_dot_there(qapp):  # noqa: F811
+    """Д15.8 (the user, 2026-12-10, with their example: «у линий в папках почему есть точки нужно быть так чтобы оно
+    показывало прогресс типа где последний раз нажал пользователь»): one line down the tree's left, no dot at the
+    rows' joints; strong from the tree's top to the row the person clicked last - a folder opened or closed as well as
+    a file opened -, one dot there, faint below; it bends where the rows go deeper and back. Another row clicked - the
+    dot and the strong part glide there along the line; less motion - at once. Nothing clicked - the file shown (from
+    the last time), in a closed folder - that folder's row; the row gone - the folder that held it; nothing - the
+    faint line alone. On the old code: a piece a row with a brighter dot at each joint, the dot only at an open file's
+    row, a folder's click moved nothing."""
+    from app.ui import project_rows
     from app.ui.main import QuickApp
-    from tests.test_ui import FakeClient, item_named
+    from tests.test_ui import FakeClient, click, item_named
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
@@ -733,58 +740,103 @@ def test_the_tree_has_a_rail_with_the_open_file_s_dot_and_its_folders_come_in_ro
         wait_until(lambda: not app.bg.busy)
         app.setMode("projects")
         window.show()
+        window.requestActivate()
         projects = app.projects
         projects.openProject("p1")
         wait_until(lambda: len(projects.tree.rows) == 3)
         tree = window.findChild(QObject, "projectTree")
-        dot = item_named(tree, "railDot")
-        assert projects.openRow == -1 and not dot.isVisible()
+        line, dot = item_named(tree, "railLine"), item_named(tree, "railDot")
+        rows_room, soft = tree.property("contentItem"), QColor(app.theme.p["text_soft"])
 
-        projects.toggleDir(0)  # «src» opened: its two files come in, one after the other
-        wait_until(lambda: len(projects.tree.rows) == 5)
-        window.grabWindow()
-        first, second = (item_named(tree, "treeRow_" + projects.tree.rows[i]["path"]) for i in (1, 2))
-        assert first.property("opacity") < 1 and second.property("opacity") <= first.property("opacity")
-        wait_until(lambda: first.property("opacity") == 1 and second.property("opacity") == 1)
-        bend = item_named(first, "railPiece")
-        assert (bend.property("from"), bend.property("to")) == (4, 18)  # from the folder's place to its own
-        straight = item_named(second, "railPiece")
-        assert straight.property("from") == straight.property("to") == 18
-        after = item_named(tree, "treeRow_" + projects.tree.rows[3]["path"])
-        assert (item_named(after, "railPiece").property("from"), item_named(after, "railPiece").property("to")) == (
-            18,
-            4,
-        )  # the nested list ended: back to the left
+        def row(index):
+            return item_named(tree, "treeRow_" + projects.tree.rows[index]["path"])
 
-        path = projects.tree.rows[2]["path"]
-        projects.openFile(path, False)
-        wait_until(lambda: projects.openPath == path and projects.openRow == 2 and dot.isVisible())
-        wait_until(lambda: abs(dot.property("y") - (2 * 26 + 13 - 3)) < 0.5)
-        assert dot.property("x") == 18 - 3  # on the rail at the file's depth
-        darker = [item_named(item_named(tree, "treeRow_" + r["path"]), "railDark") for r in projects.tree.rows]
-        dark = [piece.property("end") if piece.property("visible") else 0 for piece in darker]
-        assert dark == [26, 26, 13, 0, 0]  # the line above the dot darker, below it as it was
-        shot, soft = window.grabWindow(), QColor(app.theme.p["text_soft"])
-
-        def ink(row, y, x=18):
-            place = item_named(tree, "treeRow_" + projects.tree.rows[row]["path"]).mapToScene(QPointF(x, y))
+        def ink(shot, x, y):  # a point of the rows' room: x from the tree's left, y from its first row's top
+            place = rows_room.mapToScene(QPointF(x, y + tree.property("originY")))
             return shot.pixelColor(int(place.x()), int(place.y()))
 
-        # the user, 2026-12-10 («линия у папок и файлов проекта во первых не чёткий вовторых слышком тонький»): the
-        # rail is two points wide - both of them the line's own colour, whole, not a point smeared over two - and the
-        # points beside it are the row's ground; below the dot it is seen against the ground, not a hairline of 8 %
-        assert ink(1, 20, 17) == soft and ink(1, 20, 18) == soft  # drawn so, not only said
-        assert ink(1, 20, 16) != soft and ink(1, 20, 19) != soft
-        ground = ink(2, 20, 30)
-        assert ink(2, 20, 17) == ink(2, 20, 18) and ink(2, 20, 18).lightness() < soft.lightness() - 60
-        assert abs(ink(2, 20, 18).lightness() - ground.lightness()) >= 12, (ink(2, 20, 18).name(), ground.name())
+        def lift(shot, x, y, beside=8):  # how much brighter than the row's ground beside it (the ground slopes)
+            return sum(ink(shot, x, y).getRgb()[:3]) - sum(ink(shot, beside, y).getRgb()[:3])
 
-        other = projects.tree.rows[4]["path"]  # README.md, at the top level
-        projects.openFile(other, False)  # the dot goes there on a spring, not at once
-        wait_until(lambda: projects.openRow == 4)
+        def came():  # its rows came in (they come one after another, a little from the right) and stand
+            items = [row(i) for i in range(len(projects.tree.rows))]
+            return all(i is not None and i.property("opacity") == 1 and i.property("x") == 0 for i in items)
+
+        def rests(index, depth):  # the dot's middle on the rail, at the middle of that row's height
+            at, middle = row(index), dot.mapToScene(QPointF(3, 3))
+            want = at.mapToScene(QPointF(project_rows.rail_x(depth), 13)) if at is not None else None
+            return want is not None and (middle.x(), middle.y()) == (want.x(), want.y())
+
+        # nothing clicked, no file: the faint line alone - one line, the same at the rows' joints as between them
+        wait_until(came)
+        assert projects.railRow == -1 and not dot.isVisible()
+        assert line is not None and item_named(row(0), "railPiece") is None and row(0).height() == project_rows.RAIL_ROW
+        assert line.parentItem() == rows_room == dot.parentItem()  # they scroll with the rows
+        shot = window.grabWindow()
+        for x in (3, 4):  # two points wide, on whole points
+            lifts = [lift(shot, x, y) for y in range(3 * 26)]
+            assert min(lifts) >= 60 and max(lifts) - min(lifts) <= 4, (x, lifts)  # a joint was a brighter dot: +80
+        assert abs(lift(shot, 2, 40)) <= 4 and abs(lift(shot, 5, 40)) <= 4
+
+        # a file shown, not by a click (as the window brings back the one of the last time), its folder closed: the
+        # dot on the folder's row
+        projects._load_file("src/app.py", False)
+        wait_until(lambda: projects.openPath == "src/app.py" and projects.railRow == 0 and dot.isVisible())
+        wait_until(lambda: rests(0, 0))
+        shot = window.grabWindow()
+        assert ink(shot, 3, 5) == soft == ink(shot, 4, 5) and ink(shot, 3, 22) != soft  # strong down to the dot
+
+        click(window, row(0))  # «src» opened by a click: the dot stays on it, its rows come in
+        wait_until(lambda: len(projects.tree.rows) == 5 and projects.railRow == 0)
+        wait_until(lambda: came() and rests(0, 0))
+
+        went = []
+        dot.yChanged.connect(lambda: went.append(dot.property("y")))
+        click(window, row(2))  # src/app.py, a level deeper: the dot glides there, not at once
+        wait_until(lambda: projects.railRow == 2 and rests(2, 1))
+        assert any(13 < y < 2 * 26 + 13 - 3 - 1 for y in went), went
+        shot = window.grabWindow()
+        assert ink(shot, 3, 20) == soft == ink(shot, 4, 20)  # strong from the top
+        for x in (17, 18):  # at the deeper rows' place, through the rows' joint too
+            assert {ink(shot, x, y).rgba() for y in range(26 + 8, 2 * 26 + 8)} == {soft.rgba()}, x
+        assert ink(shot, 16, 46) != soft and ink(shot, 19, 46) != soft  # two points wide, whole
+        assert ink(shot, 3, 46) != soft and ink(shot, 4, 46) != soft  # it bent to the deeper rows' place: not here
+        ground = ink(shot, 30, 2 * 26 + 22)
+        below = ink(shot, 18, 2 * 26 + 22)  # under the dot: faint, yet seen against the row's ground
+        assert abs(below.lightness() - ink(shot, 17, 2 * 26 + 22).lightness()) <= 1
+        assert below.lightness() < soft.lightness() - 60
+        assert abs(below.lightness() - ground.lightness()) >= 12, (below.name(), ground.name())
+        assert lift(shot, 3, 3 * 26 + 20) >= 60 and lift(shot, 4, 3 * 26 + 20) >= 60  # and back left, faint
+        assert ink(shot, 4, 3 * 26 + 20) != soft
+
+        was = dot.mapToScene(QPointF(3, 3)).y()
+        tree.setProperty("contentY", 20)  # the tree scrolled: the line and its dot go with the rows
         window.grabWindow()
-        assert dot.property("y") < 4 * 26 + 13 - 3 - 1
-        wait_until(lambda: abs(dot.property("y") - (4 * 26 + 13 - 3)) < 0.5 and dot.property("x") == 4 - 3)
+        assert dot.mapToScene(QPointF(3, 3)).y() == was - 20 and rests(2, 1)
+        assert line.mapToScene(QPointF(0, 0)).y() == row(0).mapToScene(QPointF(0, 0)).y()
+        tree.setProperty("contentY", 0)
+        window.grabWindow()
+
+        click(window, row(1))  # a folder is a row clicked as well: «src/deep» opened - the dot goes up to it
+        wait_until(lambda: len(projects.tree.rows) == 6 and projects.railRow == 1 and rests(1, 1))
+
+        at = projects.tree.find("src/deep")  # gone from the disk with what it held: the folder that held it
+        projects.tree.remove(at, 2)
+        wait_until(lambda: len(projects.tree.rows) == 4 and projects.railRow == 0 and rests(0, 0))
+
+        click(window, row(3))  # README.md, then it is gone too - and no folder above it: the faint line alone
+        wait_until(lambda: projects.railRow == 3 and rests(3, 0))
+        projects.tree.remove(3)
+        wait_until(lambda: projects.railRow == -1 and not dot.isVisible())
+        shot = window.grabWindow()
+        assert ink(shot, 3, 5) != soft and ink(shot, 4, 5) != soft and lift(shot, 4, 5) >= 60  # the faint line
+
+        wait_until(lambda: dot.property("at") == 0)  # hidden, it went back to the tree's top
+        app.setMotion("off")  # less motion: there at once
+        went.clear()
+        click(window, row(2))  # logo.png
+        wait_until(lambda: projects.railRow == 2 and dot.isVisible())
+        assert rests(2, 0) and len(went) == 1, went
         assert quick.warnings == []
     finally:
         app.setMotion("system")
