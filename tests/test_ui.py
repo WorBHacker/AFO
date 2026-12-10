@@ -12653,7 +12653,10 @@ def test_why_a_picture_did_not_come_out_is_said_whole(qapp):
         view.draw()
         wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
         window.grabWindow()
-        assert saying(studio) == [] and item_saying(studio, "Загружаю модель…") is not None
+        assert saying(studio) == []
+        # the work's card says it, as it comes into sight (Д15.8); no line of the canvas stands in for it
+        # meanwhile (Д15.9)
+        wait_until(lambda: item_saying(studio, "Загружаю модель…") is not None)
         assert quick.warnings == []
     finally:
         quick.close()

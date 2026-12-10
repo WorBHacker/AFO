@@ -1667,3 +1667,110 @@ def test_a_picture_being_made_stands_as_a_card_of_dots_with_its_size_its_words_a
     finally:
         app.setMotion("system")
         quick.close()
+
+
+def test_the_field_falls_together_into_the_ball_where_the_work_will_stand(qapp):  # noqa: F811
+    """Design.md, Д15.9 (the user, 2026-12-11: «при нажатие на снимать видео или типа того оно просто исчезает и вместо
+    него появится сам орбитальный шар нужно сделать более красиво при нажатие на снимать его нужно все частицы в поле
+    нужно сжимать на орбитальный шар»). The field's drawing is told how far it has fallen and the ball it falls into:
+    not fallen - its points lie over the whole canvas; fallen whole - every one of them is in the ball, none outside
+    it; halfway - between the two. On the old code the fall's numbers change nothing."""
+    wide, tall, middle, radius = 900, 600, (450, 270), 90
+
+    def far(fallen: int) -> tuple[float, int]:
+        """The lit point farthest from the ball's middle, and how many are lit."""
+        said = (-1, -1, 0, 100, 500, 500, 0, 0, fallen, 500, 450, 100)  # the ball: the middle of 900 x 600, 90 points
+        picture = live.frame_image("field", 30, -1, ("#b8a4e3", "#f3ede2"), wide, said, tall)
+        reach, count = 0.0, 0
+        for y in range(0, tall, 2):
+            for x in range(0, wide, 2):
+                if picture.pixelColor(x, y).alpha() > 60:
+                    count += 1
+                    reach = max(reach, math.hypot(x - middle[0], y - middle[1]))
+        return reach, count
+
+    whole, halfway, ball = far(0), far(50), far(100)
+    assert whole[0] > 400 and whole[1] > 100, whole  # over the whole canvas
+    assert ball[0] <= radius + 3 and ball[1] > 100, ball  # all of it in the ball
+    assert radius + 40 < halfway[0] < whole[0] - 40, (whole, halfway, ball)
+
+
+def test_a_work_begun_the_studios_particles_fall_into_a_ball_and_the_card_comes_out_of_it(qapp):  # noqa: F811
+    """Д15.9, in the window: the Studio empty, its particles over the canvas; a picture asked for - the field does not
+    go out: it falls together (`gather` 0 → 1, said to its drawing with the ball's place and size) where the card will
+    stand, the mark, the words and the card itself out of the way meanwhile; then the card comes and the field is
+    gone. The work stopped with nothing made - the particles fly back out of the ball. Less motion: no fall, the card
+    at once. On the old code the field has no fall: it fades and the card stands at once."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, item_named, send
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.setMotion("on")
+        client = FakeClient()
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, window = app.visual_view, quick.window
+        view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels)
+        window.resize(1280, 860)
+        window.show()
+        window.requestActivate()
+        wait_until(window.isActive)
+        root = window.contentItem()
+        field, card = item_named(root, "studioField"), item_named(root, "visualCard")
+        picture = item_named(field, "fieldImage")
+        wait_until(lambda: field.property("visible") and field.property("opacity") == 1)
+        assert field.property("gather") == 0 and not field.property("falling") and more(picture)[8] == 0
+
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        job = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-11T10:00:01.000Z"}
+        send(app, "visual.changed", {"job": job})
+        wait_until(lambda: field.property("falling"))
+        seen, end = [], time.monotonic() + 4
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            if not field.property("falling"):
+                break
+            seen.append((field.property("gather"), more(picture)[8], card.property("visible"),
+                         field.property("opacity"), item_named(root, "visualScene").property("visible"),
+                         item_named(root, "visualCanvasText").property("visible")))  # fmt: skip
+            time.sleep(0.005)
+        gathers = [one[0] for one in seen]
+        assert gathers == sorted(gathers) and gathers[0] < 0.3 and field.property("gather") == 1, gathers[::10]
+        assert max(one[1] for one in seen) >= 90, "its drawing is told how far it has fallen"
+        assert not any(one[2] or one[4] or one[5] for one in seen), "the card, the mark and the words wait for the ball"
+        assert all(one[3] > 0.9 for one in seen[3:]), "it does not go out on its way"
+        for name in ("visualScene", "visualCanvasText", "visualStatus"):  # nor in the moment before the card is seen
+            assert not item_named(root, name).property("visible"), name
+        said = more(picture)
+        at = card.mapToItem(field, QPointF(card.width() / 2, 0))  # under the card's own middle, a ball of its size
+        assert abs(said[9] * field.width() / 1000 - at.x()) < 3 and 250 < said[10] < 750 and said[11] > 20, said
+        wait_until(lambda: card.property("visible") and card.property("opacity") == 1, timeout=3)
+        wait_until(lambda: not field.property("visible"), timeout=3)
+        assert not picture.property("going")
+
+        # stopped, nothing made: the canvas is empty again - out of the ball
+        send(app, "visual.changed", {"job": {**job, "status": "cancelled", "updated_at": "2026-12-11T10:00:05.000Z"}})
+        wait_until(lambda: field.property("shown") and field.property("gather") < 1, timeout=3)
+        wait_until(lambda: field.property("gather") == 0 and field.property("opacity") == 1, timeout=4)
+        assert not field.property("falling")
+
+        app.setMotion("off")  # less motion: nothing falls, the card at once
+        view.draw()
+        wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+        again = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-11T10:01:01.000Z"}
+        send(app, "visual.changed", {"job": again})
+        wait_until(lambda: card.property("active"))
+        for _ in range(20):
+            QApplication.processEvents()
+        assert not field.property("falling") and field.property("gather") == 0
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()

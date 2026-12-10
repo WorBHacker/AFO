@@ -847,6 +847,7 @@ FIELD_EDGE = 28  # points: by the canvas's edge the particles fade
 FIELD_FULL = 1_400_000
 FIELD_REACH, FIELD_THROWN = 110, 190  # points: how far the cursor is felt; how much farther, pressed
 FIELD_PUSH, FIELD_FLY = 26, 96  # points: how far a particle gives way under the cursor; flies, pressed
+FIELD_SWIRL = 1.1  # radians: how far the field turns round its middle while it falls into the work's ball
 
 
 @dataclass(frozen=True)
@@ -917,6 +918,12 @@ def field_drift(index: int, frame: int) -> tuple[float, float]:
     return (across * at * FIELD_TILE) % FIELD_TILE, (down * at * FIELD_TILE) % FIELD_TILE
 
 
+def _field_radius(rim: float) -> int:
+    """How far out a disc's points go for a canvas whose farthest corner is `rim` from its middle: past it, in
+    steps (a window being resized does not make the disc anew at every point)."""
+    return math.ceil((rim * 1.02 + 8) / 128) * 128
+
+
 def _fade_out(painter: QPainter, rect: QRectF, brush: QLinearGradient | QRadialGradient) -> None:
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
     painter.fillRect(rect, brush)
@@ -930,8 +937,14 @@ def field(
     """colours: the points and their light (the orb's). `more`: the cursor in thousandths of the canvas (x, y; -1 -
     not over it), the press thrown (0-20), the screen's pixels to a point in hundredths, and the calm place round the
     mark and the words - its middle (the discs' too; 0 - the canvas's own) and its half-sizes, in thousandths of the
-    canvas (0 - none)."""
-    aim_x, aim_y, thrown, density, calm_x, calm_y, calm_w, calm_h = (*more, -1, -1, 0, 100, 0, 0, 0, 0)[:8]
+    canvas (0 - none). Then the fall (Design.md, Д15.9; the user, 2026-12-11: «при нажатие на снимать его нужно
+    все частицы в поле нужно сжимать на орбитальный шар»): how far the field has fallen together, in hundredths,
+    and the ball it falls into - its middle and its radius, in thousandths of the canvas's width and height (the
+    radius - of its width). Every point goes straight to its own place in the ball, the whole field turning
+    round its middle on the way: at 100 all of it is the ball. Falling, it gives no way to the cursor and keeps
+    no calm place - the ball forms where the mark stood."""
+    aim_x, aim_y, thrown, density, calm_x, calm_y, calm_w, calm_h, fallen, ball_x, ball_y, ball_r = (
+        *more, -1, -1, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0)[:12]  # fmt: skip
     unit = max(0.5, density / 100)
     wide, tall = side / unit, painter.device().height() / unit  # the canvas in points
     dot, lit = colours[0], colours[1] if len(colours) > 1 else colours[0]
@@ -940,6 +953,9 @@ def field(
     reach = FIELD_REACH + FIELD_THROWN * thrown_by
     aim = (wide * aim_x / 1000, tall * aim_y / 1000) if aim_x >= 0 and aim_y >= 0 else None
     mx, my = (wide * calm_x / 1000, tall * calm_y / 1000) if calm_x > 0 and calm_y > 0 else (wide / 2, tall / 2)
+    fall = min(max(fallen, 0), 100) / 100
+    if fall > 0:
+        aim = None
     effects = _effects()
     thin = max(10, math.ceil(10 * wide * tall / FIELD_FULL)) / 10  # a large canvas: the same count, farther apart
 
@@ -964,13 +980,30 @@ def field(
         hole.addRect(QRectF(0, 0, wide, tall))
         hole.addEllipse(QPointF(*aim), reach, reach)
     rim = max(math.hypot(x - mx, y - my) for x in (0, wide) for y in (0, tall))
+    into = None  # the fall: a point p goes to ball + (p - middle) * small, turned round the middle on its way
+    shrink = 1.0
+    if fall > 0:
+        bx, by = (wide * ball_x / 1000, tall * ball_y / 1000) if ball_x > 0 and ball_y > 0 else (mx, my)
+        # the discs reach past the canvas's corners (their own radius, and they breathe): all of them into the ball
+        small = max(wide * ball_r / 1000, 8.0) / (_field_radius(rim) * 1.02)
+        shrink = 1 - fall + fall * small
+        into = (
+            QTransform()
+            .translate(fall * (bx - mx * small), fall * (by - my * small))
+            .scale(shrink, shrink)
+            .translate(mx, my)
+            .rotate(math.degrees(FIELD_SWIRL * fall))
+            .translate(-mx, -my)
+        )
     for index, disc in enumerate(DISCS):
-        polygon, grid = _disc(round(disc.room[effects] * thin), math.ceil((rim * 1.02 + 8) / 128) * 128)
+        polygon, grid = _disc(round(disc.room[effects] * thin), _field_radius(rim))
         angle, size = field_turn(index, frame)
         breath = 0.88 + 0.12 * math.sin(2 * math.pi * (disc.breath * frame / FIELD_LOOP + index / 3))
         pen(disc.width, _mixed(dot, lit, disc.lit, disc.alpha * breath))
         # turned by Qt, all its points at once, and drawn as they then lie: under a turned painter each dot costs more
         turned = QTransform().translate(mx, my).rotate(math.degrees(angle)).scale(size, size).map(polygon)
+        if into is not None:
+            turned = into.map(turned)
         if hole is not None:
             painter.save()
             painter.setClipPath(hole)
@@ -998,8 +1031,13 @@ def field(
         cells = _sheet(index, round(sheet.room[effects] * thin))
         ox, oy = field_drift(index, frame)
         breath = 0.86 + 0.14 * math.sin(2 * math.pi * (sheet.breath * frame / FIELD_LOOP + index / 3))
-        pen(sheet.width, _mixed(dot, lit, sheet.lit, sheet.alpha * breath))
+        pen(sheet.width / shrink, _mixed(dot, lit, sheet.lit, sheet.alpha * breath))  # a dot keeps its size
         moved = []
+        if into is not None:
+            painter.save()
+            painter.setTransform(into, True)
+            # a cell at the canvas's edge holds strays past it: they were not seen, and would fall beside the ball
+            painter.setClipRect(QRectF(0, 0, wide, tall))
         # the tile lies at (ox, oy) and comes round: its copies up and to the left cover the canvas's start
         for tx in (ox - FIELD_TILE, ox):
             if tx >= wide or tx + FIELD_TILE <= 0:
@@ -1029,16 +1067,18 @@ def field(
                 painter.restore()
         if moved:
             painter.drawPoints(QPolygonF(moved))
+        if into is not None:
+            painter.restore()
 
-    # round the mark and the words, and by the canvas's edges, they fade to nothing
-    if calm_w > 0 and calm_h > 0:
+    # round the mark and the words, and by the canvas's edges, they fade to nothing; falling, the calm place goes
+    if calm_w > 0 and calm_h > 0 and fall < 1:
         rx, ry = wide * calm_w / 1000, tall * calm_h / 1000
         painter.save()
         painter.translate(mx, my)
         painter.scale(1, ry / rx)
         calm = QRadialGradient(QPointF(0, 0), rx)
         for at, alpha in ((0, 240), (0.5, 225), (1, 0)):
-            calm.setColorAt(at, QColor(0, 0, 0, alpha))
+            calm.setColorAt(at, QColor(0, 0, 0, round(alpha * (1 - fall) ** 2)))
         _fade_out(painter, QRectF(-rx, -rx, 2 * rx, 2 * rx), calm)
         painter.restore()
     edge = min(FIELD_EDGE, wide / 4, tall / 4)

@@ -18,6 +18,10 @@ Item {
     readonly property bool idle: !video.visible && !filmOrb.visible
     readonly property point idleAt: Qt.point(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2)
     readonly property real idleWide: canvasWords.contentWidth  // its words' own width: the particles keep off them
+    // a film being shot: its orb takes the canvas - the Studio's particles fall into it (Д15.9); where, how large
+    readonly property bool working: filmOrb.shown
+    readonly property point workAt: Qt.point(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2 - 20)
+    readonly property real workRadius: filmOrb.size * 0.36
     onVisibleChanged: if (visible) Films.load()
 
     component Note: Text {

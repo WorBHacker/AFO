@@ -151,6 +151,7 @@ Item {
     // the orb's particles lie over the whole of the Studio's centre, behind its mark and its words, and answer the
     // mouse; they fade round the mark and the words, which stay as they are
     StudioField {
+        id: studioField
         objectName: "studioField"
         z: -1
         anchors.fill: parent
@@ -164,6 +165,13 @@ Item {
                                        Math.min(audioSaid.contentWidth / 2 + 80, most), 120)
                              : Qt.rect(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2,
                                        Math.min(canvasWords.contentWidth / 2 + 80, most), 120)
+        // the work begins: the particles fall together into a ball where its card - or the film's orb - will
+        // stand, and that comes out of the ball (Д15.9)
+        working: studio.visible && (!studio.byHand ? filmSide.working
+                                    : !studio.audio && Visual.busy && Visual.failure === "" && canvas.empty)
+        ball: !studio.byHand ? filmSide.workAt
+                             : Qt.point(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2 - 24)
+        ballRadius: !studio.byHand ? filmSide.workRadius : 0.38 * Math.min(workCard.cardWidth, workCard.cardHeight)
     }
 
     // no model yet: where to get one - for pictures, for video (the fix after 0.1.15: the Studio films too); each
@@ -713,7 +721,8 @@ Item {
             // the card of the work says it, or the orb of one that did not come out (Design.md, Д10.9, Д15.8) - by
             // what the orb is told, not by what is seen of it: it comes in over a moment, and the line with the
             // reason cut showed for that moment (a whole run under load caught it)
-            visible: text !== "" && !visualOrb.visible && !visualOrb.failed && !workCard.visible
+            visible: text !== "" && !visualOrb.visible && !visualOrb.failed && !workCard.visible && !workCard.active
+                     && !studioField.falling
             text: Visual.statusText
             elide: Text.ElideRight
             color: Visual.statusTone === "error" ? Theme.p.error : Theme.p.text_soft  // by the job's state (step О6)
@@ -721,7 +730,7 @@ Item {
             font.pixelSize: Theme.font.sm
         }
         Rectangle {  // the work's line: the card says it while the card is shown (Д15.8)
-            visible: Visual.busy && !workCard.active
+            visible: Visual.busy && !workCard.active && !studioField.falling
             x: 20
             y: 34
             width: parent.width - 40
@@ -811,7 +820,8 @@ Item {
                     objectName: "visualCard"
                     anchors.horizontalCenter: parent.horizontalCenter
                     room: Math.round(Math.max(160, Math.min(420, canvas.width * 0.6, canvas.height * 0.56)))
-                    active: Visual.busy && Visual.failure === "" && canvas.empty
+                    // the Studio's particles are falling together where it will stand: it comes out of their ball
+                    active: Visual.busy && Visual.failure === "" && canvas.empty && !studioField.falling
                     gone: Visual.failure !== ""
                     refining: Visual.refining
                     preview: Visual.busy ? Visual.pictureSource : ""
@@ -833,7 +843,9 @@ Item {
                 }
                 Scene {  // what will be (Design.md, Д5.2): one large scene on the screen; the work's is the card
                     objectName: "visualScene"
-                    visible: canvas.empty && !visualOrb.visible && !workCard.visible
+                    // not for the moment between the particles' ball and the card that comes out of it either
+                    visible: canvas.empty && !visualOrb.visible && !workCard.visible && !workCard.active
+                             && !studioField.falling
                     anchors.horizontalCenter: parent.horizontalCenter
                     size: 64
                     drawing: Visual.failure !== "" ? "candle-out"
@@ -847,7 +859,7 @@ Item {
                 Text {  // the work's words are the card's (Д15.8): these say what will be, or why it did not come out
                     id: canvasWords
                     objectName: "visualCanvasText"
-                    visible: canvas.empty && !workCard.visible
+                    visible: canvas.empty && !workCard.visible && !workCard.active && !studioField.falling
                     width: parent.width
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter
