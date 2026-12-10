@@ -832,6 +832,7 @@ def test_a_film_is_improved_by_itself_once_it_is_joined(stand, monkeypatch):
     assert cleared["after"] == {} and joined()["error"] == ""
 
 
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
 def test_an_improved_video_is_a_job_of_the_studios_queue_beside_its_source(stand, tmp_path, monkeypatch):
     """54.5: «Улучшить ролик» - a job of the Studio's queue, in turn with the rest: the models llama-swap holds leave
     the card, how far it is goes to the window as a video's steps do, its result a new MP4 with a poster beside, the

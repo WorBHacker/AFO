@@ -15776,7 +15776,13 @@ def test_a_macs_ways_to_draw_are_the_processor_and_its_chip(qapp, monkeypatch):
 
     def options():
         segmented = quick.window.findChild(QObject, "render")
-        return {b.property("modelData")["id"]: b for b in segmented.childItems() if b.property("modelData")}
+        found, left = {}, list(segmented.childItems())  # the options lie in a row of their own inside (Д15.8)
+        while left:
+            item = left.pop(0)
+            if item.property("modelData"):
+                found[item.property("modelData")["id"]] = item
+            left += item.childItems()
+        return found
 
     restarted = []
     monkeypatch.setattr(QuickApp, "restart", lambda _self: restarted.append(True))  # a real one starts a real AFO
@@ -23975,7 +23981,10 @@ def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
         assert heavy.isdisjoint(read) and sum(read.values()) < 40, read
         window.grabWindow()
         assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 2 из 4"
-        # the preview is under the dots of the work's card (Design.md, Д15.8), not in the tile of what is made
+        # the preview is under the dots of the work's card (Design.md, Д15.8), not in the tile of what is made. The
+        # card comes out of the ball the Studio's particles fall into (Д15.9): where there is motion it is not there
+        # until they have fallen - 900 ms, more than all of the above takes on a quick computer (found on a Mac)
+        wait_until(lambda: item_named(studio, "visualCard").property("active"))
         assert item_named(studio, "cardPreview").property("source").toString().startswith("image://pictures/preview/")
         assert item_named(studio, "visualPicture").property("source").toString() == ""
         assert listed(app)[f"studio-{job['id']}"]["note"] == "рисую: шаг 2 из 4"  # the capsule follows the step
