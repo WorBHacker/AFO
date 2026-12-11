@@ -16,7 +16,8 @@ place's: fewer frames when the processor draws the window, more when graphics do
 The time is the steps' own, not the wall clock's (Д15.19): each step moves it by the rate's whole share of a second,
 so a drawing at 30 frames a second shown 30 times a second moves one frame a step, every step - read off the wall
 clock, a timer of 32 or 33 ms against frames of 33.3 showed one frame twice every second or so, and a late step
-jumped over one. A step that comes late moves the time no further: the drawing waits with the window.
+jumped over one. A step that comes late moves the time no further: the drawing waits with the window. So the timer
+must keep the rate: a precise one where graphics draw, and on Windows wherever (its ordinary one steps by 15.6 ms).
 Rendered by the CPU, as the scenes are; nothing of it runs on Qt's render thread (Д6.8).
 """
 
@@ -27,6 +28,7 @@ import gc
 import itertools
 import math
 import random
+import sys
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -183,9 +185,13 @@ class Live(QObject):
         self._since, self._steps, self._share = 0.0, 0, 0.0
         self._rates: Counter[int] = Counter()
         self._timer = QTimer(self)
-        if self._effects:
-            # graphics show 30 frames a second: a step a few milliseconds early or late is seen there. The
-            # processor's 8 to 24 keep the timer they had (what a precise one costs it was not measured)
+        if self._effects or sys.platform == "win32":
+            # graphics show 30 frames a second: a step a few milliseconds early or late is seen there. On
+            # Windows the processor's 8 to 24 have a precise one too (the user, 2026-12-12: «Да, точный»):
+            # Windows' ordinary timer steps by 15.6 ms - every 93.8 ms for the 83 asked - and, the time being
+            # the steps' own, the orb and the figure went a tenth slower than meant (measured: 10.7 steps a
+            # second of 12; with a precise one 12.0, its cost within the measure's spread). Elsewhere the
+            # processor's keep the timer they had: what a precise one costs there was not measured
             self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._step)
 

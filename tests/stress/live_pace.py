@@ -113,6 +113,11 @@ def main() -> None:
     os.environ.update(isolation(own))
     if sys.platform == "darwin":
         os.environ["QT_QPA_PLATFORM"] = "cocoa"
+    elif sys.platform == "win32":
+        # the screen itself. Named, as tests/stress/render.py names it: left unset, importing tests.test_ui below
+        # put «offscreen» back before the application was made, and the window measured was one nobody sees - no
+        # screen, no Direct3D, drawn by Software whatever the way asked (found on Windows, 2026-12-12)
+        os.environ["QT_QPA_PLATFORM"] = "windows"
     else:
         os.environ.pop("QT_QPA_PLATFORM", None)  # the screen itself, not the tests' window nobody sees
 

@@ -151,13 +151,23 @@ print(clock._timer.timerType().name, clock.fps("orb"), clock.fps("field"))
 """
 
 
-@pytest.mark.parametrize(("drawn", "said"), [("graphics", "PreciseTimer 30 15"), ("cpu", "CoarseTimer 12 8")])
+@pytest.mark.parametrize(
+    ("drawn", "said"),
+    [
+        ("graphics", "PreciseTimer 30 15"),
+        ("cpu", "PreciseTimer 12 8" if sys.platform == "win32" else "CoarseTimer 12 8"),
+    ],
+)
 def test_where_graphics_draw_the_window_the_clocks_timer_is_a_precise_one(drawn, said):
     """Д15.19: graphics show 30 of a drawing's frames a second, and a step a few milliseconds early or late is seen
     there - the clock's timer is a precise one (an ordinary one on Windows steps in sixteenths of a second's
     hundred: 31 ms, then 47). Where the processor draws, 8 to 12 times a second, the timer is the one it was: what
     a precise one costs there was not measured. The rates are the place's, as they were.
-    On the code before: the ordinary timer everywhere."""
+    On the code before: the ordinary timer everywhere.
+    On Windows the processor's clock has a precise timer too (measured there, 2026-12-12; the user, asked: «Да,
+    точный»): Windows' ordinary one steps by 15.6 ms - every 93.8 ms for the 83 asked - and with the time being
+    the steps' own the orb and the figure went a tenth slower than meant (10.7 steps a second of 12). With a
+    precise one: 12.0. On the code before: the ordinary timer where the processor draws, on Windows too."""
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
     done = subprocess.run([sys.executable, "-c", CLOCKS_TIMER, drawn], cwd=PROJECT_ROOT, capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=60, env=env)  # fmt: skip
