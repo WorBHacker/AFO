@@ -419,9 +419,12 @@ said["held"] = {"on": bool(side.property("held")), "lit": round(rim.property("li
                 "lines": [c.metaObject().className() for c in named("sidebarGrip").childItems()]}
 QTest.mouseMove(window, QPoint(700, 300))
 settle(0.5)
-# letters are drawn as curves, sharp, with no colour of the screen's points at their sides (Д15.7): over the title's
-# words no point's channels are far apart - the cream's own 17, the ground's 10; the old way's fringe: over 100
+# the letters are Windows' own, in its own font (Д15.12: the user chose them by eye over the curves of Д15.7 -
+# sharper; the colour of the screen's points at their sides comes with them). How far a point's channels part
+# over the title's words is read for the record: curves 17, Windows' letters about 65, the first way over 100
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtQuick import QQuickWindow
+said["font"] = [quick.theme.uiFont, "Light" in QFontDatabase.styles(quick.theme.uiFont)]
 title = named("titleWords")
 box = title.mapRectToScene(QRectF(0, 0, 150, title.height())).toAlignedRect()
 shot = window.grabWindow()
@@ -607,7 +610,10 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     резкий»): letters are drawn as curves - no colour at their sides (the old way: red and blue over 100 of 255
     apart); a button is a bead of glass, the light along its rim well brighter than its fill (the old hairline: +15);
     what scrolls fades out at the edge it scrolls under and is whole at an end it stands at (the old code cut it
-    straight)."""
+    straight).
+    Д15.12 (the user, 2026-12-11, of the curves: «тексты в ПО не чёткие как будто они низко качественные»; shown
+    the same words three ways on their screen: «вариант В чётче»): the letters are Windows' own and the window's
+    font is its Segoe UI, which has the large headings' light face. On the old code: curves, Inter."""
     done = subprocess.run([sys.executable, "-c", LIVE], cwd=PROJECT_ROOT, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
@@ -638,8 +644,8 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     assert over_chat and chat_bottom >= card_bottom, said
     assert said["rims"] >= 1 and said["rim_lit"] >= 90, said  # the rim's light: +234 of 765 at its brightest
     assert said["menu_edge"], said
-    way, fringe = said["letters"]
-    assert way == "CurveTextRendering" and fringe <= 45, said["letters"]
+    way, _fringe = said["letters"]
+    assert way == "NativeTextRendering" and said["font"] == ["Segoe UI", True], (said["letters"], said["font"])
     beads, rim_light = said["beads"]
     assert beads >= 2 and rim_light >= 40, said["beads"]
     (top, middle, bottom), (top_on, middle_on, bottom_on) = said["fade"]

@@ -2665,6 +2665,10 @@ def test_the_apps_own_fonts_and_icons(qapp):
 
     assert {"Inter", "JetBrains Mono"} <= set(load_fonts())
     theme = Theme("dark")
+    # the window's words: on Windows its own Segoe UI is asked for first (Д15.12, the user's choice by eye), Inter
+    # is the next there and the first elsewhere. The tests' offscreen Qt sees no font of Windows': here it is
+    # Inter; the real window's font is read on Direct3D (test_graphics)
+    assert palette.UI_FONTS[:2] == (["Segoe UI", "Inter"] if sys.platform == "win32" else ["Inter", "Geist"])
     assert (theme.uiFont, theme.monoFont) == ("Inter", "JetBrains Mono")
     qml = "\n".join(p.read_text(encoding="utf-8") for p in Path("app/ui/qml").glob("*.qml"))
     named = set(re.findall(r"\b(?:name|iconName):\s*\"([a-z-]+)\"", qml))
@@ -2908,7 +2912,8 @@ def test_a_dialog_stands_on_the_window_frozen_under_it(qapp):
 def test_large_headings_are_in_inters_light_face(qapp):
     """Design.md, Д1.6: the large headings - a new chat's «Новый разговор», the agent's «Что сделать агенту?», the
     project's name - in Inter's light face, which comes with the app beside the others (Inter 4.1, the same build:
-    its Regular is the one AFO had). A face asked for and not there is drawn as Regular - not light at all."""
+    its Regular is the one AFO had). A face asked for and not there is drawn as Regular - not light at all.
+    The real window on Windows is in Segoe UI (Д15.12) - that it has a light face too: test_graphics."""
     from PySide6.QtGui import QFontDatabase, QFontInfo
 
     from app.ui.main import QuickApp

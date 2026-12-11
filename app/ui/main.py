@@ -117,8 +117,16 @@ def crisp_text() -> None:
     слова afo», «вся программа… как буд-то низко разрешение… вижу HD графику». Measured on Direct3D with the window's
     own font: the letters' edges 13 % sharper, no colour at them (red and blue 126 of 255 apart before, 9 now - the
     cream's own). Windows' own letters (as the processor's window draws them) keep the coloured edges - Qt takes no
-    word against them there. Before the first window is made."""
-    QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.CurveTextRendering)
+    word against them there.
+
+    On Windows the letters are Windows' own all the same (Д15.12). The user, 2026-12-11, of the curves: «тексты в ПО
+    не чёткие как будто они низко качественные» - a curve is not fitted to the screen's points: a stem 1.3 points wide
+    lies half-lit on two of them. Shown the same words three ways on their own screen - curves, Windows' letters,
+    Windows' letters in Segoe UI - they chose the third: «вариант В чётче». The coloured edges come with it (red and
+    blue 65 of 255 apart, 10 with curves; the old way's 126): Windows' letters without them are drawn only by its
+    old GDI, which has no coloured emoji. Elsewhere - curves. Before the first window is made."""
+    way = QQuickWindow.TextRenderType
+    QQuickWindow.setTextRenderType(way.NativeTextRendering if sys.platform == "win32" else way.CurveTextRendering)
 
 
 def see_through_surface() -> None:
@@ -238,7 +246,7 @@ class QuickApp:
         context.setContextProperty("StartHidden", hidden)
         if self.theme.systemGlass:  # the desktop under the side panel (Д15.1): a see-through window
             see_through_surface()
-        if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics: letters as curves, sharp (Д15.7)
+        if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics: its letters' way (Д15.7, Д15.12)
             crisp_text()
         self.engine.load(str(QML_DIR / "Main.qml"))
         roots = self.engine.rootObjects()

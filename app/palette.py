@@ -18,6 +18,7 @@ too (tests/test_ui_bounds.py).
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 # The user's twelve Pantone TCX colours (Design.md, Д12; values from their table): every lavender and violet of the
@@ -304,8 +305,10 @@ SIZES = {"radius": RADII, "font": FONT_SIZES, "gap": GAPS, "move": MOVES, "windo
 SCROLLBAR = 6  # px, flat, no arrow buttons
 LINE_HEIGHT = "140%"
 
-# fonts: the first one installed wins (Inter or JetBrains Mono are picked up once installed)
-UI_FONTS = ["Inter", "Geist", "Segoe UI Variable Text", "Segoe UI"]
+# fonts: the first one installed wins (Inter or JetBrains Mono are picked up once installed). On Windows the window's
+# words are in Windows' own Segoe UI (Design.md, Д15.12: the user chose it by eye, 2026-12-11 - «вариант В чётче»,
+# the same words drawn three ways on their screen); Inter, that comes with the app, is the others' and the next here
+UI_FONTS = [*(["Segoe UI"] if sys.platform == "win32" else []), "Inter", "Geist", "Segoe UI Variable Text", "Segoe UI"]
 MONO_FONTS = ["JetBrains Mono", "Cascadia Code", "Cascadia Mono", "Consolas"]
 UI_POINT_SIZE = 10
 MONO_POINT_SIZE = 10

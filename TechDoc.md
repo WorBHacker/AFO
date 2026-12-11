@@ -446,7 +446,8 @@
 - `app/ui/LICENSE-BeUI.txt` — лицензия MIT кода BeUI: по нему сделана сетка точек карточки создания
 - `app/ui/logo.png` — логотип AFO
 - `app/ui/mail_view.py` — почта агента
-- `app/ui/main.py` — запуск QML-окна; на графике буквы рисуются кривыми (`crisp_text`, Д15.7); при `Theme.systemGlass`
+- `app/ui/main.py` — запуск QML-окна; на графике буквы рисует сама Windows, вне её — кривые (`crisp_text`, Д15.7,
+  Д15.12); при `Theme.systemGlass`
   — поверхность окна с прозрачностью и Acrylic у DWM (рабочий стол под левой панелью, Д15.1)
 - `app/ui/mcp_view.py` — внешние MCP-серверы
 - `app/ui/memory_view.py` — память агента
