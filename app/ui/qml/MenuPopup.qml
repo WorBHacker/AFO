@@ -3,6 +3,9 @@ import QtQuick.Controls.Basic
 
 // A small menu above its anchor (`below`: under it): sections and items { section | id, name, note, icon, cloud,
 // loaded, selected }.
+// On a Mac with Liquid Glass (Design.md, Д15.18) it is drawn in the menus' picture over the window's own
+// (mac_layer.py) and its ground is macOS's own glass - a plate under that picture - under the side panel's tint, the
+// slider's share of it showing through; a press beside it closes it and does no more, as a Mac's own menus do.
 Popup {
     id: menu
     property var items: []
@@ -13,7 +16,8 @@ Popup {
     property bool wrapNotes: false  // a note that explains the choice: whole, on several lines
     signal chosen(string id)
 
-    parent: Overlay.overlay
+    readonly property bool onGlass: MacGlass.menus !== null && parent === MacGlass.menus
+    parent: MacGlass.menus ? MacGlass.menus : Overlay.overlay  // a Mac: the menus' picture on macOS's glass (Д15.18)
     width: menuWidth
     padding: 8
     // Where it opens is worked out each time it opens, and again when its size settles or the window's changes.
@@ -29,7 +33,8 @@ Popup {
             left = at.x
             top = at.y
         } else if (anchor) {
-            const p = anchor.mapToItem(room, 0, 0)
+            // a Mac's pictures lie point over point: the anchor's place in its own picture is its place in the menus'
+            const p = onGlass ? anchor.mapToItem(null, 0, 0) : anchor.mapToItem(room, 0, 0)
             const above = p.y - height - 8, under = p.y + anchor.height + 8
             left = p.x - 4
             top = below ? (under + height <= room.height - 8 ? under : above)
@@ -49,9 +54,17 @@ Popup {
         return false
     }
     onAboutToShow: {
-        overPopup = at.x < 0 && inPopup(anchor)
+        overPopup = !onGlass && at.x < 0 && inPopup(anchor)
         place()
+        if (onGlass)
+            MacGlass.hang(background, background.radius)
     }
+    onClosed: if (onGlass) MacGlass.drop(background)
+    Connections {  // a press that reached a picture under the menus' all the same (mac_layer.py)
+        target: menu.onGlass && menu.visible ? MacGlass : null
+        function onPressedBeside() { if (menu.closePolicy & Popup.CloseOnPressOutside) menu.close() }
+    }
+    Component.onDestruction: if (onGlass && MacGlass) MacGlass.drop(background)
     onHeightChanged: if (visible) place()
     onWidthChanged: if (visible) place()
     Connections {
@@ -77,12 +90,12 @@ Popup {
     background: Rectangle {
         id: ground
         radius: Theme.radius.lg
-        color: Theme.p.popup
+        color: menu.onGlass ? Qt.alpha(Theme.p.desk_glass, 1 - Theme.glass / 100) : Theme.p.popup
         border.color: Theme.p.hairline_strong
-        SoftShadow {}
+        SoftShadow { visible: !menu.onGlass }  // macOS's glass casts its own
         // drawn by graphics: live glass - the window under the menu blurred as it changes (Д7.2)
         Loader {
-            active: Theme.effects && ground.visible && !menu.overPopup
+            active: Theme.effects && ground.visible && !menu.overPopup && !menu.onGlass
             anchors.fill: parent
             sourceComponent: LiveGlass {
                 radius: ground.radius

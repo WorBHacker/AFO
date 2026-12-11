@@ -1295,7 +1295,272 @@ def test_a_macs_windows_in_the_middle_stand_on_macos_own_glass():
         assert said["smaller"]["ground"][0] == said["settings"]["ground"][0] - 50, (word, said)
         assert said["other"]["dark"] is not said["settings"]["dark"], (word, said)
         for key in ("closed", "at the end"):
-            assert said[key] == {"layer": True, "shown": False, "standing": 0, "plates": []}, (word, key, said[key])
+            left = {name: said[key][name] for name in ("layer", "shown", "standing", "plates")}
+            assert left == {"layer": True, "shown": False, "standing": 0, "plates": []}, (word, key, said[key])
+
+
+MAC_MENUS = """
+import ctypes, json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "cocoa"
+from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QPointF, QRectF, QSettings, Qt
+from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtQuick import QQuickItem
+from app.ui import graphics, mac_window
+from app.ui.mac_window import _ns_window, _objc, _sel, _send
+graphics.use(graphics.choose(QSettings(), None, graphics.found_adapters()))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from app.ui.main import QuickApp
+from common.paths import data_paths
+paths = data_paths().ensure()
+ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+ini.setValue(mac_window.SYSTEM_GLASS, sys.argv[1])
+ini.setValue("ui/theme", "dark")
+ini.setValue("ui/motion", "off")
+ini.sync()
+quick = QuickApp(app, paths, connect=False, hidden=True)
+window = quick.window
+window.setFlags(window.flags() | Qt.WindowType.WindowDoesNotAcceptFocus)  # nobody's keyboard taken
+window.setOpacity(0.0)  # seen by nobody, laid out all the same
+glass = quick.mac_glass
+if glass.menu_layer is not None:
+    glass.menu_layer.setOpacity(0.0)
+window.show()
+def settle(seconds, until=lambda: False):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not until():
+        app.processEvents()
+        time.sleep(0.01)
+settle(1.0)
+quick.controller.setMode("chats")
+settle(0.3)
+keep = []
+def find(root, name):  # below this item, through what is drawn: a Repeater's items are nobody's QObject children
+    for child in root.childItems():
+        if child.objectName() == name:
+            keep.append(child)
+            return child
+        if (found := find(child, name)) is not None:
+            return found
+    return None
+every = [child for child in window.findChildren(QObject) if child.inherits("QQuickPopup")]
+popups = {name: window.findChild(QObject, name)
+          for name in ("themeMenu", "modelMenu", "activityList", "approvalsList", "newProgramPopup", "settingsWindow")}
+popups["chatMenu"] = next(p for p in every if p.property("chatId") is not None and p.property("menuWidth") is not None)
+popups["settingsMenu"] = next(p for p in every if p.property("menuWidth") == 460)  # the models' page: its chooser
+def wait(name, opened=True):
+    settle(2.0, lambda: bool(popups[name].property("opened")) is opened)
+    settle(0.4)
+def shut(name):
+    QMetaObject.invokeMethod(popups[name], "close")
+    wait(name, False)
+def where(one):
+    return "none" if one is None else "the menus'" if one == glass.menu_layer else \
+        "the windows'" if one == glass.layer else "the window's" if one == window else "another"
+def seen(name):
+    ground = popups[name].property("background")
+    keep.append(ground)
+    at = ground.mapRectToScene(QRectF(0, 0, ground.width(), ground.height()))
+    menus = glass.menu_layer
+    # the ground's own window is asked only in a picture of the glass's: PySide's wrapper of the main window, once
+    # given by an item's window(), breaks Python's exit after the engine is deleted (seen with PySide 6.12)
+    own = popups[name].property("parent") in [root for root in (glass.menus, glass.root) if root is not None]
+    return {"opened": bool(popups[name].property("opened")), "on glass": bool(popups[name].property("onGlass")),
+            "picture": where(ground.window()) if own else "the window's",
+            "ground": [at.x(), at.y(), at.width(), at.height()],
+            "radius": ground.property("radius"), "alpha": QColor(ground.property("color")).alpha(),
+            "dark": quick.theme.dark, "keys": where(QGuiApplication.focusWindow()),
+            "over the window": menus is not None and menus.geometry() == window.geometry(), **glass.said()}
+class NSPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+objc = _objc()
+pool = objc.objc_autoreleasePoolPush()
+V, L, UL, D = ctypes.c_void_p, ctypes.c_long, ctypes.c_ulong, ctypes.c_double
+def press(x, y, target):
+    # a press and a release at a point of the window (from its left and top), as AppKit gives a mouse's to the
+    # window `target`: AppKit finds the view under it and whose the keyboard is, Qt gets it from that view
+    view = V(int(window.winId()))
+    base = _send(NSPoint, NSPoint, V)(view, _sel("convertPoint:toView:"), NSPoint(x, y), None)
+    now = _send(D)(_send(V)(objc.objc_getClass(b"NSProcessInfo"), _sel("processInfo")), _sel("systemUptime"))
+    nsapp = _send(V)(objc.objc_getClass(b"NSApplication"), _sel("sharedApplication"))
+    number = _send(L)(_ns_window(target), _sel("windowNumber"))
+    made = "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"
+    for kind in (1, 2):  # NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp
+        event = _send(V, UL, NSPoint, UL, D, L, V, L, L, ctypes.c_float)(
+            objc.objc_getClass(b"NSEvent"), _sel(made), kind, base, 0, now, number, None, 0, 1, 1.0)
+        _send(None, V)(nsapp, _sel("sendEvent:"), event)
+        settle(0.08)
+def middle(item):
+    at = item.mapToItem(None, QPointF(item.width() / 2, item.height() / 2))
+    return at.x(), at.y()
+on = glass.menus is not None
+top = glass.menu_layer if on else window  # the window a press on a menu lands in
+said = {"at start": glass.said(), "takes keys": mac_window.takes_keys(glass.menu_layer) if on else None,
+        "parents": {name: on and popups[name].property("parent") == glass.menus for name in popups}}
+anchor = window.findChild(QQuickItem, "hubLine")
+keep.append(anchor)
+# the theme's menu over the side panel; a press on its row chooses, the keyboard stays where it was
+QMetaObject.invokeMethod(popups["themeMenu"], "openAt", Q_ARG("QVariant", anchor))
+wait("themeMenu")
+said["theme"] = seen("themeMenu")
+spot = anchor.mapToItem(None, QPointF(0, 0))
+said["theme"]["anchor"] = [spot.x(), spot.y()]
+press(*middle(find(popups["themeMenu"].property("contentItem"), "menuItem_light")), top)
+settle(0.8)
+said["chosen"] = {"dark": quick.theme.dark, "opened": bool(popups["themeMenu"].property("opened")),
+                  "keys": where(QGuiApplication.focusWindow()), **glass.said()}
+# a menu at a point (a right click), in the other theme now
+QMetaObject.invokeMethod(popups["chatMenu"], "openFor", Q_ARG("QVariant", "c1"), Q_ARG("QVariant", QPointF(70, 190)))
+wait("chatMenu")
+said["at a point"] = seen("chatMenu")
+quick.controller.setTheme("dark")  # the theme changed under an open menu: its plate follows
+settle(0.5)
+said["theme back"] = seen("chatMenu")
+shut("chatMenu")
+# a press beside a menu
+tab = find(window.findChild(QQuickItem, "modeTabs"), "tab-projects")
+beside = {}
+QMetaObject.invokeMethod(popups["modelMenu"], "openAt", Q_ARG("QVariant", anchor))
+wait("modelMenu")
+beside["model"] = seen("modelMenu")
+press(*middle(tab), top)
+settle(0.8)
+beside.update({"open after one": bool(popups["modelMenu"].property("opened")), "mode after one": quick.controller.mode,
+               "menus after one": glass.said()["menus"]})
+press(*middle(tab), window)
+settle(0.8)
+beside["mode after two"] = quick.controller.mode
+said["beside"] = beside
+quick.controller.setMode("chats")
+settle(0.4)
+# a press that reaches the window's own picture under an open menu all the same
+QMetaObject.invokeMethod(popups["modelMenu"], "openAt", Q_ARG("QVariant", anchor))
+wait("modelMenu")
+press(*middle(tab), window)
+settle(0.8)
+said["through"] = {"opened": bool(popups["modelMenu"].property("opened")), "mode": quick.controller.mode,
+                   **glass.said()}
+quick.controller.setMode("chats")
+settle(0.4)
+# the lists under the capsule; the question that stays until answered
+for name in ("activityList", "approvalsList"):
+    QMetaObject.invokeMethod(popups[name], "open")
+    wait(name)
+    said[name] = seen(name)
+    shut(name)
+# a menu opened from a window in the middle
+quick.controller.openUi("settings-look")
+wait("settingsWindow")
+inside = window.findChild(QQuickItem, "settingsSearch")
+keep.append(inside)
+popups["settingsMenu"].setProperty("anchor", inside)
+popups["settingsMenu"].setProperty("below", True)
+QMetaObject.invokeMethod(popups["settingsMenu"], "open")
+wait("settingsMenu")
+said["over the settings"] = seen("settingsMenu")
+spot = inside.mapToItem(None, QPointF(0, inside.height()))
+said["over the settings"]["anchor"] = [spot.x(), spot.y()]
+shut("settingsMenu")
+said["the settings again"] = {"keys": where(QGuiApplication.focusWindow()), **glass.said()}
+shut("settingsWindow")
+# the window moved and made smaller: the menus' picture with it
+window.setPosition(window.x() + 30, window.y() + 20)
+window.resize(window.width() - 100, window.height() - 60)
+settle(0.5)
+QMetaObject.invokeMethod(popups["themeMenu"], "openAt", Q_ARG("QVariant", anchor))
+wait("themeMenu")
+said["moved"] = seen("themeMenu")
+shut("themeMenu")
+# something that stood in the menus' picture and was deleted without a word of its closing
+if on:
+    lost = QQuickItem()
+    lost.setParentItem(glass.menus)
+    lost.setSize(lost.parentItem().size() / 4)
+    glass.hang(lost, 10.0)
+    settle(0.3)
+    hung = glass.said()
+    from shiboken6 import Shiboken
+    Shiboken.delete(lost)
+    settle(0.5)
+    said["deleted"] = {"hung": {k: hung[k] for k in ("menus", "hanging")}, **glass.said()}
+said["at the end"] = glass.said()
+said["warnings"] = quick.warnings
+quick.close()
+print(json.dumps(said))
+"""
+
+
+@pytest.mark.skipif(not (mac_hardware.here() and mac_hardware.metal_device()), reason="a Mac's chip, Metal")
+def test_a_macs_menus_stand_on_macos_own_glass_in_a_window_that_rides_the_main_one():
+    """Design.md, Д15.18 (the user, 2026-12-12, asked whether the menus and the capsule's list are next: «Да, сделай
+    меню»). On a Mac with Liquid Glass, the window drawn by Metal, a menu and a list under the capsule are drawn in
+    a picture of their own - a see-through window that rides the main one, over it point for point, never the
+    keyboard's - and under each lies a plate of macOS's glass: where the menu's ground is, with its corners, dark or
+    light as AFO's theme; the ground is the side panel's tint at the slider's share. A menu stands by its anchor
+    though the anchor is in another picture, and at the point asked. A press on a row, given as AppKit gives a
+    mouse's, chooses - and the keyboard is whose it was. A press beside a menu closes it and does no more; the next
+    one is the window's. A press that reaches the window's own picture under an open menu closes the menu too. A menu
+    opened from the settings has its own plate over the settings' one, and the keyboard stays the settings'. The
+    question that stays until answered (the new program's) is not in that picture: it would hold the whole window.
+    The picture follows the window moved and resized; something deleted while it stood there leaves nothing shown.
+    With `ui/macGlass=own`, or where macOS has no Liquid Glass, there is no such picture: the menus open in the
+    window's own, on its own glass. What a press beside a menu does there is Qt's own way and not this test's to
+    hold: given as AppKit gives a mouse's to a window nobody sees, it was not the same from run to run (2026-12-12,
+    8 runs: the menu stayed open in 3, the press did not reach the tab under it in 1; with the glass - the same
+    each time).
+    On the code before: no such picture - on a Mac the menus were plates of the window's own glass."""
+    from app.ui import mac_window
+
+    liquid = mac_window.liquid_glass()
+    for word in ("", "own"):
+        on = liquid and word == ""
+        done = subprocess.run([sys.executable, "-c", MAC_MENUS, word], cwd=PROJECT_ROOT, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=180)  # fmt: skip
+        assert done.returncode == 0, done.stderr[-3000:]
+        said = json.loads(done.stdout.strip().splitlines()[-1])
+        assert said["warnings"] == [], (word, said["warnings"])
+        start = said["at start"]
+        assert start["layer"] is on and not start["menus"] and start["menu plates"] == [], (word, start)
+        hung = {"themeMenu", "modelMenu", "chatMenu", "settingsMenu", "activityList", "approvalsList"}
+        assert {name for name, there in said["parents"].items() if there} == (hung if on else set()), (word, said)
+        menus = [said[key] for key in ("theme", "at a point", "theme back", "activityList", "approvalsList", "moved")]
+        menus += [said["beside"]["model"], said["over the settings"]]
+        assert all(menu["opened"] for menu in menus), (word, said)
+        theme, point, back = said["theme"], said["at a point"], said["theme back"]
+        assert point["ground"][:2] == [70, 190], (word, point)
+        assert theme["ground"][0] == theme["anchor"][0] - 4, (word, theme)  # MenuPopup.place: by its anchor
+        assert theme["ground"][1] + theme["ground"][3] + 8 == pytest.approx(theme["anchor"][1], abs=0.5), (word, theme)
+        settings = said["over the settings"]
+        assert settings["ground"][0] == settings["anchor"][0] - 4, (word, settings)
+        assert settings["ground"][1] == pytest.approx(settings["anchor"][1] + 8, abs=0.5), (word, settings)
+        assert said["chosen"]["dark"] is False and not said["chosen"]["opened"], (word, said["chosen"])  # the row
+        assert said["chosen"]["keys"] == theme["keys"] and point["dark"] is False and back["dark"], (word, said)
+        if not on:
+            for menu in menus:
+                assert menu["picture"] == "the window's" and not menu["on glass"], (word, menu)
+                assert menu["alpha"] == 255 and menu["menu plates"] == [] and not menu["menus"], (word, menu)
+            continue
+        beside, through = said["beside"], said["through"]
+        assert not beside["open after one"] and beside["mode after two"] == "projects", (word, beside)
+        assert not through["opened"] and through["mode"] == "projects" and not through["menus"], (word, through)
+        assert said["takes keys"] is False, (word, said)
+        for menu in menus:  # in the menus' picture, on its plate
+            assert menu["picture"] == "the menus'" and menu["on glass"], (word, menu)
+            assert menu["alpha"] == round(255 * 0.65) and menu["menus"] and menu["rides"], (word, menu)
+            assert menu["over the window"] and menu["hanging"] == 1 and len(menu["menu plates"]) == 1, (word, menu)
+            plate = menu["menu plates"][0]
+            assert plate["frame"] == pytest.approx(menu["ground"], abs=0.5), (word, menu)
+            assert plate["radius"] == menu["radius"] and plate["alpha"] == 1 and not plate["hidden"], (word, menu)
+            assert plate["dark"] is menu["dark"] and menu["keys"] != "the menus'", (word, menu)
+        assert beside["mode after one"] == "chats" and not beside["menus after one"], (word, beside)
+        # over the settings: the settings' plate in the window's view, the menu's under the menus' picture
+        assert settings["standing"] == 1 and len(settings["plates"]) == 1 and settings["shown"], (word, settings)
+        assert settings["keys"] == "the windows'" == said["the settings again"]["keys"], (word, said)
+        assert said["the settings again"]["standing"] == 1 and not said["the settings again"]["menus"], (word, said)
+        assert said["deleted"]["hung"] == {"menus": True, "hanging": 1}, (word, said["deleted"])
+        for key in ("chosen", "through", "deleted", "at the end"):
+            left = {name: said[key][name] for name in ("menus", "hanging", "menu plates", "rides")}
+            assert left == {"menus": False, "hanging": 0, "menu plates": [], "rides": False}, (word, key, said[key])
 
 
 def test_the_processors_window_says_once_where_its_glass_is_switched_on(qapp):  # noqa: F811

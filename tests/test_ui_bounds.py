@@ -1434,6 +1434,47 @@ def test_words_read_on_a_macs_window_in_the_middle_over_macos_own_glass(palette,
     assert abs(white - black) >= 25, (white, black)
 
 
+@pytest.mark.parametrize("active", [False, True], ids=["not the active window", "the active window"])
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_a_macs_menu_over_macos_own_glass(palette, active):
+    """Design.md, Д15.18 (the user, 2026-12-12: «Да, сделай меню»): on a Mac with Liquid Glass a menu and a list
+    under the capsule are the side panel's tint (desk_glass) at the slider's share over macOS's own glass, and under
+    that glass lies whatever the menu hangs over - a chat, a picture in the Studio, the side panel with the desktop
+    through it: any colour (a 9×9×9 cube). Nothing dims what is under a menu. The side panel's rule (Д15.1, Д15.16)
+    is counted for what a menu shows, over the glass as it was measured (MAC_GLASS): the main words at 4.5:1 at every
+    share of the slider, on the menu's ground and on a row under the mouse; at the usual 35 % the softer ones too,
+    and every other colour of a menu's words - muted, faint, the accent, ok, warn, error - at 3:1 at least, on both.
+    The chosen row is a colour of its own, not see-through: every colour of words on it at 4.5:1. And what lies under
+    a menu shows: white and black under it differ on its ground by 25 steps of 255 at 35 %.
+    The menus' window is never the active one - the glass in it was seen as in a window that is not (the probe,
+    2026-12-12: within 4 of 255 of that table); the active window's table is counted all the same."""
+    steps = (0, 32, 64, 96, 128, 160, 192, 224, 255)
+    cube = [(r, g, b) for r in steps for g in steps for b in steps]
+
+    def ground(under, share):  # MenuPopup.qml, CapsulePopup.qml: the tint alone, at the slider's share
+        return over(tinted(palette.desk_glass, 1 - share / 100), mac_glass(under, palette.dark, active))
+
+    for share in range(10, 61, 5):
+        for under in cube:
+            at = ground(under, share)
+            for name, lit in (("the ground", at), ("a row under the mouse", over(palette.item_hover, at))):
+                found = contrast(palette.text, lit)
+                assert found >= 4.5, f"text on {name} over {under} at {share} %: {found:.2f}"
+    for under in cube:
+        at = ground(under, 35)
+        for name, lit in (("the ground", at), ("a row under the mouse", over(palette.item_hover, at))):
+            found = contrast(palette.text_soft, lit)
+            assert found >= 4.5, f"text_soft on {name} over {under}: {found:.2f}"
+            for ink in ("muted", "faint", "accent", "ok", "warn", "error"):
+                found = contrast(getattr(palette, ink), lit)
+                assert found >= 3, f"{ink} on {name} over {under}: {found:.2f}"
+    for ink in ("text", "text_soft", "faint", "accent", "ok"):
+        found = contrast(getattr(palette, ink), palette.item_selected)
+        assert found >= 4.5, f"{ink} on the chosen row: {found:.2f}"
+    white, black = (QColor(ground(under, 35)).lightness() for under in ((255,) * 3, (0,) * 3))
+    assert abs(white - black) >= 25, (white, black)
+
+
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_words_read_on_a_glass_button_on_every_ground(palette):
     """Design.md, Д15.3 (the user's word, 2026-12-10: «все кнопки тоже должен быть из стекла»): a button's see-through

@@ -40,7 +40,7 @@ Rectangle {
         function onAboutToHide() { Frost.leave(frosted.popup) }
         function onClosed() { if (frosted.own) MacGlass.leave(frosted) }
     }
-    Component.onDestruction: if (own) MacGlass.leave(frosted)
+    Component.onDestruction: if (own && MacGlass) MacGlass.leave(frosted)
     Image {
         id: frost
         objectName: "frost"

@@ -24,6 +24,9 @@ title (З28), the keys said as a Mac says them (З29), and the menu bar's «На
   liqiud glass»): they are drawn in a second picture of Qt's, a child window over the window's own (mac_layer.py),
   and between the two pictures stands a plate of Liquid Glass for each - a view of AppKit's inside Qt's own view,
   under the child's (glass_plate, plate_place): macOS blurs and bends under it what the window itself draws there.
+  The menus and the lists under the capsule - in a third picture, a see-through window of its own that rides the
+  main one (ride), each on a plate under that picture: there macOS blurs all that is behind, the side panel's glass
+  too (Д15.18).
 """
 
 from __future__ import annotations
@@ -306,10 +309,15 @@ def _qt_view(window: QWindow) -> int | None:
     return int(window.winId()) or None
 
 
-def glass_plate(window: QWindow, *, dark: bool = True) -> int | None:
-    """A plate of Liquid Glass inside the window's own view: over Qt's picture of the window and under every other
-    view in it - under the picture of a child window of Qt's, where the windows in the middle are drawn
-    (mac_layer.py; Design.md, Д15.17). macOS blurs and bends under the plate what the window itself draws there.
+def glass_plate(window: QWindow, *, dark: bool = True, behind: bool = False) -> int | None:
+    """A plate of Liquid Glass for what stands over a Mac's window (mac_layer.py).
+    Without `behind` - inside the window's own view: over Qt's picture of the window and under every other view in
+    it - under the picture of a child window of Qt's, where the windows in the middle are drawn (Design.md, Д15.17).
+    macOS blurs and bends under the plate what the window itself draws there.
+    With `behind` - under all of the window's picture, in its frame view: `window` is the menus' own see-through
+    window over the main one (Д15.18), and macOS blurs under the plate all that lies behind that window - the main
+    window as it is on the screen, its side panel's glass too. A plate inside the main window's view cannot: one
+    glass does not see through another in the same window, and a menu over the side panel was a dark plate.
     Hidden and of no size until plate_place() puts it somewhere. None where macOS has no Liquid Glass, or without
     an AppKit window. `dark`: AFO's theme, as for the glass under the window."""
     view = _qt_view(window)
@@ -324,22 +332,32 @@ def glass_plate(window: QWindow, *, dark: bool = True) -> int | None:
         _send(None, ctypes.c_long)(plate, _sel("setStyle:"), REGULAR)
         _send(None, ctypes.c_bool)(plate, _sel("setHidden:"), True)
         _send(None, ctypes.c_void_p)(plate, _sel("setIdentifier:"), _string(PLATE_ID))
-        _send(None, ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p)(view, _sel("addSubview:positioned:relativeTo:"),
-                                                                     plate, BELOW, None)  # fmt: skip
-        _send(None)(plate, _sel("release"))  # Qt's view holds it
+        holder, over = (_send(ctypes.c_void_p)(view, _sel("superview")), view) if behind else (view, None)
+        _send(None, ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p)(holder, _sel("addSubview:positioned:relativeTo:"),
+                                                                     plate, BELOW, over)  # fmt: skip
+        _send(None)(plate, _sel("release"))  # the view it is in holds it
     finally:
         objc.objc_autoreleasePoolPop(pool)
     plate_theme(plate, dark)
     return plate
 
 
+def _plate_holder(plate: int) -> tuple[bool, float]:
+    """Whether the view a plate is in counts from the top, as Qt does (Qt's own view), and that view's height."""
+    holder = _send(ctypes.c_void_p)(plate, _sel("superview"))
+    if not holder:
+        return True, 0.0
+    return bool(_send(ctypes.c_bool)(holder, _sel("isFlipped"))), _send(Rect)(holder, _sel("bounds")).h
+
+
 def plate_place(plate: int, frame: tuple[float, float, float, float], radius: float, alpha: float) -> None:
-    """The plate at `frame` - x, y from the window's left and top (Qt's own view counts from the top, as Qt does),
-    width, height - with corners of `radius`, shown through by `alpha`: 0 hides it."""
+    """The plate at `frame` - x, y from the window's left and top, as Qt counts, width, height - with corners of
+    `radius`, shown through by `alpha`: 0 hides it."""
     x, y, wide, tall = frame
     shown = alpha > 0 and wide > 0 and tall > 0
     if shown:
-        _send(None, Rect)(plate, _sel("setFrame:"), Rect(x, y, wide, tall))
+        from_top, height = _plate_holder(plate)
+        _send(None, Rect)(plate, _sel("setFrame:"), Rect(x, y if from_top else height - y - tall, wide, tall))
         _send(None, ctypes.c_double)(plate, _sel("setCornerRadius:"), float(radius))
         _send(None, ctypes.c_double)(plate, _sel("setAlphaValue:"), min(1.0, float(alpha)))
     _send(None, ctypes.c_bool)(plate, _sel("setHidden:"), not shown)
@@ -358,35 +376,86 @@ def plate_theme(plate: int, dark: bool) -> None:
 
 
 def plate_drop(plate: int) -> None:
-    """The plate out of the window: Qt's view held it, so it is gone."""
+    """The plate out of the window: the view it was in held it, so it is gone."""
     _send(None)(plate, _sel("removeFromSuperview"))
 
 
-def plates(window: QWindow) -> list[dict]:
-    """The plates of Liquid Glass inside the window's own view, back to front (the tests' look): each one's frame
-    from the window's left and top, its corners' radius, how much it shows, whether it is hidden, whether dark."""
+def plates(window: QWindow, *, behind: bool = False) -> list[dict]:
+    """The plates of Liquid Glass inside the window's own view - or, with `behind`, under it -, back to front (the
+    tests' look): each one's frame from the window's left and top, its corners' radius, how much it shows, whether
+    it is hidden, whether dark."""
     view = _qt_view(window)
     if view is None:
         return []
-    views = _send(ctypes.c_void_p)(view, _sel("subviews"))
+    holder = _send(ctypes.c_void_p)(view, _sel("superview")) if behind else view
+    views = _send(ctypes.c_void_p)(holder, _sel("subviews")) if holder else None
     found = []
-    for i in range(_send(ctypes.c_ulong)(views, _sel("count"))):
+    for i in range(_send(ctypes.c_ulong)(views, _sel("count")) if views else 0):
         one = _send(ctypes.c_void_p, ctypes.c_ulong)(views, _sel("objectAtIndex:"), i)
         name = _send(ctypes.c_void_p)(one, _sel("identifier"))
         if not name or _send(ctypes.c_char_p)(name, _sel("UTF8String")) != PLATE_ID.encode():
             continue
         frame = _send(Rect)(one, _sel("frame"))
+        from_top, height = _plate_holder(one)
         look = _send(ctypes.c_void_p)(one, _sel("appearance"))
         look = _send(ctypes.c_void_p)(look, _sel("name")) if look else None
         said = _send(ctypes.c_char_p)(look, _sel("UTF8String")).decode() if look else ""
         found.append({
-            "frame": [frame.x, frame.y, frame.w, frame.h],
+            "frame": [frame.x, frame.y if from_top else height - frame.y - frame.h, frame.w, frame.h],
             "radius": _send(ctypes.c_double)(one, _sel("cornerRadius")),
             "alpha": _send(ctypes.c_double)(one, _sel("alphaValue")),
             "hidden": bool(_send(ctypes.c_bool)(one, _sel("isHidden"))),
             "dark": None if not said else said == DARK_AQUA,
         })  # fmt: skip
     return found
+
+
+ABOVE = 1  # NSWindowAbove
+
+
+def ride(window: QWindow, on: QWindow) -> bool:
+    """`window` - a see-through window of AFO's own over `on`, the main one (the menus' picture, Д15.18) - is made
+    a child of `on` in AppKit's sense: it keeps its place over it, moves with it, goes to the Dock and to another
+    desktop with it. Nothing of its own is drawn but Qt's picture: not opaque, no shadow. A press anywhere in it
+    is its own, on its empty places too (macOS lets a press through the empty places of a see-through window to
+    what is under it until the window says otherwise): a press beside a menu closes the menu. False without AppKit
+    windows."""
+    child, parent = _ns_window(window), _ns_window(on)
+    if child is None or parent is None:
+        return False
+    objc = _objc()
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        _send(None, ctypes.c_bool)(child, _sel("setOpaque:"), False)
+        clear = _send(ctypes.c_void_p)(objc.objc_getClass(b"NSColor"), _sel("clearColor"))
+        _send(None, ctypes.c_void_p)(child, _sel("setBackgroundColor:"), clear)
+        _send(None, ctypes.c_bool)(child, _sel("setHasShadow:"), False)
+        _send(None, ctypes.c_bool)(child, _sel("setIgnoresMouseEvents:"), False)
+        if _send(ctypes.c_void_p)(child, _sel("parentWindow")) != parent:
+            _send(None, ctypes.c_void_p, ctypes.c_long)(parent, _sel("addChildWindow:ordered:"), child, ABOVE)
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
+    return True
+
+
+def alight(window: QWindow) -> None:
+    """`window` rides its parent no more (it is about to hide: a child window ordered out is let go first)."""
+    child = _ns_window(window)
+    parent = _send(ctypes.c_void_p)(child, _sel("parentWindow")) if child is not None else None
+    if parent:
+        _send(None, ctypes.c_void_p)(parent, _sel("removeChildWindow:"), child)
+
+
+def rides(window: QWindow, on: QWindow) -> bool:
+    """Whether `window` is `on`'s child in AppKit's sense now (the tests' look)."""
+    child, parent = _ns_window(window), _ns_window(on)
+    return child is not None and parent is not None and _send(ctypes.c_void_p)(child, _sel("parentWindow")) == parent
+
+
+def takes_keys(window: QWindow) -> bool:
+    """Whether macOS would make the window the one the keyboard goes to (the tests' look): the menus' never."""
+    ns = _ns_window(window)
+    return ns is not None and bool(_send(ctypes.c_bool)(ns, _sel("canBecomeKeyWindow")))
 
 
 def material_under(window: QWindow) -> bool:

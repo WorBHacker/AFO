@@ -199,7 +199,8 @@ class QuickApp:
         self.ground = GroundProvider()  # the window's ground with its spots (Д1.2)
         self.engine.addImageProvider("ground", self.ground)
         self.frost = Frost(self.ground)  # the dialogs' frozen glass (Д1.4)
-        self.mac_glass = MacGlass()  # a Mac's windows in the middle on macOS's own glass (Д15.17); else no layer
+        # a Mac's windows in the middle and menus on macOS's own glass (Д15.17, Д15.18); elsewhere nothing of it
+        self.mac_glass = MacGlass()
         self.engine.addImageProvider("pictures", self.controller.visual_view.provider)  # «Нарисовать» (29.5)
         context = self.engine.rootContext()
         context.setContextProperty("App", self.controller)
@@ -465,3 +466,4 @@ class QuickApp:
         self.frost.window = None
         Shiboken.delete(self.engine)
         self.engine = None
+        self.mac_glass.dispose()  # a Mac's menus' own window: after all that was drawn in it
