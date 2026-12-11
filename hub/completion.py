@@ -42,7 +42,7 @@ from . import llama_config, model_settings, runtimes, store
 from .db import Database
 from .gateway.base import ModelNotFound, ProviderError, cost_usd, stream_lines
 from .gateway.registry import Gateway
-from .gpu_card import COMPLETION, GpuCard, named
+from .gpu_card import COMPLETION, MAC, GpuCard, named
 from .projects import Project
 from .secret_filter import clean, is_secret_file
 from .system_status import llama_swap_sample
@@ -69,6 +69,8 @@ PAUSES = {
     "given": N_("Дописывание ждёт: видеокарта отдана — „Продолжить“"),  # «Выгрузить» (48.9г)
     "no_fill": N_("Дописывание: модель не дописывает — выберите другую"),  # (Н4) at the end of an empty answer
 }
+if MAC:  # M3.1: a Mac's chip, in its own words
+    PAUSES["given"] = N_("Дописывание ждёт: графика чипа отдана — „Продолжить“")
 UNFIT = N_("эта модель не обучена дописывать код; подойдёт, например, Qwen2.5-Coder")  # (Н4) the settings' words
 
 

@@ -210,6 +210,7 @@ Item {
         }
         Text {
             objectName: "visualMoreVideo"
+            visible: !Visual.onChip  // a Mac's chip (M3.1): Wan2.2-TI2V-5B alone films there
             text: "<a href=\"x\">" + qsTr("Другие модели для видео") + "</a>"
             textFormat: Text.StyledText
             linkColor: Theme.p.link

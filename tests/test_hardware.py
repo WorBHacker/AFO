@@ -141,3 +141,91 @@ def test_vulkans_loader():
     assert isinstance(found, bool)
     if any(c["vendor"] in {"nvidia", "amd"} and c["vram_gib"] >= 1 for c in hardware.adapters()):
         assert found  # their drivers install it
+
+
+mac = pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own interfaces (the macOS plan, M2.1)")
+
+
+def test_a_macs_chip_is_one_card_in_the_ram():
+    """M2.1: Apple Silicon's graphics works in the RAM - the card's memory is what Metal lets it hold of it
+    (recommendedMaxWorkingSetSize, 11.84 GB of an M1 Pro's 16), its build is llama.cpp's Metal one; a Metal device
+    with memory of its own (an Intel Mac's card) or none is no card here."""
+    from common import mac_hardware
+
+    device = {"name": "Apple M1 Pro", "limit": 12_713_115_648, "unified": True}
+    card = mac_hardware.card(device, 16 * GIB, 16, "27.2")
+    assert card == {"name": "Apple M1 Pro", "vendor": "apple", "vram_gib": 11.8, "ram_gib": 16.0, "unified": True,
+                    "cores": 16, "driver": "27.2"}  # fmt: skip
+    assert mac_hardware.card({**device, "unified": False}, 16 * GIB, 0, "27.2") is None
+    assert mac_hardware.card(None, 16 * GIB, 0, "27.2") is None
+    build = hardware.build_for([card], None)
+    assert build["build"] == "metal" and build["card"] == "Apple M1 Pro" and "Metal" in build["why"]
+    from app.ui.setup_view import card_rows
+
+    assert card_rows([card]) == ["Apple M1 Pro — 16 ГБ общей памяти, моделям — до 11,8 ГБ"]  # the wizard's row
+    assert hardware.build_for([], None)["build"] == "cpu"
+
+
+def test_what_pictures_and_videos_a_macs_chip_gets():
+    """M3.1: a Mac's chip draws with sd.cpp's Metal build, in the memory it shares - its budget is the less of
+    Metal's limit and the RAM macOS and the programs leave (M2.2); a video only to try (Wan2.2-TI2V-5B, the installer
+    says which) from 16 GB of memory on; the VAE in tiles always - it saves the one memory. Not «видеокарта»,
+    not «NVIDIA», not «в облаке» for what a bigger Mac does."""
+    m1 = {"name": "Apple M1 Pro", "vendor": "apple", "vram_gib": 11.8, "ram_gib": 16.0, "unified": True}
+    plan = hardware.pictures_for([m1], None, vulkan=False, ram_gib=16.0)
+    assert plan | {"why": ""} == {"build": "metal", "card": "Apple M1 Pro", "memory_gib": 11.5, "pictures": "main",
+                                  "quality": True, "video": "slow", "tiles": True, "unified": True,
+                                  "why": ""}  # fmt: skip
+    assert plan["why"].startswith("Apple M1 Pro: картинки на графике чипа")
+    assert "Wan2.2-TI2V-5B" in plan["why"] and "видеокарт" not in plan["why"] and "NVIDIA" not in plan["why"]
+    air = hardware.pictures_for([{**m1, "name": "Apple M2", "vram_gib": 5.3, "ram_gib": 8.0}], None, vulkan=False,
+                                ram_gib=8.0)  # fmt: skip
+    assert (air["memory_gib"], air["pictures"], air["quality"], air["video"]) == (3.5, "main", False, "cloud")
+    assert "видео на этом Mac — нет" in air["why"] and "в облаке" not in air["why"]
+    big = hardware.pictures_for([{**m1, "name": "Apple M3 Max", "vram_gib": 48.0, "ram_gib": 64.0}], None,
+                                vulkan=False, ram_gib=64.0)  # fmt: skip
+    assert (big["memory_gib"], big["video"], big["tiles"]) == (48.0, "slow", True)
+
+
+@mac
+def test_this_macs_chip_metal_and_graphics():
+    """The real look at this Mac: the chip by sysctl, Metal's device, the graphics' statistics by IOKit - on a Mac
+    with Apple Silicon one card, the build Metal; GitHub's virtual Mac may have another graphics, or none."""
+    from common import mac_hardware
+
+    assert mac_hardware.sysctl_number("hw.memsize") > 0 and mac_hardware.sysctl_text("kern.ostype") == "Darwin"
+    assert mac_hardware.sysctl_number("no.such.name") is None and mac_hardware.sysctl_text("no.such.name") == ""
+    device = mac_hardware.metal_device()
+    cards = hardware.adapters()
+    if mac_hardware.here() and device and device["unified"]:
+        (card,) = cards
+        assert card["vendor"] == "apple" and card["unified"] and 0 < card["vram_gib"] <= card["ram_gib"]
+        assert card["name"] == device["name"]
+        assert hardware.build_for(cards, hardware.nvidia_driver())["build"] == "metal"
+    else:
+        assert cards == []
+    stats = mac_hardware.gpu_statistics()
+    assert stats is None or (0 <= stats["utilization"] <= 100 and stats["in_use"] >= 0)
+
+
+@mac
+def test_asking_the_graphics_again_and_again_keeps_no_memory():
+    """The hub asks the graphics' load every 2 s for weeks: what IOKit gives is released - 3000 looks hold no more
+    memory than a little. Metal's device is made once a process (M2.2's CI: each new one kept ~0.4 KB) - the wizard
+    and the system's check ask it again and again."""
+    import psutil
+
+    from common import mac_hardware
+
+    for look in (mac_hardware.gpu_statistics, mac_hardware.metal_device):
+        for _ in range(200):
+            look()
+        before = psutil.Process().memory_info().rss
+        for _ in range(3000):
+            look()
+        grown = psutil.Process().memory_info().rss - before
+        assert grown < 1024 * 1024, (look.__name__, grown)  # a leaked dictionary a look would be 3 MB and more
+    found = mac_hardware.metal_device()
+    if found:  # each caller its own copy of what Metal said once
+        found["name"] = "changed"
+        assert mac_hardware.metal_device()["name"] != "changed"

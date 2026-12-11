@@ -4,6 +4,9 @@ every program the hub finds after its first look.
 The question comes from the list itself: a program is asked about while it is fresh and undecided, so one found
 while the window was closed is asked about when it opens. After the first look there is one offer instead of a
 question per program: "found N programs, choose what the agent may use".
+
+On a Mac the agent at the desktop needs two of the Mac's own permissions as well (M5.3б): the sheet names them in the
+Mac's own words, says which are given, and «Разрешить» asks the Mac, then opens its settings there.
 """
 
 from __future__ import annotations
@@ -77,6 +80,21 @@ def program_rows(programs: list[dict[str, Any]], view: str, query: str) -> list[
     return out
 
 
+def access_rows(permissions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The Mac's permissions for the sheet: each with a note - given, or not and what it waits for («Screen Recording»
+    works only once AFO starts again: the hub keeps running while the window is closed, D2)."""
+    out = []
+    for p in permissions:
+        if p.get("given"):
+            note = tr("разрешено")
+        elif p.get("restart"):
+            note = tr("не разрешено · заработает, когда AFO запустится заново: «Выход» в строке меню")
+        else:
+            note = tr("не разрешено")
+        out.append({"kind": p["kind"], "name": p.get("name") or p["kind"], "given": bool(p.get("given")), "note": note})
+    return out
+
+
 def counts(programs: list[dict[str, Any]]) -> dict[str, int]:
     shown = [p for p in programs if visible(p)]
     return {key: sum(1 for p in shown if matches(p, key)) for key, _ in FILTERS}
@@ -95,6 +113,7 @@ def questions(programs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 class Programs(QObject):
     changed = Signal()  # the list, its counts, the look's state
     pendingChanged = Signal()  # the questions about new programs, the offer after the first look
+    accessChanged = Signal()  # the desktop's own permissions (a Mac's)
     requested = Signal(str, str)  # a notice outside the window: a new program to decide about (D21)
 
     def __init__(self, app: Controller):
@@ -109,6 +128,7 @@ class Programs(QObject):
         self._error = ""
         self._offer = 0
         self._pending: list[dict[str, Any]] = []
+        self._access: dict[str, Any] = {"needed": False, "permissions": []}
         self._deciding: dict[str, str | None] = {}  # program id -> the decision last clicked, while one is on its way
 
     # ================= properties for QML =================
@@ -159,6 +179,22 @@ class Programs(QObject):
         """After the first look: how many programs it found, until the list was offered (0: no offer)."""
         return self._offer
 
+    @Property(bool, notify=accessChanged)
+    def accessNeeded(self) -> bool:
+        """The desktop needs the computer's own permissions for the agent: a Mac's two (Windows: none)."""
+        return bool(self._access.get("needed"))
+
+    @Property(list, notify=accessChanged)
+    def access(self) -> list:
+        return access_rows(self._access.get("permissions") or [])
+
+    @Property(str, notify=accessChanged)
+    def accessIntro(self) -> str:
+        where = next((p.get("where") for p in self._access.get("permissions") or [] if p.get("where")), "")
+        # the place first: the note is one line, cut at its end (Д4.6) - it was cut right at «→» (the Mac's shots, М13)
+        return tr("«Системные настройки» → «{where}» — там macOS разрешает агенту видеть окна и нажимать в них.",
+                  where=where or "Privacy & Security")  # fmt: skip
+
     # ================= loading =================
 
     @Slot()
@@ -176,6 +212,25 @@ class Programs(QObject):
         offered, self._offer = self._offer != offer, offer
         self._refresh()
         self._ask(changed=offered)
+
+    @Slot()
+    def loadAccess(self) -> None:
+        """When the sheet opens and when AFO comes back to the front (from the Mac's settings): read again."""
+        self.app._call(lambda: self.app.client.computer_access(), self._show_access, lambda _e: None)
+
+    def _show_access(self, answer: dict[str, Any]) -> None:
+        if answer != self._access:
+            self._access = answer
+            self.accessChanged.emit()
+
+    @Slot(str)
+    def askAccess(self, kind: str) -> None:
+        """«Разрешить»: the Mac asks in its own window and puts AFO in the setting's list; its settings open there."""
+        self.app._call(
+            lambda: self.app.client.ask_computer_access(kind),
+            lambda _r: self.loadAccess(),
+            lambda error: self.app.show_error(tr("Разрешение не запрошено: {error}", error=error)),
+        )
 
     def _refresh(self) -> None:
         self.rows.sync(program_rows(self._programs, self._view, self._query))
@@ -264,11 +319,14 @@ class Programs(QObject):
             self.app.flash(tr("Программа «{name}» в списке — решите, можно ли агенту", name=program["name"]))
             self.load()
 
-        self.app._call(
-            lambda: self.app.client.add_program(path),
-            done,
-            lambda error: self.app.show_error(tr("Программа не добавлена: {error}", error=error)),
-        )
+        def failed(error: Exception) -> None:
+            if getattr(error, "code", None) == "system_part":  # a part of macOS itself: never the agent's (M5.4)
+                name = getattr(error, "data", {}).get("name", "")
+                self.app.show_error(tr("«{name}» — часть самой macOS, агенту она не даётся", name=name))
+                return
+            self.app.show_error(tr("Программа не добавлена: {error}", error=error))
+
+        self.app._call(lambda: self.app.client.add_program(path), done, failed)
 
     @Slot(str)
     def removeProgram(self, program_id: str) -> None:

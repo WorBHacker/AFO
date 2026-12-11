@@ -8,6 +8,7 @@ import os
 import random
 import shutil
 import struct
+import sys
 import threading
 import time
 import zlib
@@ -984,12 +985,66 @@ def test_a_video_the_card_had_no_room_for_says_so(hub):
         return failed["error"]
 
     short = film(SHORT_LOG)
-    assert "памяти видеокарты" in short and "generate_video" not in short, short
+    memory = "памяти графике чипа" if sys.platform == "darwin" else "памяти видеокарты"  # a Mac's (M3.1)
+    assert memory in short and "generate_video" not in short, short
     assert "закройте программы" in short  # what to do
     for log in ("[I] generate_video 768x512x49 --- video.cpp:1928\n[E] sampling failed --- video.cpp:2022\n",
                 SHORT_LOG + FILMED_LOG + "[I] generate_video 768x512x49 --- video.cpp:1928\n", None):  # fmt: skip
         said = film(log)
         assert said.endswith("generate_video returned no results") and "памяти" not in said, said
+
+
+METAL_LOG = (  # ggml's Metal backend, short of memory on a Mac's chip (M3.1)
+    "[I] generate_video 832x480x49 --- video.cpp:1928\n"
+    "ggml_metal_graph_compute: command buffer 0 failed with status 5\n"
+    "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)\n"
+)
+
+
+def test_a_video_the_chips_graphics_had_no_room_for_says_so(hub):
+    """M3.1: on a Mac's chip ggml's Metal says it ran out of memory in its own words («Insufficient Memory»,
+    kIOGPUCommandBufferCallbackErrorOutOfMemory) - the person is told so, as on a card; on a Mac the words name the
+    chip's graphics and its one memory - there is no graphics card."""
+    _install(hub, "clip", CLIP_PLAN)
+    FakeDrawSwap.fails, FakeDrawSwap.logs = NO_RESULTS, {"clip": METAL_LOG}
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip"}).json()["job"]
+    said = _wait(hub, job["id"], "done", "failed")["error"]
+    assert "generate_video" not in said and "закройте программы" in said, said
+    if sys.platform == "darwin":
+        assert "памяти графике чипа" in said and "видеокарт" not in said, said
+    else:
+        assert "памяти видеокарты" in said, said
+
+
+CHIP = {"build": "metal", "card": "Apple M1 Pro", "pictures": "main", "quality": True, "video": "slow", "tiles": True,
+        "unified": True}  # fmt: skip
+
+
+def test_a_macs_chip_films_a_short_small_clip_only(hub):
+    """M3.1: a Mac's chip films Wan2.2-TI2V-5B only to try it - tens of minutes for a short clip: no «Качественнее»
+    (HD's 1280×704 would take hours) and MAC_VIDEO_S at most; asked for more - refused in words, nothing queued; a
+    chat's generate_video has its seconds cut to it. A card's: as it was."""
+    _install(hub, "clip", CLIP_PLAN)
+    hub.app.state.installer.machine = lambda: CHIP
+    hd = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip", "seconds": 2, "hd": True})
+    assert hd.status_code == 422 and "«Качественнее»" in hd.json()["detail"], hd.text
+    long = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip", "seconds": 3})
+    assert long.status_code == 422 and "до 2 с" in long.json()["detail"], long.text
+    assert not hub.get("/v1/visual/jobs").json()["jobs"]
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip", "seconds": 2}).json()["job"]
+    assert (job["width"], job["height"], job["frames"]) == (832, 480, 49)
+    assert _wait(hub, job["id"], "done", "failed")["status"] == "done"
+
+    provider = OncePerTurn([[{"id": "v1", "name": "generate_video", "input": {"prompt": "a fox", "seconds": 5}}]])
+    hub.app.state.gateway.register(provider)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    result = _drawn(_finished(hub, _chat(hub)))
+    assert not result["error"] and ", 2 s (49 frames" in result["output"], result["output"]
+    assert FakeDrawSwap.video[-1]["video_frames"] == 49
+
+    hub.app.state.installer.machine = lambda: {"build": "cuda12", "pictures": "main", "quality": False}
+    card = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip", "seconds": 3, "hd": True})
+    assert card.status_code == 200 and card.json()["job"]["width"] == 1280  # a card's: as it was
 
 
 PAIR_PLAN = {**CLIP_PLAN, "set": "pair", "flags": [*WAN_FLAGS, "--high-noise-steps", "2"]}  # 2 high steps, 4 low
@@ -1053,6 +1108,46 @@ def test_a_video_that_stops_moving_is_stopped_in_the_engine(hub, monkeypatch):
 
     broken = film(heeds=True, fails={"code": "generation_failed", "message": "CUDA error: out of memory"})
     assert broken["status"] == "failed" and broken["error"].endswith("CUDA error: out of memory"), broken["error"]
+
+
+def test_a_video_whose_vae_is_on_the_processor_turns_its_frames_past_the_stall_limit(hub, monkeypatch):
+    """M3.4 live, Apple M1 Pro: after a video's last step sd-server's job says nothing new until the clip is done - and
+    a Mac's chip turns the frames on the processor (`--backend vae=cpu`: Metal has no direct conv3d): Wan2.2-TI2V-5B's
+    2 s clip, 4 steps in 174 s, then ≈ 46 min of its VAE - past VIDEO_STALL_S, the clip would be stopped «стоит без
+    хода» every time. A model whose VAE is on the processor: after its last step only its whole time
+    (VIDEO_TIMEOUT_S) stops it, and the window is told the time meanwhile (the step stays the last); one that stops
+    moving before its last step - stopped as before; a card's model (its VAE on the card) - as before."""
+    for name, value in (("VIDEO_STALL_S", 0.5), ("VIDEO_TIMEOUT_S", 4.0), ("CANCEL_WAIT_S", 0.4),
+                        ("VIDEO_CLOCK_S", 0.1)):  # fmt: skip
+        monkeypatch.setattr(visual, name, value, raising=False)
+    mac = {**CLIP_PLAN, "build": "metal", "flags": [*WAN_FLAGS, "--vae-tiling", "--max-vram", "-2", "--backend",
+                                                    "vae=cpu"]}  # fmt: skip
+    _install(hub, "clip", mac)
+    _install(hub, "card", CLIP_PLAN)
+    steps = [(1, 1, 4), (1, 2, 4), (1, 3, 4), (1, 4, 4)]
+
+    def film(model, **fake):
+        for key, value in fake.items():
+            setattr(FakeDrawSwap, key, value)
+        FakeDrawSwap.polls = 0
+        job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": model}).json()["job"]
+        return _wait(hub, job["id"], "done", "failed", timeout=15.0)
+
+    turned = film("clip", passes=steps, video_polls=36)  # its frames turned for longer than the stall limit
+    assert turned["status"] == "done", turned["error"]
+    told = [p for k, p in hub.seen if k == "visual.progress" and p["id"] == turned["id"]]
+    after = told[[(p["step"], p["steps"]) for p in told].index((4, 4)) :]
+    assert len(after) > 3 and all((p["step"], p["steps"]) == (4, 4) for p in after)  # the time, the last step kept
+    assert [p["seconds"] for p in after] == sorted(p["seconds"] for p in after) and after[-1]["seconds"] > 0.5
+    assert not FakeDrawSwap.cancels
+
+    stalled = film("clip", passes=steps[:3], video_polls=10_000)  # three steps, then nothing: as before
+    assert stalled["status"] == "failed" and "хода" in stalled["error"], stalled["error"]
+    endless = film("clip", passes=steps, video_polls=10_000)  # its last step, then nothing for its whole time
+    assert endless["status"] == "failed" and "не готово" in endless["error"], endless["error"]
+    card = film("card", passes=steps, video_polls=10_000)  # a card's VAE: no such wait, as before
+    assert card["status"] == "failed" and "хода" in card["error"], card["error"]
+    assert len(FakeDrawSwap.cancels) == 3 and not hub.app.state.visual.holding
 
 
 def test_a_trial_video_past_its_time_is_stopped_in_the_engine(hub, monkeypatch):
@@ -1232,7 +1327,6 @@ def test_a_models_own_settings_draw_and_film_until_as_it_was(hub):
         ("draw", 9, 3.5), ("draw", 9, 3.5), ("tiny", 1, 1.0)]  # fmt: skip
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_model_says_the_values_it_is_made_for_and_none_it_was_given_none_of(hub):
     """63.4в (DirectorIssues, problem 45; С2): the Studio's «Настройки модели» showed what a model was installed with
     as faint numbers in empty fields, and nothing said that these are what the model is made for. The hub names
@@ -1248,6 +1342,7 @@ def test_a_model_says_the_values_it_is_made_for_and_none_it_was_given_none_of(hu
     assert listed["videos"][0].get("made") == {"steps": 4, "cfg": 1.0}
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_video_goes_on_from_the_last_frame_of_another(hub, monkeypatch):
     """50.3, for the director's «продолжение»: a video named as another's source (`from_job`) begins with that
     video's last frame - taken by a real ffmpeg, kept beside the clip and taken once; before, a video as a source
@@ -1297,8 +1392,8 @@ def test_a_videos_mp4_made_once_with_ffmpeg_fetched_once(hub, monkeypatch, tmp_p
     def install(found, into, cancel):
         fetched.append(into)
         (into / "ffmpeg").mkdir(parents=True, exist_ok=True)
-        (into / "ffmpeg" / "ffmpeg.exe").write_bytes(b"MZ")
-        return into / "ffmpeg" / "ffmpeg.exe"
+        (into / "ffmpeg" / ffmpeg.PROGRAM).write_bytes(b"MZ")
+        return into / "ffmpeg" / ffmpeg.PROGRAM
 
     def to_mp4(program, source, target):
         made.append((program, source.read_bytes()))
@@ -1309,7 +1404,7 @@ def test_a_videos_mp4_made_once_with_ffmpeg_fetched_once(hub, monkeypatch, tmp_p
     monkeypatch.setattr(ffmpeg, "to_mp4", to_mp4)
     mp4 = hub.get(f"/v1/visual/jobs/{video['id']}/mp4")
     assert mp4.status_code == 200 and mp4.headers["content-type"] == "video/mp4" and mp4.content == b"MP4 of RIFF"
-    assert fetched == [tools] and made == [(tools / "ffmpeg" / "ffmpeg.exe", WEBP)]
+    assert fetched == [tools] and made == [(tools / "ffmpeg" / ffmpeg.PROGRAM, WEBP)]
     again = hub.get(f"/v1/visual/jobs/{video['id']}/mp4")
     assert again.content == mp4.content and len(fetched) == 1 and len(made) == 1  # kept beside the WebP
     assert (hub.app.state.visual.media / video["file"]).with_suffix(".mp4").is_file()
@@ -1327,7 +1422,7 @@ def test_a_chats_video_has_its_mp4_as_a_studios_does(hub, monkeypatch, tmp_path)
     made = []
     tools = tmp_path / "tools"
     (tools / "ffmpeg").mkdir(parents=True)
-    (tools / "ffmpeg" / "ffmpeg.exe").write_bytes(b"MZ")
+    (tools / "ffmpeg" / ffmpeg.PROGRAM).write_bytes(b"MZ")
     hub.app.state.visual.tools = tools
 
     def to_mp4(program, source, target):
@@ -1340,7 +1435,7 @@ def test_a_chats_video_has_its_mp4_as_a_studios_does(hub, monkeypatch, tmp_path)
     mp4 = hub.get(f"/v1/visual/pictures/{video}/mp4")
     assert mp4.status_code == 200, mp4.text
     assert mp4.headers["content-type"] == "video/mp4" and mp4.content == b"MP4 of RIFF"
-    assert made == [(tools / "ffmpeg" / "ffmpeg.exe", blobs / video)] and (blobs / f"{video}.mp4").is_file()
+    assert made == [(tools / "ffmpeg" / ffmpeg.PROGRAM, blobs / video)] and (blobs / f"{video}.mp4").is_file()
     assert hub.get(f"/v1/visual/pictures/{video}/mp4").content == mp4.content and len(made) == 1  # kept
     picture = attachments.keep(blobs, PICTURE)
     refused = hub.get(f"/v1/visual/pictures/{picture}/mp4")
@@ -1360,7 +1455,7 @@ def test_a_videos_mp4_is_made_as_it_is_filmed_and_a_chats_card_has_it_at_once(hu
     made = []
     tools = tmp_path / "tools"
     (tools / "ffmpeg").mkdir(parents=True)
-    (tools / "ffmpeg" / "ffmpeg.exe").write_bytes(b"MZ")
+    (tools / "ffmpeg" / ffmpeg.PROGRAM).write_bytes(b"MZ")
     hub.app.state.visual.tools = tools
 
     def to_mp4(program, source, target):

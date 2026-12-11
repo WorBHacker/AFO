@@ -24,6 +24,7 @@ from hub.gateway.base import PRICES_FRESH_DAYS
 
 from .. import presenter
 from . import rows
+from .mac_window import keys
 from .project_rows import local_time
 
 if TYPE_CHECKING:
@@ -404,8 +405,9 @@ def experts_words(view: dict[str, Any]) -> str:
 
 def moe_text(state: dict[str, Any], model_id: str, launch: dict[str, Any]) -> tuple[str, str]:
     """The models view's line about a Mixture-of-Experts model's experts (44.5) and its tone: what the tuning found,
-    while the command keeps them as it left them; else where the command keeps them. ('', '') - no experts."""
-    if not (launch.get("info") or {}).get("experts"):
+    while the command keeps them as it left them; else where the command keeps them. ('', '') - no experts, or a Mac's
+    chip (M2.2): its experts are not kept apart."""
+    if not (launch.get("info") or {}).get("experts") or launch.get("unified"):
         return "", ""
     result = ((state.get("results") or {}).get(model_id) or {}).get("moe") or {}
     where = experts_words(launch)
@@ -464,6 +466,12 @@ VERDICTS = {"fits": (N_("Поместится в видеокарту целик
             "auto": (SLOWER, "warn"),
             "over": (N_("Не поместится: с этими настройками модель больше видеокарты. Выберите „сколько поместится“ "
                         "или модель меньше."), "error")}  # fmt: skip
+# a Mac's chip (M2.2): its graphics and the processor in the same RAM - the «card» is what Metal lets the graphics have
+MAC_SLOWER = N_("Поместится не вся: часть будет считать процессор — в несколько раз медленнее.")
+MAC_OVER = N_("Не поместится: с этими настройками модели мало памяти, что Metal даёт графике. Выберите „сколько "
+              "поместится“ или модель меньше.")  # fmt: skip
+MAC_VERDICTS = {"fits": (N_("Поместится на графику чипа целиком — быстро."), "ok"), "split": (MAC_SLOWER, "warn"),
+                "auto": (MAC_SLOWER, "warn"), "over": (MAC_OVER, "error")}  # fmt: skip
 # a Mixture-of-Experts model whose experts the fields keep in RAM, the rest on the card - the fastest for it (44)
 EXPERTS_FIT = N_("Поместится: часть модели в обычной памяти — так она быстрее всего.")
 # the actions of the tuning part of the sheet: their word goes under its rows (0.1.15 step 8б)
@@ -476,6 +484,13 @@ SPEED_UP_ASKS = {"warn": N_("Поместится не вся: часть ляж
                  "error": N_("Не поместится: с этими настройками модель больше видеокарты. Сначала выберите „сколько "
                              "поместится“ или модель меньше — черновой модели для ускорения тоже нужно место в "
                              "видеокарте. Всё равно ускорить?")}  # fmt: skip
+MAC_SPEED_UP_ASKS = {"warn": N_("Поместится не вся: часть будет считать процессор — в несколько раз медленнее. "
+                                "Черновой модели для ускорения тоже нужно место на графике, поэтому быстрее, скорее "
+                                "всего, не станет, а скачать придётся несколько сотен мегабайт. Надёжнее взять модель "
+                                "меньше. Всё равно ускорить?"),
+                     "error": N_("Не поместится: с этими настройками модели мало памяти, что Metal даёт графике. "
+                                 "Сначала выберите „сколько поместится“ или модель меньше — черновой модели для "
+                                 "ускорения тоже нужно место на графике. Всё равно ускорить?")}  # fmt: skip
 
 
 def _cache_refused(draft: dict[str, str], info: dict[str, Any]) -> bool:
@@ -494,7 +509,8 @@ def _found(draft: dict[str, str], view: dict[str, Any], vram_total_mib: int | No
     return estimate(view["info"], context=int(context), cache_type=draft["cache_type"], gpu_layers=layers,
                     mmproj_bytes=view.get("mmproj_bytes") or 0, mmproj_on_gpu=bool(view.get("mmproj_on_gpu")),
                     vram_total_mib=vram_total_mib, reserve_gib=RESERVE_GIB if reserve_gib is None else reserve_gib,
-                    draft=draft_load(view), moe=moe)  # the draft (42.2), experts in RAM (44.1)  # fmt: skip
+                    draft=draft_load(view), moe=moe,  # the draft (42.2), experts in RAM (44.1)
+                    unified=bool(view.get("unified")))  # a Mac's chip (M2.2)  # fmt: skip
 
 
 def _whole(draft: dict[str, str], view: dict[str, Any], vram_total_mib: int | None, reserve_gib: float | None) -> bool:
@@ -542,7 +558,7 @@ def launch_verdict(draft: dict[str, str], view: dict[str, Any], vram_total_mib: 
         return "", ""
     if found["verdict"] == "fits" and found.get("experts_gb"):
         return tr(EXPERTS_FIT), "ok"
-    text, tone = VERDICTS.get(found["verdict"], ("", ""))
+    text, tone = (MAC_VERDICTS if view.get("unified") else VERDICTS).get(found["verdict"], ("", ""))
     return (tr(text), tone) if text else ("", "")
 
 
@@ -692,16 +708,20 @@ def measuring_words(job: dict[str, Any]) -> str:
     return line + ". " + tr("Сначала модель загружается в память — первый результат бывает через несколько минут…")
 
 
-def tune_text(state: dict[str, Any], model_id: str) -> str:
-    """The models view's line about the tuning of this model: going on, waiting, or what it found."""
+def tune_text(state: dict[str, Any], model_id: str, *, unified: bool = False) -> str:
+    """The models view's line about the tuning of this model: going on, waiting, or what it found. `unified` - a
+    Mac's chip (M2.3): its graphics, not a card, waited for."""
     job = state.get("job") or {}
     mine = job.get("model_id") == model_id
     if mine and job.get("status") == "measuring":  # under it, the user's word: the models come back by themselves
-        return measuring_words(job) + "\n" + tr("Модели на это время выгружены из видеопамяти, после замера вернутся "
-                                                "сами.")  # fmt: skip
+        unloaded = tr("Модели на это время выгружены из памяти, после замера вернутся сами.") if unified else tr(
+            "Модели на это время выгружены из видеопамяти, после замера вернутся сами.")  # fmt: skip
+        return measuring_words(job) + "\n" + unloaded
     if mine and job.get("status") == "checking":
         return tr("Проверяю, встаёт ли модель с новыми настройками и всем контекстом…")
     if mine and job.get("status") == "waiting" and job.get("why") == "given":  # 48.9д
+        if unified:
+            return tr("Жду: графика отдана вам после «Выгрузить» — „Продолжить“ в капсуле наверху.")
         return tr("Жду: видеокарта отдана вам после «Выгрузить» — „Продолжить“ в капсуле наверху.")
     held = job.get("card") or {}  # what holds the card, by name: a game, another program's model (after 45.5)
     if mine and job.get("status") == "waiting" and held.get("kind") == "game":
@@ -713,8 +733,12 @@ def tune_text(state: dict[str, Any], model_id: str) -> str:
         return tr("Жду: видеокарту занимает {name} ({gib} ГБ) — замер начнётся, когда она её отпустит.",
                   name=held.get("name") or "", gib=decimal(f"{held.get('gib') or 0:g}"))  # fmt: skip
     if mine and job.get("status") == "waiting" and job.get("why") == "quiet":
+        if unified:
+            return tr("Жду тишины на графике чипа: три минуты без разговоров, Студии и игры.")
         return tr("Жду тишины на видеокарте: три минуты без разговоров, Студии и игры.")
     if mine and job.get("status") == "waiting":
+        if unified:
+            return tr("Жду, пока графика чипа освободится: идёт разговор, Студия или другая программа.")
         return tr("Жду, пока видеокарта освободится: идёт разговор, Студия или другая программа.")
     if model_id in (job.get("queue") or []):
         return tr("В очереди на замер.")
@@ -865,7 +889,8 @@ class ModelSetup(QObject):
                 "profile": view.get("profile", ""), "file": view.get("file", ""), "mmproj": view.get("mmproj", ""),
                 "problem": launch_problem(view, self._config_problem),
                 "problemMore": launch_problem_more(view, self._config_problem, self._config_path),
-                "strata": bool(view.get("strata"))} if view else {}  # fmt: skip
+                "strata": bool(view.get("strata")),
+                "unified": bool(view.get("unified"))} if view else {}  # a Mac's chip (M2.2)  # fmt: skip
 
     @Property("QVariantMap", notify=changed)
     def strataDraft(self) -> dict:
@@ -1103,6 +1128,12 @@ class ModelSetup(QObject):
                 self.changed.emit()
 
         # the line under the presets says «Не поместится» (0.1.15 step 2): written only on the person's «да»
+        if self._launch.get("unified"):  # a Mac's chip (M2.2)
+            self.app._ask(tr("Модель не поместится на графику чипа"),
+                          tr("С этими настройками модели мало памяти, что Metal даёт графике: она будет работать в "
+                             "разы медленнее или не запустится. Надёжнее выбрать „сколько поместится“ или модель "
+                             "меньше. Записать всё равно?"), tr("Записать всё равно"), decide)  # fmt: skip
+            return
         self.app._ask(tr("Модель не поместится в видеокарту"),
                       tr("С этими настройками модель больше видеокарты: она будет работать в разы медленнее или не "
                          "запустится. Надёжнее выбрать „сколько поместится“ или модель меньше. Записать всё равно?"),
@@ -1189,7 +1220,7 @@ class ModelSetup(QObject):
             shown = model["name"] if model else (tr("{model} — сейчас нет", model=model_id) if model_id
                                                  else tr("не задана"))  # fmt: skip
             warning = self._unfit.get(model_id, "") if role == FILL_ROLE and model_id else ""
-            out.append({"id": role, "name": tr(name), "hint": tr(hint), "model": model_id, "modelName": shown,
+            out.append({"id": role, "name": tr(name), "hint": keys(tr(hint)), "model": model_id, "modelName": shown,
                         "warning": warning})  # fmt: skip
         return out
 
@@ -1308,7 +1339,7 @@ class ModelSetup(QObject):
 
     @Property(str, notify=tuneChanged)
     def tuneText(self) -> str:
-        return tune_text(self._tune, self._tune_id())
+        return tune_text(self._tune, self._tune_id(), unified=bool(self.app.status.get("unified")))
 
     def _result(self) -> dict[str, Any]:
         return (self._tune.get("results") or {}).get(self._tune_id()) or {}
@@ -1410,8 +1441,11 @@ class ModelSetup(QObject):
         if tone not in ("warn", "error"):
             go()
             return
-        self.app._ask(tr("Модель не помещается в видеокарту целиком"), tr(SPEED_UP_ASKS[tone]),
-                      tr("Ускорить всё равно"), lambda yes: go() if yes else None)  # fmt: skip
+        if self._launch.get("unified"):  # a Mac's chip (M2.2)
+            title, asks = tr("Модель не помещается на графику чипа целиком"), MAC_SPEED_UP_ASKS
+        else:
+            title, asks = tr("Модель не помещается в видеокарту целиком"), SPEED_UP_ASKS
+        self.app._ask(title, tr(asks[tone]), tr("Ускорить всё равно"), lambda yes: go() if yes else None)
 
     @Slot()
     def speedOff(self) -> None:

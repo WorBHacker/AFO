@@ -87,7 +87,7 @@ from common.picture_sizes import (
 from . import enhance, ffmpeg, hf, llama_config
 from .db import utc_now
 from .engines import EngineError
-from .gpu_card import ASKER, STUDIO, GpuCard, rank
+from .gpu_card import ASKER, MAC, STUDIO, GpuCard, rank
 
 log = logging.getLogger("hub.visual")
 
@@ -249,6 +249,9 @@ def _no_answer(exc: Exception) -> str:
 
 
 def _blank_words() -> str:
+    if MAC:  # a Mac's chip (M3.1): no card to name
+        return tr("картинка вышла пустой, одного цвета: движку здесь не хватило памяти или он не работает с графикой "
+                  "этого чипа")  # fmt: skip
     return tr("картинка вышла пустой, одного цвета: движку здесь не хватило памяти или он не работает с этой "
               "видеокартой")  # fmt: skip
 
@@ -367,11 +370,21 @@ async def trial_video(base_url: str, model_id: str, *, frames: int = 9, clip: di
 
 STILL_WORDS = N_("вместо видео — одна неподвижная картинка: все кадры вышли одинаковыми, модель снимает неверно")
 # («Стабилизация», 2026-11-20) a video the card had no room for: sd-server says only «generate_video returned no
-# results» to the job, its log says why - the model manager's words (model_manager.cpp 2041), CUDA's own
-CARD_SHORT = re.compile(r"cannot make enough memory available|out of memory|cudaMalloc failed|failed to allocate")
+# results» to the job, its log says why - the model manager's words (model_manager.cpp 2041), CUDA's own; (M3.1)
+# ggml's Metal on a Mac's chip: a command buffer the GPU had no memory for
+CARD_SHORT = re.compile(r"cannot make enough memory available|out of memory|cudaMalloc failed|failed to allocate|"
+                        r"Insufficient Memory|kIOGPUCommandBufferCallbackErrorOutOfMemory")  # fmt: skip
 FILMED = "generate_video completed"  # sd-server's line of a video it filmed (video.cpp 2282)
 CARD_WORDS = N_("не хватило памяти видеокарты — закройте программы, которые её занимают, или снимите ролик короче "
                 "или меньше")  # as «Улучшить ролик» says it (54.4)  # fmt: skip
+if MAC:  # a Mac's chip (M3.1): its graphics computes in the memory the programs share
+    CARD_WORDS = N_("не хватило памяти графике чипа — закройте программы, которые занимают память, или снимите ролик "
+                    "короче или меньше")  # fmt: skip
+# a Mac's chip (M3.1) films Wan2.2-TI2V-5B only to try it - tens of minutes for a short clip: this long at most, and
+# no «Качественнее» (HD's 1280×704 - hours)
+MAC_VIDEO_S = 2.0
+MAC_HD_WORDS = N_("на Mac — без «Качественнее»: графика чипа снимала бы такой ролик часами")
+MAC_LONG_WORDS = N_("на Mac — ролик до {seconds} с: графика чипа снимает его десятки минут")
 
 
 def short_of_card(log: str) -> bool:
@@ -639,9 +652,10 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
     size, steps, cfg, cpu_id - its block on the processor's build, or "", sampler, high_steps - a pair's high half's
     (--high-noise-steps, 0 - sd.cpp splits `steps` at --moe-boundary), flow_shift, clip - a video family's own (48.3;
     one installed before - TI2V-5B's), modes - how it films (48.5; one installed before - by words), sound - whether
-    it films with sound (52.3): its audio VAE is among its files, made - the steps and the guidance it is made for
-    (63.4в): those its install's flags say, and only those - `steps` and `cfg` are what the engine is asked when the
-    flags say none, not the model's own}."""
+    it films with sound (52.3): its audio VAE is among its files, vae_cpu - its VAE on the processor (M3.4: a Mac's
+    chip, `--backend vae=cpu`), made - the steps and the guidance it is made for (63.4в): those its install's flags
+    say, and only those - `steps` and `cfg` are what the engine is asked when the flags say none, not the model's
+    own}."""
     out = []
     for row in conn.execute("SELECT model_id, name, plan, files FROM model_installs WHERE status = 'done' "
                             "ORDER BY name"):  # fmt: skip
@@ -658,7 +672,8 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
                     "high_steps": int(_flag(flags, "--high-noise-steps", 0)),  # a pair's high half's (48's review)
                     "flow_shift": _flag(flags, "--flow-shift", 0.0), "clip": clip_of(plan.get("clip")),
                     "modes": [m for m in plan.get("modes") or ["text"] if m in VIDEO_MODES],
-                    "sound": any(f.get("role") == SOUND_ROLE for f in json.loads(row["files"] or "[]"))})  # fmt: skip
+                    "sound": any(f.get("role") == SOUND_ROLE for f in json.loads(row["files"] or "[]")),
+                    "vae_cpu": "vae=cpu" in _text_flag(flags, "--backend", "").split(",")})  # fmt: skip
     return out
 
 
@@ -941,6 +956,11 @@ class Visual:
             said = "text" if mode == "text" else "picture" if "picture" not in model["modes"] else "frames"
             raise VisualError(tr(MODE_WORDS[said], name=model["name"]), 422)
         clip = model["clip"]  # the family's own (48.3)
+        if await self.on_chip():  # a Mac's chip (M3.1): a short small clip only - asked for more, in words
+            if spec.get("hd"):
+                raise VisualError(tr(MAC_HD_WORDS), 422)
+            if float(spec.get("seconds") or 2.0) > MAC_VIDEO_S:
+                raise VisualError(tr(MAC_LONG_WORDS, seconds=decimal(f"{MAC_VIDEO_S:g}")), 422)
         # the first frame's shape - but a film's scenes all have the film's (50.7: `shape_fixed`)
         own = first is None or bool(spec.get("shape_fixed"))
         shape = str(spec.get("shape") or "wide") if own else shape_of(*png_size(first))
@@ -1484,6 +1504,10 @@ class Visual:
         """Whether a picture model is here: a new chat is offered generate_image (29.6)."""
         return bool(await self._db.acall(installed))
 
+    async def on_chip(self) -> bool:
+        """Whether this computer films on a Mac's chip (M3.1: the machine's plan - `unified`)."""
+        return bool((await asyncio.to_thread(self._machine)).get("unified"))
+
     async def can_film(self) -> bool:
         """Whether a video model that films by words is here: a new chat is offered generate_video (29.8б), which films
         by words only - one that films only by a picture is not enough (48.10в, the review's finding 10)."""
@@ -1529,6 +1553,8 @@ class Visual:
             seconds = min(SECONDS[1], max(1.0, float(args.get("seconds") or 2.0)))
         except TypeError, ValueError:
             seconds = 2.0
+        if await self.on_chip():  # a Mac's chip (M3.1): a short clip only
+            seconds = min(seconds, MAC_VIDEO_S)
         spec = {"prompt": prompt[:4000], "shape": str(args.get("shape") or "wide"), "seconds": seconds,
                 "conversation_id": conversation_id, "sound_words": str(args.get("sound") or "")}  # fmt: skip
         try:
@@ -1962,18 +1988,21 @@ class Visual:
                                 error = tr(CARD_WORDS)
                             break
                         now = time.monotonic()
+                        # (M3.4 live) its frames turned by a VAE on the processor (a Mac's chip): after the last step
+                        # no step comes for tens of minutes - its time, as one that gives no step
+                        turning = model["vae_cpu"] and steps.shown is not None and steps.shown[0] >= steps.shown[1]
                         if (step := steps.seen(state.get("preview"))) is not None:  # each step once, as a picture's
                             await self._said(job_id, *step, now - start)
-                        elif steps.shown is None and now - clock >= VIDEO_CLOCK_S:  # no step yet, or none at all
+                        elif (steps.shown is None or turning) and now - clock >= VIDEO_CLOCK_S:  # no step (yet)
                             clock = now
-                            await self._said(job_id, 0, 0, now - start)
+                            await self._said(job_id, *(steps.shown or (0, 0)), now - start)
                         if (state.get("status"), state.get("queue_position"), steps.shown) != where:
                             moved, where = now, (state.get("status"), state.get("queue_position"), steps.shown)
                         # (48's review, finding 6) one that moved and stopped moving; one that gives no step - its time
-                        if steps.shown is not None and now - moved >= VIDEO_STALL_S:
+                        if steps.shown is not None and not turning and now - moved >= VIDEO_STALL_S:
                             error = tr("видео стоит без хода {minutes} мин — остановлено",
                                        minutes=round(VIDEO_STALL_S / 60))  # fmt: skip
-                        elif steps.shown is None and now - start >= VIDEO_TIMEOUT_S:
+                        elif (steps.shown is None or turning) and now - start >= VIDEO_TIMEOUT_S:
                             error = tr("видео не готово и за {hours} ч — остановлено",
                                        hours=round(VIDEO_TIMEOUT_S / 3600))  # fmt: skip
                         if error:

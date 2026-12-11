@@ -2,7 +2,8 @@
 in the folder the hub gives it, with the environment the hub gives it. It fetches nothing.
 
 - python install <version> --no-bin --no-registry: <UV_PYTHON_INSTALL_DIR>/cpython-<version>-windows-x86_64-none
-  with a python.exe (a file); without both flags - refused, as a uv that would write outside its folder.
+  with a python.exe (a file) - on a Mac (M3.3) cpython-<version>-macos-aarch64-none with bin/python3; without both
+  flags - refused, as a uv that would write outside its folder.
 - venv <path> --python <version> --no-project: a real environment of this Python (`venv --without-pip`); no Python
   installed before - refused.
 - pip install --python <its python> ...: what it was asked, line by line, into <env>/afo-fake-uv.txt.
@@ -21,6 +22,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+MAC = sys.platform == "darwin"
+SYSTEM, PYTHON = ("macos-aarch64", "bin/python3") if MAC else ("windows-x86_64", "python.exe")
 
 
 def value(args, flag):
@@ -55,13 +59,13 @@ def main():
         if "--no-bin" not in args or "--no-registry" not in args:
             print("error: would write outside: --no-bin and --no-registry wanted")
             sys.exit(2)
-        found = Path(os.environ["UV_PYTHON_INSTALL_DIR"]) / f"cpython-{args[2]}-windows-x86_64-none"
-        found.mkdir(parents=True, exist_ok=True)
-        (found / "python.exe").write_bytes(b"MZ python")
+        found = Path(os.environ["UV_PYTHON_INSTALL_DIR"]) / f"cpython-{args[2]}-{SYSTEM}-none" / PYTHON
+        found.parent.mkdir(parents=True, exist_ok=True)
+        found.write_bytes(b"MZ python")
         print(f"Installed Python {args[2]}")
     elif args[0] == "venv":
         pythons = Path(os.environ["UV_PYTHON_INSTALL_DIR"])
-        if not any(pythons.glob(f"cpython-{value(args, '--python')}-*/python.exe")):
+        if not any(pythons.glob(f"cpython-{value(args, '--python')}-*/{PYTHON}")):
             print(f"error: no interpreter found for Python {value(args, '--python')} in managed installations")
             sys.exit(2)
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", args[1]], check=True)

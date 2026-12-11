@@ -54,7 +54,8 @@ Item {
                .concat([{ id: "folder", icon: "external",
                           name: Qt.platform.os === "osx" ? qsTr("Открыть в Finder") : qsTr("Открыть в проводнике") },
                         { id: "path", icon: "copy", name: qsTr("Копировать путь") },
-                        { id: "refresh", icon: "refresh", name: qsTr("Обновить"), note: "F5" },
+                        { id: "refresh", icon: "refresh", name: qsTr("Обновить"),
+                          note: Qt.platform.os === "osx" ? Theme.keys("Ctrl+R") : "F5" },  // a Mac's F5: a media key
                         { id: "remove", icon: "trash", name: qsTr("Убрать из списка"), note: qsTr("папка останется") }])
         onChosen: (id) => {
             if (id === "claude") Terminals.newClaudeCode()
@@ -203,7 +204,7 @@ Item {
                         onClicked: Terminals.setPanelOpen(!Terminals.panelOpen)
                         ToolTip.visible: hovered
                         ToolTip.delay: 500
-                        ToolTip.text: Terminals.panelOpen ? qsTr("Скрыть терминалы (Ctrl+J)") : qsTr("Терминалы проекта (Ctrl+J)")
+                        ToolTip.text: Theme.keys(Terminals.panelOpen ? qsTr("Скрыть терминалы (Ctrl+J)") : qsTr("Терминалы проекта (Ctrl+J)"))
                     }
                     PlainButton {
                         objectName: "projectSettings"

@@ -694,10 +694,11 @@ def picker_items(
     advice: dict[str, Any] | None = None,
     *,
     subscription: str = "",
+    unified: bool = False,
 ) -> list[dict[str, Any]]:
     """Sections and models for the picker: the hub's advice for this chat first (D11), local ones (which is in VRAM
     now), then cloud ones with prices; a model the chat may not use says why and cannot be picked. `subscription`:
-    Claude Code's limits in a line (20.3), said at its models."""
+    Claude Code's limits in a line (20.3), said at its models. `unified` - a Mac's chip (M2.2): no video card."""
     items: list[dict[str, Any]] = []
     options = {o["model_id"]: o for o in (advice or {}).get("options") or []}
     best = options.get((advice or {}).get("recommended") or "")
@@ -714,12 +715,14 @@ def picker_items(
                  if (m.get("locality") == "local") == local and (not m.get("hidden") or m["id"] == chosen)]  # fmt: skip
         if not group:
             continue
-        items.append({"section": tr("Локальные · на этой видеокарте") if local else tr("Облако"), "id": ""})
+        here = tr("Локальные · на этом Mac") if unified else tr("Локальные · на этой видеокарте")
+        items.append({"section": here if local else tr("Облако"), "id": ""})
         for m in group:
             ref = m.get("model_ref") or m["id"].partition("/")[2]
             caps = m.get("capabilities") or {}
             if local:
-                note = tr("загружена в видеопамять") if ref in loaded else tr("загрузится при отправке")
+                there = tr("загружена в память") if unified else tr("загружена в видеопамять")
+                note = there if ref in loaded else tr("загрузится при отправке")
                 if caps.get("tools_tried") == "text":  # (portion 9, step 5) the probe found it writes its calls
                     note += tr(" · вызовы текстом")
                 elif "tools" in caps:  # (portion 6) as its chat template says, the probe found, or the person set it
@@ -766,7 +769,8 @@ def status_parts(status: dict[str, Any] | None) -> dict[str, Any]:
         "battery": int(power.get("percent") or 0),
         "local": presenter.local_model(status) if status else "",
         "vram": vram[0] if vram else 0.0,
-        "vramText": vram[1] if vram else "—",
+        "vramText": vram[1] if vram else "—",  # a Mac's chip: none - one memory, said by «Память» (M2.1)
+        "unified": bool(((status or {}).get("gpu") or {}).get("unified")),  # a Mac's chip: its words (M2.2)
         "commit": commit[0] if commit else 0.0,
         "commitText": commit[1] if commit else "—",
         "commitWarn": presenter.commit_is_tight(status),

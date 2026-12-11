@@ -77,6 +77,8 @@ SHOWN = ("done", "added", "failed", "paused", "trialwait")
 LIVE = ("queued", "downloading", "trialwait", "configuring", "trial")
 WHERE = {"gpu": N_("целиком в видеопамяти"), "split": N_("частью в ОЗУ"),
          "cpu": N_("на процессоре — видеокарта здесь не нарисовала")}  # fmt: skip
+MAC_WHERE = {"gpu": N_("целиком на графике чипа"), "split": N_("частью на процессоре"),
+             "cpu": N_("на процессоре — графика чипа здесь не нарисовала")}  # a Mac's chip (M3.1)  # fmt: skip
 # how much of the model a variant kept (41.3, hub.model_install.quality_of): words; the bits go to the tooltip
 QUALITY = {"same": N_("как у оригинала"), "near": N_("качество почти как у оригинала"),
            "less": N_("немного хуже оригинала"), "worse": N_("заметно хуже")}  # fmt: skip
@@ -160,6 +162,14 @@ def about(words: dict[str, str]) -> str:
 
 def system_text(system: dict[str, Any]) -> str:
     space = system.get("space") or {}
+    if space.get("unified") and space.get("vram_total_gib"):
+        # a Mac's chip (M2.2): the less of Metal's limit and the RAM macOS and the programs leave - one memory
+        parts = [tr("{gpu}: моделям можно занять ≈ {size} из {total} общей памяти — остальное оставлено macOS и "
+                    "другим программам", gpu=space.get("gpu") or "Mac", size=gb(space["vram_gib"], of_bytes=False),
+                    total=gb(space.get("ram_total_gib") or 0, of_bytes=False))]  # fmt: skip
+        if (space.get("ram_gib") or 0) >= 0.1:  # a Mac whose RAM is more than Metal lets the graphics have
+            parts.append(tr("ещё ≈ {size} — для слоёв на процессоре", size=gb(space["ram_gib"], of_bytes=False)))
+        return " · ".join(parts + _now(space))
     if space.get("vram_total_gib"):
         # what a model may count on (38.1), said as that (the fix after 0.1.15: «для новой модели ≈ 14,9 ГБ» read as
         # what is free)
@@ -171,18 +181,51 @@ def system_text(system: dict[str, Any]) -> str:
         parts = [tr("Видеокарта NVIDIA не найдена — модели будут работать в ОЗУ, медленно")]
     # the computer's own RAM less Windows' share (38.1), not what is free right now
     parts.append(tr("ОЗУ для модели ≈ {size}", size=gb(space.get("ram_gib") or 0, of_bytes=False)))
+    return " · ".join(parts + _now(space))
+
+
+def _now(space: dict[str, Any]) -> list[str]:
+    """What holds the memory now: the loaded model that unloads, other programs (38.2)."""
+    parts = []
     if space.get("loaded"):
         parts.append(tr("сейчас загружена «{models}» — на время работы новой она выгрузится",
                         models=", ".join(space["loaded"])))  # fmt: skip
     if space.get("busy"):
         parts.append(space["busy"])  # other programs hold the video memory (38.2)
-    return " · ".join(parts)
+    return parts
+
+
+def _span(key: str) -> str:
+    """How far a reserve may be set (RESERVE_BOUNDS), as the field's line says it: «0–8»."""
+    low, high = RESERVE_BOUNDS[key]
+    return f"{decimal(f'{low:g}')}–{decimal(f'{high:g}')}"
+
+
+def reserve_words(found: dict[str, Any], *, unified: bool) -> dict[str, Any]:
+    """«Настройки → Модели»: the reserves as the hub keeps them (38.3), as the fields show them; a Mac's chip (M2.2) -
+    the memory's alone: its graphics has no memory of its own to keep a share of. `bounds` - how far they may be set
+    (the settings' audit, Н14: they were said only by a refusal)."""
+    default = found.get("default") or {}
+    if unified:
+        defaults = tr("по умолчанию: {ram} ГБ", ram=decimal(f"{default.get('ram_gib', 0):g}"))
+        bounds = tr("можно: {ram} ГБ", ram=_span("ram_gib"))
+    else:
+        defaults = tr("по умолчанию: видеопамять {vram} ГБ, ОЗУ {ram} ГБ",
+                      vram=decimal(f"{default.get('vram_gib', 0):g}"),
+                      ram=decimal(f"{default.get('ram_gib', 0):g}"))  # fmt: skip
+        bounds = tr("можно: видеопамять {vram} ГБ, ОЗУ {ram} ГБ", vram=_span("vram_gib"), ram=_span("ram_gib"))
+    return {"vram": decimal(f"{found['vram_gib']:g}"), "ram": decimal(f"{found['ram_gib']:g}"),
+            "isDefault": all(found[key] == default.get(key) for key in ("vram_gib", "ram_gib")), "unified": unified,
+            "defaults": defaults, "bounds": bounds}  # fmt: skip
 
 
 def kept_text(computer: dict[str, Any]) -> str:
     """What computer.json says, while the hub starts (35.2, D58); '' - nothing kept."""
     if not computer.get("ram_total_gib"):
         return ""
+    if computer.get("unified"):  # a Mac's chip (M2.2): one memory
+        return tr("{gpu}: {size} общей памяти — хаб запускается…", gpu=computer.get("gpu") or "Mac",
+                  size=gb(computer["ram_total_gib"], of_bytes=False))  # fmt: skip
     memory = tr("ОЗУ {size}", size=gb(computer["ram_total_gib"], of_bytes=False))
     card = (tr("{gpu}: {size} видеопамяти · ", gpu=computer.get("gpu") or tr("Видеокарта"),
                size=gb(computer["vram_total_gib"], of_bytes=False))
@@ -278,8 +321,11 @@ def fits_count(system: dict[str, Any]) -> str:
 
 def size_rows(system: dict[str, Any]) -> list[dict[str, Any]]:
     """The search's sizes; «fits» says where and how much: «Поместится в видеопамять (до 22 млрд)»."""
-    where = tr("Поместится в видеопамять") if (system.get("space") or {}).get("vram_total_gib") else \
-        tr("Поместится в ОЗУ")  # fmt: skip
+    space = system.get("space") or {}
+    if space.get("unified") and space.get("vram_total_gib"):
+        where = tr("Подходит этому Mac")  # a Mac's chip (M2.2)
+    else:
+        where = tr("Поместится в видеопамять") if space.get("vram_total_gib") else tr("Поместится в ОЗУ")
     if most := fits_count(system):
         where = tr("{where} (до {count} млрд)", where=where, count=most)
     return [{"id": sid, "name": where if sid == "fits" else tr(name)} for sid, name in SEARCH_SIZES]
@@ -332,13 +378,18 @@ def picture_place_text(fit: dict[str, Any]) -> str:
     """Where a picture or video model would be here, with its encoder and VAE (the fix after 0.1.15, the user's word:
     «≈ 35,7 ГБ с кодировщиком и VAE — помещается в видеопамять» on a 16 GB card - only the model goes there): «на
     видеокарте ≈ 12,3 ГБ, в памяти компьютера ≈ 23,4 ГБ — быстро», what the memory lacks - «не хватит памяти
-    компьютера: нужно ≈ 40,1 ГБ, есть ≈ 30,0 ГБ»; a family nobody ran here - «(по расчёту, не проверялась)»."""
+    компьютера: нужно ≈ 40,1 ГБ, есть ≈ 30,0 ГБ»; a family nobody ran here - «(по расчёту, не проверялась)». A Mac's
+    chip (M3.1, `unified`): «в общей памяти ≈ …» - one memory; a video family that does not film there - its words."""
+    if fit["verdict"] == "no" and fit.get("unified") and not fit.get("ram"):
+        return fit["words"]  # not this family at all - nothing to need or have
     if fit["verdict"] == "no":
         text = tr("{words}: нужно ≈ {need}, есть ≈ {have}", words=fit["words"], need=gb(fit.get("ram", 0)),
                   have=gb(fit.get("room", 0)))  # fmt: skip
     else:
         where = [tr("на видеокарте ≈ {size}", size=gb(fit["card"]))] if fit.get("card") else []
-        if fit.get("ram"):
+        if fit.get("unified"):
+            where = [tr("в общей памяти ≈ {size}", size=gb(fit.get("card", 0) + fit.get("ram", 0)))]
+        elif fit.get("ram"):
             where.append(tr("в памяти компьютера ≈ {size}", size=gb(fit["ram"])))
         text = tr("{where} — {words}", where=", ".join(where), words=fit["words"])
     return text if fit.get("checked") else tr("{text} (по расчёту, не проверялась)", text=text)
@@ -538,7 +589,7 @@ def hub_said(error: str) -> str:
     return error if error and plain(error) != error else ""
 
 
-def trial_text(job: dict[str, Any]) -> str:
+def trial_text(job: dict[str, Any], *, unified: bool = False) -> str:
     trial = job.get("trial") or {}
     if trial.get("skipped"):  # «llama-swap не отвечает — …»: as the engine (193б)
         return plain(trial["skipped"])
@@ -546,8 +597,9 @@ def trial_text(job: dict[str, Any]) -> str:
         parts = [tr("загрузилась и ответила за {seconds} с", seconds=decimal(str(trial["seconds"])))]
         if trial.get("tok_s"):
             parts.append(tr("{speed} ток/с", speed=round(trial["tok_s"])))
-        if trial.get("where") in WHERE:
-            parts.append(tr(WHERE[trial["where"]]))
+        where = MAC_WHERE if unified else WHERE  # a Mac's chip (M3.1): its graphics, not the video memory
+        if trial.get("where") in where:
+            parts.append(tr(where[trial["where"]]))
         if len(trial.get("tries") or []) > 1:
             parts.append(tr("с {count}-й попытки — настройки уменьшены", count=len(trial["tries"])))
         return " · ".join(parts)
@@ -622,12 +674,13 @@ def advice_of(job: dict[str, Any]) -> str:
     return tr(SPLIT_ADVICE)
 
 
-def job_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def job_rows(jobs: list[dict[str, Any]], *, unified: bool = False) -> list[dict[str, Any]]:
     return [{"id": j["id"], "name": j["name"], "modelId": j["model_id"], "repo": j["repo"], "status": j["status"],
              "ownFiles": bool(j.get("own_files", 1)),
              "statusWords": tr(LOST) if j.get("lost") else status_words(j["status"]),
              "percent": j.get("percent") or 0.0, "progress": progress_text(j),
-             "error": tr(LOST_WHY) if j.get("lost") else with_hint(j.get("error") or ""), "trial": trial_text(j),
+             "error": tr(LOST_WHY) if j.get("lost") else with_hint(j.get("error") or ""),
+             "trial": trial_text(j, unified=unified),
              # the hub's own words of a refusal the card says plainly - under its «Подробнее» (DirectorIssues 193)
              "errorMore": "" if j.get("lost") else hub_said(j.get("error") or ""),
              "live": j["status"] in LIVE, "file": (file := job_file(j)), "actions": job_actions(j, file),
@@ -728,19 +781,7 @@ class InstallView(QObject):
         found = self._system.get("reserve") or {}
         if not found:
             return {}
-        default = found.get("default") or {}
-
-        def span(key: str) -> str:
-            low, high = RESERVE_BOUNDS[key]
-            return f"{decimal(f'{low:g}')}–{decimal(f'{high:g}')}"
-
-        return {"vram": decimal(f"{found['vram_gib']:g}"), "ram": decimal(f"{found['ram_gib']:g}"),
-                "isDefault": all(found[key] == default.get(key) for key in ("vram_gib", "ram_gib")),
-                "defaults": tr("по умолчанию: видеопамять {vram} ГБ, ОЗУ {ram} ГБ",
-                               vram=decimal(f"{default.get('vram_gib', 0):g}"),
-                               ram=decimal(f"{default.get('ram_gib', 0):g}")),
-                "bounds": tr("можно: видеопамять {vram} ГБ, ОЗУ {ram} ГБ", vram=span("vram_gib"),
-                             ram=span("ram_gib"))}  # fmt: skip
+        return reserve_words(found, unified=bool((self._system.get("space") or {}).get("unified")))
 
     @Property(str, notify=reserveChanged)
     def reserveError(self) -> str:
@@ -1036,7 +1077,7 @@ class InstallView(QObject):
 
     @Property(list, notify=jobsChanged)
     def jobs(self) -> list:
-        return job_rows(self._jobs)
+        return job_rows(self._jobs, unified=self._unified())
 
     @Property(QObject, constant=True)
     def jobsModel(self) -> RowModel:
@@ -1381,10 +1422,17 @@ class InstallView(QObject):
         if advice["kind"] == "none":
             text = tr("Не поместится — выберите модель меньше. {name} ({size}) больше памяти этого компьютера и не "
                       "запустится. Найти модели, которые поместятся?", name=name, size=gb(size))  # fmt: skip
-        elif most := fits_count(self._system):
+        elif (most := fits_count(self._system)) and self._unified():
+            text = tr("{name} ({size}) поместится не вся: часть будет считать процессор — в несколько раз медленнее. "
+                      "Целиком на графику этого Mac помещаются модели примерно до {count} млрд параметров. Найти "
+                      "такие?", name=name, size=gb(size), count=most)  # fmt: skip
+        elif most:
             text = tr("{name} ({size}) поместится не вся: часть ляжет в обычную память — в несколько раз медленнее. "
                       "Целиком в видеокарту этого компьютера помещаются модели примерно до {count} млрд параметров. "
                       "Найти такие?", name=name, size=gb(size), count=most)  # fmt: skip
+        elif self._unified():
+            text = tr("{name} ({size}) поместится не вся: часть будет считать процессор — в несколько раз медленнее. "
+                      "Найти модели, которые поместятся целиком?", name=name, size=gb(size))  # fmt: skip
         else:
             text = tr("{name} ({size}) поместится не вся: часть ляжет в обычную память — в несколько раз медленнее. "
                       "Найти модели, которые поместятся целиком?", name=name, size=gb(size))  # fmt: skip
@@ -1395,7 +1443,15 @@ class InstallView(QObject):
             elif choice:
                 self._find_smaller()
 
-        self.app._ask(tr("Модель не поместится в видеокарту целиком"), text, tr("Найти меньшую"), decide, other=anyway)
+        self.app._ask(self._not_whole(), text, tr("Найти меньшую"), decide, other=anyway)
+
+    def _unified(self) -> bool:
+        """A Mac's chip (M2.2): the questions say its graphics and processor, not a card and the RAM."""
+        return bool((self._system.get("space") or {}).get("unified"))
+
+    def _not_whole(self) -> str:
+        return tr("Модель не поместится на графику чипа целиком") if self._unified() else \
+            tr("Модель не поместится в видеокарту целиком")  # fmt: skip
 
     def _find_smaller(self) -> None:
         """«Найти меньшую»: the search on Hugging Face, size «поместится»."""
@@ -1697,10 +1753,16 @@ class InstallView(QObject):
 
     def _offer_variant(self, chosen: dict[str, Any], better: dict[str, Any]) -> None:
         """A variant that does not fit whole, and the repository's recommended one does (0.1.16 step 11а): which?"""
-        text = tr("{quant} ({size}) поместится не весь: часть ляжет в обычную память — в несколько раз медленнее. "
-                  "Вариант {better} ({better_size}) поместится в видеокарту целиком — быстро. Поставить его?",
-                  quant=chosen["quant"], size=gb(chosen["size"]), better=better["quant"],
-                  better_size=gb(better["size"]))  # fmt: skip
+        if self._unified():  # a Mac's chip (M2.2)
+            text = tr("{quant} ({size}) поместится не весь: часть будет считать процессор — в несколько раз "
+                      "медленнее. Вариант {better} ({better_size}) поместится на графику чипа целиком — быстро. "
+                      "Поставить его?", quant=chosen["quant"], size=gb(chosen["size"]), better=better["quant"],
+                      better_size=gb(better["size"]))  # fmt: skip
+        else:
+            text = tr("{quant} ({size}) поместится не весь: часть ляжет в обычную память — в несколько раз медленнее. "
+                      "Вариант {better} ({better_size}) поместится в видеокарту целиком — быстро. Поставить его?",
+                      quant=chosen["quant"], size=gb(chosen["size"]), better=better["quant"],
+                      better_size=gb(better["size"]))  # fmt: skip
 
         def decide(choice: bool | None) -> None:
             if choice is None:
@@ -1708,8 +1770,7 @@ class InstallView(QObject):
             elif choice:
                 self._install_variant(variant_key(better))
 
-        self.app._ask(tr("Модель не поместится в видеокарту целиком"), text,
-                      tr("Поставить {better}", better=better["quant"]), decide,
+        self.app._ask(self._not_whole(), text, tr("Поставить {better}", better=better["quant"]), decide,
                       other=tr("Всё равно {quant}", quant=chosen["quant"]))  # fmt: skip
 
     @Slot(str, str)
@@ -1797,7 +1858,7 @@ class InstallView(QObject):
                 self._heard[job["id"]] = {**(self._heard.get(job["id"]) or {}), **job}
             if job.get("status") == "done" and before != "done":
                 said = tr("Модель «{name}» установлена: {trial}", name=job.get("name"),
-                          trial=trial_text(job) or tr("готова"))  # fmt: skip
+                          trial=trial_text(job, unified=self._unified()) or tr("готова"))  # fmt: skip
                 self.app.flash(" ".join(s for s in (said, advice_of(job)) if s))
                 self.app.load_models()
                 self.app.load_studio()  # installed from the empty Studio: it appears there (the Studio's audit, А1)

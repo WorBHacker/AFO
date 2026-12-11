@@ -1,6 +1,12 @@
 """The engines for a computer that has none yet (stage 10.2, D37, Q19): which llama.cpp build its graphics card wants,
 which GitHub release holds it, the archives unpacked safely, and llama-swap's first config."""
 
+import io
+import os
+import stat
+import subprocess
+import sys
+import tarfile
 import zipfile
 from datetime import datetime
 
@@ -39,18 +45,125 @@ def test_the_release_that_holds_the_build():
                 "llama-b11946-bin-win-cuda-13.4-arm64.zip", "cudart-llama-bin-win-cuda-13.4-x64.zip",
                 "cudart-llama-bin-win-cuda-12.4-x64.zip", "llama-b11946-bin-win-vulkan-x64.zip"),
     ]  # fmt: skip
-    cuda = engines.pick_llama_cpp(releases, "cuda-13")
+    cuda = engines.pick_llama_cpp(releases, "cuda-13", system="windows")  # Windows' archives on each system
     assert cuda["tag"] == "b11946" and [a["name"] for a in cuda["assets"]] == [
         "llama-b11946-bin-win-cuda-13.4-x64.zip", "cudart-llama-bin-win-cuda-13.4-x64.zip"]  # fmt: skip
     assert cuda["assets"][0]["sha256"] == "a" * 64
-    assert engines.pick_llama_cpp(releases, "cpu")["tag"] == "b11950"  # the newest that has it
-    assert [a["name"] for a in engines.pick_llama_cpp(releases, "vulkan")["assets"]] == [
+    assert engines.pick_llama_cpp(releases, "cpu", system="windows")["tag"] == "b11950"  # the newest that has it
+    assert [a["name"] for a in engines.pick_llama_cpp(releases, "vulkan", system="windows")["assets"]] == [
         "llama-b11946-bin-win-vulkan-x64.zip"]  # fmt: skip
     no_runtime = [release("b1", "llama-b1-bin-win-cuda-12.4-x64.zip")]
-    assert engines.pick_llama_cpp(no_runtime, "cuda-12") is None  # useless without the CUDA runtime
+    assert engines.pick_llama_cpp(no_runtime, "cuda-12", system="windows") is None  # useless without the CUDA runtime
     swap = engines.pick_llama_swap(release("v268", "llama-swap_268_linux_amd64.tar.gz",
-                                           "llama-swap_268_windows_amd64.zip"))  # fmt: skip
+                                           "llama-swap_268_windows_amd64.zip"), system="windows")  # fmt: skip
     assert swap["tag"] == "v268" and swap["assets"][0]["name"] == "llama-swap_268_windows_amd64.zip"
+
+
+def test_a_macs_release_is_its_one_arm64_archive():
+    """M2.3: llama.cpp gives a Mac one arm64 archive - Metal and the processor in one program: both builds take it;
+    a CUDA or Vulkan build is none of a Mac's. llama-swap's is its darwin arm64 tar.gz, not the Intel one."""
+    releases = [
+        release("b11950", "llama-b11950-bin-win-cpu-x64.zip"),  # the Mac's archive is not up yet
+        release("b11946", "llama-b11946-bin-macos-x64.tar.gz", "llama-b11946-bin-macos-arm64.tar.gz",
+                "llama-b11946-bin-win-vulkan-x64.zip", "llama-b11946-xcframework.zip"),
+    ]  # fmt: skip
+    metal = engines.pick_llama_cpp(releases, "metal", system="mac")
+    assert metal["tag"] == "b11946" and metal["build"] == "metal"
+    assert [a["name"] for a in metal["assets"]] == ["llama-b11946-bin-macos-arm64.tar.gz"]
+    assert metal["assets"][0]["sha256"] == "a" * 64
+    assert engines.pick_llama_cpp(releases, "cpu", system="mac")["assets"] == metal["assets"]
+    assert engines.pick_llama_cpp(releases, "vulkan", system="mac") is None
+    assert engines.pick_llama_cpp(releases, "metal", system="windows") is None
+    assert engines.pick_llama_cpp([release("b2", "llama-b1-bin-macos-arm64.tar.gz")], "metal", system="mac") is None
+    swap = engines.pick_llama_swap(release("v279", "llama-swap_279_darwin_amd64.tar.gz",
+                                           "llama-swap_279_darwin_arm64.tar.gz", "llama-swap_279_windows_amd64.zip"),
+                                   system="mac")  # fmt: skip
+    assert swap["tag"] == "v279" and [a["name"] for a in swap["assets"]] == ["llama-swap_279_darwin_arm64.tar.gz"]
+    assert engines.pick_llama_swap(release("v279", "llama-swap_279_windows_amd64.zip"), system="mac") is None
+
+
+def tar_gz(path, members):
+    """A tar.gz as llama.cpp's and llama-swap's release jobs pack one: (name, kind, data or a link's target, mode)."""
+    with tarfile.open(path, "w:gz") as tf:
+        for name, kind, data, mode in members:
+            info = tarfile.TarInfo(name)
+            info.mode = mode
+            if kind == "dir":
+                info.type = tarfile.DIRTYPE
+                tf.addfile(info)
+            elif kind in ("symlink", "hardlink"):
+                info.type = tarfile.SYMTYPE if kind == "symlink" else tarfile.LNKTYPE
+                info.linkname = data
+                tf.addfile(info)
+            elif kind == "device":
+                info.type = tarfile.CHRTYPE
+                tf.addfile(info)
+            else:
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+    return path
+
+
+MAC_BUILD = [
+    ("llama-b1", "dir", None, 0o755),
+    ("llama-b1/llama-server", "file", b"\xcf\xfa\xed\xfe", 0o755),
+    ("llama-b1/libggml-metal.0.dylib", "file", b"\xcf\xfa\xed\xfe", 0o644),
+    ("llama-b1/libggml-metal.dylib", "symlink", "libggml-metal.0.dylib", 0o755),
+    ("llama-b1/LICENSE", "file", b"MIT", 0o644),
+]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a Mac's archive: its links and its bit to run are not Windows'")
+def test_a_macs_archive_keeps_its_programs_bit_and_its_libraries_links(tmp_path):
+    """M2.3: llama.cpp's macOS archive keeps its files in `llama-b…/`, its libraries behind links: llama-server comes
+    out a program to run, the links as links (inside the folder), and running_build sees the Metal build."""
+    archive = tar_gz(tmp_path / "llama-b1-bin-macos-arm64.tar.gz", MAC_BUILD)
+    folder = tmp_path / "engines" / "llama.cpp" / "b1-metal"
+    names = engines.unpack(archive, folder)
+    assert "llama-b1/llama-server" in names
+    server = folder / "llama-b1" / "llama-server"
+    assert os.access(server, os.X_OK) and not os.access(folder / "llama-b1" / "LICENSE", os.X_OK)
+    link = folder / "llama-b1" / "libggml-metal.dylib"
+    assert (
+        link.is_symlink() and os.readlink(link) == "libggml-metal.0.dylib" and link.read_bytes() == b"\xcf\xfa\xed\xfe"
+    )
+    if sys.platform == "darwin":
+        assert engines.server_in(folder) == server  # one folder down, as the archive keeps it
+    assert engines.running_build(server) == {"tag": "b1", "build": "metal"}
+    program = [("llama-swap", "file", b"\xcf\xfa\xed\xfe", 0o755), ("LICENSE.md", "file", b"MIT", 0o644)]
+    swap = tar_gz(tmp_path / "llama-swap_279_darwin_arm64.tar.gz", program)
+    assert sorted(engines.unpack(swap, tmp_path / "swap")) == ["LICENSE.md", "llama-swap"]
+    assert os.access(tmp_path / "swap" / "llama-swap", os.X_OK)
+    if sys.platform == "darwin":
+        assert engines.swap_in(tmp_path / "swap") == tmp_path / "swap" / "llama-swap"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [("../outside.txt", "file", b"x", 0o644), ("llama-b1/evil", "symlink", "../../outside.txt", 0o755),
+     ("llama-b1/evil", "symlink", "/etc/passwd", 0o755), ("llama-b1/evil", "hardlink", "../../outside.txt", 0o644),
+     ("llama-b1/tty", "device", None, 0o644)],
+    ids=["a name above", "a link out", "a link to the root", "a hard link out", "a device"],
+)  # fmt: skip
+def test_a_tar_member_that_leaves_the_folder_refuses_the_whole_archive(tmp_path, bad):
+    """M2.3: a member that would be written outside the folder, a link that leads out of it, a device - the archive
+    is refused before a file of it is written (the good ones before the bad one too)."""
+    archive = tar_gz(tmp_path / "llama-b1-bin-macos-arm64.tar.gz", [*MAC_BUILD, bad])
+    folder = tmp_path / "engines" / "llama.cpp" / "b1-metal"
+    with pytest.raises(engines.EngineError, match="вне папки"):
+        engines.unpack(archive, folder)
+    assert list(folder.iterdir()) == [] and not (tmp_path / "engines" / "outside.txt").exists()
+
+
+def test_a_broken_tar_gz_is_said_so(tmp_path):
+    archive = tmp_path / "llama-b1-bin-macos-arm64.tar.gz"
+    archive.write_bytes(b"\x1f\x8b\x08\x00broken")
+    with pytest.raises(engines.EngineError, match="не читается"):
+        engines.unpack(archive, tmp_path / "x")
+    swap = tar_gz(tmp_path / "llama-swap_279_darwin_arm64.tar.gz", [("README.md", "file", b"#", 0o644)])
+    engines.unpack(swap, tmp_path / "swap")
+    with pytest.raises(engines.EngineError, match=engines.SWAP):
+        engines.swap_in(tmp_path / "swap")
 
 
 def test_the_picture_engines_pinned_build():
@@ -71,14 +184,52 @@ def test_the_picture_engines_pinned_build():
     assert engines.pick_sd_cpp(release("master-1060-0000000", "sd-master-0000000-bin-win-cpu-x64.zip"), "cpu") is None
 
 
+def test_a_macs_picture_engine_is_its_one_arm64_zip():
+    """M3.1: stable-diffusion.cpp's macOS archive on the pinned tag - Metal and the processor in one program, named by
+    the macOS of the machine that built it (it drifts from release to release), no runtime beside it; its sd-server
+    has no `.exe`. The build «metal» says it is a Mac's: data, not this system's name (M2.2)."""
+    sha = engines.SD_TAG.rsplit("-", 1)[1]
+    mac = f"sd-master-{sha}-bin-Darwin-macOS-26.7.2-arm64.zip"
+    pinned = release(engines.SD_TAG, "sd-master-0000000-bin-Darwin-macOS-27.0-arm64.zip",
+                     f"sd-master-{sha}-bin-win-cpu-x64.zip", mac)  # fmt: skip
+    found = engines.pick_sd_cpp(pinned, "metal")
+    assert (found["tag"], found["build"], [a["name"] for a in found["assets"]]) == (engines.SD_TAG, "metal", [mac])
+    assert engines.pick_sd_cpp(release(engines.SD_TAG, f"sd-master-{sha}-bin-win-cpu-x64.zip"), "metal") is None
+    assert [a["name"] for a in engines.pick_sd_cpp(pinned, "cpu")["assets"]] == [f"sd-master-{sha}-bin-win-cpu-x64.zip"]
+    assert engines.sd_program("metal") == "sd-server" and engines.sd_program("cuda12") == "sd-server.exe"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a program's bit to run: Windows has none")
+def test_a_zip_made_on_a_mac_keeps_its_programs_bit(tmp_path):
+    """M3.1: sd.cpp's Mac archive is a zip - and `zipfile` writes every file without the bit to run its Unix maker
+    kept in it: sd-server would not start («Permission denied»). A program made on Unix comes out one to run; a
+    file not one to run there, or one from an archive made on Windows, stays as it is."""
+    archive = tmp_path / "sd.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for name, system, mode, data in (("sd-server", 3, 0o755, b"#!/bin/sh\necho drawn\n"),
+                                         ("LICENSE.txt", 3, 0o644, b"MIT"),
+                                         ("start-server.bat", 0, 0o755, b"#!/bin/sh\necho no\n")):  # fmt: skip
+            member = zipfile.ZipInfo(name)
+            member.create_system, member.external_attr = system, (stat.S_IFREG | mode) << 16
+            zf.writestr(member, data)
+    folder = tmp_path / "engines" / "stable-diffusion.cpp" / "master-1-metal"
+    engines.unpack(archive, folder)
+    server = engines.sd_server_in(folder, "metal")
+    assert server == folder / "sd-server"
+    assert subprocess.run([server], capture_output=True, text=True, timeout=30).stdout == "drawn\n"  # it runs
+    assert not os.access(folder / "LICENSE.txt", os.X_OK) and not os.access(folder / "start-server.bat", os.X_OK)
+    with pytest.raises(engines.EngineError, match=r"sd-server\.exe"):
+        engines.sd_server_in(folder, "cuda12")  # a Windows build's program is another
+
+
 def test_archives_unpack_inside_their_folder_and_the_first_config(tmp_path):
     good = tmp_path / "good.zip"
     with zipfile.ZipFile(good, "w") as zf:
-        zf.writestr("llama-server.exe", b"MZ")
+        zf.writestr(engines.SERVER, b"MZ")  # llama-server.exe on Windows; a Mac's is named without .exe (M2.3)
         zf.writestr("ggml-cuda.dll", b"MZ")
     folder = tmp_path / "engines" / "llama.cpp" / "b1-cuda-13"
-    assert sorted(engines.unpack(good, folder)) == ["ggml-cuda.dll", "llama-server.exe"]
-    assert engines.server_in(folder) == folder / "llama-server.exe"
+    assert sorted(engines.unpack(good, folder)) == sorted(["ggml-cuda.dll", engines.SERVER])
+    assert engines.server_in(folder) == folder / engines.SERVER
     evil = tmp_path / "evil.zip"
     with zipfile.ZipFile(evil, "w") as zf:
         zf.writestr("../../outside.txt", b"x")

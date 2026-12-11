@@ -14,10 +14,13 @@ Window {
     minimumHeight: 560
     visible: !StartHidden  // started in the tray (43.1): the window comes when asked
     title: "AFO"
-    // with the desktop under the side panel (Design.md, Д15.1) the window is see-through under the panel's shape: the
-    // system draws what lies behind it blurred; everything else covers it
+    // with the desktop under the side panel (Design.md, Д15.1; a Mac's trial of its own glass, Д8.4) the window is
+    // see-through under the panel's shape: the system draws what lies behind it blurred; everything else covers it
     color: Theme.systemGlass ? "transparent" : Theme.p.window
-    flags: Qt.Window | Qt.FramelessWindowHint
+    // a Mac (Design.md, Д8.2, З28): AppKit's title with its traffic lights, the content under it - its height and
+    // the lights' place are app/ui/mac_window.py's; Windows: no frame, the window's own buttons and edges
+    readonly property bool mac: Qt.platform.os === "osx"
+    flags: mac ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.Window | Qt.FramelessWindowHint
 
     readonly property bool maximized: visibility === Window.Maximized
 
@@ -319,9 +322,11 @@ Window {
     }
     MenuPopup {
         id: themeMenu
+        objectName: "themeMenu"
         menuWidth: 220
         items: [
-            { id: "system", name: qsTr("Как в системе"), icon: "layers", selected: Theme.mode === "system" },
+            { id: "system", name: Qt.platform.os === "osx" ? qsTr("Как в системе", "macos") : qsTr("Как в системе"),
+              icon: "layers", selected: Theme.mode === "system" },
             { id: "light", name: qsTr("Светлая"), icon: "sun", selected: Theme.mode === "light" },
             { id: "dark", name: qsTr("Тёмная"), icon: "moon", selected: Theme.mode === "dark" }
         ]
@@ -466,15 +471,22 @@ Window {
     Shortcut { sequence: "Ctrl+3"; onActivated: App.setMode("agent") }
     Shortcut { sequence: "Ctrl+4"; onActivated: App.setMode("studio") }
     Shortcut { sequence: "F5"; enabled: App.mode === "projects"; onActivated: Projects.refresh() }
+    // a Mac's F5 is a media key: ⌘R there, as Safari reloads
+    Shortcut { sequence: "Ctrl+R"; enabled: root.mac && App.mode === "projects"; onActivated: Projects.refresh() }
+    // the terminals: a Mac's ⌘` and ⇧⌘` are the system's (AFO's next window) - there ⌃` and ⌃⇧`, as in VS Code
+    readonly property string terminalKey: mac ? "Meta" : "Ctrl"
     Shortcut {
-        sequences: ["Ctrl+J", "Ctrl+`"]
+        sequences: ["Ctrl+J", root.terminalKey + "+`"]
         onActivated: {
             App.setMode("projects")
             Terminals.setPanelOpen(!Terminals.panelOpen)
             if (Terminals.panelOpen) terminalPanel.focusScreen()
         }
     }
-    Shortcut { sequence: "Ctrl+Shift+`"; onActivated: { App.setMode("projects"); Terminals.newTerminal() } }
+    Shortcut {
+        sequence: root.terminalKey + "+Shift+`"
+        onActivated: { App.setMode("projects"); Terminals.newTerminal() }
+    }
     Shortcut {
         sequence: "Ctrl+Shift+F"
         onActivated: { App.setMode("projects"); Qt.callLater(sidebar.focusProjectSearch) }
@@ -485,7 +497,7 @@ Window {
     Shortcut { sequence: "Ctrl+Shift+A"; onActivated: waitingPopup.open() }
     Shortcut { sequence: "Ctrl+Shift+G"; onActivated: agentsSheet.open() }
     Shortcut { sequence: "Ctrl+Shift+K"; onActivated: connectionsSheet.open() }
-    Shortcut { sequence: "Ctrl+,"; onActivated: settingsWindow.showSettings() }
+    Shortcut { sequence: "Ctrl+,"; enabled: !root.mac; onActivated: settingsWindow.showSettings() }  // a Mac: the menu bar's ⌘,
     Shortcut { sequence: "F2"; enabled: App.currentId !== ""; onActivated: renameDialog.openFor(App.currentId) }
     Shortcut { sequence: "Ctrl+Shift+U"; onActivated: App.unloadLocal() }
 
@@ -493,6 +505,7 @@ Window {
 
     component Edge: MouseArea {
         property int edges
+        visible: !root.mac  // a Mac's window is resized by AppKit's own edges
         enabled: !root.maximized
         hoverEnabled: true
         onPressed: root.startSystemResize(edges)

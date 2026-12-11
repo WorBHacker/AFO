@@ -1200,7 +1200,8 @@ CAUSES = (
         r"key not found in model|wrong array length|unknown model architecture|invalid magic|"
         r"error loading model hyperparameters"
     ),
-    re.compile(r"(?i)out of memory|cudaMalloc failed|failed to allocate|unable to allocate"),
+    # Metal's (M2.3): «Insufficient Memory (…kIOGPUCommandBufferCallbackErrorOutOfMemory)» at the model's work
+    re.compile(r"(?i)out of memory|cudaMalloc failed|failed to allocate|unable to allocate|insufficient memory"),
     re.compile(r"error loading model|failed to load model|failed to create context"),
 )
 HOPELESS = re.compile("|".join(c.pattern for c in CAUSES[:3]))  # a smaller context does not help these

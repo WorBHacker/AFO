@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextvars import ContextVar
@@ -72,6 +73,8 @@ OPENAI = "openai"  # an outside client through /v1/openai
 ASKER: ContextVar[str] = ContextVar("asker", default=AGENT)  # nobody named: a person's unattended work
 # the turn counted on the card in this context (`GpuCard.turn`) - whose, on which card; None - none, or a cloud one
 HELD: ContextVar[tuple[GpuCard, str] | None] = ContextVar("held", default=None)
+# a Mac (M3.1): no graphics card - the queue's words name the chip's graphics
+MAC = sys.platform == "darwin"
 
 
 class Stood:
@@ -91,18 +94,25 @@ class Stood:
 
 STOOD: ContextVar[Stood | None] = ContextVar("stood", default=None)  # the turn's own (hub/chat.py `_run`)
 # what work without the person waiting for their local turn says (portion 6)
-PERSON_WORDS = N_("видеокарта отвечает в вашем чате — продолжу после его ответа")
+PERSON_WORDS = (N_("графика чипа отвечает в вашем чате — продолжу после его ответа") if MAC else
+                N_("видеокарта отвечает в вашем чате — продолжу после его ответа"))  # fmt: skip
 QUIET_S = 180.0  # background work waits for the card still this long (48.9б2): time to think of the next message
 BUSY_PCT = 15  # the card at this much load or more works for someone - a game, another program
 # each holder's and asker's rank: 1 the person now, 2 their work without them, 3 an install's trial, 4 tuning (48.9б1)
 RANKS = {CHAT: 1, BUTTON: 1, STUDIO: 1, SOUND: 1, AGENT: 2, COMPLETION: 2, OPENAI: 2, TRIAL: 3, TUNE: 4}
-GIVEN_WORDS = N_("видеокарта отдана — „Продолжить“")  # what waits while the card is the person's (48.9г)
+# what waits while the card is the person's (48.9г)
+GIVEN_WORDS = N_("графика чипа отдана — „Продолжить“") if MAC else N_("видеокарта отдана — „Продолжить“")
 # why a local chat waits, in words - who holds the card from it: the Studio only for a video; a trial of a picture or
 # video model (2б) and tuning while they let go (48.9в, 48.9б1)
-WORDS = {STUDIO: N_("видеокарта снимает видео — ответ начнётся после него"),
-         SOUND: N_("видеокарта озвучивает фильм — ответ начнётся после этого"),
-         TRIAL: N_("видеокарта откладывает пробный запуск новой модели — ответ начнётся сразу после"),
-         TUNE: N_("видеокарта останавливает подбор параметров — ответ начнётся сразу после")}  # fmt: skip
+CARD_WORDS = {STUDIO: N_("видеокарта снимает видео — ответ начнётся после него"),
+              SOUND: N_("видеокарта озвучивает фильм — ответ начнётся после этого"),
+              TRIAL: N_("видеокарта откладывает пробный запуск новой модели — ответ начнётся сразу после"),
+              TUNE: N_("видеокарта останавливает подбор параметров — ответ начнётся сразу после")}  # fmt: skip
+MAC_WORDS = {STUDIO: N_("графика чипа снимает видео — ответ начнётся после него"),
+             SOUND: N_("графика чипа озвучивает фильм — ответ начнётся после этого"),
+             TRIAL: N_("графика чипа откладывает пробный запуск новой модели — ответ начнётся сразу после"),
+             TUNE: N_("графика чипа останавливает подбор параметров — ответ начнётся сразу после")}  # fmt: skip
+WORDS = MAC_WORDS if MAC else CARD_WORDS
 
 
 def rank(who: str) -> int:

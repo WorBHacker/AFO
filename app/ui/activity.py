@@ -118,7 +118,8 @@ class Activity(QObject):
                                tone="warn", action="task:" + task["id"], scene="cat-watch"))  # fmt: skip
         status = app.status
         if status.get("given"):
-            out.append(row("card", WAITING, "power", tr("Видеокарта отдана"),
+            given = tr("Графика отдана") if status.get("unified") else tr("Видеокарта отдана")  # a Mac's chip (M2.3)
+            out.append(row("card", WAITING, "power", given,
                            tr("фоновые задачи ждут «Продолжить»"), tone="warn", action="continue",
                            scene="cat-watch"))  # fmt: skip
         elif status.get("studioHeld"):

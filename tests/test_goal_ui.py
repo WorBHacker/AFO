@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.ui import goal_view, rows
 from common.paths import data_paths
-from tests.test_ui import FakeClient, opened, qapp, wait_until  # noqa: F401 - the qapp fixture
+from tests.test_ui import STATUS, FakeClient, opened, qapp, wait_until  # noqa: F401 - the qapp fixture
 
 GOAL = {"id": "g1", "conversation_id": "c1", "objective": "Тесты проходят", "status": "active", "detail": "",
         "turns_used": 3, "max_turns": 25, "tokens_used": 12_400, "max_tokens": 500_000, "seconds_used": 250.0,
@@ -205,6 +205,11 @@ def test_the_goal_bar_says_the_turn_at_work_what_it_waits_for_and_keeps_no_stale
         app.on_event({"type": "goal.waiting", "payload": {"conversation_id": "c1", "goal_id": "g1", "why": "card"}})
         assert view.statusText == "ждёт видеокарту"
         assert view.detail == "на видеокарте другая работа без вас — ход начнётся после неё"
+        chip = {"name": "Apple M1 Pro", "vram_used_mib": 500, "vram_total_mib": 12124, "util_pct": 0, "unified": True}
+        app.on_event({"type": "system.status", "payload": {**STATUS, "gpu": chip}})  # a Mac's (M2.3)
+        assert view.statusText == "ждёт графику"
+        assert view.detail == "на графике чипа другая работа без вас — ход начнётся после неё"
+        app.on_event({"type": "system.status", "payload": STATUS})
         app.on_event({"type": "goal.turn", "payload": {**begun, "turn": 5}})
         assert view.statusText == "идёт ход 5" and view.detail == ""
         client.goal_data["checking"] = True

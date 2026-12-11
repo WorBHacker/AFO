@@ -12,6 +12,9 @@ Each program has a decision: allowed, denied or none - and none is no (D41: the 
 only). Only the desktop app decides. A desktop program is matched by its exact .exe (a folder such as System32 holds
 many programs), a Store app by its package folder.
 
+On a Mac (M5.2в) the look is hub/programs_mac.py's: the .app bundles of the programs' folders, known by their bundle
+id; the folders are watched for a new .app.
+
 The hub looks at start, every 10 minutes and soon after a shortcut lands in a Start menu folder. A program found
 after the first look is `fresh` until the user answers or puts it off, and goes out as `programs.found`: the window
 asks about it. The first look asks nothing; it offers the list once. A program that is gone keeps its decision:
@@ -494,6 +497,15 @@ def scan_windows() -> list[Found]:
     return found
 
 
+def scan() -> list[Found]:
+    """One look at this computer's programs: Windows' (above), a Mac's (hub/programs_mac.py, M5.2в)."""
+    if sys.platform == "darwin":
+        from .programs_mac import scan_mac
+
+        return scan_mac()
+    return scan_windows()
+
+
 FILE_FACTS = ("FileDescription", "CompanyName", "ProductVersion")
 
 
@@ -599,7 +611,7 @@ def apply_scan(conn, found: list[Found], now: str, exists: Callable[[str], bool]
                 new.append(pid)
     removed = [
         key for key, row in known.items() if key not in seen and row["kind"] != "manual" and row["removed_at"] is None
-        and not (row["kind"] == "window" and exists(row["exe"]))
+        and not (row["kind"] == "window" and exists(row["exe"]) and not system_part(row["exe"]))
     ]  # fmt: skip
     for key in removed:
         conn.execute("UPDATE programs SET removed_at = ?, fresh = 0 WHERE key = ?", (now, key))
@@ -700,11 +712,43 @@ def dismiss_offer(conn) -> None:
     conn.execute("DELETE FROM settings WHERE key = ?", (OFFER,))
 
 
+def system_part(exe: str) -> bool:
+    """A part of macOS itself, never the agent's (M5.4, hub/programs_mac.py). Windows' own parts are kept out by
+    their folder and HOSTS instead: none here."""
+    if sys.platform != "darwin" or not exe:
+        return False
+    from .programs_mac import system_part as macs_own
+
+    return macs_own(exe)
+
+
+def guarded(exe: str, aumid: str = "") -> bool:
+    """A Mac's «Системные настройки» or «Пароли» (M5.4): the agent's only by the user's own «Разрешена» - in «Полный»
+    too. Windows: none."""
+    if sys.platform != "darwin":
+        return False
+    from .programs_mac import guarded as macs_keys
+
+    return macs_keys(exe, aumid)
+
+
+def _not_the_agents(row: Any, exe: str, aumid: str) -> bool:
+    """A Mac's program the agent never gets though a row fits: a part of macOS itself; its settings or passwords that
+    nobody allowed (M5.4)."""
+    if system_part(row["exe"]):
+        return True
+    return row["decision"] is None and (guarded(exe, aumid) or guarded(row["exe"], row["aumid"] or ""))
+
+
 def allowed_program(conn, *, exe: str = "", aumid: str = "", undecided: bool = False) -> dict[str, Any] | None:
     """The allowed program a window belongs to, by its process's .exe or its AppUserModelID; None - not allowed.
     A desktop program by its exact .exe (not a host of others: HOSTS); a Store app by its package folder (not one of
     Windows' own), a Steam game by its folder. `undecided`: a program nobody decided counts too (an autonomous task in
-    «Полный», D56) - an allowed one first; a denied one never."""
+    «Полный», D56) - an allowed one first; a denied one never. A Mac's own parts never, its settings and passwords
+    only allowed (M5.4)."""
+    mac = sys.platform == "darwin"
+    if mac and system_part(exe):
+        return None
     rows = conn.execute(
         "SELECT * FROM programs WHERE (decision = 'allow' OR (? AND decision IS NULL))"
         " AND (removed_at IS NULL OR kind = 'manual') ORDER BY decision IS NULL",
@@ -714,17 +758,18 @@ def allowed_program(conn, *, exe: str = "", aumid: str = "", undecided: bool = F
     windows = norm(os.environ.get("WINDIR") or "C:\\Windows")
     for row in rows:
         if aumid and row["aumid"] and row["aumid"].lower() == aumid.lower():
-            return program_json(row)
-        if not target:
+            fits = True
+        elif not target:
             continue
-        if row["kind"] in FOLDER_KINDS:
+        elif row["kind"] in FOLDER_KINDS:
             folder = norm(row["folder"]).rstrip(os.sep)
             # a package of Windows itself hosts many parts (the input host beside «Архивация Windows»): its
             # folder tells nothing - such an app is known by its windows' id only
-            if folder and target.startswith(folder + os.sep) and not folder.startswith(windows + os.sep):
-                return program_json(row)
-        elif row["exe"] and norm(row["exe"]) == target and (row["kind"] == "manual"  # chosen by its .exe, by hand
-                                                            or os.path.basename(target) not in HOSTS):  # fmt: skip
+            fits = bool(folder) and target.startswith(folder + os.sep) and not folder.startswith(windows + os.sep)
+        else:
+            not_a_host = row["kind"] == "manual" or os.path.basename(target) not in HOSTS  # by hand: its .exe chosen
+            fits = bool(row["exe"]) and norm(row["exe"]) == target and not_a_host
+        if fits and not (mac and _not_the_agents(row, exe, aumid)):
             return program_json(row)
     return None
 
@@ -739,7 +784,7 @@ class ProgramCatalog:
         self._bus = bus
         self._db = db
         self._interval = interval_s
-        self.scan_source = scan or scan_windows
+        self.scan_source = scan or globals()["scan"]
         self._task: asyncio.Task | None = None
         self._soon: asyncio.TimerHandle | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -789,26 +834,34 @@ class ProgramCatalog:
         self._loop.call_soon_threadsafe(arm)
 
     def _watch_start_menu(self) -> None:
+        """New shortcuts in the Start menu's folders; on a Mac (M5.2в) - an .app put into a programs' folder."""
         from watchdog.events import FileSystemEventHandler
         from watchdog.observers import Observer
 
         catalog = self
+        mac = sys.platform == "darwin"
+        suffix = ".app" if mac else ".lnk"
 
         class Shortcuts(FileSystemEventHandler):
             def on_any_event(self, event) -> None:
                 path = os.fsdecode(event.dest_path or event.src_path)
-                if path.lower().endswith(".lnk") and event.event_type in ("created", "moved", "deleted"):
+                if path.lower().endswith(suffix) and event.event_type in ("created", "moved", "deleted"):
                     catalog.soon()
 
-        folders = [
-            Path(os.environ.get(name, "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
-            for name in ("ProgramData", "APPDATA")
-            if os.environ.get(name)
-        ]
+        if mac:
+            from .programs_mac import app_folders
+
+            folders = app_folders()
+        else:
+            folders = [
+                Path(os.environ.get(name, "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+                for name in ("ProgramData", "APPDATA")
+                if os.environ.get(name)
+            ]
         observer = Observer()
         watched = 0
         for folder in folders:
-            if folder.is_dir():
+            if folder.is_dir():  # a Mac's too: only there the new bundle is named (FSEvents) - its files are not .app
                 observer.schedule(Shortcuts(), str(folder), recursive=True)
                 watched += 1
         if watched:

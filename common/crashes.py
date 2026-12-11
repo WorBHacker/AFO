@@ -36,7 +36,8 @@ def watch(path: Path) -> None:
     if verdict:
         _write(crash_file, verdict)
     _write(crash_file, f"{MARK}{_now()} pid {os.getpid()} started")
-    size = path.stat().st_size
+    fd = crash_file.fileno()
+    place = os.lseek(fd, 0, os.SEEK_CUR)  # opened to append: only this process's own writes move its place
     faulthandler.enable(crash_file, all_threads=True)
     done = False
 
@@ -46,7 +47,9 @@ def watch(path: Path) -> None:
             return
         done = True
         with contextlib.suppress(OSError, ValueError):
-            caught = path.stat().st_size > size  # faulthandler wrote, and the process lived on
+            # faulthandler wrote, and the process lived on. Not the file's size: another language starts the new
+            # window while this one lives, and each wrote its line into the other's session (M5.4ж)
+            caught = os.lseek(fd, 0, os.SEEK_CUR) != place
             _write(crash_file, f"{MARK}{_now()} pid {os.getpid()} ended normally" + (f": {CAUGHT}" if caught else ""))
 
     _end = ended

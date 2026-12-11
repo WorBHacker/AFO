@@ -8,7 +8,7 @@ import QtQuick.Controls.Basic
 // through the hub. A pause in typing tells the editor to compare with the saved text («не сохранено»). The colours
 // (app/ui/highlighter.py) are laid on the document's lines from Python: the ones on screen first. Ctrl+F and Ctrl+H:
 // the find bar (FindBar.qml, 14.3), its matches on screen drawn behind the text. After two letters of a name, or
-// at Ctrl+Space, the list of names to complete it (Completer, app/ui/completions.py, 14.5): arrows choose, Tab or Enter
+// at Ctrl+Space (⌃Space on a Mac), the list of names to complete it (Completer, app/ui/completions.py, 14.5): arrows choose, Tab or Enter
 // puts it in, Esc closes; F12 and Ctrl+click go to the definition of the name under the cursor. Once typing
 // pauses at a line's end, the model's grey text (Ghost, app/ui/ghost.py, 14.6): Tab takes it, Ctrl+→ a word, Esc puts
 // it away. Tab: the list's name first, else the grey text, else an indent. Ctrl+I (Rewriter, app/ui/rewrite.py,
@@ -160,6 +160,10 @@ Item {
                 onTapped: (point) => Completer.define(editor.tabKey, body.positionAt(point.position.x,
                                                                                      point.position.y))
             }
+            // a Mac's ⇧⌘G: the match before, while the find bar is open - not the window's «Агенты»
+            Keys.onShortcutOverride: (event) => {
+                event.accepted = findBar.mac && Finder.active && findBar.nextKey(event)
+            }
             Keys.onPressed: (event) => {
                 const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
                 editor.typing = ""
@@ -210,7 +214,9 @@ Item {
                     event.accepted = true
                     return
                 }
-                if (ctrl && event.key === Qt.Key_Space) {
+                // on a Mac ⌘Space is Spotlight's: the list is asked with the Control key itself, ⌃Space, as in Xcode
+                const control = Qt.platform.os === "osx" && (event.modifiers & Qt.MetaModifier) !== 0
+                if ((ctrl || control) && event.key === Qt.Key_Space) {
                     Completer.update(editor.tabKey, body.cursorPosition, true)
                     event.accepted = true
                     return
@@ -235,10 +241,10 @@ Item {
                     if (range[0] === range[1]) body.cursorPosition = range[0]
                     else body.select(range[0], range[1])
                     event.accepted = true
-                } else if (ctrl && (event.key === Qt.Key_F || event.key === Qt.Key_H)) {
-                    findBar.open(event.key === Qt.Key_H)
+                } else if (findBar.replaceKey(event) || (ctrl && event.key === Qt.Key_F)) {  // a Mac's keys: FindBar's
+                    findBar.open(findBar.replaceKey(event))
                     event.accepted = true
-                } else if (event.key === Qt.Key_F3) {
+                } else if (findBar.nextKey(event)) {
                     if (Finder.active) findBar.go((event.modifiers & Qt.ShiftModifier) !== 0)
                     else findBar.open(false)
                     event.accepted = true
@@ -380,7 +386,7 @@ Item {
                     objectName: "acceptEdit"
                     kind: "primary"
                     focusPolicy: Qt.NoFocus
-                    text: qsTr("Принять (Ctrl+Enter)")
+                    text: Theme.keys(qsTr("Принять (Ctrl+Enter)"))
                     onClicked: body.cursorPosition = Rewriter.accept()
                 }
                 PlainButton {

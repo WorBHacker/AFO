@@ -22,7 +22,7 @@ def test_an_error_card_says_what_to_do():
     assert "IAM" in role["hint"]
 
 
-def test_why_a_local_model_did_not_start_in_plain_words():
+def test_why_a_local_model_did_not_start_in_plain_words(monkeypatch):
     """0.1.12: with llama.cpp's own words beside llama-swap's «exited prematurely», the person reads what to do -
     not «the file is damaged, too new or too big» for each of them."""
     from common import plain_errors
@@ -41,8 +41,15 @@ def test_why_a_local_model_did_not_start_in_plain_words():
         # 0.1.16 step 12д (the user's word): the newest build is what helps - and its button is named
         assert found[1].startswith("Этой модели нужна версия движка новее проверенной: нажмите «Поставить самую "
                                    "новую» в «Первом запуске».")  # fmt: skip
+    monkeypatch.setattr(plain_errors, "MAC", False)  # Windows' words, on each system
     memory = plain_errors.explain(said + "ggml_backend_cuda_buffer_type_alloc_buffer: cudaMalloc failed: out of memory")
-    assert memory[0] == "Не хватает памяти"
+    assert memory[0] == "Не хватает памяти" and "видеопамяти или ОЗУ" in memory[1]
+    # M2.3: a Mac has no memory of its graphics' own - its words say the one memory, Metal's too
+    metal = said + "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+    monkeypatch.setattr(plain_errors, "MAC", True)
+    title, hint = plain_errors.explain(metal)
+    assert title == "Не хватает памяти" and "видеопамят" not in hint and "общей памяти Mac" in hint
+    assert hint.endswith("«Настройке моделей → Запуск модели».") and "llama-swap" not in hint  # (193) plain
     no_words = plain_errors.explain("llama-swap: HTTP 502: upstream command exited prematurely")
     assert no_words[0] == "Модель не запустилась"  # llama.cpp's own words not found: the old guess
 
@@ -121,6 +128,47 @@ def test_whether_a_local_model_fits_the_card_in_plain_words():
     assert model_setup.launch_verdict(moe, {**view, "info": experts}, 7168) == (
         "Поместится: часть модели в обычной памяти — так она быстрее всего.", "ok")  # fmt: skip
     assert model_setup.launch_verdict({**moe, "moe_mode": "card"}, {**view, "info": experts}, 7168)[1] == "error"
+    # a Mac's chip (M2.2): its graphics and the processor - in the same RAM; the card is Metal's limit, the hub's
+    # reserve the RAM's too (card_reserve)
+    mac = {**view, "unified": True}
+    assert model_setup.launch_verdict(draft, mac, 16303) == ("Поместится на графику чипа целиком — быстро.", "ok")
+    assert model_setup.launch_verdict({**draft, "gpu_mode": "auto"}, mac, 7168) == (
+        "Поместится не вся: часть будет считать процессор — в несколько раз медленнее.", "warn")  # fmt: skip
+    assert model_setup.launch_verdict(draft, mac, 7168) == (
+        "Не поместится: с этими настройками модели мало памяти, что Metal даёт графике. Выберите „сколько поместится“ "
+        "или модель меньше.", "error")  # fmt: skip
+    said = model_setup.launch_estimate(draft, mac, 16303)
+    assert "что Metal даёт графике" in said and said.endswith(" — помещается на графику чипа целиком")
+
+
+def test_a_macs_install_sheet_says_its_chip_and_memory():
+    """M2.2: the install sheet on a Mac - what models may have of the shared memory (the less of Metal's limit and the
+    RAM macOS and the programs leave), the search's «Подходит этому Mac», the kept computer while the hub starts, the
+    reserve of the memory alone (the chip's own of Metal's limit is 0 and not shown)."""
+    space = {"gpu": "Apple M1 Pro", "vram_total_gib": 11.8, "vram_gib": 11.5, "ram_total_gib": 16.0, "ram_gib": 0.0,
+             "unified": True}  # fmt: skip
+    assert install_view.system_text({"space": space}) == ("Apple M1 Pro: моделям можно занять ≈ 11,5 ГБ из 16,0 ГБ "
+                                                          "общей памяти — остальное оставлено macOS и другим "
+                                                          "программам")  # fmt: skip
+    roomy = {**space, "vram_total_gib": 48.0, "vram_gib": 48.0, "ram_total_gib": 64.0, "ram_gib": 11.5}
+    assert install_view.system_text({"space": roomy}).endswith(" · ещё ≈ 11,5 ГБ — для слоёв на процессоре")
+
+    def fits(system):
+        return next(r["name"] for r in install_view.size_rows(system) if r["id"] == "fits")
+
+    assert fits({"space": space, "fits_params": 16e9}) == "Подходит этому Mac (до 16 млрд)"
+    assert fits({"space": {"vram_total_gib": 0.0}}) == "Поместится в ОЗУ"  # no graphics: a virtual Mac
+    kept = {"gpu": "Apple M1 Pro", "vram_total_gib": 11.8, "ram_total_gib": 16.0, "unified": True}
+    assert install_view.kept_text(kept) == "Apple M1 Pro: 16,0 ГБ общей памяти — хаб запускается…"
+    mac = {"vram_gib": 0.0, "ram_gib": 4.5, "default": {"vram_gib": 0.0, "ram_gib": 4.5}}
+    said = {"vram": "0", "ram": "4,5", "isDefault": True, "unified": True, "defaults": "по умолчанию: 4,5 ГБ",
+            "bounds": "можно: 0–32 ГБ"}  # fmt: skip
+    assert install_view.reserve_words(mac, unified=True) == said
+    card = {"vram_gib": 2.5, "ram_gib": 3.0, "default": {"vram_gib": 1.0, "ram_gib": 3.0}}
+    said = {"vram": "2,5", "ram": "3", "isDefault": False, "unified": False,
+            "defaults": "по умолчанию: видеопамять 1 ГБ, ОЗУ 3 ГБ",
+            "bounds": "можно: видеопамять 0–8 ГБ, ОЗУ 0–32 ГБ"}  # fmt: skip
+    assert install_view.reserve_words(card, unified=False) == said
 
 
 def test_faster_or_better_among_the_variants():

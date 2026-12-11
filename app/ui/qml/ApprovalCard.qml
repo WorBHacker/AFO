@@ -360,8 +360,8 @@ FocusScope {
             width: parent.width
             text: comment.activeFocus ? qsTr("Enter — отклонить с комментарием · Esc — назад")
                   : card.destructive ? qsTr("Esc — комментарий к отказу")
-                  : card.hunks.length ? qsTr("Ctrl+Enter — разрешить отмеченное · 1–9 — галочка у фрагмента · Esc — комментарий")
-                  : qsTr("Ctrl+Enter — разрешить один раз · Esc — комментарий к отказу")
+                  : card.hunks.length ? Theme.keys(qsTr("Ctrl+Enter — разрешить отмеченное · 1–9 — галочка у фрагмента · Esc — комментарий"))
+                  : Theme.keys(qsTr("Ctrl+Enter — разрешить один раз · Esc — комментарий к отказу"))
             visible: card.activeFocus
             elide: Text.ElideRight
             color: Theme.p.faint

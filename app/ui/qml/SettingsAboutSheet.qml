@@ -14,7 +14,9 @@ SettingsPage {
     SettingCard {
         SettingRow {
             title: qsTr("AFO %1").arg(App.version)
-            hint: qsTr("Окно рисует процессор, видеопамять остаётся моделям")
+            // a Mac: no word here - its chip's graphics draws by default, and what draws is said once, in «Вид →
+            // Отрисовка» (Д8.3)
+            hint: Qt.platform.os === "osx" ? "" : qsTr("Окно рисует процессор, видеопамять остаётся моделям")
         }
         SettingRow {
             below: true

@@ -8,17 +8,63 @@ import QtQuick.Dialogs
 // (Design.md, Д2.8, З40): the introduction is a line with «Подробнее»; a program is a row - its name on the left, its
 // choice on the right, the line under the name what is known of it, its file under «Подробнее»; the settings' search
 // finds a program by its name.
+// On a Mac, first the Mac's own two permissions in its words, each a row with «Разрешить» while not given (M5.3б).
 SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "programsSheet"
     title: qsTr("Программы для агента")
     iconName: "shield"
-    onAboutToShow: Programs.load()
+    onAboutToShow: { Programs.load(); Programs.loadAccess() }
+
+    // back from the Mac's settings: what it allows now
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (sheet.current && Qt.application.state === Qt.ApplicationActive)
+                Programs.loadAccess()
+        }
+    }
 
     FoldNote {
         objectName: "programsIntro"
-        text: qsTr("Разрешённой программой автономный агент управляет сам, запрещённую не трогает. Не решённую он откроет, только спросив вас, а в режиме «Полный» управляет любой, кроме запрещённых. Хаб сам находит программы из меню «Пуск» и Microsoft Store и спрашивает о каждой новой.")
+        text: Qt.platform.os === "osx"
+              ? qsTr("Разрешённой программой автономный агент управляет сам, запрещённую не трогает. Не решённую он откроет, только спросив вас, а в режиме «Полный» управляет любой, кроме запрещённых. Хаб сам находит программы в папках «Программы» и спрашивает о каждой новой.")
+              : qsTr("Разрешённой программой автономный агент управляет сам, запрещённую не трогает. Не решённую он откроет, только спросив вас, а в режиме «Полный» управляет любой, кроме запрещённых. Хаб сам находит программы из меню «Пуск» и Microsoft Store и спрашивает о каждой новой.")
         color: Theme.p.muted
+    }
+
+    // a Mac's own two permissions for the agent (M5.3б): where in the Mac's settings they are, then a row each - its
+    // name, what it is now (a warning while not given) and «Разрешить»; Windows has none, the block is not there
+    Column {
+        id: access
+        objectName: "computerAccess"
+        visible: Programs.accessNeeded
+        width: parent.width
+        spacing: Theme.gap.sm
+        FoldNote {
+            objectName: "computerAccessIntro"
+            width: parent.width
+            text: Programs.accessIntro
+            color: Theme.p.text
+        }
+        SettingCard {
+            Repeater {
+                model: Programs.access
+                delegate: SettingRow {
+                    id: permission
+                    required property var modelData
+                    title: permission.modelData.name
+                    hint: permission.modelData.note
+                    warn: !permission.modelData.given
+                    PlainButton {
+                        objectName: "allowAccess"
+                        visible: !permission.modelData.given
+                        text: qsTr("Разрешить")
+                        onClicked: Programs.askAccess(permission.modelData.kind)
+                    }
+                }
+            }
+        }
     }
 
     SettingCard {
@@ -38,10 +84,12 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         }
         SettingRow {
             title: qsTr("Добавить вручную")
-            hint: qsTr("Если поиск её не нашёл: укажите её файл .exe")
+            hint: Qt.platform.os === "osx" ? qsTr("Если поиск её не нашёл: укажите её программу .app")
+                                           : qsTr("Если поиск её не нашёл: укажите её файл .exe")
             PlainButton {
+                objectName: "programsAdd"
                 iconName: "plus"
-                text: qsTr("Добавить .exe…")
+                text: Qt.platform.os === "osx" ? qsTr("Добавить .app…") : qsTr("Добавить .exe…")
                 onClicked: exeDialog.open()
             }
         }
@@ -169,8 +217,10 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
 
     FileDialog {
         id: exeDialog
+        objectName: "programDialog"
         title: qsTr("Программа для агента")
-        nameFilters: [qsTr("Программы (*.exe)")]
+        nameFilters: Qt.platform.os === "osx" ? [qsTr("Программы (*.app)")] : [qsTr("Программы (*.exe)")]
+        currentFolder: Qt.platform.os === "osx" ? "file:///Applications" : ""
         onAccepted: Programs.addProgram(selectedFile.toString())
     }
 }

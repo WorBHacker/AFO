@@ -9,15 +9,18 @@ needs it, the window's tests run on a QGuiApplication and use the actions themse
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QCoreApplication, QObject
 from PySide6.QtGui import QAction
 
-from common.i18n import tr, tr_in
+from common.i18n import N_, tr, tr_in
 
 RECENT = 8  # projects in «Проекты»
+# «Выгрузить» gave the card to the person (48.9д): the item gives it back; a Mac's chip in its own words (M3.1)
+GIVEN = N_("Продолжить — графика чипа отдана") if sys.platform == "darwin" else N_("Продолжить — видеокарта отдана")
 
 
 def recent_projects(projects: list[dict[str, Any]], conversations: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -115,7 +118,7 @@ class TrayMenu(QObject):
         loaded = list((self.app.status or {}).get("loaded") or [])
         given = bool((self.app.status or {}).get("given") or (self.app.status or {}).get("studioHeld"))
         if given:  # 48.9д: «Выгрузить» gave the card to the person - here it is given back
-            self.model.setText(tr("Продолжить — видеокарта отдана"))
+            self.model.setText(tr(GIVEN))
         else:
             self.model.setText(tr("Выгрузить модель: {name}", name=", ".join(loaded)) if loaded else
                                tr("Модель не загружена"))  # fmt: skip

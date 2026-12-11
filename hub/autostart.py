@@ -210,8 +210,10 @@ def login_program(value: str) -> Path:
 
 def copy_folder(program: Path) -> Path:
     """The AFO copy a Python belongs to: <copy>\\python\\pythonw.exe (installed), <copy>\\.venv\\Scripts\\pythonw.exe (a
-    checkout; a Mac's: <copy>/.venv/bin/python3)."""
+    checkout; a Mac's: <copy>/.venv/bin/python3), a Mac's AFO.app/Contents/MacOS/python (M4.1)."""
     folder = program.parent
+    if folder.name == "MacOS" and folder.parent.name == "Contents" and folder.parent.parent.suffix == ".app":
+        return folder.parent.parent
     if folder.name.lower() in ("scripts", "bin"):
         folder = folder.parent
     return folder.parent if folder.name.lower() in ("python", ".venv", "venv") else folder

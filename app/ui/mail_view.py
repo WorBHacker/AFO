@@ -5,6 +5,7 @@ password, with the ticket the Connections sheet holds; the password never comes 
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -103,7 +104,10 @@ class MailView(QObject):
         ticket = self.app.connections.ticket
 
         def saved(result: Any) -> None:
-            if isinstance(result, dict) and result.get("kept") is False:  # (ВО115) Windows' store did not open
+            if isinstance(result, dict) and result.get("kept") is False and sys.platform == "darwin":  # the Keychain
+                self._note = {"ok": False, "text": tr("Почта подключена, но работает до перезапуска хаба: Связка "
+                                                      "ключей недоступна")}  # fmt: skip
+            elif isinstance(result, dict) and result.get("kept") is False:  # (ВО115) Windows' store did not open
                 self._note = {"ok": False, "text": tr("Почта подключена, но работает до перезапуска хаба: хранилище "
                                                       "паролей Windows недоступно")}  # fmt: skip
             else:

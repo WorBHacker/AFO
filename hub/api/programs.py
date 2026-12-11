@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -77,13 +79,26 @@ async def change(pid: str, body: Change, request: Request, client: Annotated[Cli
 
 @router.post("/programs", status_code=201)
 async def add(body: Added, request: Request, response: Response, client: Annotated[Client, Depends(require_app)]):
-    """A program the look does not see (portable, without a shortcut): an .exe the user picked."""
+    """A program the look does not see (portable, without a shortcut): an .exe the user picked; on a Mac its .app -
+    known then by its executable, named as the Mac names it (M5.2в)."""
     path = os.path.normpath(body.path)
-    if not path.lower().endswith(".exe") or not os.path.isfile(path):
-        raise HTTPException(status_code=422, detail=tr("это не программа: выберите файл .exe"))
-    name = (await asyncio.to_thread(programs.file_info, path)).get("FileDescription") or os.path.splitext(
-        os.path.basename(path)
-    )[0]
+    if sys.platform == "darwin" and path.lower().endswith(".app"):
+        from ..programs_mac import languages, mac_app
+
+        found = await asyncio.to_thread(lambda: mac_app(Path(path), languages()))
+        if found is None:
+            raise HTTPException(status_code=422, detail=tr("это не программа: выберите программу .app"))
+        if programs.system_part(found.exe):  # never the agent's (M5.4): the window says what it is, by its name
+            raise HTTPException(status_code=422, detail={
+                "code": "system_part", "name": found.name,
+                "message": f"«{found.name}» is a part of macOS itself, not a program for the agent"})  # fmt: skip
+        path, name = found.exe, found.name
+    else:
+        if not path.lower().endswith(".exe") or not os.path.isfile(path):
+            raise HTTPException(status_code=422, detail=tr("это не программа: выберите файл .exe"))
+        name = (await asyncio.to_thread(programs.file_info, path)).get("FileDescription") or os.path.splitext(
+            os.path.basename(path)
+        )[0]
     now = utc_now()
     found, new = await request.app.state.db.acall(lambda conn: programs.add_manual(conn, path, name, now))
     if not new:
@@ -99,6 +114,30 @@ async def remove(pid: str, request: Request, client: Annotated[Client, Depends(r
     if not await request.app.state.db.acall(lambda conn: programs.remove_manual(conn, pid)):
         raise HTTPException(status_code=404, detail="no hand-added program with that id")
     await request.app.state.bus.publish("programs.scanned", {"removed_manual": pid}, persist=False)
+    return Response(status_code=204)
+
+
+@router.get("/computer/access")
+async def computer_access(client: Annotated[Client, Depends(require_app)]) -> dict[str, Any]:
+    """What the agent at the desktop needs of this computer's own settings (M5.3б): on a Mac its two permissions,
+    each as the Mac names it, given or not; Windows needs none."""
+    if sys.platform != "darwin":
+        return {"needed": False, "permissions": []}
+    from .. import computer_mac
+
+    return {"needed": True, "permissions": await asyncio.to_thread(computer_mac.access_now)}
+
+
+@router.post("/computer/access/{kind}", status_code=204)
+async def ask_computer_access(kind: str, client: Annotated[Client, Depends(require_app)]) -> Response:
+    """The person's click in the window: the Mac's own question (AFO put in the setting's list), then the pane."""
+    if sys.platform != "darwin":
+        raise HTTPException(status_code=404, detail="this computer needs no permission for that")
+    from .. import computer_mac
+
+    if kind not in computer_mac.PANES:
+        raise HTTPException(status_code=404, detail=f"no such permission: {kind}")
+    await asyncio.to_thread(computer_mac.ask_access, kind)
     return Response(status_code=204)
 
 

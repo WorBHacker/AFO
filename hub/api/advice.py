@@ -22,6 +22,13 @@ def _loaded(request: Request) -> set[str]:
     return {item["model"] for item in running if item.get("state") in ("ready", "")}
 
 
+def _unified(request: Request) -> bool:
+    """A Mac's chip (M2.2), as the status monitor last saw the machine: its models are in its one memory."""
+    monitor = request.app.state.status
+    seen = getattr(monitor, "latest", None) or getattr(monitor, "machine", None) or {}
+    return bool((seen.get("gpu") or {}).get("unified"))
+
+
 @router.get("/advice")
 async def advice(
     request: Request,
@@ -30,11 +37,11 @@ async def advice(
     project_ids: str = "",  # a new chat's projects, comma separated
     priority: str = "balanced",
 ) -> dict:
-    loaded = _loaded(request)
+    loaded, unified = _loaded(request), _unified(request)
     ids = [p for p in project_ids.split(",") if p]
     return await request.app.state.db.acall(
         lambda conn: advisor.advise(
-            conn, conversation_id=conversation_id, project_ids=ids, priority=priority, loaded=loaded
+            conn, conversation_id=conversation_id, project_ids=ids, priority=priority, loaded=loaded, unified=unified
         )
     )
 

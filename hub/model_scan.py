@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -36,14 +37,31 @@ SPLIT = re.compile(r"^(?P<stem>.+)-(?P<part>\d{5})-of-(?P<parts>\d{5})\.gguf$", 
 SKIP = {"windows", "program files", "program files (x86)", "programdata", "system volume information", "recovery",
         "msocache", "node_modules", ".git", "__pycache__", "winsxs", "perflogs", ".venv", "venv", "site-packages",
         ".gradle", ".m2", ".nuget", ".cargo", ".rustup", ".npm", "temp"}  # fmt: skip
+MAC = sys.platform == "darwin"
+VOLUMES = Path("/Volumes")  # a Mac's disks (M2.4): the boot disk's entry - a link to `/`; Time Machine's - «.»
+# a Mac's home folder holds other programs' data too: Library (macOS guards their containers and asks), the Photos,
+# Music and TV libraries, the Trash - the search passes them by
+MAC_SKIP = ("Library", "Pictures", "Music", "Movies", ".Trash")
 SAVED_KEY = "models.found"
 PROGRESS_S = 1.0
 OLLAMA_ENV = "OLLAMA_MODELS"
 
 
 def default_roots() -> list[Path]:
-    """Every local drive (fixed and removable) with a file system."""
-    return [Path(d["root"]) for d in drives()]
+    """Every local drive (fixed and removable) with a file system. A Mac has no drive letters (M2.4): its home folder
+    (LM Studio's `~/.lmstudio`, Downloads, the person's own folders) and each other disk in /Volumes."""
+    if not MAC:
+        return [Path(d["root"]) for d in drives()]
+    roots = [Path.home()]
+    with contextlib.suppress(OSError):
+        roots += sorted(Path(e.path) for e in os.scandir(VOLUMES)
+                        if e.is_dir(follow_symlinks=False) and not e.name.startswith((".", "com.apple.")))  # fmt: skip
+    return roots
+
+
+def skipped() -> frozenset[Path]:
+    """The folders the search passes by wherever they are: a Mac's MAC_SKIP in its home folder (M2.4)."""
+    return frozenset(Path.home() / name for name in MAC_SKIP) if MAC else frozenset()
 
 
 def ollama_home() -> Path | None:
@@ -52,8 +70,11 @@ def ollama_home() -> Path | None:
     return home if (home / "manifests").is_dir() else None
 
 
-def _walk(root: Path, min_bytes: int, cancel: threading.Event, tick: Callable[[], None]) -> Iterator[Path]:
-    """The .gguf files under `root` of at least `min_bytes`; no links followed, the system's folders skipped."""
+def _walk(root: Path, min_bytes: int, cancel: threading.Event, tick: Callable[[], None],
+          skip: frozenset[Path] = frozenset()) -> Iterator[Path]:  # fmt: skip
+    """The .gguf files under `root` of at least `min_bytes`; no links followed, the system's folders skipped, and the
+    folders in `skip`."""
+    passed = {str(path) for path in skip}
     stack = [root]
     while stack and not cancel.is_set():
         folder = stack.pop()
@@ -67,7 +88,7 @@ def _walk(root: Path, min_bytes: int, cancel: threading.Event, tick: Callable[[]
                 if entry.is_symlink() or entry.is_junction():
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    if entry.name.lower() not in SKIP and not entry.name.startswith("$"):
+                    if entry.name.lower() not in SKIP and not entry.name.startswith("$") and entry.path not in passed:
                         stack.append(Path(entry.path))
                 elif entry.name.lower().endswith(".gguf") and entry.stat(follow_symlinks=False).st_size >= min_bytes:
                     yield Path(entry.path)
@@ -131,8 +152,10 @@ def group(files: list[Path]) -> list[dict[str, Any]]:
 
 
 def scan(roots: list[Path], *, min_bytes: int | None = None, cancel: threading.Event | None = None,
-         report: Callable[[int, int, str], None] | None = None) -> list[dict[str, Any]]:  # fmt: skip
-    """The models on these drives (blocking: in a thread); `report(folders, files, drive)` now and then."""
+         report: Callable[[int, int, str], None] | None = None,
+         skip: frozenset[Path] = frozenset()) -> list[dict[str, Any]]:  # fmt: skip
+    """The models on these drives (blocking: in a thread); `report(folders, files, drive)` now and then; the folders in
+    `skip` passed by."""
     cancel = cancel or threading.Event()
     limit = MIN_BYTES if min_bytes is None else min_bytes
     files: list[Path] = []
@@ -147,7 +170,7 @@ def scan(roots: list[Path], *, min_bytes: int | None = None, cancel: threading.E
 
     for root in roots:
         drive[0] = str(root)
-        files.extend(_walk(root, limit, cancel, tick))
+        files.extend(_walk(root, limit, cancel, tick, skip))
         if cancel.is_set():
             return []
     if report is not None:
@@ -257,7 +280,7 @@ class Scanner:
             asyncio.run_coroutine_threadsafe(self._publish(False), loop)
 
         def everything() -> list[dict[str, Any]]:
-            found = scan(default_roots(), cancel=self._cancel, report=report)
+            found = scan(default_roots(), cancel=self._cancel, report=report, skip=skipped())
             home = ollama_home()
             return found + ollama(home) if home is not None and not self._cancel.is_set() else found
 

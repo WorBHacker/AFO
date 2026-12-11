@@ -10,8 +10,11 @@ The table, as the measurement on the user's PC left it (Д6.1, 2026-12-08):
 - Qt draws on DXGI's adapter 0 unless told its index: `QT_D3D_ADAPTER_INDEX`, found here in the same process - the
   list Qt reads. On the card that holds the monitors Qt's vblank thread never woke (one frame, then the window stood):
   `QT_D3D_NO_VBLANK_THREAD` - the swap chain keeps the beat.
-- A video is decoded by the processor whatever draws (48.12). A Mac draws with the processor until Д8.3 (Metal, in
-  the Mac branch).
+- A video is decoded by the processor whatever draws (48.12).
+- A Mac (Д8.3, the user's word «если это мак нового поколение то метал»): Apple Silicon's graphics is in its chip and
+  shows the screens - to the table an integrated adapter -, drawn by Metal; its memory is the models' own anyway (one
+  memory), so «Авто» takes it. A Mac has no card. An Intel Mac (no AFO is built for it) and a Mac whose Metal does not
+  answer (a virtual one): the processor.
 
 After a fall (Д6.3): a window drawn by graphics leaves a mark in the data folder as it is shown - its way and its
 process -, and its first frame takes it away; a window shown that never drew keeps it, however its run ended (the
@@ -41,6 +44,7 @@ SETTING = "ui/render"
 WAYS = ("auto", "cpu", "integrated", "card")
 CARD_MIB = 2048  # an adapter with this much memory of its own is a graphics card (hub/gpu_prefs: CARD_MIB)
 MICROSOFT = 0x1414  # Windows' own renderer on the processor
+APPLE = 0x106B  # a Mac's chip (Д8.3)
 ADAPTER_ENV = "QT_D3D_ADAPTER_INDEX"
 NO_VBLANK_ENV = "QT_D3D_NO_VBLANK_THREAD"
 FELL_SETTING = "ui/renderFell"  # the way a start was drawn with and showed no window: not tried until chosen again
@@ -71,6 +75,8 @@ def decide(word: str, adapters: list[dict[str, Any]]) -> Drawing:
 
     def first(group: list[tuple[int, dict[str, Any]]], way: str, why: str, reason: str) -> Drawing:
         i, a = min(group, key=lambda found: (not found[1].get("outputs"), found[0]))  # the one with the screens
+        if a.get("metal") and reason == "screens-integrated":
+            why, reason = "a Mac's chip: Metal", "chip"  # its memory is the models' own anyway (Д8.3)
         return Drawing(way, i, str(a.get("name", "")), why, reason=reason)
 
     if word == "cpu":
@@ -94,7 +100,10 @@ def present(adapters: list[dict[str, Any]]) -> set[str]:
 
 
 def found_adapters() -> list[dict[str, Any]]:
-    """DXGI's adapters with their screens; [] off Windows or where DXGI does not answer."""
+    """DXGI's adapters with their screens; a Mac's chip (`mac_adapters`); [] elsewhere or where DXGI does not
+    answer."""
+    if sys.platform == "darwin":
+        return mac_adapters()
     if sys.platform != "win32":
         return []
     try:
@@ -104,6 +113,18 @@ def found_adapters() -> list[dict[str, Any]]:
     except (OSError, AttributeError, ValueError) as exc:
         log.info("no graphics adapters seen (%s): the processor draws", exc)
         return []
+
+
+def mac_adapters() -> list[dict[str, Any]]:
+    """Apple Silicon's graphics as Metal names it, an integrated adapter that shows the screens (Д8.3); [] on an
+    Intel Mac or with no Metal device."""
+    from common import mac_hardware
+
+    device = mac_hardware.metal_device() if mac_hardware.here() else None
+    if device is None:
+        return []
+    return [{"name": device["name"], "vendor": APPLE, "dedicated_mib": 0, "software": False, "outputs": 1,
+             "metal": True}]  # fmt: skip
 
 
 def choose(settings: QSettings, root: Path | None = None, adapters: list[dict[str, Any]] | None = None) -> Drawing:
@@ -122,9 +143,8 @@ def choose(settings: QSettings, root: Path | None = None, adapters: list[dict[st
             settings.sync()
             mark.unlink(missing_ok=True)
             log.warning("the last start, drawn by %s, never showed the window: the processor draws", fresh)
-    if sys.platform != "win32":
-        return Drawing("cpu", why="Metal comes in the Mac branch" if sys.platform == "darwin" else "not Windows",
-                       reason="elsewhere")  # fmt: skip
+    if sys.platform not in ("win32", "darwin"):
+        return Drawing("cpu", why="not Windows nor a Mac", reason="elsewhere")
     drawing = decide(asked(settings), found_adapters() if adapters is None else adapters)
     fell = str(settings.value(FELL_SETTING, "") or "")
     if drawing.way != "cpu" and drawing.way == fell:
@@ -140,18 +160,24 @@ def chosen_again(settings: QSettings) -> None:
 
 def use(drawing: Drawing) -> None:
     """Before the first Qt Quick window exists. The processor - Qt's software scene graph; an adapter - Direct3D 11
-    on it. The "software" backend, once asked, stays even if another API is asked after it: asked once, here."""
+    on it, a Mac's chip - Metal (Д8.3). The "software" backend, once asked, stays even if another API is asked after
+    it: asked once, here."""
     from .main import VIDEO_DECODING_ENV, use_software_rendering
 
     if drawing.way == "cpu" or drawing.index < 0:
         use_software_rendering()
+    elif sys.platform == "darwin":
+        QQuickWindow.setSceneGraphBackend("")
+        QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Metal)
+        os.environ.setdefault(VIDEO_DECODING_ENV, ",")  # decoded by the processor, as on Windows
     else:
         os.environ[ADAPTER_ENV] = str(drawing.index)
         os.environ.setdefault(NO_VBLANK_ENV, "1")
         QQuickWindow.setSceneGraphBackend("")
         QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Direct3D11)
         os.environ.setdefault(VIDEO_DECODING_ENV, ",")
-    log.info("the window is drawn by %s%s: %s", drawing.way, f" ({drawing.adapter}, DXGI {drawing.index})"
+    api = "Metal" if sys.platform == "darwin" else f"DXGI {drawing.index}"
+    log.info("the window is drawn by %s%s: %s", drawing.way, f" ({drawing.adapter}, {api})"
              if drawing.index >= 0 else "", drawing.why)  # fmt: skip
 
 

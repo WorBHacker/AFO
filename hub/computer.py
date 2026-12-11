@@ -326,6 +326,11 @@ def link_handler(scheme: str) -> str:
     return ""
 
 
+def start_file(target: str) -> None:
+    """A program's .exe or a link, opened as Explorer opens it."""
+    os.startfile(target)
+
+
 def check_link(link: str, program: dict[str, Any], handler: str) -> None:
     """A link the agent may have an allowed program open: of that program's own scheme - Windows opens it with that
     very program - never a web page, a file or the shell."""
@@ -421,15 +426,22 @@ def _cmdline(pid: int) -> list[str]:
 
 
 def is_localchat(pid: int) -> bool:
-    """A window of AFO itself - the hub, the window (`-m app`), an installed AFO.exe (LocalChat.exe before 10.4b):
-    never the agent's
-    to control, whatever programs are allowed (it would answer its own approval cards)."""
+    """A window of AFO itself - the hub, the window (`-m app`), an installed AFO.exe (LocalChat.exe before 10.4b),
+    on a Mac AFO.app's launcher (the window, Python running inside it - its command line the launcher's alone,
+    M5.4д): never the agent's to control, whatever programs are allowed (it would answer its own approval cards)."""
     if pid == os.getpid():
         return True
     parts = [p.lower() for p in _cmdline(pid)]
     if any(ntpath.basename(p) in ("afo.exe", "localchat.exe") for p in parts):
         return True
-    return any(p == "-m" and i + 1 < len(parts) and parts[i + 1] in ("app", "hub") for i, p in enumerate(parts))
+    if any(p == "-m" and i + 1 < len(parts) and parts[i + 1] in ("app", "hub") for i, p in enumerate(parts)):
+        return True
+    if sys.platform == "darwin":
+        from .release import launcher_app
+
+        exe = process_exe(pid)
+        return bool(exe) and launcher_app(exe) is not None
+    return False
 
 
 def top_windows() -> list[dict[str, Any]]:
@@ -555,6 +567,7 @@ VK = {"enter": 0x0D, "tab": 0x09, "esc": 0x1B, "space": 0x20, "backspace": 0x08,
 KEY_NAMES = {"return": "enter", "escape": "esc", "control": "ctrl", "del": "delete", "lwin": "win", "rwin": "win",
              "windows": "win", "meta": "win", "super": "win", "cmd": "win"}  # fmt: skip
 MODIFIERS = {"ctrl", "shift", "alt"}
+SELECT_ALL = "ctrl+a"  # what selects a field's text before typing over it
 
 
 class _KeyInput(ctypes.Structure):
@@ -854,7 +867,7 @@ class Uia:
             if found is None:
                 return ""
             found.Expand() if action == "expand" else found.Collapse()
-            return action + "ed"
+            return "expanded" if action == "expand" else "collapsed"  # not «collapseed» (M5.4)
         if action == "scroll":
             found = pattern(U.UIA_ScrollPatternId, U.IUIAutomationScrollPattern)
             if found is None:
@@ -1274,7 +1287,8 @@ class Computer:
                 raise ScreenError(f"{action}: element [{args['element']}] cannot do that")
         # real input: only into this window, in front
         if not await asyncio.to_thread(bring_to_front, window["id"]):
-            raise ScreenError("not done: Windows did not let the window come in front; ask the user to click it")
+            system = "the Mac" if sys.platform == "darwin" else "Windows"
+            raise ScreenError(f"not done: {system} did not let the window come in front; ask the user to click it")
         self._ours_at = time.monotonic()
         if action == "focus":
             return "the window is in front"
@@ -1294,7 +1308,7 @@ class Computer:
                 return "typed where the focus is"
             # the element did not take the text the quick way (Telegram's message field, 33.3): the keyboard, all of
             # the field selected first - the text replaces what is there, as `type` says
-            await asyncio.to_thread(press, parse_keys("ctrl+a"))
+            await asyncio.to_thread(press, parse_keys(SELECT_ALL))
             await asyncio.to_thread(type_text, text)
             return f"typed into [{args['element']}] «{item['name']}» with the keyboard (the quick way kept nothing)"
         _wx, _wy, ww, wh = window["rect"]
@@ -1349,6 +1363,9 @@ class Computer:
         if program is None:
             raise ScreenError(f"no program «{args.get('program')}» on this computer: the user may add it by hand "
                               "(Settings → Programs for the agent)")  # fmt: skip
+        if programs.system_part(program["exe"]):  # added by hand, or seen, before M5.4
+            raise ScreenError(f"not done: «{program['name']}» is a part of macOS itself, not a program for the agent "
+                              "(M5.4) - do the task without it")  # fmt: skip
         if program["decision"] == "deny":
             raise ScreenError(f"not done: «{program['name']}»: the user denied it to the agent (D43) - do the task "
                               "without it")  # fmt: skip
@@ -1356,7 +1373,8 @@ class Computer:
         if link:
             check_link(link, program, await asyncio.to_thread(link_handler, link.split(":", 1)[0]))
         await self._hold(run_id)
-        if program["decision"] != "allow" and not full:  # the hub asks the user itself, once (33.2, D56)
+        # the hub asks the user itself, once (33.2, D56); a Mac's settings and passwords - in «Полный» too (M5.4)
+        if program["decision"] != "allow" and (not full or programs.guarded(program["exe"], program["aumid"])):
             why = await ask(ALLOW_PROGRAM, {"program": program["name"]}, False)
             if why is not None:
                 raise ScreenError(why)
@@ -1369,15 +1387,15 @@ class Computer:
         if why is not None:
             raise ScreenError(why)
         if link:
-            await asyncio.to_thread(os.startfile, link)
+            await asyncio.to_thread(start_file, link)
             window = {"title": "", "program": program["name"]}
             await self._db.acall(lambda conn: record(conn, run_id, window, {"action": "open", "link": link}, "opened",
                                                      ""))  # fmt: skip
             return f"«{program['name']}» opens {link}; look at its window in a moment - see screen_windows"
         if program.get("exe"):
-            await asyncio.to_thread(os.startfile, program["exe"])
+            await asyncio.to_thread(start_file, program["exe"])
         elif program.get("link"):  # a Steam game (25.2): Steam starts it
-            await asyncio.to_thread(os.startfile, program["link"])
+            await asyncio.to_thread(start_file, program["link"])
         elif program.get("aumid"):
             await asyncio.to_thread(subprocess.Popen, ["explorer.exe", f"shell:AppsFolder\\{program['aumid']}"])
         else:
@@ -1385,3 +1403,35 @@ class Computer:
         window = {"title": "", "program": program["name"]}
         await self._db.acall(lambda conn: record(conn, run_id, window, {"action": "open"}, "started", ""))
         return f"started «{program['name']}»; its window shows in a moment - see screen_windows"
+
+
+# a Mac's side of the layer (the macOS plan, M5): the same names, the rules above as they are
+if sys.platform == "darwin":
+    from .computer_mac import (
+        BLOCKED_COMBOS,
+        BLOCKED_KEYS,
+        KEY_NAMES,
+        SELECT_ALL,
+        VK,
+        Uia,
+        _send,
+        bring_to_front,
+        click_at,
+        dpi_aware,
+        enter_only,
+        enter_or_space,
+        foreground,
+        key_names,
+        last_input_ms,
+        link_handler,
+        parse_keys,
+        press,
+        snapshot,
+        start_file,
+        top_windows,
+        type_text,
+        visible_rect,
+        wheel,
+        window_rect,
+        window_under,
+    )

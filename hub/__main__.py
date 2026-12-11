@@ -225,22 +225,39 @@ def stop(settings: HubSettings) -> int:
 def let_go(python: Path | None = None) -> int:
     """Before the installer replaces or removes the program's files (10.4c): every other process run by this
     installed program's Python - the window, a hub that did not stop - is ended. Only the embedded Python of an
-    installed AFO (its ._pth beside it): a checkout's Python is shared with other programs."""
+    installed AFO (its ._pth beside it), on a Mac AFO.app's (M4.2: the link in its Contents/MacOS, its Info.plist
+    naming AFO; the processes' file is the one the link leads to, the window's - AFO.app's launcher, Python running
+    inside it, M5.4д): a checkout's Python is shared with other programs."""
     import psutil
 
-    here = (python or Path(sys.executable)).resolve().parent
-    if not any(here.glob("python*._pth")):
+    from .release import launcher_app, mac_app
+
+    python = python or Path(sys.executable)
+    here = python.resolve().parent
+    app = mac_app(python) if sys.platform == "darwin" else None
+    if not (any(here.glob("python*._pth")) or app):
         print(tr("Это не установленная программа: её процессы не ищу"), file=sys.stderr)
         return 1
+
+    def ours(exe: str) -> bool:
+        if Path(exe).resolve().parent == here:
+            return True
+        window = launcher_app(exe) if app is not None else None
+        return window is not None and window.resolve() == app.resolve()
+
     mine = []
     for process in psutil.process_iter(["exe"]):
         exe = process.info.get("exe")
-        if process.pid != os.getpid() and exe and Path(exe).resolve().parent == here:
+        if process.pid != os.getpid() and exe and ours(exe):
             mine.append(process)
     for process in mine:
         with contextlib.suppress(psutil.Error):
             process.terminate()
-    psutil.wait_procs(mine, timeout=5)
+    _, alive = psutil.wait_procs(mine, timeout=5)
+    for process in alive:  # a Mac's SIGTERM waits while a hub is still stopping (uvicorn): ended as Windows ends it
+        with contextlib.suppress(psutil.Error):
+            process.kill()
+    psutil.wait_procs(alive, timeout=5)
     return 0
 
 

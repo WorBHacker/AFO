@@ -177,7 +177,9 @@ Item {
             implicitWidth: 26
             implicitHeight: 26
             iconName: "refresh"
-            tip: qsTr("Обновить дерево и git (F5)")
+            // a Mac's F5 is a media key: its refresh is ⌘R (Main.qml)
+            tip: Qt.platform.os === "osx" ? Theme.keys(qsTr("Обновить дерево и git (Ctrl+R)"))
+                                          : qsTr("Обновить дерево и git (F5)")
             onClicked: Projects.refresh()
         }
     }

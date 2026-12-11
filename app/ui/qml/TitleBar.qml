@@ -3,7 +3,7 @@ import QtQuick.Controls.Basic
 
 // The window's own title bar: the chat's title (or the project's, with its git state); in the middle the capsule of
 // what AFO is doing (Design.md, Д3.2: the shield, the flask, the robot and the feed's mark went into its list); the
-// command search and the window buttons on the right. Drag it to move the window, double-click to maximize.
+// command search and the window buttons on the right - a Mac's are its traffic lights over the navigator (Д8.2). Drag it to move the window, double-click to maximize.
 Item {
     id: bar
     signal searchRequested()
@@ -70,8 +70,8 @@ Item {
         objectName: "titleSearch"
         // by the window buttons; a narrow bar - its mark alone
         readonly property bool roomy: parent.width >= 760
-        anchors.right: buttons.left
-        anchors.rightMargin: 8
+        anchors.right: buttons.visible ? buttons.left : parent.right
+        anchors.rightMargin: buttons.visible ? 8 : 16
         anchors.verticalCenter: parent.verticalCenter
         width: roomy ? 220 : 36
         height: 32
@@ -99,12 +99,13 @@ Item {
         }
         ToolTip.visible: hovered && !roomy
         ToolTip.delay: 600
-        ToolTip.text: qsTr("Поиск и команды (Ctrl+K)")
+        ToolTip.text: Theme.keys(qsTr("Поиск и команды (Ctrl+K)"))
     }
 
     Row {
         id: buttons
         objectName: "titleButtons"
+        visible: Qt.platform.os !== "osx"  // a Mac's are AppKit's traffic lights, on the left (Д8.2)
         anchors.right: parent.right
         anchors.rightMargin: 4
         anchors.verticalCenter: parent.verticalCenter

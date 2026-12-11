@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from common.i18n import N_, decimal, plural, tr
+from hub import shellwords
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -258,8 +259,8 @@ class GoalView(QObject):
             return tr("проверяет модель")
         if self._checking:
             return tr("проверка")
-        if self.status == "active" and self._waiting:
-            return tr("ждёт видеокарту")
+        if self.status == "active" and self._waiting:  # a Mac's chip (M2.3): its graphics
+            return tr("ждёт графику") if self.app.status.get("unified") else tr("ждёт видеокарту")
         if self.status == "active" and self._running:
             return tr("идёт ход {n}", n=self._running)
         return tr(STATUS[self.status]) if self.status in STATUS else ""
@@ -272,6 +273,8 @@ class GoalView(QObject):
     def detail(self) -> str:
         """Why it waits or stopped, as the hub says."""
         if self.status == "active" and self._waiting == "card":
+            if self.app.status.get("unified"):
+                return tr("на графике чипа другая работа без вас — ход начнётся после неё")
             return tr("на видеокарте другая работа без вас — ход начнётся после неё")
         return (self._goal or {}).get("detail", "") if self.status != "active" else ""
 
@@ -468,6 +471,12 @@ class GoalView(QObject):
     @Property(str, notify=editorChanged)
     def error(self) -> str:
         return self._error
+
+    @Property(str, constant=True)
+    def shell(self) -> str:
+        """The shell a criterion's command runs in - a terminal of the hub (hub/shellwords): on a Mac the person's
+        login shell, for the card's example (the window and the hub are one person's, on one computer)."""
+        return shellwords.name()
 
     @Property(list, notify=editorChanged)
     def projectNames(self) -> list:

@@ -214,6 +214,24 @@ def _colour(b64: str) -> tuple[int, int, int]:
     return pixel.red(), pixel.green(), pixel.blue()
 
 
+def test_a_macs_chip_films_no_film(hub):  # noqa: F811
+    """M3.1: a film is many scenes, and a Mac's chip films each for tens of minutes (Wan2.2-TI2V-5B, only to try it) -
+    refused in words: before a storyboard is written, and a film made before is not shot; no scene goes to the
+    engine. A card's: as it was."""
+    from tests.test_visual import CHIP, FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    hub.app.state.installer.machine = lambda: CHIP
+    refused = hub.post("/v1/films", json={"idea": "Ролик о лампе", "seconds": 15})
+    assert refused.status_code == 409 and refused.json()["detail"].startswith("фильм на Mac — нет"), refused.text
+    film_id = _film_of(hub, SCENES)
+    shot = hub.post(f"/v1/films/{film_id}/shoot")
+    assert shot.status_code == 409 and shot.json()["detail"].startswith("фильм на Mac — нет"), shot.text
+    assert not FakeDrawSwap.video
+    hub.app.state.installer.machine = lambda: {"build": "cuda12", "pictures": "main", "quality": False}
+    assert hub.post("/v1/films", json={"idea": "Ролик о лампе", "seconds": 15}).status_code == 200
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_film_is_filmed_scene_after_scene_and_the_card_is_kept_between(hub, monkeypatch):  # noqa: F811
     """50.7: «Снять всё» - the scenes go one after another: «по фото» begins with the product's photo, «продолжение»

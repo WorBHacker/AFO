@@ -3,6 +3,7 @@ moves and springs they take by name."""
 
 import itertools
 import math
+import sys
 import time
 
 import pytest
@@ -1163,11 +1164,30 @@ def test_the_sound_s_seek_line_is_the_same_standing_while_its_player_is_silent(q
         quick.close()
 
 
+class Unreadable:
+    """A Mac's file that does not read: a Mac has no hold of another program that keeps a file from being read (a
+    lock there is a word between programs, not a wall) - this user is given no right to read it; `kill` gives the
+    right back, as a holder that lets the file go."""
+
+    def __init__(self, path):
+        self.path = path
+        path.chmod(0)
+
+    def kill(self):
+        self.path.chmod(0o644)
+
+    def wait(self):
+        return 0
+
+
 def held_open(path):
-    """A file another program holds open and shares with no one (an editor, a sync tool can): a real PowerShell."""
+    """A file another program holds open and shares with no one (an editor, a sync tool can): a real PowerShell. A
+    Mac's (Unreadable): one this user may not read."""
     import os
     import subprocess
 
+    if sys.platform == "darwin":
+        return Unreadable(path)
     script = "$f = [System.IO.File]::Open($env:HELD, 'Open', 'ReadWrite', 'None'); 'held'; Start-Sleep -Seconds 60"
     holder = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                               env={**os.environ, "HELD": str(path)}, stdout=subprocess.PIPE, text=True,

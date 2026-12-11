@@ -7,12 +7,17 @@ releases, for a computer that has neither yet.
   processor's otherwise; gone from GitHub or without that archive - the newest `b…` release that has it. The newest
   one only when the person asks for it.
 - llama-swap: its latest release's Windows archive.
+- A Mac (M2.3): llama.cpp's one macOS arm64 archive - Metal and the processor in one program (the build «metal» or
+  «cpu» says only where the models go) - and llama-swap's darwin arm64 one: tar.gz, unpacked with the programs' bit
+  to run and the libraries' links, nothing leaving the folder; the programs are named without `.exe`.
 - Each archive is checked against the sha256 GitHub publishes for it (`digest`), unpacked into a folder of its own
   (`<engines>/llama.cpp/b<number>-<build>`, `<engines>/llama-swap`), and llama-swap gets a config of its own that
   names llama-server in a macro - the installer (10.1) adds the models.
 - stable-diffusion.cpp (pictures and videos, D55, 29.3): its sd-server, from the one release AFO was checked on - it
   publishes a build per commit, several a day, and some are broken (29.1); CUDA 12 for NVIDIA with its runtime
-  beside it, Vulkan, the processor's. Into `<engines>/stable-diffusion.cpp/<tag>-<build>`.
+  beside it, Vulkan, the processor's. A Mac's (M3.1) - the build «metal»: the release's one macOS zip, Metal and the
+  processor in one universal program, its sd-server without `.exe`; the zip's bit to run is kept (`unpack`). Into
+  `<engines>/stable-diffusion.cpp/<tag>-<build>`.
 """
 
 from __future__ import annotations
@@ -20,6 +25,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
+import sys
+import tarfile
 import threading
 import zipfile
 from collections.abc import Callable
@@ -46,9 +54,18 @@ LLAMA_SWAP = "mostlygeek/llama-swap"
 # one (TechDoc, «Выпуски»); several builds a day come out, and nobody ran AFO on them
 LLAMA_TAG = "b11899"
 ASSET = re.compile(r"^llama-(b\d+)-bin-win-(cuda-(\d+)\.(\d+)|vulkan|cpu)-x64\.zip$")
+MAC_ASSET = re.compile(r"^llama-(b\d+)-bin-macos-arm64\.tar\.gz$")  # Metal and the processor, one program (M2.3)
+MAC_BUILDS = ("metal", "cpu")
+WINDOWS = sys.platform == "win32"
+SYSTEM = "windows" if WINDOWS else "mac"  # whose archives are taken
+SYSTEM_NAME = "Windows" if WINDOWS else "macOS"
+SERVER = "llama-server.exe" if WINDOWS else "llama-server"  # the programs, as each system names them
+SWAP = "llama-swap.exe" if WINDOWS else "llama-swap"
 SD_CPP = "leejet/stable-diffusion.cpp"
 SD_TAG = "master-1053-5a1ba5d"  # checked on 2026-11-07 (29.1, docs/visual.md §2a); a newer one after the same trials
 SD_RUNTIME = "cudart-sd-bin-win-cu12-x64.zip"
+# a Mac's (M3.1): one universal zip - Metal and the processor -, named by the macOS of the machine that built it
+SD_MAC_ASSET = re.compile(r"^sd-master-([0-9a-f]{7})-bin-Darwin-macOS-[\d.]+-arm64\.zip$")
 CONFIG = """# llama-swap: one OpenAI-compatible address (http://127.0.0.1:8080/v1) for every local model.
 # Written by AFO's first-run wizard; models are added by {installer}. The model asked for is started,
 # the one running before it stopped (one graphics card).
@@ -111,12 +128,20 @@ def _asset(asset: dict[str, Any]) -> dict[str, Any]:
             "sha256": digest.removeprefix("sha256:") if digest.startswith("sha256:") else None}  # fmt: skip
 
 
-def pick_llama_cpp(releases: list[dict[str, Any]], build: str) -> dict[str, Any] | None:
-    """The newest `b…` release with this build's Windows archive: {tag, build, assets: [the archive, the CUDA
-    runtime]}. `build`: cuda-13 | cuda-12 | vulkan | cpu."""
+def pick_llama_cpp(releases: list[dict[str, Any]], build: str, *, system: str = "") -> dict[str, Any] | None:
+    """The newest `b…` release with this build's archive: {tag, build, assets: [the archive, the CUDA runtime]}.
+    `build`: cuda-13 | cuda-12 | vulkan | cpu on Windows; metal | cpu on a Mac - its one arm64 archive (M2.3).
+    `system` - whose archives ('' - this one's)."""
+    system = system or SYSTEM
     for release in releases:
         tag = release.get("tag_name") if isinstance(release, dict) else None  # (ВО93) one of another shape: passed
         if not isinstance(tag, str) or not re.fullmatch(r"b\d+", tag) or release.get("draft"):
+            continue
+        if system == "mac":
+            archive = next((a for a in release.get("assets") or [] if (m := MAC_ASSET.match(a["name"]))
+                            and m.group(1) == tag), None)  # fmt: skip
+            if archive is not None and build in MAC_BUILDS:
+                return {"tag": tag, "build": build, "assets": [_asset(archive)]}
             continue
         found = []
         for asset in _assets(release):
@@ -142,18 +167,26 @@ def pick_llama_cpp(releases: list[dict[str, Any]], build: str) -> dict[str, Any]
     return None
 
 
-def pick_llama_swap(release: dict[str, Any]) -> dict[str, Any] | None:
-    asset = next((a for a in _assets(release) if re.fullmatch(r"llama-swap_[\w.]+_windows_amd64\.zip", a["name"])),
-                 None)  # fmt: skip
+def pick_llama_swap(release: dict[str, Any], *, system: str = "") -> dict[str, Any] | None:
+    """llama-swap's archive for a system ('' - this one): Windows' zip, a Mac's darwin arm64 tar.gz (M2.3)."""
+    system = system or SYSTEM
+    wanted = (
+        r"llama-swap_[\w.]+_windows_amd64\.zip" if system == "windows" else r"llama-swap_[\w.]+_darwin_arm64\.tar\.gz"
+    )
+    asset = next((a for a in _assets(release) if re.fullmatch(wanted, a["name"])), None)
     tag = release.get("tag_name") if isinstance(release, dict) else None
     return {"tag": tag if isinstance(tag, str) else "", "assets": [_asset(asset)]} if asset else None
 
 
 def pick_sd_cpp(release: dict[str, Any], build: str) -> dict[str, Any] | None:
-    """The pinned release's Windows archive for this build (cuda12 | vulkan | cpu) and, for CUDA, its runtime:
-    {tag, build, assets}; None when the release is another or lacks them."""
+    """The pinned release's Windows archive for this build (cuda12 | vulkan | cpu) and, for CUDA, its runtime; a
+    Mac's (metal, M3.1) - its one macOS zip: {tag, build, assets}; None when the release is another or lacks them."""
     if not isinstance(release, dict) or release.get("tag_name") != SD_TAG:
         return None
+    if build == "metal":
+        archive = next((a for a in _assets(release) if (m := SD_MAC_ASSET.match(a["name"]))
+                        and m.group(1) == SD_TAG.rsplit("-", 1)[1]), None)  # fmt: skip
+        return {"tag": SD_TAG, "build": build, "assets": [_asset(archive)]} if archive is not None else None
     named = {a["name"]: a for a in _assets(release)}
     archive = named.get(f"sd-master-{SD_TAG.rsplit('-', 1)[1]}-bin-win-{build}-x64.zip")
     runtime = named.get(SD_RUNTIME) if build == "cuda12" else None
@@ -165,16 +198,22 @@ def pick_sd_cpp(release: dict[str, Any], build: str) -> dict[str, Any] | None:
 async def sd_cpp_release(http: httpx.AsyncClient, build: str) -> dict[str, Any]:
     found = pick_sd_cpp(await github(http, SD_CPP, f"releases/tags/{SD_TAG}"), build)
     if found is None:
-        raise EngineError(tr("в выпуске stable-diffusion.cpp {tag} нет сборки {build} для Windows", tag=SD_TAG,
-                             build=build))  # fmt: skip
+        raise EngineError(tr("в выпуске stable-diffusion.cpp {tag} нет сборки {build} для {system}", tag=SD_TAG,
+                             build=build, system="macOS" if build == "metal" else "Windows"))  # fmt: skip
     return found
 
 
-def sd_server_in(folder: Path) -> Path:
-    """sd-server.exe in an unpacked stable-diffusion.cpp build."""
-    found = next(iter(sorted(folder.rglob("sd-server.exe"), key=lambda p: len(p.parts))), None)
+def sd_program(build: str) -> str:
+    """sd-server as a build's archive names it: a Mac's (metal, M3.1) without `.exe`."""
+    return "sd-server" if build == "metal" else "sd-server.exe"
+
+
+def sd_server_in(folder: Path, build: str = "") -> Path:
+    """sd-server in an unpacked stable-diffusion.cpp build - the program of that build's system."""
+    program = sd_program(build)
+    found = next(iter(sorted(folder.rglob(program), key=lambda p: len(p.parts))), None)
     if found is None:
-        raise EngineError(tr("в {folder} нет sd-server.exe", folder=folder))
+        raise EngineError(tr("в {folder} нет {program}", folder=folder, program=program))
     return found
 
 
@@ -189,20 +228,26 @@ async def llama_cpp_release(http: httpx.AsyncClient, build: str, *, newest: bool
             return {**found, "checked": True}
     found = pick_llama_cpp(await github(http, LLAMA_CPP), build)
     if found is None:
-        raise EngineError(tr("в последних выпусках llama.cpp нет сборки {build} для Windows", build=build))
+        raise EngineError(tr("в последних выпусках llama.cpp нет сборки {build} для {system}", build=build,
+                             system=SYSTEM_NAME))  # fmt: skip
     return {**found, "checked": found["tag"] == LLAMA_TAG}
 
 
 async def llama_swap_release(http: httpx.AsyncClient) -> dict[str, Any]:
     found = pick_llama_swap(await github(http, LLAMA_SWAP, "releases/latest"))
     if found is None:
-        raise EngineError(tr("в последнем выпуске llama-swap нет архива для Windows"))
+        raise EngineError(tr("в последнем выпуске llama-swap нет архива для {system}", system=SYSTEM_NAME))
     return found
 
 
 def unpack(archive: Path, folder: Path) -> list[str]:
-    """The archive's files into the folder (blocking); a name that would leave the folder is refused."""
+    """The archive's files into the folder (blocking); a name that would leave the folder is refused. A Mac's tar.gz
+    (M2.3) - each file's bit to run kept, links among the libraries kept: one that leads out of the folder, a device
+    or another odd member is refused before anything is written. A zip made on Unix (sd.cpp's for a Mac, M3.1) keeps
+    its programs' bit to run off Windows - `zipfile` writes none."""
     folder.mkdir(parents=True, exist_ok=True)
+    if archive.name.endswith((".tar.gz", ".tgz")):
+        return _untar(archive, folder)
     root = folder.resolve()
     with zipfile.ZipFile(archive) as zf:
         for name in zf.namelist():
@@ -210,7 +255,34 @@ def unpack(archive: Path, folder: Path) -> list[str]:
             if not target.is_relative_to(root):
                 raise EngineError(tr("в архиве {archive} файл вне папки: {name}", archive=archive.name, name=name))
         zf.extractall(folder)
+        if os.name != "nt":
+            _keep_programs(zf, folder)
         return zf.namelist()
+
+
+def _keep_programs(zf: zipfile.ZipFile, folder: Path) -> None:
+    """A Unix maker's programs (its owner's bit to run) - the bit to run again; nothing else of the modes is taken."""
+    for member in zf.infolist():
+        mode = member.external_attr >> 16
+        if member.create_system == 3 and stat.S_ISREG(mode) and mode & stat.S_IXUSR:
+            path = folder / member.filename
+            path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _untar(archive: Path, folder: Path) -> list[str]:
+    try:
+        with tarfile.open(archive, "r:gz") as tf:
+            members = tf.getmembers()
+            for member in members:  # all judged first: nothing written from an archive that has a bad one
+                try:
+                    tarfile.data_filter(member, str(folder))
+                except tarfile.FilterError as exc:
+                    raise EngineError(tr("в архиве {archive} файл вне папки: {name}", archive=archive.name,
+                                         name=member.name)) from exc  # fmt: skip
+            tf.extractall(folder, filter="data")  # the owner's bits as they are: a program stays one to run
+    except (tarfile.TarError, EOFError) as exc:
+        raise EngineError(tr("архив {archive} не читается: {error}", archive=archive.name, error=exc)) from exc
+    return [m.name for m in members]
 
 
 def fetch(assets: list[dict[str, Any]], downloads: Path, folder: Path, *, report: Callable[[int, int], None],
@@ -235,7 +307,7 @@ def fetch(assets: list[dict[str, Any]], downloads: Path, folder: Path, *, report
 
 def running_build(server: Path) -> dict[str, str] | None:
     """Which llama.cpp build a llama-server is - its tag (b<number>, from its folder) and kind (by the libraries
-    beside it: CUDA 13 or 12, Vulkan, the processor's); None when it is not there."""
+    beside it: CUDA 13 or 12, Vulkan, the processor's; a Mac's with Metal, M2.3); None when it is not there."""
     if not server.is_file():
         return None
     tag = next((m.group(1) for part in reversed(server.parent.parts) if (m := re.match(r"^(b\d+)", part))), "")
@@ -244,6 +316,8 @@ def running_build(server: Path) -> dict[str, str] | None:
         build = "cuda-12" if any(re.match(r"(cudart|cublas)64_12", n) for n in names) else "cuda-13"
     elif any(n.startswith("ggml-vulkan") for n in names):
         build = "vulkan"
+    elif any(n.startswith("libggml-metal") for n in names):
+        build = "metal"
     else:
         build = "cpu"
     return {"tag": tag, "build": build}
@@ -280,10 +354,18 @@ def advice(server: Path | None) -> str:
 
 
 def server_in(folder: Path) -> Path:
-    """llama-server.exe in an unpacked build (at its top or one folder down)."""
-    found = next(iter(sorted(folder.rglob("llama-server.exe"), key=lambda p: len(p.parts))), None)
+    """llama-server in an unpacked build (at its top or one folder down: a Mac's archive keeps it in `llama-b…`)."""
+    found = next(iter(sorted((p for p in folder.rglob(SERVER) if p.is_file()), key=lambda p: len(p.parts))), None)
     if found is None:
-        raise EngineError(tr("в {folder} нет llama-server.exe", folder=folder))
+        raise EngineError(tr("в {folder} нет {program}", folder=folder, program=SERVER))
+    return found
+
+
+def swap_in(folder: Path) -> Path:
+    """llama-swap's program in its unpacked archive (at its top: goreleaser packs no folder)."""
+    found = next(iter(sorted((p for p in folder.rglob(SWAP) if p.is_file()), key=lambda p: len(p.parts))), None)
+    if found is None:
+        raise EngineError(tr("в архиве llama-swap нет {program} ({folder})", program=SWAP, folder=folder))
     return found
 
 

@@ -20,7 +20,7 @@ from PySide6.QtGui import QKeyEvent, QTextCursor, QTextDocument
 from app import palette
 from app.ui import completions, editor, finder, ghost, highlighter
 from common.paths import data_paths
-from tests.test_ui import FILES, FakeClient, app, qapp, sha, wait_until  # noqa: F401 - the app and qapp fixtures
+from tests.test_ui import FILES, FakeClient, app, items_below, qapp, sha, wait_until  # noqa: F401 - the app and qapp fixtures
 
 
 class Quick(QObject):
@@ -293,6 +293,11 @@ def test_the_editor_in_the_window(qapp):  # noqa: F811
 
         # the list under the cursor (14.5): the last line is `    p`; `ri` - the list, Tab puts `print` in
         body.setProperty("cursorPosition", len(body.property("text")))
+        if sys.platform == "darwin":  # ⌘Space is Spotlight's: the Control key itself asks for the list at one letter
+            key(Qt.Key.Key_Space, "", Qt.KeyboardModifier.MetaModifier)
+            wait_until(lambda: shown(quick, "completions") is not None)
+            key(Qt.Key.Key_Escape)
+            assert shown(quick, "completions") is None and body.property("text").endswith("\n    p")
         key(Qt.Key.Key_R, "r")
         key(Qt.Key.Key_I, "i")
         wait_until(lambda: shown(quick, "completions") is not None)
@@ -571,7 +576,10 @@ def test_find_and_replace_in_the_window(qapp):  # noqa: F811
         key(Qt.Key.Key_F3, "", Qt.KeyboardModifier.ShiftModifier)
         assert body.property("selectionStart") == 0
 
-        key(Qt.Key.Key_H, "", ctrl)  # replacing too
+        if sys.platform == "darwin":  # ⌘H hides AFO: a Mac's replacing is ⌥⌘F, as in Xcode
+            key(Qt.Key.Key_F, "", ctrl | Qt.KeyboardModifier.AltModifier)
+        else:
+            key(Qt.Key.Key_H, "", ctrl)  # replacing too
         replacement = pane.findChild(QQuickItem, "findReplacement")
         assert replacement.property("visible")
         QMetaObject.invokeMethod(replacement, "forceActiveFocus")
@@ -594,6 +602,74 @@ def test_find_and_replace_in_the_window(qapp):  # noqa: F811
         key(Qt.Key.Key_Return, "", ctrl)
         assert body.property("text") == "print('привет')\nprint('new')\n" and body.hasActiveFocus()
         assert app.client.edits[-1]["instruction"] == "hello"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's keys")
+def test_a_macs_find_and_replace_keys_in_the_window(qapp):  # noqa: F811
+    """The review of a Mac's window (Design.md, Д8.2; М8, М10, М11): a Mac's ⌘H hides AFO and its F3 is a media
+    key - the editor's replacing and its next and previous match had no key there, and the bar's hints said ⌘H and
+    Shift+F3. A Mac's keys are Xcode's: ⌥⌘F replaces, ⌘G and ⇧⌘G go to the next match and the one before - in the
+    bar and in the text, ⇧⌘G there not the window's «Агенты»; the hints say so."""
+    from PySide6.QtQuick import QQuickItem
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    mods = Qt.KeyboardModifier
+    cmd, shift = mods.ControlModifier, mods.ShiftModifier  # Qt's Control is a Mac's ⌘
+
+    def press(key, modifiers=mods.NoModifier) -> None:  # through the window's shortcuts, as a keyboard's key comes
+        QTest.keyClick(quick.window, key, modifiers)
+        for _ in range(20):
+            QApplication.processEvents()
+
+    def selected() -> tuple[int, int]:
+        return body.property("selectionStart"), body.property("selectionEnd")
+
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        window.requestActivate()
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py")
+        app.editor.open("p1", "src/app.py")
+        wait_until(lambda: app.editor.editing)
+        body = shown(quick, "editorText")
+        pane = shown(quick, "codeEditor")
+        bar = pane.findChild(QQuickItem, "findBar")
+        agents = window.findChild(QObject, "agentsSheet")
+        body.forceActiveFocus()
+        found = app.editor.finder
+
+        press(Qt.Key.Key_F, cmd | mods.AltModifier)  # ⌥⌘F: the bar with its replacement
+        assert bar.property("visible") and found.replacing, "⌥⌘F did not open replacing"
+        assert pane.findChild(QQuickItem, "findQuery").hasActiveFocus()
+        for char in "print":
+            press(getattr(Qt.Key, f"Key_{char.upper()}"))
+        wait_until(lambda: found.ready and selected() == (0, 5))
+        press(Qt.Key.Key_G, cmd)  # ⌘G: the next one
+        assert selected() == (12, 17), "⌘G did not go to the next match"
+        press(Qt.Key.Key_G, cmd | shift)  # ⇧⌘G: the one before - not «Агенты»
+        assert selected() == (0, 5) and not agents.property("visible")
+        body.forceActiveFocus()  # in the text, the bar open: the same keys
+        press(Qt.Key.Key_G, cmd)
+        assert selected() == (12, 17) and body.hasActiveFocus()
+        press(Qt.Key.Key_G, cmd | shift)
+        assert selected() == (0, 5) and not agents.property("visible")
+        tips = {str(i.property("tip")) for i in items_below(bar) if i.property("tip")}
+        assert {"Замена (⌥⌘F)", "Предыдущее (⇧⌘G)", "Следующее (⌘G)"} <= tips, tips
+        press(Qt.Key.Key_Escape)
+        assert not bar.property("visible") and body.hasActiveFocus()
+        press(Qt.Key.Key_G, cmd | shift)  # the bar closed: ⇧⌘G is the window's again
+        assert agents.property("visible")
         assert quick.warnings == []
     finally:
         quick.close()
@@ -925,6 +1001,7 @@ def test_the_models_grey_text(app, monkeypatch):  # noqa: F811
     grey.typed(APP, tabs[APP].characterCount() - 1, "")
     wait_until(lambda: client.completions[count]["stopped"] and not app.bg.busy)
     client.complete_delay = 0.0
+    quiet()  # that key set the pause going again: its request comes and goes before the counting below
 
     client.complete_paused = ("not_loaded", "Дописывание на паузе: модель не загружена рядом с моделью чата")
     typing(" ")

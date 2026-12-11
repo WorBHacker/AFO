@@ -16,7 +16,8 @@ import time
 
 import psutil
 
-from hub import chat, fit, goals, judge, sandbox
+from common.i18n import tr
+from hub import chat, fit, goals, gpu_card, judge, sandbox
 from hub.auth import create_client
 from hub.claude_code import ClaudeCodeProvider
 from hub.gateway import ProviderError
@@ -1560,7 +1561,7 @@ def test_work_without_the_person_waits_between_its_requests_while_their_local_ch
             if event["type"] in ("chat.loading", "chat.done") and event["payload"]["conversation_id"] == run_id:
                 said = event["payload"].get("text", "")
                 break
-        assert said == "видеокарта отвечает в вашем чате — продолжу после его ответа"
+        assert said == tr(gpu_card.PERSON_WORDS)  # a Mac's: «графика чипа отвечает…» (M3.1)
     time.sleep(1.0)
     assert worker.calls == []  # the old code: its request went at once, beside the person's
     talk.gate.set()

@@ -6,9 +6,12 @@ such a model takes its config entry away and never its file."""
 import json
 import os
 import struct
+import sys
 import threading
 import time
 from pathlib import Path
+
+import pytest
 
 from common import gguf
 from hub import llama_config as lc
@@ -62,6 +65,30 @@ def test_a_link_to_another_folder_is_not_followed(tmp_path):
     put(root / "models" / "One-Q4_K_M.gguf", tiny_gguf(120_000))
     folder_link(root / "models", root / "link")  # the same folder once more, by a link
     assert [m["name"] for m in model_scan.scan([root], min_bytes=50_000)] == ["One-Q4_K_M"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's disks: its home folder and /Volumes")
+def test_a_macs_search_goes_through_its_home_folder_and_its_other_disks(tmp_path, monkeypatch):
+    """M2.4 (the live check): a Mac has no drive letters - the search went through nothing, only Ollama's models were
+    found. A Mac's: its home folder (LM Studio's `~/.lmstudio`, Downloads, own folders) and each other disk in
+    /Volumes - not the boot disk's link there (it is `/`), not Time Machine's; in the home folder other programs'
+    data is passed by - Library (macOS guards their containers and would ask), Photos, Music, TV, the Trash."""
+    home, volumes = tmp_path / "home", tmp_path / "Volumes"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(model_scan, "VOLUMES", volumes)
+    put(home / ".lmstudio" / "models" / "lmstudio-community" / "Qwen3-8B-GGUF" / "Qwen3-8B-Q4_K_M.gguf",
+        tiny_gguf(120_000))  # fmt: skip
+    put(home / "Downloads" / "gemma-3-4b-it-Q4_K_M.gguf", tiny_gguf(110_000))
+    put(home / "work" / "Library" / "Own-Q4_K_M.gguf", tiny_gguf(110_000))  # a folder of their own named so: looked at
+    for skipped in ("Library/Containers/app", "Pictures/Photos Library.photoslibrary", "Music", "Movies", ".Trash"):
+        put(home / skipped / "Hidden-Q4_K_M.gguf", tiny_gguf(110_000))
+    put(volumes / "External" / "models" / "Big-Q8_0.gguf", tiny_gguf(100_000))
+    put(tmp_path / "boot" / "Boot-Q4_K_M.gguf", tiny_gguf(100_000))
+    folder_link(tmp_path / "boot", volumes / "Macintosh HD")  # the boot disk's own entry: a link to `/`
+    put(volumes / ".timemachine" / "snapshot" / "Old-Q4_K_M.gguf", tiny_gguf(100_000))
+    assert model_scan.default_roots() == [home, volumes / "External"]
+    found = model_scan.scan(model_scan.default_roots(), min_bytes=50_000, skip=model_scan.skipped())
+    assert [m["name"] for m in found] == ["Big-Q8_0", "gemma-3-4b-it-Q4_K_M", "Own-Q4_K_M", "Qwen3-8B-Q4_K_M"]
 
 
 def _text(text: str) -> bytes:

@@ -642,7 +642,7 @@ class Scheduler:
                 self._anew.add(key)
                 log.info("schedules: %s is another folder now, watched anew", folder)
             if self._observer is None:
-                self._observer = observer()
+                self._observer = observer(history=False)  # (a Mac) a file there before is not new
                 self._observer.daemon = True
                 self._observer.start()
             handler = Handler(tuple(sorted(patterns)))

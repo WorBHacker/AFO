@@ -10,11 +10,12 @@ and the wizard stays closed; once the engine is in, the wizard opens at «Пер
 from __future__ import annotations
 
 import contextlib
+import sys
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 
 from ..hub_client import HubError
 from .install_view import gb, verdict_of
@@ -34,11 +35,16 @@ OFFERED = "setup/modelOffered"  # the wizard opened at «Первая модел
 def card_rows(cards: list[dict[str, Any]]) -> list[str]:
     out = []
     for c in cards:
-        if c.get("vram_gib"):
+        if c.get("unified"):  # a Mac's chip (M2.1): the RAM is its memory, Metal lets the models have a part of it
+            memory = tr("{ram} ГБ общей памяти, моделям — до {gib} ГБ", ram=decimal(f"{c['ram_gib']:g}"),
+                        gib=decimal(f"{c['vram_gib']:g}"))  # fmt: skip
+        elif c.get("vram_gib"):
             memory = tr("{gib} ГБ видеопамяти", gib=f"{c['vram_gib']:g}".replace(".", ","))
         else:
             memory = tr("память общая с ОЗУ")
         out.append(f"{c['name']} — {memory}")
+    if not out and sys.platform == "darwin":  # a Mac with no Metal (a virtual one): its chip's graphics in its words
+        return [tr("Графика чипа не найдена")]
     return out or [tr("Видеокарта не найдена")]
 
 

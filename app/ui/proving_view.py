@@ -128,7 +128,12 @@ class ProvingView(QObject):
             if not model.get("enabled", True):
                 continue
             local = model.get("locality") == "local"
-            note = tr("локальная: по очереди на видеокарте") if local else tr("облачная: платная")
+            on = (
+                tr("локальная: по очереди на графике чипа")
+                if self.app.status.get("unified")
+                else tr("локальная: по очереди на видеокарте")
+            )  # a Mac's chip (M2.3)
+            note = on if local else tr("облачная: платная")
             if model.get("provider") == "claude-code":
                 note = tr("подписка Claude Code: тратит её лимиты, цена не считается")
             out.append({"id": model_id, "name": model.get("name") or model_id, "chosen": model_id in self._models,

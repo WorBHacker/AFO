@@ -12,6 +12,7 @@
 What it was asked is a line of $FAKE_ENHANCE_LOG (JSON). $FAKE_ENHANCE_SLOW - seconds it waits first (to be stopped);
 $FAKE_ENHANCE_FAIL - «oom»: sd-cli's words for a card too small, exit 1; anything else: those words, exit 1.
 $FAKE_ENHANCE_CHILD - a file: before it waits it starts a process of its own that waits as long, its pid written there.
+A Mac's programs (M3.3) are the same without «.exe».
 """
 
 import json
@@ -55,7 +56,7 @@ def main():
         else:
             print(failing)
         sys.exit(1)
-    if name == "rife-ncnn-vulkan.exe":
+    if name.removesuffix(".exe") == "rife-ncnn-vulkan":
         source, target, count = Path(value(args, "-i")), Path(value(args, "-o")), int(value(args, "-n"))
         if not Path(value(args, "-m")).is_dir():
             print("rife model not found")
@@ -64,7 +65,7 @@ def main():
         for k in range(count):
             at = frames[min(k * len(frames) // count, len(frames) - 1)]
             shutil.copyfile(at, target / (value(args, "-f") % (k + 1)))
-    elif name == "realesrgan-ncnn-vulkan.exe":
+    elif name.removesuffix(".exe") == "realesrgan-ncnn-vulkan":
         source, target = Path(value(args, "-i")), Path(value(args, "-o"))
         if not Path("models", value(args, "-n") + ".param").is_file():
             print("model not found")

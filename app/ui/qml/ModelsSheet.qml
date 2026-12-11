@@ -665,8 +665,11 @@ SettingsPage {
             SettingRow {
                 visible: ModelSetup.launch.editable === true
                 title: qsTr("Заготовка запуска")
-                hint: qsTr("Больше памяти разговора — больше видеопамяти")
-                more: qsTr("Быстрее — модель помнит последние ~16 тыс. токенов разговора; Баланс — ~32 тыс.; Качественнее — до ~64 тыс. и кэш без сжатия, но больше видеопамяти. На видеокарту ляжет столько модели, сколько поместится. Ниже — точные настройки и оценка, поместится ли.")
+                // a Mac's chip (M2.2): its graphics, in the shared memory
+                hint: ModelSetup.launch.unified ? qsTr("Больше памяти разговора — больше общей памяти")
+                                                : qsTr("Больше памяти разговора — больше видеопамяти")
+                more: ModelSetup.launch.unified ? qsTr("Быстрее — модель помнит последние ~16 тыс. токенов разговора; Баланс — ~32 тыс.; Качественнее — до ~64 тыс. и кэш без сжатия, но больше памяти. На графику чипа ляжет столько модели, сколько поместится. Ниже — точные настройки и оценка, поместится ли.")
+                                                : qsTr("Быстрее — модель помнит последние ~16 тыс. токенов разговора; Баланс — ~32 тыс.; Качественнее — до ~64 тыс. и кэш без сжатия, но больше видеопамяти. На видеокарту ляжет столько модели, сколько поместится. Ниже — точные настройки и оценка, поместится ли.")
                 Segmented {
                     objectName: "launchPreset"
                     options: [{ id: "fast", name: qsTr("Быстрее") }, { id: "balanced", name: qsTr("Баланс") },
@@ -710,7 +713,7 @@ SettingsPage {
             SettingRow {
                 visible: ModelSetup.launch.editable === true
                 title: "Flash attention"
-                hint: qsTr("Ускоряет ответ и бережёт видеопамять")
+                hint: ModelSetup.launch.unified ? qsTr("Ускоряет ответ и бережёт память") : qsTr("Ускоряет ответ и бережёт видеопамять")
                 Segmented {
                     objectName: "launchFlash"
                     options: [{ id: "on", name: qsTr("вкл") }, { id: "off", name: qsTr("выкл") }, { id: "auto", name: qsTr("авто") }]
@@ -720,8 +723,8 @@ SettingsPage {
             }
             SettingRow {
                 visible: ModelSetup.launch.editable === true
-                title: qsTr("Слои на видеокарте")
-                hint: qsTr("Сколько модели держать в видеопамяти")
+                title: ModelSetup.launch.unified ? qsTr("Слои на графике") : qsTr("Слои на видеокарте")
+                hint: ModelSetup.launch.unified ? qsTr("Сколько модели держать на графике чипа") : qsTr("Сколько модели держать в видеопамяти")
                 Row {
                     spacing: Theme.gap.md
                     Segmented {
@@ -744,7 +747,7 @@ SettingsPage {
             SettingRow {
                 visible: ModelSetup.launch.editable === true
                 title: qsTr("Сжатие KV-кэша")
-                hint: qsTr("Сильнее — меньше видеопамяти на разговор")
+                hint: ModelSetup.launch.unified ? qsTr("Сильнее — меньше памяти на разговор") : qsTr("Сильнее — меньше видеопамяти на разговор")
                 Segmented {
                     objectName: "launchCache"
                     options: ModelSetup.cacheChoices
@@ -753,10 +756,11 @@ SettingsPage {
                 }
             }
             // a Mixture-of-Experts model's experts (44.5): on the card, those of the first N layers in RAM, or all in
-            // RAM with a cache of them on the card
+            // RAM with a cache of them on the card; not on a Mac's chip (M2.2) - the RAM is its graphics' memory too
             SettingRow {
                 objectName: "launchExperts"
                 visible: ModelSetup.launch.editable === true && ModelSetup.launchDraft.moe_mode !== undefined
+                         && !ModelSetup.launch.unified
                 title: qsTr("Эксперты MoE")
                 hint: qsTr("Где лежат эксперты модели")
                 below: true

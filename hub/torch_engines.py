@@ -44,6 +44,13 @@ The engines (`ENGINES`):
 
 Two engines put in or taken off at once (58.2): what they share - uv, its Python, PyTorch in uv's cache - is made by
 one at a time (`_SHARED`), and the last one taken off leaves the shared folder to an engine still being put in.
+
+A Mac (M3.3): uv's build for macOS arm64 (a tar.gz), python-build-standalone's Python for it (bin/python3, an
+environment's in bin/), PyTorch 2.8.0 and torchvision 0.23.0 - PyPI's wheels for macOS arm64, the same versions; the
+engine computes on the chip (MPS) - what MPS lacks goes to the processor (`PYTORCH_ENABLE_MPS_FALLBACK`). Only SAM 2.1
+works there (`mac`, from its `card_gib` of the chip's memory): the others want CUDA - refused in words, by the
+machine's data (`unified`), before their licence is asked and anything is fetched. What AFO starts there runs in a
+session of its own - its «Стоп» ends the session; the job measures no memory there (it is no limit here).
 """
 
 from __future__ import annotations
@@ -56,6 +63,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -71,12 +79,20 @@ from . import engines, hf, winjob
 from .engines import EngineError
 
 SOURCES_ENV = "LOCALCHAT_ENGINE_FILES"  # tests point it at a stand-in: <it>/<host>/<path>
-UV = {"url": "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-x86_64-pc-windows-msvc.zip",
-      "name": "uv-x86_64-pc-windows-msvc.zip", "size": 15567875,
-      "sha256": "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb"}  # fmt: skip
+MAC = sys.platform == "darwin"
+WINDOWS_UV = {"url": "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-x86_64-pc-windows-msvc.zip",
+              "name": "uv-x86_64-pc-windows-msvc.zip", "size": 15567875,
+              "sha256": "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb"}  # fmt: skip
+MAC_UV = {"url": "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-aarch64-apple-darwin.tar.gz",
+          "name": "uv-aarch64-apple-darwin.tar.gz", "size": 14554974,
+          "sha256": "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca"}  # fmt: skip
+UV = MAC_UV if MAC else WINDOWS_UV
+UV_PROGRAM = "uv" if MAC else "uv.exe"
 PYTHON = "3.10.22"  # python-build-standalone, as uv 0.13.9 has it (56.1)
-PYTHON_SIZE = 22020096  # what uv fetches of it (56.1: 21.0 MiB)
-TORCH = (
+# what uv fetches of it (56.1: 21.0 MiB; M3.3: macOS arm64's, install_only_stripped of 2026-10-09)
+PYTHON_SIZE = 25748717 if MAC else 22020096
+PYTHON_PROGRAM = Path("bin", "python3") if MAC else Path("python.exe")  # in its folder under <uv's Pythons>
+WINDOWS_TORCH = (
     {"name": "torch", "size": 3461427674,
      "url": "https://download-r2.pytorch.org/whl/cu128/torch-2.8.0%2Bcu128-cp310-cp310-win_amd64.whl",
      "sha256": "43938e9a174c90e5eb9e906532b2f1e21532bbfa5a61b65193b4f54714d34f9e"},
@@ -84,12 +100,25 @@ TORCH = (
      "url": "https://download-r2.pytorch.org/whl/cu128/torchvision-0.23.0%2Bcu128-cp310-cp310-win_amd64.whl",
      "sha256": "8ec6f2281ef5d52471b01b99eb04243d0c2cccb1972ba43217085025fe5a6c3f"},
 )  # fmt: skip
+MAC_TORCH = (  # (M3.3) PyPI's: MPS is in PyTorch's own wheel for macOS
+    {"name": "torch", "size": 73611154,
+     "url": "https://files.pythonhosted.org/packages/ef/d6/e6d4c57e61c2b2175d3aafbfb779926a2cfd7c32eeda7c543925dceec923/"
+            "torch-2.8.0-cp310-none-macosx_11_0_arm64.whl",
+     "sha256": "a3f16a58a9a800f589b26d47ee15aca3acf065546137fc2af039876135f4c760"},
+    {"name": "torchvision", "size": 1856885,
+     "url": "https://files.pythonhosted.org/packages/4d/49/5ad5c3ff4920be0adee9eb4339b4fb3b023a0fc55b9ed8dbc73df92946b8/"
+            "torchvision-0.23.0-cp310-cp310-macosx_11_0_arm64.whl",
+     "sha256": "7266871daca00ad46d1c073e55d972179d12a58fa5c9adec9a3db9bbed71284a"},
+)  # fmt: skip
+TORCH = MAC_TORCH if MAC else WINDOWS_TORCH
 # what PyTorch takes, as 56.1 had it - the same on every computer; setuptools and wheel: an engine's code is built here
 TORCH_PINS = ("filelock==4.1.0", "fsspec==2026.9.0", "jinja2==3.1.6", "markupsafe==3.0.3", "mpmath==1.3.0",
               "networkx==3.4.2", "numpy==2.2.6", "pillow==12.3.0", "sympy==1.14.0", "typing-extensions==4.16.0",
               "setuptools==84.2.1", "wheel==0.48.0")  # fmt: skip
 LIBRARIES_SIZE = 40 << 20  # ≈ what those libraries and an engine's own come to from PyPI (56.1)
-TORCH_DISK = int(7.05 * 2**30)  # an environment with PyTorch on the disk (56.1: 7.01 GiB) - once, in the uv cache
+# an environment with PyTorch on the disk (56.1: 7.01 GiB) - once, in the uv cache; (M3.3) a Mac's - without CUDA's
+# libraries (M3.4 live: the uv cache with SAM 2.1's libraries - 0.50 GiB)
+TORCH_DISK = int(0.55 * 2**30) if MAC else int(7.05 * 2**30)
 BASE_DISK = 100 << 20  # uv and its Python (56.1: 0.03 + 0.06 GiB)
 SCRIPTS = Path(__file__).with_name("torch_scripts")  # what an engine runs: AFO's own, in the engine's Python
 # (58) what diffusers and transformers take, as 58.1 had it (uv pip freeze), but PyTorch's own (TORCH_PINS) - the
@@ -106,8 +135,9 @@ RECAM_COMMIT = "fcf98bc86e876bb534518cd99e8a65b282f0f16e"  # (59) ReCamMaster's 
 ENGINES: dict[str, dict[str, Any]] = {
     "select": {
         "name": N_("Выделение предмета"),
-        "about": N_("SAM 2.1: предмет на всём ролике по одному щелчку — видеокарта NVIDIA от 8 ГБ"),
-        "licence": "Apache-2.0", "card_gib": 8.0, "script": "select.py",
+        "about": N_("SAM 2.1: предмет на всём ролике по одному щелчку — на графике чипа Mac") if MAC else N_(
+            "SAM 2.1: предмет на всём ролике по одному щелчку — видеокарта NVIDIA от 8 ГБ"),
+        "licence": "Apache-2.0", "card_gib": 8.0, "script": "select.py", "mac": True,
         "code": {"package": "sam-2", "size": 55952852, "disk": 250 << 20,
                  "url": "https://github.com/facebookresearch/sam2/archive/2b90b9f5ceec907a1c18123530e92e794ad901a4.zip",
                  "sha256": "fe93082a71a885a427894b1eab76341768781b6b58a298a0717e03862097d137"},
@@ -270,7 +300,14 @@ UV_TIMEOUT_S = 3600.0  # PyTorch's 3.5 GB over a slow line
 CHECK_TIMEOUT_S = 600.0  # the first import of PyTorch reads its 7 GB
 RUN_TIMEOUT_S = 3600.0
 JOB_MEMORY = 1 << 40  # the job is for «Стоп», not for a limit: an engine takes what its video needs
-OUT_OF_CARD = ("CUDA out of memory", "OutOfMemoryError")  # PyTorch's words when the card is too small
+# PyTorch's words when the card is too small; (M3.3) a Mac's chip - MPS's
+OUT_OF_CARD = ("CUDA out of memory", "OutOfMemoryError", "MPS backend out of memory")
+CARD_SHORT = N_("не хватило памяти видеокарты — закройте программы, которые её занимают, или возьмите ролик короче или "
+                "меньше")  # fmt: skip
+CHIP_SHORT = N_("не хватило памяти графике чипа — закройте программы, которые занимают память, или возьмите ролик "
+                "короче или меньше")  # fmt: skip
+MAC_NO = N_("на Mac — нет: только с видеокартой NVIDIA")  # (M3.3) an engine that wants CUDA, on a Mac's chip
+MAC_SMALL = N_("на этом Mac мало памяти: нужно от {gib} ГБ для графики чипа")
 LOOK_S = 0.5  # how often what the disk took is told while uv works
 SCRATCH = "tmp"  # (56.6) where uv's and an engine's temporary files go - a folder a run, gone after it
 DROPPED = {"PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "VIRTUAL_ENV", "CONDA_PREFIX", "PIP_REQUIRE_VIRTUALENV"}
@@ -295,11 +332,11 @@ def source(url: str) -> str:
 
 
 def uv_exe(base: Path) -> Path:
-    return base / "uv" / "uv.exe"
+    return base / "uv" / UV_PROGRAM
 
 
 def python_here(base: Path) -> bool:
-    return any((found / "python.exe").is_file() for found in (base / "python").glob(f"cpython-{PYTHON}-*"))
+    return any((found / PYTHON_PROGRAM).is_file() for found in (base / "python").glob(f"cpython-{PYTHON}-*"))
 
 
 def engine_dir(base: Path, engine: str) -> Path:
@@ -307,6 +344,8 @@ def engine_dir(base: Path, engine: str) -> Path:
 
 
 def python_of(base: Path, engine: str) -> Path:
+    if MAC:  # (M3.3) a POSIX environment
+        return engine_dir(base, engine) / "env" / "bin" / "python"
     return engine_dir(base, engine) / "env" / "Scripts" / "python.exe"
 
 
@@ -499,8 +538,13 @@ def measured(base: Path, engine: str) -> int:
 
 
 def usable(engine: str, machine: dict[str, Any]) -> str:
-    """Why the engine cannot work on this computer, in words; '' - it can. PyTorch here is CUDA's: an NVIDIA card."""
+    """Why the engine cannot work on this computer, in words; '' - it can. PyTorch here is CUDA's: an NVIDIA card;
+    (M3.3) a Mac's chip (`unified`) - MPS: only an engine that works there (`mac`), in the chip's memory."""
     need = ENGINES[engine]["card_gib"]
+    if machine.get("unified"):
+        if not ENGINES[engine].get("mac"):
+            return tr(MAC_NO)
+        return tr(MAC_SMALL, gib=round(need)) if float(machine.get("memory_gib") or 0) < need else ""
     if machine.get("build") != "cuda12" or float(machine.get("memory_gib") or 0) < need:
         return tr("нужна видеокарта NVIDIA от {gib} ГБ", gib=round(need))
     return ""
@@ -529,9 +573,10 @@ def uv_env(base: Path, add: dict[str, str] | None = None) -> dict[str, str]:
 def engine_env(base: Path, engine: str) -> dict[str, str]:
     """An engine's run: its caches in its folder, nothing fetched (its weights lie in AFO's), UTF-8."""
     place = home_of(base, engine)
+    mps = {"PYTORCH_ENABLE_MPS_FALLBACK": "1"} if MAC else {}  # (M3.3) what MPS lacks - on the processor
     return _env({"HF_HOME": str(place / "hf"), "TORCH_HOME": str(place / "torch"), "XDG_CACHE_HOME": str(place),
                  "MPLCONFIGDIR": str(place / "matplotlib"), "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-                 "PYTHONNOUSERSITE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})  # fmt: skip
+                 "PYTHONNOUSERSITE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", **mps})  # fmt: skip
 
 
 def _tail(text: str) -> str:
@@ -557,10 +602,13 @@ def _once(args: list[str], *, env: dict[str, str], cwd: Path, cancel: threading.
           failed: str, name: str, short: tuple[str, ...]) -> str:  # fmt: skip
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     began = time.monotonic()
-    with tempfile.TemporaryFile() as said, winjob.Job(JOB_MEMORY) as job:  # a file, not a pipe: nothing reads one
+    # (M3.3) elsewhere than Windows the job is the program's own session - it measures no memory there
+    memory = JOB_MEMORY if os.name == "nt" else None
+    with tempfile.TemporaryFile() as said, winjob.Job(memory) as job:  # a file, not a pipe: nothing reads one
         try:
             process = subprocess.Popen(args, stdout=said, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                       cwd=str(cwd), env=env, creationflags=flags)  # fmt: skip
+                                       cwd=str(cwd), env=env, creationflags=flags,
+                                       start_new_session=os.name != "nt")  # fmt: skip
         except OSError as exc:
             raise EngineError(tr(failed, name=name, said=exc)) from exc
         try:
@@ -582,8 +630,7 @@ def _once(args: list[str], *, env: dict[str, str], cwd: Path, cancel: threading.
         text = said.read().decode("utf-8", "replace")
     if process.returncode != 0:
         if any(word in text for word in short):
-            raise EngineError(tr("не хватило памяти видеокарты — закройте программы, которые её занимают, или "
-                                 "возьмите ролик короче или меньше"))  # fmt: skip
+            raise EngineError(tr(CHIP_SHORT if MAC else CARD_SHORT))
         raise EngineError(tr(failed, name=name, said=_tail(text) or process.returncode))
     return text
 
@@ -614,7 +661,7 @@ def _uv(base: Path, args: list[str], cancel: threading.Event, *, add: dict[str, 
 
 
 def _fetch_uv(base: Path, cancel: threading.Event, report: Callable[[int], None]) -> None:
-    """uv's archive (sha256 checked), of it only uv.exe - put in whole."""
+    """uv's archive (sha256 checked), of it only uv.exe - put in whole; (M3.3) a Mac's tar.gz - uv, ready to run."""
     downloads = base / "downloads"
     downloads.mkdir(parents=True, exist_ok=True)
     archive = downloads / UV["name"]
@@ -623,11 +670,21 @@ def _fetch_uv(base: Path, cancel: threading.Event, report: Callable[[int], None]
     part = base / "uv.part"
     engines.remove_tree(part)
     part.mkdir(parents=True)
-    with zipfile.ZipFile(archive) as zf:
-        name = next((n for n in zf.namelist() if n.rsplit("/", 1)[-1] == "uv.exe"), None)
-        if name is None:
-            raise EngineError(tr("в архиве {archive} нет uv.exe", archive=UV["name"]))
-        (part / "uv.exe").write_bytes(zf.read(name))
+    if archive.name.endswith(".tar.gz"):
+        with tarfile.open(archive, "r:gz") as tf:  # only its one file is read: no name of it is written
+            member = next((m for m in tf.getmembers() if m.isfile() and m.name.rsplit("/", 1)[-1] == UV_PROGRAM),
+                          None)  # fmt: skip
+            read = tf.extractfile(member) if member is not None else None
+            if read is None:
+                raise EngineError(tr("в архиве {archive} нет {program}", archive=UV["name"], program=UV_PROGRAM))
+            (part / UV_PROGRAM).write_bytes(read.read())
+        (part / UV_PROGRAM).chmod(0o755)
+    else:
+        with zipfile.ZipFile(archive) as zf:
+            name = next((n for n in zf.namelist() if n.rsplit("/", 1)[-1] == UV_PROGRAM), None)
+            if name is None:
+                raise EngineError(tr("в архиве {archive} нет {program}", archive=UV["name"], program=UV_PROGRAM))
+            (part / UV_PROGRAM).write_bytes(zf.read(name))
     engines.remove_tree(base / "uv")
     part.replace(base / "uv")
 

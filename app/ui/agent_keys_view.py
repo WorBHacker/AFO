@@ -5,6 +5,7 @@ the connections' password (the ticket the Connections sheet holds); a key never 
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -80,6 +81,8 @@ class AgentKeys(QObject):
             the answer's `name`, else its last key - the hub writes the one just saved last."""
             listed = data.get("keys") or [{}]
             kept = data.get("name") or listed[-1].get("name") or name
+            if data.get("kept") is False and sys.platform == "darwin":  # a Mac's store is the Keychain (M1.6)
+                return tr("Ключ «{name}» работает до перезапуска хаба: Связка ключей недоступна", name=kept)
             if data.get("kept") is False:  # (ВО115) Windows' store did not open: the hub holds it in memory
                 return tr("Ключ «{name}» работает до перезапуска хаба: хранилище паролей Windows недоступно", name=kept)
             return tr("Ключ «{name}» сохранён в хабе", name=kept)

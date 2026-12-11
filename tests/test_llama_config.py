@@ -9,6 +9,7 @@ import json
 import os
 import random
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -632,6 +633,13 @@ LOGS = {
     "0.01.100.000 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9000.00 MiB on device 0: cudaMalloc "
     "failed: out of memory\n"
     "0.01.100.100 E llama_model_load: error loading model: unable to allocate CUDA0 buffer\n",
+    # M2.3: a Mac's - the model loaded, the graphics' work did not get its memory (Metal's words)
+    "metal": "0.00.002.028 I srv  llama_server: initializing ...\n"
+    "0.02.000.000 E ggml_metal_synchronize: error: command buffer 0 failed with status 5\n"
+    "0.02.000.001 E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)\n",
+    "metal_load": "0.00.002.028 I srv  llama_server: initializing ...\n"
+    "0.01.100.000 E ggml_metal_buffer_init: error: failed to allocate buffer, size = 9000.00 MiB\n"
+    "0.01.100.100 E llama_model_load: error loading model: unable to allocate MTL0 buffer\n",
 }
 
 
@@ -651,6 +659,10 @@ def test_why_a_model_did_not_start_in_llama_cpps_own_words(hub, monkeypatch):
     assert lc.cause("0.00.002.028 I srv  llama_server: initializing ...\n") == ""
     assert lc.hopeless(lc.cause(LOGS["file"])) and lc.hopeless(LOGS["flag"]) and lc.hopeless(LOGS["cache"])
     assert not lc.hopeless(lc.cause(LOGS["memory"]))  # a smaller context may fit
+    metal = lc.cause(LOGS["metal"])  # M2.3: Metal's words for it, at the model's work and at its load
+    assert metal == "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+    assert not lc.hopeless(metal)
+    assert lc.cause(LOGS["metal_load"]).startswith("ggml_metal_buffer_init: error: failed to allocate buffer")
 
     monkeypatch.setattr(lc, "LOG_READ_S", 0.3)
     url = hub.app.state.settings.llama_swap_url
@@ -1445,8 +1457,8 @@ def the_program_gets(text, model_id):
     command = " ".join(kept)
     for name, value in lc.macros(text).items():
         command = command.replace(f"${{{name}}}", value)
-    if os.name != "nt":  # llama-swap on a Mac splits it as a POSIX shell; the hub reads it as Windows does - M2.3
-        pytest.skip("how llama-swap splits a command on a Mac: the macOS plan, M2.3")
+    if os.name != "nt":  # M2.3: llama-swap on a Mac - shlex.Posix.Split (internal/config/commands.go), a POSIX shell's
+        return shlex.split(command)  # words: quotes and `\` as sh takes them, `'` a quote too
     return windows_words(command)
 
 

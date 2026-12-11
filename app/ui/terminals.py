@@ -42,6 +42,7 @@ ALT = Qt.KeyboardModifier.AltModifier.value
 SHIFT = Qt.KeyboardModifier.ShiftModifier.value
 # the window's own panels (Ctrl+K, Ctrl+J, Ctrl+`, Ctrl+1, Ctrl+2, Ctrl+,, Ctrl+B - ⌘ on a Mac): never the terminal's
 WINDOW_KEYS = frozenset(k.value for k in (K.Key_K, K.Key_J, K.Key_QuoteLeft, K.Key_1, K.Key_2, K.Key_Comma, K.Key_B))
+TERMINAL_KEYS = frozenset((K.Key_QuoteLeft.value, K.Key_AsciiTilde.value))  # a Mac's ⌃` and ⌃⇧`: the panel, a new one
 ARROWS = {K.Key_Up.value: "A", K.Key_Down.value: "B", K.Key_Right.value: "C", K.Key_Left.value: "D"}
 HOME_END = {K.Key_Home.value: "H", K.Key_End.value: "F"}
 TILDE = {
@@ -63,7 +64,10 @@ def console_modifiers(modifiers: int, *, mac: bool) -> int:
 
 def window_keeps(key: int, modifiers: int, *, mac: bool) -> bool:
     """Is the key the window's, not the terminal's: the window's panels' shortcuts; on a Mac every Cmd key - Cmd+Q
-    quits AFO rather than being typed into the shell - but Cmd+V, which pastes into the terminal."""
+    quits AFO rather than being typed into the shell - but Cmd+V, which pastes into the terminal; there also the
+    terminals' own ⌃` and ⌃⇧` (a Mac's Cmd+` is the system's; with Shift the key comes as ~)."""
+    if mac and modifiers & META and key in TERMINAL_KEYS:
+        return True
     if not modifiers & CTRL:
         return False
     return key != K.Key_V.value if mac else key in WINDOW_KEYS

@@ -187,21 +187,28 @@ def status_text(status: dict[str, Any] | None) -> str:
     parts = []
     gpu = status.get("gpu")
     if gpu:
-        line = tr(
-            "VRAM {used:.1f}/{total:.1f} ГБ", used=gpu["vram_used_mib"] / 1024, total=gpu["vram_total_mib"] / 1024
-        )
+        used, total = gpu["vram_used_mib"] / 1024, gpu["vram_total_mib"] / 1024
+        # a Mac's chip (M2.1): its graphics holds what Metal lets it of the RAM - no memory of its own
+        line = tr("GPU {used:.1f}/{total:.1f} ГБ", used=used, total=total) if gpu.get("unified") else tr(
+            "VRAM {used:.1f}/{total:.1f} ГБ", used=used, total=total)  # fmt: skip
         if gpu.get("util_pct") is not None:
             line += f" · {gpu['util_pct']}%"
         if gpu.get("temp_c") is not None:
             line += f" · {gpu['temp_c']}°C"
         parts.append(line)
     memory = status.get("memory")
-    if memory:
+    if memory and "commit_limit_gib" in memory:
         parts.append(
             # tenths: whole numbers showed 63/63 - "full" - for 62.5 of 63.4
             tr("ОЗУ {used:.1f}/{total:.1f} ГБ, выделено {committed:.0f}/{limit:.0f} ГБ", used=memory["ram_used_gib"],
                total=memory["ram_total_gib"], committed=memory["commit_used_gib"], limit=memory["commit_limit_gib"])
         )  # fmt: skip
+    elif memory:  # a Mac (M2.1): no commit limit - its swap grows itself; said when there is one
+        used, total, swap = memory["ram_used_gib"], memory["ram_total_gib"], memory.get("swap_used_gib") or 0.0
+        if swap >= 0.05:
+            parts.append(tr("ОЗУ {used:.1f}/{total:.1f} ГБ, подкачка {swap:.1f} ГБ", used=used, total=total, swap=swap))
+        else:
+            parts.append(tr("ОЗУ {used:.1f}/{total:.1f} ГБ", used=used, total=total))
     local = status.get("local") or {}
     if not local.get("reachable"):
         parts.append(_down(local, with_pid=True))
@@ -216,10 +223,18 @@ def status_text(status: dict[str, Any] | None) -> str:
     return "  │  ".join(parts)
 
 
+RAM_TIGHT_GIB = 2.0  # a Mac (M2.1): with less RAM free macOS swaps - a model's load pushes the rest out of it
+
+
 def commit_is_tight(status: dict[str, Any] | None, margin_gib: float = 4.0) -> bool:
-    """Windows is close to its commit limit (RAM + page file): loading a big model may fail."""
+    """Windows is close to its commit limit (RAM + page file): loading a big model may fail. A Mac has none - its swap
+    grows itself: it is close when its RAM is (RAM_TIGHT_GIB), and a model's load would be the swap's."""
     memory = (status or {}).get("memory")
-    return bool(memory) and memory["commit_limit_gib"] - memory["commit_used_gib"] < margin_gib
+    if not memory:
+        return False
+    if "commit_limit_gib" not in memory:
+        return memory["ram_total_gib"] - memory["ram_used_gib"] < RAM_TIGHT_GIB
+    return memory["commit_limit_gib"] - memory["commit_used_gib"] < margin_gib
 
 
 def usage_text(totals: dict[str, Any] | None) -> str:
@@ -325,15 +340,23 @@ def hub_port(base_url: str | None) -> str:
 
 
 def vram_meter(status: dict[str, Any] | None) -> tuple[float, str] | None:
+    """A card's video memory. None on a Mac's chip (M2.1): its graphics has none of its own - what it holds is in the
+    RAM the memory meter shows, one memory said once (Design.md, «Правила минимализма», 1); Metal's share of it is in
+    the card's tooltip (status_text)."""
     gpu = (status or {}).get("gpu")
-    if not gpu or not gpu.get("vram_total_mib"):
+    if not gpu or not gpu.get("vram_total_mib") or gpu.get("unified"):
         return None
     ratio = gpu["vram_used_mib"] / gpu["vram_total_mib"]
     return ratio, tr("{used:.1f}/{total:.1f} ГБ", used=gpu["vram_used_mib"] / 1024, total=gpu["vram_total_mib"] / 1024)
 
 
 def commit_meter(status: dict[str, Any] | None) -> tuple[float, str] | None:
+    """Windows' commit (RAM + page file); a Mac's RAM - it has no commit limit (M2.1). Whole numbers, both: the
+    tooltip has the tenths."""
     memory = (status or {}).get("memory")
+    if memory and "commit_limit_gib" not in memory and memory.get("ram_total_gib"):
+        used, total = memory["ram_used_gib"], memory["ram_total_gib"]
+        return used / total, tr("{used:.0f}/{total:.0f} ГБ", used=used, total=total)
     if not memory or not memory.get("commit_limit_gib"):
         return None
     ratio = memory["commit_used_gib"] / memory["commit_limit_gib"]
@@ -366,8 +389,9 @@ def local_model(status: dict[str, Any] | None) -> str:
     if not local.get("reachable"):
         return _down(local)
     running = local.get("running") or []
-    if not running:
-        return tr("видеопамять свободна")
+    if not running:  # a Mac's chip has no video memory of its own (M2.1)
+        return tr("модель не загружена") if ((status or {}).get("gpu") or {}).get("unified") else tr(
+            "видеопамять свободна")  # fmt: skip
     return ", ".join(f"{r['model']} · {_state(r['state'])}" for r in running)
 
 

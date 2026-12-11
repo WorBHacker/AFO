@@ -5,6 +5,7 @@ import contextlib
 import ctypes
 import logging
 import os
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -22,12 +23,34 @@ BASE = "http://127.0.0.1:8765"
 
 
 def test_probes_never_raise():
-    gpu = GpuProbe().sample()  # None without an NVIDIA driver
+    gpu = GpuProbe().sample()  # None without an NVIDIA driver (or, on a Mac, without the chip's graphics)
     assert gpu is None or gpu["vram_total_mib"] > 0
-    memory = memory_sample()  # None off Windows
-    assert memory is None or memory["commit_limit_gib"] >= memory["ram_total_gib"] > 0
+    memory = memory_sample()
+    if sys.platform == "win32":
+        assert memory["commit_limit_gib"] >= memory["ram_total_gib"] > 0
+    elif sys.platform == "darwin":  # M2.1: the RAM and the swap - a Mac has no commit limit: its swap grows itself
+        assert memory["ram_total_gib"] >= memory["ram_used_gib"] > 0 and memory["swap_used_gib"] >= 0
+        assert "commit_limit_gib" not in memory
+    else:
+        assert memory is None
     power = power_sample()  # (63.4е) this computer's own answer: None without a battery
     assert power is None or (isinstance(power["on_battery"], bool) and 0 <= power["percent"] <= 100)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own graphics (M2.1)")
+def test_a_macs_graphics_is_its_memory_as_metal_lets_it():
+    """M2.1: the chip's graphics in the status - its name, the memory it holds now (IOKit), all it may hold (Metal's
+    limit, not the RAM), how busy it is; `unified` - its memory is the RAM's. GitHub's virtual Mac: none, or one."""
+    from common import mac_hardware
+
+    device = mac_hardware.metal_device()
+    gpu = GpuProbe().sample()
+    if gpu is None:
+        assert not (device and device["unified"] and mac_hardware.gpu_statistics())
+        return
+    assert gpu["name"] == device["name"] and gpu["unified"] is True and gpu["temp_c"] is None
+    assert gpu["vram_total_mib"] == device["limit"] // MIB and gpu["vram_used_mib"] >= 0
+    assert 0 <= gpu["util_pct"] <= 100
 
 
 def test_llama_swap_running_and_unreachable():
@@ -350,7 +373,8 @@ def test_status_and_unload_endpoints():
     with TestClient(app, base_url=BASE) as hub:
         headers = {"Authorization": f"Bearer {(data_paths().tokens / 'app.token').read_text(encoding='utf-8')}"}
         status = hub.get("/v1/status", headers=headers).json()
-        assert set(status) == {"gpu", "memory", "local", "card", "busy"}
+        # a laptop says its battery too (63.4е, `power`): this computer's own answer, a desktop has none
+        assert set(status) - {"power"} == {"gpu", "memory", "local", "card", "busy"}
         assert status["card"] == {"given": False, "studio_held": False}  # 48.9д: the card's owner, for the window
         assert status["local"]["reachable"] is False
         assert hub.get("/v1/status").status_code == 401

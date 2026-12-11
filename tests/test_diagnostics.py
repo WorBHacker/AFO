@@ -8,6 +8,7 @@ import zipfile
 from datetime import datetime
 
 import httpx
+import pytest
 
 from common import hardware
 from common.paths import DataPaths
@@ -114,6 +115,26 @@ models:
     monkeypatch.setattr(hardware, "adapters", lambda: hardware.with_dxgi(registry, seen))
     gpu = {line["id"]: line for line in asyncio.run(diagnostics.check(state))}["gpu"]["text"]
     assert gpu.startswith("RTX 4060 (8 ГБ), Radeon RX 7900 XTX (24 ГБ), Intel(R) Graphics (память общая с ОЗУ);")
+
+    # a Mac (M2.1): the chip's graphics in the RAM, macOS for a driver; the RAM and the swap - no page file to set
+    chip = {"name": "Apple M1 Pro", "vendor": "apple", "vram_gib": 11.8, "ram_gib": 16.0, "unified": True,
+            "cores": 16, "driver": "27.2"}  # fmt: skip
+    monkeypatch.setattr(hardware, "adapters", lambda: [chip])
+    monkeypatch.setattr(hardware, "nvidia_driver", lambda: None)
+    monkeypatch.setattr(diagnostics, "memory_sample", lambda: {"ram_total_gib": 16.0, "ram_used_gib": 9.7,
+                                                               "swap_used_gib": 0.5})  # fmt: skip
+    mac = {line["id"]: line for line in asyncio.run(diagnostics.check(state))}
+    assert mac["gpu"]["text"] == "Apple M1 Pro (16 ГБ общей памяти, моделям — до 11,8 ГБ); macOS 27.2"
+    assert mac["gpu"]["title"] == "Графика чипа" and mac["gpu"]["ok"] is None  # a build for the processor alone
+    if sys.platform == "darwin":  # M3.1: pictures on the chip, no word of a card or of the cloud
+        assert mac["pictures"]["text"] == ("Apple M1 Pro: картинки на графике чипа, в общей памяти — моделям до 11,5 "
+                                           "ГБ; видео — только попробовать, одной моделью Wan2.2-TI2V-5B: десятки "
+                                           "минут на короткий ролик")  # fmt: skip
+    (server.parent / "libggml-metal.0.dylib").write_bytes(b"\xcf\xfa\xed\xfe")  # M2.3: a Mac's build, with Metal
+    metal = {line["id"]: line for line in asyncio.run(diagnostics.check(state))}["gpu"]
+    assert (metal["ok"], metal["advice"]) == (True, "")
+    assert mac["memory"] == {**mac["memory"], "ok": True, "text": "ОЗУ 16 ГБ, занято 9,7 ГБ; подкачка 0,5 ГБ",
+                             "advice": ""}  # fmt: skip
 
     paths = state.settings.paths
     (paths.logs / "hub.log").write_text("ERROR key sk-ant-api03-" + "x" * 40 + " refused\n", encoding="utf-8")
@@ -225,3 +246,19 @@ def test_the_check_and_the_report_through_the_api(hub):  # noqa: F811
     assert made["path"].endswith(".zip") and {line["id"] for line in made["lines"]} == set(lines)
     other = hub.app.state.db.call(lambda c: create_client(c, "cline"))
     assert hub.get("/v1/support/check", headers={"Authorization": f"Bearer {other}"}).status_code == 403
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's page name; Windows' is «Запуск и трей»")
+def test_a_macs_hub_sends_the_person_to_its_startup_and_menu_bar_page(hub, monkeypatch, tmp_path):  # noqa: F811
+    """The review of the Mac's shots (М1): a Mac's settings page is «Запуск и строка меню» - its tray is the menu bar.
+    The hub's own advice that sends the person there - the engine not answering, its settings file missing, a
+    llama-swap of their own lacking files - names it so; «Запуск и трей» is not on a Mac's list."""
+    page = "«Настройки → Запуск и строка меню»"
+    own = hub.post("/v1/setup/check").json()["resources"]  # the tests' llama-swap: chosen, outside AFO, not there
+    assert own["status"] == "own" and page in own["words"]
+    monkeypatch.setenv(lc.CONFIG_ENV, str(tmp_path / "nowhere" / "config.yaml"))
+    lines = {line["id"]: line for line in hub.get("/v1/support/check").json()["lines"]}
+    assert lines["llama-swap"]["ok"] is False and page in lines["llama-swap"]["advice"]  # nobody at the address
+    assert lines["config"]["ok"] is False and page in lines["config"]["advice"]
+    said = [own["words"], lines["llama-swap"]["advice"], lines["config"]["advice"]]
+    assert [text for text in said if "трей" in text] == []  # the old code: all three

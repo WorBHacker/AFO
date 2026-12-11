@@ -2,7 +2,8 @@
 
 What the window's wizard shows and does:
 - this computer: its graphics cards (common/hardware.py) and so the llama.cpp build it wants (CUDA 13 or 12 for
-  NVIDIA, Vulkan for AMD and Intel, the processor's otherwise - the person may pick another), RAM, the page file;
+  NVIDIA, Vulkan for AMD and Intel, the processor's otherwise - the person may pick another; a Mac: Metal on its chip),
+  RAM, the page file (Windows');
 - the engine: when llama-swap neither answers nor has a config with llama-server, the build and llama-swap come from
   their GitHub releases into LocalChat's engines folder (hub/engines.py, sha256 checked), llama-swap gets a config of
   its own, both become the window's choice (10.3) and the hub starts llama-swap;
@@ -16,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -33,15 +35,20 @@ from . import model_install as mi
 from .system_status import memory_sample
 
 log = logging.getLogger("hub.setup")
-BUILDS = {"cuda-13": "NVIDIA, CUDA 13", "cuda-12": "NVIDIA, CUDA 12", "vulkan": "Vulkan (AMD, Intel, NVIDIA)",
-          "cpu": N_("только процессор")}  # fmt: skip
+WINDOWS_BUILDS = {"cuda-13": "NVIDIA, CUDA 13", "cuda-12": "NVIDIA, CUDA 12", "vulkan": "Vulkan (AMD, Intel, NVIDIA)",
+                  "cpu": N_("только процессор")}  # fmt: skip
+# a Mac's llama.cpp is one program (M2.1): Metal on the chip's graphics, the processor where there is none (a virtual
+# Mac) - the build says which of them the models are put on
+MAC_BUILDS = {"metal": "Apple Silicon, Metal", "cpu": N_("только процессор")}
+BUILDS = MAC_BUILDS if sys.platform == "darwin" else WINDOWS_BUILDS
 PAGEFILE_GIB = 16.0  # below this a model partly in RAM may meet «not enough memory» (the commit limit, Q11)
 PROGRESS_S = 1.0
 
 
 def page_file(memory: dict[str, Any] | None) -> dict[str, Any]:
-    """The page file's size (the commit limit over the RAM) and a word on it."""
-    if not memory:
+    """The page file's size (the commit limit over the RAM) and a word on it. A Mac has none to set: its swap grows
+    itself (M2.1)."""
+    if not memory or "commit_limit_gib" not in memory:
         return {"gib": None, "advice": ""}
     size = max(round((memory.get("commit_limit_gib") or 0) - (memory.get("ram_total_gib") or 0), 1), 0.0)
     shown = decimal(f"{size:g}")
@@ -280,9 +287,7 @@ class Setup:
             await asyncio.to_thread(self._fetch, swap["assets"], downloads, swap_folder,
                                     sum(a["size"] for a in cpp["assets"]), report)  # fmt: skip
             server = engines.server_in(cpp_folder)
-            exe = swap_folder / "llama-swap.exe"
-            if not exe.is_file():
-                raise engines.EngineError(tr("в архиве llama-swap нет llama-swap.exe ({folder})", folder=swap_folder))
+            exe = engines.swap_in(swap_folder)  # llama-swap.exe; a Mac's without `.exe` (M2.3)
             config = swap_folder / "config.yaml"
             async with llama_config.writing():  # 39.1: as every write of the config - an install does not meet it
                 if not config.exists():

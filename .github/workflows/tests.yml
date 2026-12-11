@@ -44,7 +44,7 @@ jobs:
               --ignore=tests/test_visual.py --ignore=tests/test_model_install.py --ignore=tests/test_tuning.py
               --ignore=tests/test_goals.py --ignore=tests/test_together.py
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 60  # Windows' «rest» took 38.5 of its 40 (DirectorIssues Т12, 2026-12-09)
     env:
       QT_QPA_PLATFORM: offscreen  # the window's tests draw without a screen
       PYTHONIOENCODING: utf-8

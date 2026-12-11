@@ -235,13 +235,22 @@ class Job:
 
     def add(self, process: subprocess.Popen) -> None:
         """Elsewhere than Windows the process must lead a session of its own (`start_new_session`): one in the hub's
-        session is refused - ending its session would end the hub."""
+        session is refused - ending its session would end the hub. (M3.3) One that has ended already is taken by its
+        number: what it started may still be in its session."""
         if os.name == "nt":
             self.add_handle(process._handle)  # type: ignore[attr-defined]
             return
-        if os.getsid(process.pid) != process.pid:
+        try:
+            sid = os.getsid(process.pid)
+        except ProcessLookupError:  # (M3.3) ended, not yet waited for: a Mac gives no session for it - what it
+            sid = process.pid  # started is still in its session, held by its number
+        if sid != process.pid:
             raise OSError(errno.EPERM, "the process leads no session of its own: start it with start_new_session")
-        session = Session(process.pid, psutil.Process(process.pid).create_time())
+        try:
+            started = psutil.Process(process.pid).create_time()
+        except psutil.NoSuchProcess:  # waited for meanwhile: gone
+            return
+        session = Session(process.pid, started)
         with self._lock:
             self._sessions.append(session)
             if self._memory is not None and self._watching is None:

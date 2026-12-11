@@ -70,7 +70,7 @@ WindowSheet {  // a window in the middle (Д3.4)
         title: qsTr("Факты")
         SettingRow {
             title: qsTr("Запомнить самим")
-            hint: qsTr("Например, «отчёты — в папку D:\\Отчёты»")
+            hint: Qt.platform.os === "osx" ? qsTr("Например, «отчёты — в папку ~/Отчёты»") : qsTr("Например, «отчёты — в папку D:\\Отчёты»")
             below: true
             Item {
                 width: parent.width

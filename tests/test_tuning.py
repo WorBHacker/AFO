@@ -1341,6 +1341,8 @@ def test_where_the_experts_are_measured(tmp_path):
     placed = {**view, "gpu_layers": "all", "n_cpu_moe": 14}  # tuned before
     assert [v["name"] for v in tuning.moe_variants(placed, info, ROOM, build)] == ["now", "layers_more", "cache"]
     assert tuning.moe_variants(view, {**info, "expert_bytes": []}, ROOM, build) == []
+    # a Mac's chip (M2.2): the experts on the processor take the same RAM - nothing to gain, nothing measured
+    assert tuning.moe_variants(view, info, {**ROOM, "ram_gib": 0.0, "unified": True}, build) == []
 
     # the pick: an answer faster by more than 3 %, its reading of a long question at most 10 % slower
     now = {"name": "now", "tg": 40.0, "pp": 1400.0}
@@ -1555,6 +1557,8 @@ def test_a_draft_beside_a_moe_model_takes_the_room_of_its_experts():
     held = {**view, "cpu_moe": True, "n_cpu_moe": 0}  # all the experts in RAM already: fewer layers
     assert tuning.spec_variants(held, info, {"vram_gib": need(40) + 0.3}, build, [flash])[0][2]["name"] == (
         "draft_fewer")  # fmt: skip
+    mac = {"vram_gib": room, "ram_gib": 0.0, "unified": True}  # a Mac's chip (M2.2): no experts kept apart
+    assert tuning.spec_variants(view, info, mac, build, [flash])[0][2]["name"] == "draft_fewer"
     dense = {key: value for key, value in info.items() if key not in ("experts", "expert_bytes")}
     assert tuning.spec_variants({**view, "n_cpu_moe": 0}, dense, {"vram_gib": 17.0}, build, [flash])[0][2]["name"] == (
         "draft_fewer")  # fmt: skip

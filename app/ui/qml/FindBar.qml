@@ -4,7 +4,8 @@ import QtQuick.Controls.Basic
 // Find and replace in the editor's file (D47, step 14.3), over the text's top right corner. Ctrl+F opens it, Ctrl+H
 // with replacing; Enter and F3 go to the next match, Shift+Enter and Shift+F3 to the one before; in the replacement
 // Enter replaces the selected match, Ctrl+Alt+Enter all of them; Esc closes and gives the text its focus back. The
-// matching is Finder's (app/ui/finder.py); the bar moves the TextEdit's selection to a match.
+// matching is Finder's (app/ui/finder.py); the bar moves the TextEdit's selection to a match. A Mac's ⌘H hides AFO
+// and its F3 is a media key: there ⌥⌘F replaces, ⌘G and ⇧⌘G go to the next match and the one before, as in Xcode.
 Rectangle {
     id: bar
     objectName: "findBar"
@@ -30,19 +31,29 @@ Rectangle {
         Finder.close()
         bar.closed()
     }
+    readonly property bool mac: Qt.platform.os === "osx"
+    function replaceKey(event) {  // Ctrl+H; a Mac's ⌥⌘F
+        const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+        return mac ? ctrl && (event.modifiers & Qt.AltModifier) !== 0 && event.key === Qt.Key_F
+                   : ctrl && event.key === Qt.Key_H
+    }
+    function nextKey(event) {  // F3 (Shift: the one before); a Mac's ⌘G too
+        return event.key === Qt.Key_F3
+               || (mac && (event.modifiers & Qt.ControlModifier) !== 0 && event.key === Qt.Key_G)
+    }
     function keys(event, replacing) {
         const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
         const shift = (event.modifiers & Qt.ShiftModifier) !== 0
         if (event.key === Qt.Key_Escape) {
             close()
-        } else if (event.key === Qt.Key_F3) {
+        } else if (nextKey(event)) {
             go(shift)
+        } else if (replaceKey(event)) {
+            Finder.setReplacing(true)
+            replacement.forceActiveFocus()
         } else if (ctrl && event.key === Qt.Key_F) {
             query.forceActiveFocus()
             query.selectAll()
-        } else if (ctrl && event.key === Qt.Key_H) {
-            Finder.setReplacing(true)
-            replacement.forceActiveFocus()
         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             if (!replacing) go(shift)
             else if (ctrl && (event.modifiers & Qt.AltModifier) !== 0) Finder.replaceAll(replacement.text)
@@ -107,7 +118,7 @@ Rectangle {
             spacing: Theme.gap.xs
             Small {
                 iconName: Finder.replacing ? "chevron-down" : "chevron-right"
-                tip: qsTr("Замена (Ctrl+H)")
+                tip: Theme.keys(bar.mac ? qsTr("Замена (Ctrl+Alt+F)") : qsTr("Замена (Ctrl+H)"))
                 onClicked: Finder.setReplacing(!Finder.replacing)
             }
             Field {
@@ -119,6 +130,8 @@ Rectangle {
                 font.family: Theme.monoFont
                 onTextEdited: Finder.setQuery(text)
                 Keys.onPressed: (event) => bar.keys(event, false)
+                // a Mac's ⇧⌘G: the match before, not the window's «Агенты»
+                Keys.onShortcutOverride: (event) => { event.accepted = bar.mac && bar.nextKey(event) }
             }
             Toggle {
                 text: "Aa"
@@ -146,12 +159,12 @@ Rectangle {
             Small {
                 iconName: "chevron-down"
                 rotation: 180
-                tip: qsTr("Предыдущее (Shift+F3)")
+                tip: Theme.keys(bar.mac ? qsTr("Предыдущее (Ctrl+Shift+G)") : qsTr("Предыдущее (Shift+F3)"))
                 onClicked: bar.go(true)
             }
             Small {
                 iconName: "chevron-down"
-                tip: qsTr("Следующее (F3)")
+                tip: Theme.keys(bar.mac ? qsTr("Следующее (Ctrl+G)") : qsTr("Следующее (F3)"))
                 onClicked: bar.go(false)
             }
             Small {
@@ -173,6 +186,7 @@ Rectangle {
                 placeholderText: qsTr("Заменить на")
                 font.family: Theme.monoFont
                 Keys.onPressed: (event) => bar.keys(event, true)
+                Keys.onShortcutOverride: (event) => { event.accepted = bar.mac && bar.nextKey(event) }
             }
             PlainButton {
                 objectName: "replaceOne"
@@ -190,7 +204,7 @@ Rectangle {
                 onClicked: Finder.replaceAll(replacement.text)
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
-                ToolTip.text: qsTr("Заменить все — одной отменой (Ctrl+Alt+Enter)")
+                ToolTip.text: Theme.keys(qsTr("Заменить все — одной отменой (Ctrl+Alt+Enter)"))
             }
         }
 

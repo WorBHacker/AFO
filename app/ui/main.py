@@ -21,8 +21,8 @@ from app.hub_client import HubError
 from common import crashes
 from common.paths import DataPaths
 
-from . import snap, video_surface
-from .computer_view import install_stop_key
+from . import mac_window, snap, video_surface
+from .computer_view import install_stop_key, keep_frame_shown
 from .controller import Controller
 from .ground import Frost, GroundProvider
 from .icons import IconProvider
@@ -184,6 +184,7 @@ class QuickApp:
             str(self.settings.value("ui/theme", "system")),
             str(self.settings.value("ui/motion", "system")),
             glass=self.settings.value("ui/glass", GLASS_DEFAULT),
+            mac_glass=mac_window.wants_system_glass(self.settings),  # a Mac's own glass (Д8.4, a trial in app.ini)
         )
         self.controller = Controller(paths, self.settings, self.theme)
         video_surface.register()  # a video's picture, drawn by the CPU (48.12.7)
@@ -244,7 +245,7 @@ class QuickApp:
         context.setContextProperty("Scenes", self.controller.scenes)  # their clock and «Уютные сценки» (Д5)
         context.setContextProperty("Live", self.live)  # the clock of the living elements (Д10)
         context.setContextProperty("StartHidden", hidden)
-        if self.theme.systemGlass:  # the desktop under the side panel (Д15.1): a see-through window
+        if self.theme.systemGlass:  # the desktop under the side panel (Д15.1; a Mac's trial, Д8.4): see-through
             see_through_surface()
         if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics: its letters' way (Д15.7, Д15.12)
             crisp_text()
@@ -259,11 +260,16 @@ class QuickApp:
             self.window.setPersistentSceneGraph(False)  # textures - and takes it again when shown
         glass = self.theme.systemGlass
         self.glass_asked = native_frame_touches(self.window, glass=glass, dark=self.theme.dark)
-        if glass:  # Windows' glass is tinted as the theme: dark or light, changed with it
+        if glass and sys.platform == "win32":  # Windows' glass is tinted as the theme: dark or light, changed with it
             self.theme.changed.connect(self._glass_tint)
         # Windows' snapping to edges and corners, Win+arrows; with the glass, Windows hears the window is active
         self.snap = snap.install(app, self.window, activation=glass)
-        self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End (D41)
+        keep_frame_shown(self.window)  # a Mac: the frame stays while another program is in front (M5.3а)
+        mac_window.unify(self.window)  # a Mac: its traffic lights in the middle of a title as tall as the bars (Д8.2)
+        if glass:  # a Mac's trial (Д8.4): AppKit's material under the see-through window, as Windows' Acrylic (Д15.1)
+            mac_window.system_glass(self.window)
+        self.menu_bar = mac_window.menu_bar(self._settings_asked, self.quit_all)  # a Mac's «Настройки… ⌘,», ⌘Q
+        self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End, ⌃⌥⌘. (D41)
         self._maximize = restore_geometry(self.window, self.settings, show=not hidden) and hidden
         self.controller.transfer_view.use_window(self.maximized, self.maximize)  # «окно во весь экран» (Н66)
         # notices outside the window (D21): an agent waits for an answer, or finished, while the window is behind
@@ -283,7 +289,6 @@ class QuickApp:
         self.controller.set_tray(self.notifier.tray is not None)
         if self.notifier.tray is not None:  # the cross hides the window: AFO quits by «Выход» or the cross set so
             app.setQuitOnLastWindowClosed(False)
-        self.quit_app = QGuiApplication.instance().quit
         self.window.visibleChanged.connect(lambda _visible: self._shown())
         self.controller.restartRequested.connect(self.restart)
         self.notifier.quiet = self.controller.schedules_view.quiet_now  # notices wait out the quiet hours (Q23)
@@ -341,6 +346,13 @@ class QuickApp:
             self._stop_everything()
         self.quit_app()
 
+    def quit_app(self) -> None:
+        """The window ends on the event loop's next turn, not inside its caller (M5.4е): PySide6 6.12's `quit()` ends
+        it at once - `close` (aboutToQuit) deletes the QML engine and its window -, and the callers are inside that
+        window: its hiding (the tray's «Выход») or a QML handler (another language). Qt then touched the deleted
+        window (SIGSEGV) or stopped AFO itself (a handler's object destroyed while it ran). Windows and a Mac alike."""
+        QTimer.singleShot(0, QGuiApplication.instance().quit)
+
     def quit_all(self) -> None:
         """«Выход» in the tray (43.2, the user's word): everything stops - the window (unsaved edits asked first), the
         hub, the models, llama-swap AFO starts."""
@@ -364,6 +376,11 @@ class QuickApp:
         except HubError as exc:
             log.warning("«Выход»: the hub did not stop: %s", exc)
 
+    def _settings_asked(self) -> None:
+        """The menu bar's «Настройки…» (a Mac, ⌘,): the window forward with its settings."""
+        self.show_window()
+        self.controller.openUi("settings")
+
     def asked(self, word: str) -> None:
         """A second start's word (app/single.py): "show" - the window forward; "tray" (Windows' login) - nothing."""
         if word == "show":
@@ -383,7 +400,7 @@ class QuickApp:
         hand_over(self.single)
         self.single = None
         QProcess.startDetached(sys.executable, ["-m", "app"], str(Path.cwd()))
-        QGuiApplication.instance().quit()
+        self.quit_app()  # called from the list's QML handler: the window goes after it
 
     def _warned(self, warnings) -> None:
         for warning in warnings:
@@ -398,6 +415,11 @@ class QuickApp:
             QGuiApplication.instance().removeNativeEventFilter(self.snap)
             self.snap = None
         self.notifier.close()
+        if sys.platform == "darwin" and self.stop_key is not None:
+            self.stop_key.close()  # a Mac's hot key given back
+        if self.menu_bar is not None:  # its actions call this window's: they go with it
+            self.menu_bar.deleteLater()
+            self.menu_bar = None
         if self.single is not None:
             self.single.close()
             self.single = None

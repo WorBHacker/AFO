@@ -15,9 +15,21 @@
 или 11, 64-бит. Удаление — «Параметры → Приложения → Установленные приложения»; данные и скачанные модели остаются,
 если не попросить их удалить.
 
+На Mac — `AFO-<версия>.dmg` из тех выпусков, где он есть: Mac с чипом Apple, macOS 14 или новее. Откройте образ и
+перетащите `AFO.app` в «Программы». AFO.app подписана только ad-hoc, не Apple (см. [Подпись кода · Code signing
+policy](#подпись-кода--code-signing-policy)), поэтому в первый раз macOS её не откроет: в «Системных настройках →
+Конфиденциальность и безопасность» разрешите открыть AFO (кнопка у сообщения о ней) — это один раз. Данные и
+скачанные модели — в `~/Library/Application Support/AFO`. Удаление — `AFO.app` в Корзину (автозапуск, если включали,
+сначала выключите в настройках AFO); данные остаются, пока не удалить и эту папку.
+
 Обновления — «Настройки → О программе». AFO дважды в день смотрит на GitHub, нет ли новой версии (это можно
 выключить), по нажатию скачивает установщик (сверяя sha256) и, спросив, ставит его поверх себя: окно закрывается и
 открывается уже новой версией, данные и модели остаются. Копия кода обновляется `git pull`.
+
+На Mac обновление заменяет `AFO.app` целиком; если она лежит в папке, куда вашей учётной записи писать нельзя, AFO
+откроет образ новой версии — перетащите из него `AFO.app` сами. После каждого обновления macOS снова спрашивает
+разрешения AFO (например, доступ к «Документам» и «Рабочему столу», если проекты там): программу с подписью ad-hoc Mac
+узнаёт только по этой её сборке.
 
 ## Структура
 
@@ -27,7 +39,7 @@
 | `app/` | окно на PySide6: `app/ui/` — Qt Quick (QML), рисует процессор; клиент хаба, сам запускает хаб, если тот не работает |
 | `common/` | общий код: пути к данным, логирование |
 | `vscode/` | расширение VS Code: открытый файл и команды терминалов — в хаб |
-| `installer/` | установщик AFO: сборка папки программы и мастер Inno Setup (`afo.iss`) |
+| `installer/` | установщик AFO: сборка папки программы и мастер Inno Setup (`afo.iss`); на Mac — `AFO.app` (запускатель `mac_launcher.c`) и образ `.dmg` |
 | `tests/` | тесты (pytest) |
 | `data/` | база, её копии (`data/backups`: за последние 7 дней и перед обновлением схемы), логи, снимки — создаётся сама, в git не попадает |
 
@@ -82,6 +94,23 @@ winget install --id JRSoftware.InnoSetup -e --scope user
 Установщик пока без цифровой подписи: Windows при первом запуске предупредит — «Подробнее» → «Выполнить в любом
 случае». Удаление — в «Установленных приложениях»; данные и модели остаются, если не попросить их удалить.
 
+На Mac (чип Apple, macOS 14 или новее) окружение — на Python 3.14.7, который ставит [uv](https://docs.astral.sh/uv/):
+у Python с python.org копия программы запускает Python.app, и хаб не узнаёт в ней свою (так же и в CI):
+
+```bash
+xcode-select --install                    # clang: запускатель AFO.app и часть watchdog (один раз)
+uv python install 3.14.7
+uv venv --seed --python "$(uv python find --managed-python 3.14.7)" .venv
+.venv/bin/python -m pip install -r requirements-macos.lock -e . --no-deps
+.venv/bin/python -m pytest
+.venv/bin/python -m app
+.venv/bin/python -m installer.build       # -> build/dist/AFO-<версия>.dmg
+```
+
+Сборка на Mac — `AFO.app` со своим Python (python-build-standalone, sha256 сверяется) и библиотеками по
+`requirements-macos.lock`, только для чипа Apple; подпись ad-hoc, программа проверяется (`--smoke`, плеер, `codesign
+--verify`) до упаковки в `.dmg`.
+
 Вернуть базу из копии — при остановленном хабе и закрытом окне (прежняя база тоже сохранится копией):
 
 ```bash
@@ -93,7 +122,7 @@ winget install --id JRSoftware.InnoSetup -e --scope user
 Telegram-бота задаются в окне:
 «Подключения» (Ctrl+Shift+K или «Настройки → Подключения»). В первый раз окно просит придумать пароль
 подключений — без него ключи не добавить, не заменить и не удалить. Ключи хранятся в диспетчере учётных данных
-Windows и из хаба не выходят. То же из консоли (спросит пароль, если он задан):
+Windows (на Mac — в Связке ключей) и из хаба не выходят. То же из консоли (спросит пароль, если он задан):
 
 ```bash
 .venv/Scripts/python.exe -m hub key set anthropic_api_key
@@ -211,6 +240,9 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 ([release.yml](.github/workflows/release.yml)). У встроенного Python — подпись Python Software Foundation, у библиотек
 — их собственные. Каждый выпуск подтверждается вручную, прежде чем его подпишут.
 
+`AFO.app` для Mac подписана только ad-hoc (`codesign --sign -`: подпись цела, но это не подпись Apple Developer ID), её
+не заверяет Apple; SignPath подписывает только программы Windows.
+
 - Committers and reviewers: [WorBHacker](https://github.com/WorBHacker)
 - Approvers: [WorBHacker](https://github.com/WorBHacker)
 
@@ -225,7 +257,8 @@ License версии 3 или (по вашему выбору) любой бол
 
 Библиотеки, которые установщик ставит вместе с AFO, — под своими лицензиями, совместимыми с GPL 3: Qt (PySide6) и
 pyte — LGPL 3, FFmpeg в плеере видео (сборка Qt, из PySide6-Addons) — LGPL 2.1 или новее, её текст и где взять
-исходники — в `python\Lib\site-packages\pyside6_addons-*.dist-info\licenses\ffmpeg-license.txt`; остальные — MIT,
+исходники — в `python\Lib\site-packages\pyside6_addons-*.dist-info\licenses\ffmpeg-license.txt` (на Mac — в
+`AFO.app/Contents/Resources/python/lib/python3.14/site-packages/…`, своя для сборки Mac); остальные — MIT,
 BSD, Apache 2.0, MPL 2.0 и PSF; их тексты (у Qt — `qt-license.txt`) лежат рядом с ними в папке программы
 (`python\Lib\site-packages\*.dist-info`), у встроенного Python — `python\LICENSE.txt`. Движки, которые мастер первого
 запуска скачивает отдельно (llama.cpp, llama-swap, ripgrep), Strata (MIT), которую AFO ставит сам там, где помещаются

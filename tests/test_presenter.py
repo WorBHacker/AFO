@@ -68,6 +68,30 @@ def test_status_line_and_commit_warning():
     assert presenter.local_model(taken) == "место движка занято: strata.exe"
 
 
+def test_a_macs_status_is_its_chip_and_its_ram():
+    """M2.1: a Mac's graphics holds what Metal lets it of the RAM - «GPU», not «VRAM», in the card's tooltip; no commit
+    limit: the swap is said when there is one, «tight» is the RAM's last RAM_TIGHT_GIB. М2 (2026-12-09): the card's
+    line has one meter - the RAM, in whole numbers as Windows' «Память 40/79 ГБ»: Metal's share is of that memory."""
+    status = {
+        "gpu": {"name": "Apple M1 Pro", "vram_used_mib": 6144, "vram_total_mib": 12124, "util_pct": 9, "temp_c": None,
+                "unified": True},
+        "memory": {"ram_used_gib": 9.7, "ram_total_gib": 16.0, "swap_used_gib": 1.2},
+        "local": {"reachable": True, "running": []},
+    }  # fmt: skip
+    line = presenter.status_text(status)
+    assert "GPU 6.0/11.8 ГБ · 9%" in line and "VRAM" not in line and "°C" not in line
+    assert "ОЗУ 9.7/16.0 ГБ, подкачка 1.2 ГБ" in line and "выделено" not in line
+    status["memory"]["swap_used_gib"] = 0.0
+    assert "ОЗУ 9.7/16.0 ГБ  │" in presenter.status_text(status)  # no swap: not a word of it
+    assert presenter.commit_meter(status) == (9.7 / 16.0, "10/16 ГБ")
+    assert presenter.vram_meter(status) is None  # one memory, one meter: its graphics' share - the tooltip's
+    assert presenter.gpu_load(status) == "GPU 9%"
+    assert presenter.local_model(status) == "модель не загружена"  # not «видеопамять»: a Mac has none of its own
+    assert not presenter.commit_is_tight(status)
+    status["memory"]["ram_used_gib"] = 16.0 - presenter.RAM_TIGHT_GIB + 0.1
+    assert presenter.commit_is_tight(status)
+
+
 def test_usage_text():
     assert (
         presenter.usage_text({"today_cost_usd": 0.0042, "total_cost_usd": 1.2})

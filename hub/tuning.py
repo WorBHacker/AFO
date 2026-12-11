@@ -341,7 +341,14 @@ def draft_variants(view: dict[str, Any], info: dict[str, Any], space: dict[str, 
         return [{"name": "draft", "changes": changes, "draft": name}], {}
     layers = info["layers"] if view["gpu_layers"] == "all" else int(view["gpu_layers"])
     out: list[dict[str, Any]] = []
-    if info.get("expert_bytes") and not view.get("cpu_moe") and llama_config.spelled("n_cpu_moe", build)[1]:
+    # a Mac's chip (M2.2): its experts on the processor would take the same RAM - fewer layers, as for a dense model
+    unified = bool(space.get("unified"))
+    if (
+        info.get("expert_bytes")
+        and not unified
+        and not view.get("cpu_moe")
+        and llama_config.spelled("n_cpu_moe", build)[1]
+    ):
         # 44.9: each word uses few experts - those of a few more layers in RAM cost less than whole layers off the card
         held = int(view.get("n_cpu_moe") or 0)
         more = next((n for n in range(held + 1, layers + 1) if need(view["gpu_layers"], moe={
@@ -382,10 +389,11 @@ def moe_variants(view: dict[str, Any], info: dict[str, Any], space: dict[str, An
     layers in RAM with which the rest fits (--n-cpu-moe), and of MOE_MORE layers more; every expert in RAM and as large
     a cache of them on the card as the room leaves (--cpu-moe --moe-cache-mib, a build that has it). Each with all the
     rest on the card, its experts within the RAM there is. A model that fits whole while its command keeps experts in
-    RAM: whole on the card. [] - nothing to measure: no experts, no graphics card, or it fits as it is."""
+    RAM: whole on the card. [] - nothing to measure: no experts, no graphics card, or it fits as it is; a Mac's chip
+    (M2.2) - its experts on the processor take the same RAM, keeping them apart gains nothing."""
     experts = info.get("expert_bytes") or []
     room, ram = space.get("vram_gib") or 0.0, space.get("ram_gib") or 0.0
-    if not experts or not room:
+    if not experts or not room or space.get("unified"):
         return []
 
     def judged(moe: dict[str, Any] | None) -> dict[str, Any]:

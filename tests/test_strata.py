@@ -25,7 +25,8 @@ from tests.test_llama_config import CONFIG, FakeLlamaSwap
 from tests.test_model_install import fake_hub, hub, tiny_gguf, wait_for  # noqa: F401 - the installer's hub fixture
 
 STRATA = pytest.mark.skipif(
-    sys.platform != "win32", reason="Strata's package is Windows' (python.exe); on a Mac it is refused in words - M2.3"
+    sys.platform != "win32",
+    reason="Strata's package is Windows' (python.exe); a Mac's refusal in words - test_on_a_mac_strata_is_refused",
 )
 
 ENGINE = "strata-engine-0.1.64-windows-x86_64-cuda-cuda13.tar.gz"
@@ -307,7 +308,7 @@ def a_computer(monkeypatch, tmp_path, *, vendor="nvidia", vram=16.0, ram=63.4, c
     """The card and the memory the scanner reads (the user's computer by default: an RTX 5080 of 16 GB, 63.4 GB of
     RAM, CUDA 13's driver) - and no Strata of the person's in their %LOCALAPPDATA%."""
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "persons-local"))
-    name = "NVIDIA GeForce RTX 5080" if vendor == "nvidia" else "Radeon RX 9070"
+    name = {"nvidia": "NVIDIA GeForce RTX 5080", "apple": "Apple M1 Pro"}.get(vendor, "Radeon RX 9070")
     monkeypatch.setattr(hardware, "adapters", lambda: [{"name": name, "vendor": vendor, "vram_gib": vram,
                                                         "driver": "32.0"}])  # fmt: skip
     driver = {"version": "621.14", "cuda": 13050, "compute": [12, 0]} if cuda and vendor == "nvidia" else None
@@ -357,6 +358,22 @@ def test_where_it_does_not_fit_or_is_the_persons_strata_is_not_fetched(github, m
 
 
 CODER = "flash-next-coder-iq1_m"
+
+
+@pytest.mark.parametrize("ram", [16.0, 64.0])
+def test_on_a_mac_strata_is_refused_in_words(hub, monkeypatch, tmp_path, ram):  # noqa: F811
+    """M2.3: AFO's Strata is Windows' - its package's Python is python.exe, the engine it fetches is CUDA's. On a Mac,
+    of 16 GB or of 64, each of its models says so, a click on one is refused in the same words (not «not put in
+    yet»: it never will be), and the scanner puts nothing in."""
+    a_computer(monkeypatch, tmp_path, vendor="apple", vram=11.8, ram=ram, cuda=False)
+    assert strata.computer()[0] == "metal"
+    assert asyncio.run(scanner().strata_check())["status"] == "unfit"
+    words = "на Mac — нет: Strata в AFO — для Windows с видеокартой NVIDIA, и её модели — от 32 ГБ памяти"
+    listed = hub.get("/v1/install/strata").json()
+    assert not listed["ready"] and {(m["verdict"], m["words"]) for m in listed["models"]} == {("no", words)}
+    refused = hub.post("/v1/install/strata", json={"id": CODER})
+    assert refused.status_code == 409 and refused.json()["detail"] == f"Qwen3.8-Flash-Next Coder IQ1_M: {words}"
+    assert not strata.home().exists()
 
 
 @pytest.fixture

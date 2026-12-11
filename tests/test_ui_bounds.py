@@ -2,6 +2,7 @@
 
 import math
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -559,6 +560,10 @@ def test_the_inputs_parameters_close_on_a_press_beside_them_inside_the_input_too
     wait_until(lambda: panel.property("opened"))
     click(text)  # the input's own text: inside the card the panel belongs to
     wait_until(lambda: not panel.property("visible"))
+    # a press on the chip within 80 ms of the panel's going is taken for the press that sent it away (ComposerPanel).
+    # Without motion the panel is gone at once and the test's next press came that soon - a person's does not (CI,
+    # where both systems ask for less motion)
+    QTest.qWait(100)
     click(chip)
     wait_until(lambda: panel.property("opened"))
     click(chip)  # its own chip: closed, and not opened again by the same click
@@ -919,12 +924,16 @@ def test_the_machines_memory_line_is_whole_in_the_narrowest_navigator(qapp):  # 
 
 
 def test_the_search_box_stays_clear_of_the_buttons_in_the_title_bar(long_named):
-    """And the capsule (Д3.2) between the title and the search: the long title gives way to it."""
+    """And the capsule (Д3.2) between the title and the search: the long title gives way to it. A Mac (Д8.2): the
+    window's buttons are AppKit's, on the left - the search keeps its 16 points from the bar's right edge."""
     quick, _ = long_named
     root = quick.window.contentItem()
     settle(quick)
     search, buttons = item_named(root, "titleSearch"), item_named(root, "titleButtons")
-    assert box(search).right() <= box(buttons).left()
+    if sys.platform == "darwin":
+        assert not buttons.isVisible() and box(search).right() <= box(search.parentItem()).right() - 16
+    else:
+        assert buttons.isVisible() and box(search).right() <= box(buttons).left()
     capsule, words = item_named(root, "activityCapsule"), item_named(root, "titleWords")
     assert box(words).right() <= box(capsule).left() and box(capsule).right() <= box(search).left()
     for text in texts_in(words):

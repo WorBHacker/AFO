@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 from .db import utc_now
 
 log = logging.getLogger("hub.gpu_prefs")
+POSSIBLE = os.name == "nt"  # Windows' «Графика»; a Mac's chip has one graphics and no such setting (M2.3)
 
 KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
 KEY_ENV = "LOCALCHAT_GPU_PREFS_KEY"  # the tests' own key: the person's setting is never touched by them
@@ -714,8 +715,8 @@ class Watcher:
         self._own = own or own_pids  # AFO's own processes (after 45.5); the server's knows its llama-swap's port
         self._task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
-        self.state: dict[str, Any] = {"available": False, "on": True, "integrated": "", "card": "", "programs": [],
-                                      "freed_mib": 0.0}  # fmt: skip
+        self.state: dict[str, Any] = {"available": False, "possible": POSSIBLE, "on": True, "integrated": "",
+                                      "card": "", "programs": [], "freed_mib": 0.0}  # fmt: skip
         self.looked = 0.0  # when the state's programs were looked at: time.monotonic just before the look
         self.finished = 0.0  # when the last look ended (`fresh`)
         self._drawing: dict[str, int] = {}  # a program drawing at BUSY_3D -> looks in a row (portion 11)
@@ -741,7 +742,10 @@ class Watcher:
     async def check(self) -> dict[str, Any]:
         """One look: the programs on the card, each moved or kept (and why), and how much of what it holds is AFO's
         own (`afo_mib`) and another's (`other_mib`); the state published when it changed. With one adapter - a card
-        of its own memory - it is looked at too, nothing moved (after 45.5)."""
+        of its own memory - it is looked at too, nothing moved (after 45.5). Where it is not possible (a Mac, M2.3) -
+        nothing is looked at."""
+        if not POSSIBLE:
+            return dict(self.state)
         async with self._lock:
             return await self._check()
 
@@ -759,7 +763,10 @@ class Watcher:
         """`check`'s look, the watcher's lock held by the caller: the switch, the choices and «Вернуть как было»
         change what a look reads, so each of them takes the lock and looks inside it (the settings' audit, Н8: a look
         read «включено» before its look of a second and the moved ones after it - «Вернуть» in between was undone by
-        it). asyncio's lock is not re-entrant: no caller of this one takes it again."""
+        it). asyncio's lock is not re-entrant: no caller of this one takes it again. Where it is not possible (a Mac,
+        M2.3) - nothing is looked at, whoever asks (the sheet's `fresh`, the switch, the choices)."""
+        if not POSSIBLE:
+            return dict(self.state)
         try:
             found = await asyncio.to_thread(self._choice)
         except OSError as exc:
@@ -824,7 +831,7 @@ class Watcher:
                                      "mib": record.get("held_mib") or 0.0, "where": "moved", "why": "",
                                      "playing": False, "afo_mib": 0.0, "other_mib": 0.0}  # fmt: skip
                 freed += record.get("held_mib") or 0.0
-        state = {"available": bool(found.get("two")), "on": bool(on),
+        state = {"available": bool(found.get("two")), "possible": True, "on": bool(on),
                  "integrated": (found.get("power_saving") or {}).get("name", ""), "card": high.get("name", ""),
                  "programs": sorted(rows.values(), key=lambda r: (r["where"] != "waits", -r["mib"])),
                  "freed_mib": round(freed, 1)}  # fmt: skip
@@ -840,14 +847,20 @@ class Watcher:
 
     async def set_on(self, on: bool) -> dict[str, Any]:
         """The switch: off moves nothing more and gives nothing back («Вернуть как было» does). After a look going on
-        (Н8): one that read «включено» before would move programs past the switch."""
+        (Н8): one that read «включено» before would move programs past the switch. Where it is not possible (a Mac,
+        M2.3) - nothing kept, the state as it is."""
+        if not POSSIBLE:
+            return dict(self.state)
         async with self._lock:
             await self._db.acall(lambda conn: _put(conn, ON_SETTING, bool(on)))
             return await self._check()
 
     async def choose(self, exe: str, where: str) -> dict[str, Any]:
         """The person's choice for a program: "card" (a moved one comes back at once), "integrated" (moved now, even
-        a game, over a choice Windows has for it - Н43), "" (AFO decides again)."""
+        a game, over a choice Windows has for it - Н43), "" (AFO decides again). Where it is not possible (a Mac,
+        M2.3) - nothing kept or moved: «integrated» reached Windows' registry there, the hub's 500."""
+        if not POSSIBLE:
+            return dict(self.state)
         low = exe.lower()
 
         def keep(conn) -> None:
@@ -868,7 +881,10 @@ class Watcher:
 
     async def give_back(self) -> dict[str, Any]:
         """«Вернуть как было»: every value AFO wrote back as it was, and the switch off (or they would go again).
-        After a look going on (Н8): one that read «включено» before moved every program again."""
+        After a look going on (Н8): one that read «включено» before moved every program again. Where it is not
+        possible (a Mac, M2.3) - nothing was moved, nothing is given back or kept."""
+        if not POSSIBLE:
+            return {"given_back": [], "left": [], "state": dict(self.state)}
         async with self._lock:
             await self._db.acall(lambda conn: _put(conn, ON_SETTING, False))
             back = await self.prefs.give_back()

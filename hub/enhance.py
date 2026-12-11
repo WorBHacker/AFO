@@ -33,6 +33,11 @@ The programs' archives are pinned by tag, name, size and sha256 (`PARTS`): RIFE'
 before it gave sums - theirs were taken in 54.1. What is kept of an archive (`keep`) - the program and the model it
 runs - lies in <tools>/enhance/<part>; RelayVSR's weights in <models>/upscale. What is on the disk is the state, as
 with the sound's parts (hub/sound.py); the window is told by `enhance.changed`.
+
+A Mac (M3.3): RIFE and Real-ESRGAN are the same releases' builds for macOS (`MAC_PARTS`: universal programs - arm64
+among them, MoltenVK built in -, pinned by size and sha256 as Windows' are; Real-ESRGAN's zip gives its program no
+bit to run - it is set). RelayVSR and the engines on PyTorch but SAM 2.1 want CUDA: a Mac's chip (`unified`) is
+refused them in words - before the licence is asked and before anything is fetched.
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ import logging
 import math
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -113,6 +119,20 @@ PARTS: dict[str, dict[str, Any]] = {
     "camera": torch_engines.part("camera"),  # (59) the video filmed anew by another camera's move
     "lips": torch_engines.part("lips"),  # (57) a mouth to a voice: MuseTalk - asked first, its licence (62)
 }  # fmt: skip
+# (M3.3) a Mac's builds of the same releases (taken 2026-12-05; GitHub gives no sum for them): no «.exe», no library
+# beside - each program alone with the system's frameworks; RIFE's lies in its archive's folder `macos/`
+MAC_PARTS: dict[str, dict[str, Any]] = {
+    "smooth": {"program": "rife-ncnn-vulkan", "keep": ("rife-ncnn-vulkan", "LICENSE", f"{RIFE_MODEL}/*"),
+               "files": ({"repo": "TNTwise/rife-ncnn-vulkan", "tag": "20250112", "name": "macos.zip",
+                          "size": 830643776,
+                          "sha256": "543bf845a6160d8ad29a10c2b7a0713e78781dc2505c62185f7d14c3265bb4c0"},)},
+    "sharp": {"program": "realesrgan-ncnn-vulkan", "keep": ("realesrgan-ncnn-vulkan", f"models/{SHARP_MODEL}.*"),
+              "files": ({"repo": "xinntao/Real-ESRGAN", "tag": "v0.2.5.0", "size": 51817124,
+                         "name": "realesrgan-ncnn-vulkan-20220424-macos.zip",
+                         "sha256": "e0ad05580abfeb25f8d8fb55aaf7bedf552c375b5b4d9bd3c8d59764d2cc333a"},)},
+}  # fmt: skip
+if sys.platform == "darwin":
+    PARTS.update({part: PARTS[part] | mac for part, mac in MAC_PARTS.items()})
 # (58) «Замена и дорисовка»: what VACE draws anew, the formats the edges are drawn to - VACE's frame for each (its
 # sides of 16; the new frame takes its proportions, so the source lies in both at one place); (59) motion - the whole
 # video drawn anew by its depth and the words
@@ -242,6 +262,8 @@ def usable(part: str, machine: dict[str, Any]) -> str:
         return torch_engines.usable(part, machine)
     if part != "detail":
         return ""
+    if machine.get("unified"):  # (M3.3) a Mac's chip: RelayVSR's sd.cpp build is CUDA's
+        return tr(torch_engines.MAC_NO)
     if machine.get("build") != "cuda12" or float(machine.get("memory_gib") or 0) < DETAIL_GIB:
         return tr("нужна видеокарта NVIDIA от 16 ГБ")
     return ""
@@ -302,14 +324,18 @@ def install(part: str, found: list[dict[str, Any]], tools: Path, models: Path, c
                 engines.fetch(programs, downloads, Path(unpacked), cancel=cancel,
                               report=lambda n, _t: report(n, total))  # fmt: skip
                 got = sum(a["size"] for a in programs)
-                program = next(iter(sorted(Path(unpacked).rglob(spec["program"]), key=lambda p: len(p.parts))), None)
-                if program is None:
+                named = sorted((p for p in Path(unpacked).rglob(spec["program"]) if p.is_file()),
+                               key=lambda p: len(p.parts))  # fmt: skip
+                if not named:
                     raise EngineError(tr("в архиве нет {program}", program=spec["program"]))
-                root = program.parent
+                root = named[0].parent
                 part_dir.mkdir(parents=True)
                 for file in _kept(root, spec["keep"]):
                     (part_dir / file.relative_to(root)).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(file, part_dir / file.relative_to(root))
+                ran = part_dir / spec["program"]
+                if os.name != "nt" and ran.is_file():  # (M3.3) Real-ESRGAN's zip for a Mac gives it no bit to run
+                    ran.chmod(ran.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             libraries = [a for a in found if a["runtime"]]
             if libraries:  # not linked: their own archive
                 engines.fetch(libraries, downloads, part_dir, cancel=cancel,
@@ -364,18 +390,18 @@ def run(program: Path, args: list[str], cancel: threading.Event, *, timeout: flo
     began = time.monotonic()
     # a file, not a pipe: nothing reads a pipe while we wait. (The Studio's audit, Б10) A job of Windows, closed
     # with this block and with the hub: what the program started goes with it, and a hub that dies does not leave
-    # the program at its work for hours, the card and its files held
+    # the program at its work for hours, the card and its files held. A Mac's job is the program's own session
+    # (hub/winjob.py, M1.3г): what it started goes with it at a stop
     with tempfile.TemporaryFile() as said, winjob.Job(None) as job:
         try:
             process = subprocess.Popen([*command(program), *args], stdout=said, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, cwd=str(program.parent),
-                                       creationflags=flags)  # fmt: skip
+                                       stdin=subprocess.DEVNULL, cwd=str(program.parent), creationflags=flags,
+                                       start_new_session=os.name != "nt")  # fmt: skip
         except OSError as exc:
             raise EngineError(tr("программа улучшения не запустилась: {error}", error=exc)) from exc
         try:
-            if sys.platform == "win32":
-                with contextlib.suppress(OSError):  # ended already: nothing to take into the job
-                    job.add(process)
+            with contextlib.suppress(OSError):  # ended already: nothing to take into the job
+                job.add(process)
             while process.poll() is None:
                 if cancel.is_set() or time.monotonic() - began > timeout:
                     process.kill()
@@ -717,18 +743,20 @@ class Enhance:
 
     async def install(self, part: str, *, agreed: bool = False) -> dict[str, Any]:
         """«Скачать»: the part's programs and weights, in the background. The state as it begins; a computer it
-        cannot work on, no room on the disk - refused at once. (62) A part whose licence forbids commercial use - not
-        without the person's `agreed` (hf.NotForWork); a download stopped and asked again goes on without it."""
+        cannot work on (M3.3: before its licence is asked), no room on the disk - refused at once. (62) A part whose
+        licence forbids commercial use - not without the person's `agreed` (hf.NotForWork); a download stopped and
+        asked again goes on without it."""
         self._known(part)
         load = self._loads.get(part)
         if (load is not None and load["going"]) or await self.ready(part):
             return await self.state()
         spec = PARTS[part]
-        if load is None and not agreed and hf.not_for_work(spec["licence"], spec.get("commercial")):
-            raise hf.NotForWork(tr(spec["name"]), spec["licence"])
+        # (M3.3) a part that cannot work here is refused first: its licence is no question of the person's then
         if why := usable(part, await asyncio.to_thread(self.machine)):
             raise EnhanceError(tr("«{part}» на этом компьютере не работает: {why}", part=tr(PARTS[part]["name"]),
                                   why=why), 422)  # fmt: skip
+        if load is None and not agreed and hf.not_for_work(spec["licence"], spec.get("commercial")):
+            raise hf.NotForWork(tr(spec["name"]), spec["licence"])
         runtime = await asyncio.to_thread(runtime_here)
         whole = await asyncio.to_thread(size, part, runtime is not None, self.models)
         needs = await asyncio.to_thread(disk, part, runtime is not None)

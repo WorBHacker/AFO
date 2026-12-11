@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import sys
 import threading
 import time
 import weakref
@@ -127,7 +128,10 @@ class Resources:
         if not await asyncio.to_thread(afo_own):  # in AFO's words (DirectorIssues 193б); the programs, the paths - in
             # `detail`, for «Подробнее» and whoever helps, and in the log
             log.info("the person's own llama-swap %s lacks: %s - not touched", found["start"], lacking)
-            self.state = {**found, "status": "own", "words": tr(
+            self.state = {**found, "status": "own", "words": tr(  # the page's name on a Mac: its menu bar
+                "Движок — ваш собственный, и в нём не хватает файлов. AFO его не трогает: поправьте путь в "
+                "«Настройки → Запуск и строка меню» или верните выбор по умолчанию — тогда AFO поставит свой")
+                if sys.platform == "darwin" else tr(
                 "Движок — ваш собственный, и в нём не хватает файлов. AFO его не трогает: поправьте путь в "
                 "«Настройки → Запуск и трей» или верните выбор по умолчанию — тогда AFO поставит свой"),
                 "detail": tr("llama-swap: {start}; нет: {missing}", start=found["start"], missing=lacking)}  # fmt: skip

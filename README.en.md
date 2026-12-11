@@ -18,9 +18,20 @@ administrator rights needed. The installer is not signed yet (see [Code signing 
 Windows shows “Windows protected your PC”: click “More info” → “Run anyway”. Windows 10 or 11, 64-bit. Uninstall in Settings → Apps → Installed apps; your data and
 downloaded models stay unless you ask to delete them.
 
+On a Mac: `AFO-<version>.dmg` from the releases that have one — a Mac with Apple's chip, macOS 14 or later. Open the
+image and drag `AFO.app` to Applications. AFO.app is signed ad hoc only, not by Apple (see [Code signing
+policy](#code-signing-policy)), so macOS will not open it the first time: in System Settings → Privacy & Security,
+click “Open Anyway” by the message about AFO — once. Your data and downloaded models are in
+`~/Library/Application Support/AFO`. Uninstall: move `AFO.app` to the Trash (turn off starting at login in AFO's
+settings first, if you turned it on); your data stays until you delete that folder too.
+
 Updates: Settings → About. AFO looks on GitHub twice a day for a newer version (you can turn that off), downloads
 the installer on a click (checking its sha256) and, after asking, installs it over itself: the window closes and
-opens again on the new version, your data and models stay. A checkout of the code is updated with `git pull`. What AFO
+opens again on the new version, your data and models stay. A checkout of the code is updated with `git pull`. On a
+Mac an update replaces `AFO.app` whole; when it lies in a folder your account may not write to, AFO opens the new
+version's image for you to drag `AFO.app` from it yourself. After every update macOS asks for AFO's permissions again
+(access to Documents and Desktop, say, if your projects are there): a program signed ad hoc is known to the Mac by
+this build of it only. What AFO
 learned about this computer stays too: `computer.json` (the graphics card and memory) and `hf_answers.json` (what
 Hugging Face said about the models offered) are in the data folder; deleting them is safe - they are written again.
 
@@ -41,7 +52,7 @@ offers a first model for chat, code and images. Open it again with Settings → 
   model on the graphics card at a time. “Show in Explorer” is beside each; “Remove” takes only its entry away.
 - **Cloud models and keys**: API keys (Anthropic, OpenAI, Google Gemini, DeepSeek, OpenRouter, Tavily, Brave Search),
   your own SearXNG and a Telegram bot's token go in Connections (Ctrl+Shift+K), behind a connections password; keys
-  live in the Windows Credential Manager and never leave the hub.
+  live in the Windows Credential Manager (on a Mac — in the Keychain) and never leave the hub.
 - **MCP servers**: outside MCP servers connect by command (`npx -y @modelcontextprotocol/server-…`, `uvx …`) or
   address; what only reads runs without a question, everything else needs your approval.
 - **The autonomous agent**: works toward a goal on its own; can control the windows of programs you allow
@@ -72,7 +83,7 @@ offers a first model for chat, code and images. Open it again with Settings → 
 | `app/` | the PySide6 window: `app/ui/` — Qt Quick (QML), drawn by the CPU; the hub's client, starts the hub when it is not running |
 | `common/` | shared code: data paths, logging, translation (`common/i18n.py`, `common/locale/`) |
 | `vscode/` | the VS Code extension: the open file and the terminals' commands — to the hub |
-| `installer/` | AFO's installer: the program's folder and the Inno Setup wizard (`afo.iss`) |
+| `installer/` | AFO's installer: the program's folder and the Inno Setup wizard (`afo.iss`); on a Mac — `AFO.app` (its launcher `mac_launcher.c`) and the `.dmg` image |
 | `tests/` | tests (pytest) |
 | `data/` | the database, its copies, logs, snapshots — made by itself, not in git |
 
@@ -111,6 +122,24 @@ winget install --id JRSoftware.InnoSetup -e --scope user
 Inside: the embeddable Python from python.org (its sha256 checked against the published one), the libraries exactly
 as in `requirements.lock`, and the code of `hub`, `app`, `common`; the built folder is checked
 (`python -m app --smoke`) before it is packed.
+
+On a Mac (Apple's chip, macOS 14 or later) the environment runs on the Python 3.14.7 that
+[uv](https://docs.astral.sh/uv/) installs: python.org's starts Python.app from a copy of its program, and the hub does
+not know that copy for its own (the same in CI):
+
+```bash
+xcode-select --install                    # clang: AFO.app's launcher and a part of watchdog (once)
+uv python install 3.14.7
+uv venv --seed --python "$(uv python find --managed-python 3.14.7)" .venv
+.venv/bin/python -m pip install -r requirements-macos.lock -e . --no-deps
+.venv/bin/python -m pytest
+.venv/bin/python -m app
+.venv/bin/python -m installer.build       # -> build/dist/AFO-<version>.dmg
+```
+
+The Mac's build is `AFO.app` with its own Python (python-build-standalone, its sha256 checked) and the libraries of
+`requirements-macos.lock`, for Apple's chip only; signed ad hoc, the program is checked (`--smoke`, the player,
+`codesign --verify`) before it is packed into the `.dmg`.
 
 **Translation.** Russian is the source: the text in the code is the key of the English catalog
 `common/locale/en.json`. Python marks texts with `tr()`, `plural()` and `N_()`; QML with `qsTr()`. A new or changed
@@ -163,6 +192,9 @@ its uninstaller and AFO's own programs, built by GitHub Actions from this reposi
 ([release.yml](.github/workflows/release.yml)). The embedded Python keeps the Python Software Foundation's signature,
 and the libraries keep their own. Every release is approved by hand before it is signed.
 
+The Mac's `AFO.app` is signed ad hoc only (`codesign --sign -`: the signature holds, but it is not an Apple Developer ID
+signature), and Apple does not vouch for it; SignPath signs only the Windows programs.
+
 - Committers and reviewers: [WorBHacker](https://github.com/WorBHacker)
 - Approvers: [WorBHacker](https://github.com/WorBHacker)
 
@@ -177,7 +209,8 @@ under the same license.
 
 The libraries the installer brings along keep their own licenses, all compatible with GPL 3: Qt (PySide6) and pyte —
 LGPL 3, FFmpeg in the video player (Qt's build, from PySide6-Addons) — LGPL 2.1 or later, its text and where its
-source is in `python\Lib\site-packages\pyside6_addons-*.dist-info\licenses\ffmpeg-license.txt`; the rest — MIT, BSD,
+source is in `python\Lib\site-packages\pyside6_addons-*.dist-info\licenses\ffmpeg-license.txt` (on a Mac — in
+`AFO.app/Contents/Resources/python/lib/python3.14/site-packages/…`, its own for the Mac's build); the rest — MIT, BSD,
 Apache 2.0, MPL 2.0 and PSF; their texts (Qt's — `qt-license.txt`) lie next to them in the program's folder. The
 window's fonts, Inter and JetBrains Mono (SIL OFL 1.1), are in `app/ui/fonts`, the Lucide icons (ISC) in
 `app/ui/icons`. The engines the setup wizard downloads separately (llama.cpp, llama-swap, ripgrep), Strata (MIT),

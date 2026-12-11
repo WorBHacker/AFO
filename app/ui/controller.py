@@ -92,7 +92,10 @@ GLASS_HINT_KEY = "ui/glass_hint"  # app.ini: said on this computer - not a setti
 # «Настройки → Вид → Отрисовка» (Design.md, Д6.4): what draws the window, and why the window says it does
 RENDER_NAMES = {"auto": N_("Авто"), "cpu": N_("Процессор"), "integrated": N_("Встроенная графика"),
                 "card": N_("Видеокарта")}  # fmt: skip
+if sys.platform == "darwin":  # a Mac (Д8.3): its graphics is the chip's, drawn by Metal; it has no card
+    RENDER_NAMES = {"auto": N_("Авто"), "cpu": N_("Процессор"), "integrated": N_("Графика чипа")}
 RENDER_WHY = {
+    "chip": N_("память у Mac одна: моделям окно на графике не мешает"),
     "screens-integrated": N_("экраны подключены к ней, видеокарта остаётся моделям"),
     "screens-card": N_("экраны подключены к видеокарте, её память остаётся моделям"),
     "none": N_("выбранной графики на этом компьютере нет"),
@@ -110,6 +113,12 @@ FELL_SAID = {  # the way the last start was drawn with and never showed the wind
         "снова: «Настройки → Вид → Отрисовка»"
     ),
 }
+if sys.platform == "darwin":
+    FELL_SAID["integrated"] = N_(
+        "Прошлый запуск на графике чипа не показал окно — теперь рисует процессор. Попробовать снова: "
+        "«Настройки → Вид → Отрисовка»"
+    )
+    RENDER_ABSENT["integrated"] = N_("Metal на этом Mac не отвечает: рисует процессор")
 MODES = ("chats", "projects", "agent", "studio")  # «Студия» (48.7а): pictures and videos on a screen of their own
 DRAFTS_KEY = "chat/drafts"  # app.ini: what was typed in each chat and not sent - kept across switches and crashes
 NEW_CHAT = "new"  # the drafts' key of a chat not made yet
@@ -628,7 +637,8 @@ class Controller(QObject):
     @Property(list, notify=modelChanged)
     def pickerItems(self) -> list:
         return rows.picker_items(self.model_list, set(self._status["loaded"]), self._model_id, self._advice,
-                                 subscription=presenter.subscription(self._limits)[0])  # fmt: skip
+                                 subscription=presenter.subscription(self._limits)[0],
+                                 unified=self._status["unified"])  # fmt: skip
 
     @Property(str, notify=subscriptionChanged)
     def subscriptionText(self) -> str:
@@ -1441,12 +1451,16 @@ class Controller(QObject):
             if yes:
                 self.unloadLocal()
 
-        self._ask(tr("Выгрузить {name}?", name=names or tr("локальную модель")),
-                  tr("Освободятся видеопамять и оперативная память, которые она занимает. Видеокарта останется вашей: "
-                     "фоновые задачи, агенты и автодополнение её не займут, пока вы сами не напишете, не нажмёте "
-                     "что-то или «Продолжить». Ваш следующий запрос загрузит модель заново — от 20 секунд до "
-                     "минуты."),
-                  tr("Выгрузить"), decide)  # fmt: skip
+        if self._status["unified"]:  # a Mac's chip (M2.3): one memory, its graphics - «Графика отдана»
+            freed = tr("Освободится память, которую она занимает. Графика чипа останется вашей: фоновые задачи, агенты "
+                       "и автодополнение её не займут, пока вы сами не напишете, не нажмёте что-то или «Продолжить». "
+                       "Ваш следующий запрос загрузит модель заново — от 20 секунд до минуты.")  # fmt: skip
+        else:
+            freed = tr("Освободятся видеопамять и оперативная память, которые она занимает. Видеокарта останется "
+                       "вашей: фоновые задачи, агенты и автодополнение её не займут, пока вы сами не напишете, не "
+                       "нажмёте что-то или «Продолжить». Ваш следующий запрос загрузит модель заново — от 20 секунд "
+                       "до минуты.")  # fmt: skip
+        self._ask(tr("Выгрузить {name}?", name=names or tr("локальную модель")), freed, tr("Выгрузить"), decide)
 
     # ================= the machine, money =================
 

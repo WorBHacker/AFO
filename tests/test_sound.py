@@ -8,9 +8,11 @@ import hashlib
 import io
 import json
 import math
+import os
 import shutil
 import struct
 import sys
+import tarfile
 import threading
 import time
 import types
@@ -291,6 +293,67 @@ def test_made_music_sounds_to_the_end_of_its_length(stand, tmp_path, monkeypatch
     before = hashlib.sha256(repr(("calm guitar", 10)).encode()).hexdigest()[:10]  # how the join named it
     named = hub.app.state.director._piece("f1", "music", *director.music_key("calm guitar", 10.2)).name
     assert named.startswith("film-f1-music-") and before not in named
+
+
+MAC_ARCHIVE = f"audio-{audio_cpp.TAG}-bin-macos-arm64-metal.tar.gz"
+
+
+def mac_tar(files):
+    """A tar.gz as audio.cpp's macOS release is: its files at the top (`./audiocpp_cli`), each with its mode."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as tf:
+        for name, (body, mode) in files.items():
+            info = tarfile.TarInfo(f"./{name}")
+            info.size, info.mode = len(body), mode
+            tf.addfile(info, io.BytesIO(body))
+    return data.getvalue()
+
+
+def test_a_macs_sound_engine_is_its_metal_build():
+    """M3.2: a Mac's chip (the setup's build «metal») takes audio.cpp's own macOS arm64 Metal build - a tar.gz, its
+    program without .exe - not the processor's Windows build, and computes with `--backend metal`; Windows' builds
+    as they were."""
+    assert (audio_cpp.build_of("metal"), audio_cpp.backend_of("metal")) == ("metal", "metal")
+    assert (audio_cpp.build_of("vulkan"), audio_cpp.backend_of("cuda-12"), audio_cpp.backend_of("cpu")) == (
+        "cpu", "cuda", "cpu")  # fmt: skip
+    assert (audio_cpp.program_of("metal"), audio_cpp.program_of("cuda-13")) == ("audiocpp_cli", "audiocpp_cli.exe")
+    names = [MAC_ARCHIVE, f"audio-{audio_cpp.TAG}-bin-macos-x64-cpu.tar.gz",
+             f"audio-{audio_cpp.TAG}-bin-windows-x64-cpu-portable.zip"]  # fmt: skip
+    release = {"tag_name": audio_cpp.TAG, "assets": [{"name": n, "size": 1, "browser_download_url": f"u/{n}",
+                                                      "digest": "sha256:" + "0" * 64} for n in names]}  # fmt: skip
+    assert [a["name"] for a in audio_cpp.pick(release, "metal")["assets"]] == [MAC_ARCHIVE]
+    assert [a["name"] for a in audio_cpp.pick(release, "cpu")["assets"]] == [names[2]]
+    assert audio_cpp.pick({**release, "assets": release["assets"][1:]}, "metal") is None
+
+
+def test_a_macs_sound_comes_from_its_tar_gz_and_computes_on_metal(stand, tmp_path, monkeypatch):
+    """M3.2: on a Mac «Скачать» fetches the Metal tar.gz - the program's bit to run kept - and a piece is made with
+    `--backend metal`, every model llama-swap held unloaded first: the chip's graphics and the models share one
+    memory."""
+    hub = stand  # noqa: F811
+    monkeypatch.setitem(ARCHIVES, MAC_ARCHIVE, mac_tar({"audiocpp_cli": (b"#!/bin/sh\nexit 0\n", 0o755),
+                                                        "LICENSE": (b"Apache-2.0", 0o644)}))  # fmt: skip
+
+    async def build():
+        return "metal"
+
+    service = hub.app.state.sound
+    service.machine, service._build = build, None
+    assert hub.get("/v1/sound").json()["engine"] == {"tag": audio_cpp.TAG, "build": "metal", "ready": False}
+    install(hub, "voice")
+    program = audio_cpp.find(service.tools, "metal")
+    assert program is not None and program.name == "audiocpp_cli" and (program.parent / "LICENSE").is_file()
+    assert os.name == "nt" or os.access(program, os.X_OK)
+    assert [a for a in FakeSources.asked if a.startswith("/download/")] == [f"/download/{MAC_ARCHIVE}"]  # it alone
+    target = tmp_path / "line.wav"
+
+    async def speak():
+        cancel = asyncio.Event()
+        async with service.working(cancel):
+            return await service.speak(target, cancel, text="Привет", voice="serena")
+
+    assert hub.portal.call(speak) == target
+    assert FakeDrawSwap.unloaded == ["unload"] and hub.asked()[-1]["backend"] == "metal"
 
 
 def test_a_sound_part_whose_licence_forbids_commercial_use_is_fetched_only_with_consent(stand, monkeypatch):

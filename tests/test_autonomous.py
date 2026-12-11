@@ -760,7 +760,7 @@ def test_a_program_not_allowed_yet_is_asked_by_the_hub_itself(hub, monkeypatch):
     never asked about."""
     three_programs(hub)
     opened = []
-    monkeypatch.setattr(pc.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(pc, "start_file", opened.append)
     agent = use(hub, Scripted("agent", [
         [PLAN], [step(1, "running")],
         [("open_program", {"program": "Telegram"})], [("open_program", {"program": "Signal"})],
@@ -796,7 +796,7 @@ def test_full_controls_any_program_the_user_did_not_deny(hub, monkeypatch):  # n
     its window is seen; a denied one is neither opened nor seen."""
     three_programs(hub)
     opened = []
-    monkeypatch.setattr(pc.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(pc, "start_file", opened.append)
     shown = [{"id": 7, "title": "Signal", "exe": SIGNAL.lower(), "aumid": "", "pid": 70, "minimized": False},
              {"id": 8, "title": "Viber", "exe": VIBER.lower(), "aumid": "", "pid": 80, "minimized": False}]  # fmt: skip
     monkeypatch.setattr(pc, "top_windows", lambda: shown)
@@ -818,6 +818,48 @@ def test_full_controls_any_program_the_user_did_not_deny(hub, monkeypatch):  # n
     windows, _error = hub.portal.call(hub.app.state.computer.handle, other, {"name": "screen_windows", "input": {}},
                                       None, None)  # fmt: skip
     assert "Signal" not in windows and "No window of a program you may control" in windows
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own parts and its settings (M5.4)")
+def test_full_on_a_mac_asks_for_its_settings_and_never_opens_its_own_parts(hub, monkeypatch):  # noqa: F811
+    """M5.4: «Полный» opens a program nobody decided with no question - not «Системные настройки» (nor «Пароли»): the
+    hub asks the user for them; a part of macOS itself (Ticket Viewer, added and allowed by hand before) is never
+    opened - the agent is told what it is."""
+    calculator = "/System/Applications/Calculator.app/Contents/MacOS/Calculator"
+    settings = "/System/Applications/System Settings.app/Contents/MacOS/System Settings"
+    viewer = "/System/Library/CoreServices/Applications/Ticket Viewer.app/Contents/MacOS/Ticket Viewer"
+
+    def add(conn):
+        programs.apply_scan(conn, [
+            programs.Found("aumid:com.apple.calculator", "Калькулятор", "desktop", exe=calculator,
+                           aumid="com.apple.calculator"),
+            programs.Found("aumid:com.apple.systempreferences", "Системные настройки", "desktop", exe=settings,
+                           aumid="com.apple.systempreferences")], "2026-12-07T00:00:00Z")  # fmt: skip
+        found, _new = programs.add_manual(conn, viewer, "Ticket Viewer", "2026-12-07T00:00:00Z")
+        programs.decide(conn, found["id"], "allow", "app", "2026-12-07T00:00:00Z")
+
+    hub.app.state.db.call(add)
+    hub.app.state.computer._watched = lambda: True
+    opened = []
+    monkeypatch.setattr(pc, "start_file", opened.append)
+    agent = use(hub, Scripted("agent", [
+        [PLAN], [step(1, "running")],
+        [("open_program", {"program": "Калькулятор"})], [("open_program", {"program": "Системные настройки"})],
+        [("open_program", {"program": "Ticket Viewer"})],
+        [("finish", {"summary": "Открыл калькулятор.", "goal_met": True})], "Готово.",
+    ]))  # fmt: skip
+    run_id = start(hub, autonomy="full")
+    asked = wait(lambda: [q for q in hub.get(f"/v1/runs/{run_id}/plan").json()["questions"]
+                          if q["status"] == "pending"])[0]  # fmt: skip
+    assert "«Системные настройки»" in asked["question"]
+    hub.post(f"/v1/runs/{run_id}/questions/{asked['id']}", json={"answer": "Не разрешать"})
+    assert ended(hub, run_id)["status"] == "done"
+    said = results(agent)
+    assert said[2].startswith("started «Калькулятор»"), said[2]
+    assert said[3].startswith("not done: the user did not allow «Системные настройки»"), said[3]
+    assert "«Ticket Viewer» is a part of macOS itself" in said[4], said[4]
+    assert opened == [calculator] and len(hub.get(f"/v1/runs/{run_id}/plan").json()["questions"]) == 1
+    assert decision(hub, "Системные настройки") == {"decision": None, "decided_by": None}
 
 
 def test_the_runs_table_takes_full_and_keeps_its_rows(tmp_path, monkeypatch):

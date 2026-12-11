@@ -48,7 +48,9 @@ SettingsPage {
 
     SettingCard {
         title: qsTr("Запас памяти")
+        // a Mac's chip (M2.2): its graphics has no memory of its own - the memory's reserve alone
         SettingRow {
+            visible: !Installer.reserve.unified
             title: qsTr("Видеопамять, ГБ")
             hint: qsTr("Сколько видеопамяти локальная модель не займёт")
             more: Qt.platform.os === "osx" ? qsTr("Сколько памяти локальная модель не займёт: её держат macOS и другие программы. Больше запас — модели предлагаются поменьше, зато не замедляются.")
@@ -62,8 +64,11 @@ SettingsPage {
             }
         }
         SettingRow {
-            title: qsTr("ОЗУ, ГБ")
-            hint: qsTr("Сколько оперативной памяти она не займёт")
+            title: Installer.reserve.unified ? qsTr("Память, ГБ") : qsTr("ОЗУ, ГБ")
+            hint: Installer.reserve.unified ? qsTr("Сколько памяти локальная модель не займёт")
+                                            : qsTr("Сколько оперативной памяти она не займёт")
+            more: Installer.reserve.unified ? qsTr("Сколько памяти локальная модель не займёт: её держат macOS и другие программы. Больше запас — модели предлагаются поменьше, зато не замедляются.")
+                                            : ""
             Field {
                 id: reserveRam
                 objectName: "reserveRam"

@@ -141,7 +141,7 @@ Rectangle {
             IconButton {
                 anchors.verticalCenter: parent.verticalCenter
                 iconName: "chevron-down"
-                tip: qsTr("Скрыть терминалы (Ctrl+J)")
+                tip: Theme.keys(qsTr("Скрыть терминалы (Ctrl+J)"))
                 onClicked: Terminals.setPanelOpen(false)
             }
         }

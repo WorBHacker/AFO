@@ -123,3 +123,55 @@ def test_a_tasks_cost_before_it_runs(db):
     before, after = db.call(make)
     assert before["basis"].startswith("≈ 6 шагов") and before["estimate_usd"] == round(6 * 0.0007, 6)
     assert after == {"estimate_usd": 0.02, "basis": "по 1 прошлым задачам этого агента"}
+
+
+def test_a_macs_menu_says_its_models_are_in_its_one_memory(db):
+    """М3 (the Mac's shots, 2026-12-09): the model menu said «уже в видеопамяти» and «загрузится в видеопамять» on a
+    Mac, the section under it «загружена в память». A Mac's chip (`unified`, M2.2) has no video memory of its own: its
+    models are in its one memory. A card of its own memory - as it was."""
+    _advice, mac = ranked(db, loaded={"coder"}, unified=True)
+    assert mac["local/coder"]["reasons"][0] == "уже в памяти"
+    assert mac["local/big"]["reasons"][0] == "загрузится в память (до пары минут)"
+    assert not [r for o in mac.values() for r in o["reasons"] if "видео" in r]
+    _advice, card = ranked(db, loaded={"coder"})
+    assert (card["local/coder"]["reasons"][0], card["local/big"]["reasons"][0]) == (
+        "уже в видеопамяти", "загрузится в видеопамять (до пары минут)")  # fmt: skip
+
+
+class Local:
+    """A provider with one local model, which llama-swap has not loaded."""
+
+    name = "local"
+
+    async def list_models(self):
+        return [CODER]
+
+    def accepts(self, model_ref):
+        return frozenset()
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None, params=None):
+        yield  # pragma: no cover - never asked
+
+
+def test_the_hubs_advice_speaks_of_the_memory_its_machine_has():
+    """М3: the hub's /v1/advice says the words of the machine it looked at - on this Mac its chip (Metal, IOKit: a real
+    look, M2.1) and a model in its one memory; on a computer with a card of its own memory - video memory."""
+    from starlette.testclient import TestClient
+
+    from common.paths import data_paths
+    from hub.server import create_app
+    from hub.settings import HubSettings
+
+    app = create_app(HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0,
+                                 process_interval_s=0))  # fmt: skip
+    with TestClient(app, base_url="http://127.0.0.1:8765") as hub:
+        hub.headers["Authorization"] = "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+        app.state.gateway.register(Local())
+        hub.portal.call(app.state.gateway.sync_catalog)
+        gpu = hub.get("/v1/status").json()["gpu"] or {}  # the hub looks at the machine
+        advice = hub.get("/v1/advice").json()
+    coder = next(o for o in advice["options"] if o["model_id"] == "local/coder")
+    if gpu.get("unified"):  # this Mac's chip
+        assert coder["reasons"][0] == "загрузится в память (до пары минут)"
+    else:
+        assert coder["reasons"][0] == "загрузится в видеопамять (до пары минут)"

@@ -7,12 +7,15 @@ controller runs it).
 from __future__ import annotations
 
 import html
+import sys
 from typing import Any
 
 from common.i18n import N_, tr
 
 from .. import presenter
 
+# the terminals' key: on a Mac ⌘` and ⇧⌘` are the system's (AFO's next window) - there the key marked Control, ⌃`
+TERMINAL_KEY = "Meta" if sys.platform == "darwin" else "Ctrl"
 # name, title, icon, key hint; "current" - only with a chat open
 ACTIONS: list[tuple[str, str, str, str, bool]] = [
     ("new", N_("Новый чат"), "plus", "Ctrl N", False),
@@ -21,8 +24,8 @@ ACTIONS: list[tuple[str, str, str, str, bool]] = [
     ("mode:agent", N_("Перейти к агенту: задачи автономного агента"), "agent", "Ctrl 3", False),
     ("add-project", N_("Добавить проект…"), "folder-plus", "", False),
     ("search-project", N_("Найти в файлах проекта"), "search", "Ctrl Shift F", False),
-    ("new-terminal", N_("Новый терминал в проекте"), "terminal", "Ctrl Shift `", False),
-    ("terminals", N_("Показать или скрыть терминалы"), "terminal", "Ctrl `", False),
+    ("new-terminal", N_("Новый терминал в проекте"), "terminal", f"{TERMINAL_KEY} Shift `", False),
+    ("terminals", N_("Показать или скрыть терминалы"), "terminal", f"{TERMINAL_KEY} `", False),
     ("models", N_("Выбрать модель…"), "cpu", "", False),
     ("model-settings", N_("Настройка моделей: параметры, промпты, цены…"), "sliders", "", False),
     ("install-models", N_("Установить локальную модель…"), "download", "", False),
@@ -41,7 +44,15 @@ ACTIONS: list[tuple[str, str, str, str, bool]] = [
     ("connections", N_("Подключения: ключи API и токены…"), "key", "Ctrl Shift K", False),
     ("mcp", N_("Серверы MCP: инструменты для чатов и агента…"), "layers", "", False),
     ("sync", N_("Обновить список моделей"), "refresh", "", False),
-    ("unload", N_("Выгрузить локальную модель из видеопамяти"), "cpu", "Ctrl Shift U", False),
+    (
+        "unload",
+        N_("Выгрузить локальную модель из памяти")
+        if sys.platform == "darwin"  # a Mac's chip: one memory
+        else N_("Выгрузить локальную модель из видеопамяти"),
+        "cpu",
+        "Ctrl Shift U",
+        False,
+    ),
     ("theme:system", N_("Тема: как в системе"), "layers", "", False),
     ("theme:light", N_("Тема: светлая"), "sun", "", False),
     ("theme:dark", N_("Тема: тёмная"), "moon", "", False),

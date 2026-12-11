@@ -1,11 +1,12 @@
 """The agent at the desktop, seen by the person (stage 9.6, D41): while an autonomous run controls a window, the window
 gets a frame around it and, above it, a bar - who acts, in what program, and «Стоп»; Ctrl+Alt+End stops it from
-anywhere, and so does the tray's menu. The person's own input pauses the agent (the hub says so: a flash here).
+anywhere (a Mac: ⌃⌥⌘., `app/ui/computer_view_mac.py`), and so does the tray's menu. The person's own input pauses the
+agent (the hub says so: a flash here).
 
 The hub gives the window's place in real pixels (it is DPI-aware); Qt places windows in its own units, so the place
 is turned into those for the screen it is on. Between the agent's steps the person may move or resize the window:
 the frame follows it on its own (the window's place is read here many times a second while the agent acts) and is
-hidden while the window is minimized.
+hidden while the window is minimized. A Mac counts places in points, the hub's and Qt's alike: nothing is scaled.
 """
 
 from __future__ import annotations
@@ -31,13 +32,18 @@ WM_HOTKEY = 0x0312
 HOTKEY_ID = 0x4C43
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
 VK_END = 0x23
-STOP_KEYS = "Ctrl+Alt+End"
+MAC = sys.platform == "darwin"
+STOP_KEYS = "⌃⌥⌘." if MAC else "Ctrl+Alt+End"
 FOLLOW_MS = 33  # the frame follows its window this often while the agent acts
 
 
-def logical_rect(x: int, y: int, w: int, h: int, screens: list[tuple[int, int, int, int, float]]) -> list[int]:
+def logical_rect(x: int, y: int, w: int, h: int, screens: list[tuple[int, int, int, int, float]],
+                 points: bool = False) -> list[int]:  # fmt: skip
     """A rectangle in real pixels as Qt places it: `screens` - each screen's (x, y, width, height) in Qt's units and
-    its scale. Qt keeps a screen's top left corner in real pixels and scales the rest."""
+    its scale. Qt keeps a screen's top left corner in real pixels and scales the rest. `points`: a Mac's rectangle -
+    in points already, as Qt's."""
+    if points:
+        return [x, y, w, h]
     cx, cy = x + w // 2, y + h // 2
     for sx, sy, sw, sh, scale in screens:
         if sx <= cx < sx + sw * scale and sy <= cy < sy + sh * scale:
@@ -47,7 +53,11 @@ def logical_rect(x: int, y: int, w: int, h: int, screens: list[tuple[int, int, i
 
 def window_place(hwnd: int) -> tuple[int, int, int, int] | None:
     """Where a window is now, as the person sees it (DWM's frame bounds, real pixels); None when it is gone or
-    minimized."""
+    minimized. A Mac: the window server's list, `hwnd` - the window's number."""
+    if MAC:
+        from .computer_view_mac import window_place as on_a_mac
+
+        return on_a_mac(hwnd)
     if sys.platform != "win32" or not hwnd:
         return None
     user32 = ctypes.windll.user32
@@ -99,7 +109,7 @@ class ComputerView(QObject):
         """The frame to where the window is now (moved or resized by the person between the agent's steps)."""
         place = self.place(self._hwnd)
         hidden = place is None
-        rect = logical_rect(*place, qt_screens()) if place else self._rect
+        rect = logical_rect(*place, qt_screens(), points=MAC) if place else self._rect
         if rect != self._rect or hidden != self._hidden:
             self._rect, self._hidden = rect, hidden
             self.changed.emit()
@@ -135,7 +145,7 @@ class ComputerView(QObject):
             self._program = str(payload.get("program") or "")
             self._title = str(window.get("title") or "")
             self._hwnd = int(window.get("id") or 0)
-            self._rect = logical_rect(*[int(v) for v in rect[:4]], qt_screens())
+            self._rect = logical_rect(*[int(v) for v in rect[:4]], qt_screens(), points=MAC)
             self._hidden = False
             if not self._follow_timer.isActive():
                 self._follow_timer.start()
@@ -179,8 +189,27 @@ class StopKey(QAbstractNativeEventFilter):
         return False, 0
 
 
-def install_stop_key(app: QGuiApplication, window: QWindow, view: ComputerView) -> StopKey | None:
-    if sys.platform != "win32":
+def keep_frame_shown(root: QObject) -> None:
+    """A Mac: the frame and the bar (Qt's Tool windows - a Mac's panels) stay on screen while another program is in
+    front - they would hide with AFO's own window not in front."""
+    if not MAC:
+        return
+    from .computer_view_mac import keep_shown
+
+    for name in ("agentFrame", "agentBar"):
+        if (window := root.findChild(QWindow, name)) is not None:
+            keep_shown(window)
+
+
+def install_stop_key(app: QGuiApplication, window: QWindow | None, view: ComputerView) -> Any:
+    """The stop key from anywhere, on only while the agent acts: Windows' Ctrl+Alt+End, a Mac's ⌃⌥⌘."""
+    if MAC:
+        from .computer_view_mac import MacStopKey
+
+        mac_key = MacStopKey(view.stop)
+        view.changed.connect(lambda: mac_key.set_on(view.active))
+        return mac_key
+    if sys.platform != "win32" or window is None:
         return None
     key = StopKey(int(window.winId()), view.stop)
     app.installNativeEventFilter(key)

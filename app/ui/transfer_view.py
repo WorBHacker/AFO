@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -61,6 +62,13 @@ SWITCHES = {"ui/close_to_tray": (N_("крестик прячет окно в т�
             "editor/complete": (N_("дописывание кода в редакторе"), True),
             # «Уютные сценки» (Design.md, Д5.3)
             "ui/scenes": (N_("уютные сценки"), True)}  # fmt: skip
+# a Mac's words for them (Д8.5): its menu bar for the tray, its red button for the cross; a Mac's menu has no
+# «Видеокарта — моделям» - a file from Windows carries it all the same
+MAC_SWITCHES = {"ui/close_to_tray": N_("красная кнопка прячет окно в строку меню"),
+                "tray/projects": N_("в меню значка в строке меню: «Проекты»"),
+                "tray/model": N_("в меню значка в строке меню: загруженная модель"),
+                "tray/quiet": N_("в меню значка в строке меню: тихие часы"),
+                "tray/gpu": N_("в меню трея Windows: «Видеокарта — моделям»")}  # fmt: skip
 YES = ("true", "on")
 NO = ("false", "off")
 ACTIONS = {"add": (N_("добавится"), "ok"), "change": (N_("изменится"), "accent"),
@@ -116,6 +124,8 @@ def window_part(saved: dict[str, Any], now: dict[str, str], models: dict[str, An
     for key, (what, _default) in SWITCHES.items():
         if key not in saved:
             continue
+        if sys.platform == "darwin":
+            what = MAC_SWITCHES.get(key, what)
         found = switch_value(saved[key])
         if found is None:
             items.append({"key": key, "what": tr(what), "action": "skip", "warn": "",
@@ -134,8 +144,9 @@ def window_part(saved: dict[str, Any], now: dict[str, str], models: dict[str, An
             continue
         action = "same" if now.get(key) == found[0] else "change"
         items.append({"key": key, "what": tr(what), "action": action, "detail": found[1], "warn": ""})
-    return {"id": WINDOW, "title": tr("Окно: тема, раскладка, трей и что выбрано для новых чатов"), "locked": False,
-            "items": items}  # fmt: skip
+    title = (tr("Окно: тема, раскладка, строка меню и что выбрано для новых чатов") if sys.platform == "darwin"
+             else tr("Окно: тема, раскладка, трей и что выбрано для новых чатов"))  # fmt: skip
+    return {"id": WINDOW, "title": title, "locked": False, "items": items}
 
 
 def part_rows(parts: list[dict[str, Any]], chosen: set[str]) -> list[dict[str, Any]]:

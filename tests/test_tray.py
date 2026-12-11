@@ -276,8 +276,8 @@ def test_quitting_leaves_llama_swap_alone_while_another_afo_copy_goes_through_it
             stop_tree(other)
 
 
-GPU_STATE = {"available": True, "on": True, "integrated": "Intel(R) Graphics", "card": "NVIDIA GeForce RTX 5080",
-             "freed_mib": 126.0, "programs": [
+GPU_STATE = {"available": True, "possible": True, "on": True, "integrated": "Intel(R) Graphics",
+             "card": "NVIDIA GeForce RTX 5080", "freed_mib": 126.0, "programs": [
                  {"exe": r"C:\Apps\Code.exe", "name": "Code.exe", "mib": 115.0, "where": "waits", "why": ""},
                  {"exe": r"C:\Apps\Telegram.exe", "name": "Telegram.exe", "mib": 126.0, "where": "moved", "why": ""},
                  {"exe": r"E:\Games\x.exe", "name": "x.exe", "mib": 900.0, "where": "kept", "why": "game"},
@@ -307,6 +307,124 @@ class OnTheCard(Quitting):
         self.gpu_calls.append(("give_back",))
         self.gpu_state["on"] = False
         return {"given_back": [r"C:\Apps\Telegram.exe"], "left": [], "state": self.gpu()}
+
+
+class OnAMac(Quitting):
+    """A Mac's hub: «Видеокарта — моделям» is not possible there (M2.3)."""
+
+    def gpu(self):
+        return {"available": False, "possible": False, "on": True, "integrated": "", "card": "", "programs": [],
+                "freed_mib": 0.0}  # fmt: skip
+
+
+def test_a_mac_has_no_card_to_give_models(qapp, tmp_path):  # noqa: F811
+    """M2.3: Apple Silicon has one graphics, in the chip, and no Windows' «Графика» to move programs off it: the hub
+    says the switch is not possible here and looks at nothing; the window shows neither its section nor its tray
+    item - on «Запуск и трей», the tray's page since the new look (Д2.3); the tray menu has no item for it. The
+    switch, a program's choice and «Вернуть как было» asked all the same answer the state, nothing kept or moved: «на
+    встроенную» reached Windows' registry here - the hub's 500 (No module named 'winreg')."""
+    if sys.platform != "win32":  # the hub's own answer on this Mac: Windows' looks are never made
+        from hub import gpu_prefs
+
+        settings = HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0,
+                               process_interval_s=0)  # fmt: skip
+        with TestClient(create_app(settings), base_url="http://127.0.0.1", raise_server_exceptions=False) as hub:
+            hub.headers["Authorization"] = "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+            state = hub.get("/v1/gpu").json()
+            asked = {"off": hub.put("/v1/gpu", json={"on": False}),
+                     "integrated": hub.put("/v1/gpu/programs", json={"exe": sys.executable, "where": "integrated"}),
+                     "card": hub.put("/v1/gpu/programs", json={"exe": sys.executable, "where": "card"}),
+                     "give back": hub.post("/v1/gpu/give-back"), "go on": hub.post("/v1/gpu/continue")}  # fmt: skip
+            kept = hub.app.state.db.call(lambda conn: [gpu_prefs._get(conn, key, None) for key in (
+                gpu_prefs.ON_SETTING, gpu_prefs.CHOICES_SETTING, gpu_prefs.MOVED_SETTING)])  # fmt: skip
+        assert state["possible"] is False and state["available"] is False and state["programs"] == []
+        assert gpu_prefs.POSSIBLE is False
+        assert {name: answer.status_code for name, answer in asked.items()} == dict.fromkeys(asked, 200)
+        assert [asked[name].json() for name in ("off", "integrated", "card")] == [state] * 3
+        assert asked["give back"].json() == {"given_back": [], "left": [], "state": state}
+        assert kept == [None, None, None]
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(OnAMac(), start_events=False)
+        app.set_tray(True)
+        gpu = app.gpu_view
+        wait_until(lambda: not app.bg.busy and gpu.state)
+        assert not gpu.possible and gpu.summary == "" and gpu.programs == []
+        menu = quick.tray_menu
+        app.setTrayItem("gpu", True)
+        menu.refresh()
+        assert "trayGpu" not in menu.shown()
+        sheet = quick.window.findChild(QObject, "settingsStartup")  # «Запуск и трей» (Д2.3)
+        app.openUi("settings-tray")
+        wait_until(lambda: sheet.property("opened"))
+        mac = sys.platform == "darwin"  # no card in its name, on any system; a Mac's tray is its menu bar
+        assert sheet.property("title") == ("Запуск и строка меню" if mac else "Запуск и трей")
+        assert shown(quick, "closeToTray") is not None and shown(quick, "trayItem_projects") is not None
+        for name in ("trayItem_gpu", "gpuSummary", "gpuOn"):
+            assert shown(quick, name) is None, name
+        QMetaObject.invokeMethod(sheet, "close")
+    finally:
+        quick.close()
+
+
+def said_on(page) -> list[str]:
+    """What a page says: its visible texts and placeholders, and the «Подробнее» of its rows."""
+    from tests.test_ui import items_below
+
+    return [value for item in items_below(page) if item.isVisible()
+            for value in (item.property(name) for name in ("text", "placeholderText", "more"))
+            if isinstance(value, str) and value]  # fmt: skip
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own words; Windows keeps its tray and its cross")
+def test_a_macs_startup_page_says_its_menu_bar_and_its_red_button(qapp):  # noqa: F811
+    """The review of the Mac's shots (М1): «Запуск и трей» said the tray and the cross on a Mac - «Крестик прячет окно
+    в трей», «В меню трея», «"Выход" в меню трея» - while its first row already said «строку меню». A Mac's AFO lives
+    in the menu bar and its window closes by the red button (Д8.2): the page's name in the settings' list, its rows,
+    its card and the hub's advice that sends the person there say so; no tray and no cross is left on it."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+    from hub import diagnostics
+    from tests.test_ui import item_named, items_below
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(OnAMac(), start_events=False)
+        app.set_tray(True)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        sheet = quick.window.findChild(QObject, "settingsStartup")
+        app.openUi("settings-startup")
+        wait_until(lambda: sheet.property("opened"))
+        quick.window.grabWindow()
+        settings = quick.window.findChild(QObject, "settingsWindow")
+        entry = item_named(item_named(settings.property("contentItem"), "settingsNav"), "settings_startup")
+        label = next(i for i in items_below(entry) if i.property("truncated") is not None and i.property("text"))
+        assert sheet.property("title") == entry.property("text") == label.property("text") == "Запуск и строка меню"
+        assert not label.property("truncated")  # the whole name fits the list
+        # the hub's words that send the person to this page name it as the list does
+        advice = diagnostics.llama_swap_line("http://127.0.0.1:9", False, None)["advice"]
+        assert f"«Настройки → {sheet.property('title')}»" in advice
+
+        said = said_on(sheet)
+        assert "Красная кнопка прячет окно в строку меню" in said and "AFO работает дальше" in said
+        assert "«Выход» в строке меню останавливает всё: окно, хаб, модели и движок, который запускает AFO." in said
+        assert "В меню значка в строке меню" in said
+        app.set_tray(False)  # no icon in the menu bar: the red button closes the window
+        wait_until(lambda: "Значка в строке меню сейчас нет — красная кнопка закрывает окно." in said_on(sheet))
+        tray = [text for text in said + said_on(sheet) if any(w in text.lower() for w in ("трей", "трея", "трее",
+                                                                                         "крестик"))]  # fmt: skip
+        assert tray == []  # the old code: the name, the switch, its line, its «Подробнее», the card
+        assert quick.warnings == []
+    finally:
+        quick.close()
 
 
 def test_the_graphics_card_for_models_in_the_window_and_the_tray(qapp):  # noqa: F811

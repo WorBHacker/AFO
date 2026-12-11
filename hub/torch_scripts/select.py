@@ -4,7 +4,8 @@ the engine's own Python (hub/torch_engines.py) - Python 3.10, PyTorch, sam2; the
 python -I select.py --check
 python -I select.py --weights <sam2.1_hiera_large.pt> --frames <dir> --out <dir> --at <frame> --x <0..1> --y <0..1>
 
-`--check`: PyTorch, sam2 and the card - a line of JSON, exit 3 when the card is not seen. Else the frames of
+`--check`: PyTorch, sam2 and the card - a line of JSON, exit 3 when the card is not seen. (M3.3) A Mac's chip is
+seen through MPS: SAM runs there in float32, as its own examples do there (its autocast is CUDA's). Else the frames of
 `--frames` (000001.png...) come out into `--out` by the same names: the object as it is, the rest darkened (DIM);
 with `--masks` (58) - its masks, one-channel PNGs: 255 the object, 0 the rest.
 `--at` - the frame clicked, from 0; `--x`, `--y` - where, in shares of its width and height.
@@ -36,12 +37,20 @@ DIM = 0.2
 NAME = "%06d.png"
 
 
+def device(torch) -> str:
+    """Where SAM runs: an NVIDIA card (CUDA), else (M3.3) a Mac's chip (MPS); '' - neither."""
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else ""
+
+
 def check() -> int:
     import sam2  # noqa: F401 - it is there
     import torch
 
-    seen = torch.cuda.is_available()
-    print(json.dumps({"torch": torch.__version__, "cuda": seen, "card": torch.cuda.get_device_name(0) if seen else ""}))
+    seen = device(torch)
+    card = torch.cuda.get_device_name(0) if seen == "cuda" else "Apple MPS" if seen == "mps" else ""
+    print(json.dumps({"torch": torch.__version__, "cuda": seen == "cuda", "mps": seen == "mps", "card": card}))
     return 0 if seen else 3
 
 
@@ -128,11 +137,16 @@ def select(args: argparse.Namespace) -> int:
     if count == 0 or not 0 <= args.at < count:
         print(f"no frame {args.at} of {count}")
         return 2
+    # the card - on a Mac its chip (M3.3) -, or (63.3б) the processor asked for
+    where = device(torch) if on_card else "cpu"
+    if not where:
+        print("no CUDA card and no MPS")
+        return 3
     width, height = Image.open(frames / (NAME % 1)).size
     prompts = prompts_of([(args.x, args.y, True), *more_of(args.more)], width, height)
-    predictor = build_sam2_video_predictor(CONFIG, args.weights, device=args.device)
-    # half-precision is the card's; on the processor sam2 works as it is (its own notebooks do the same)
-    cast = torch.autocast("cuda", dtype=torch.bfloat16) if on_card else contextlib.nullcontext()
+    predictor = build_sam2_video_predictor(CONFIG, args.weights, device=where)
+    # half-precision is CUDA's; on a Mac's chip and on the processor sam2 works as it is (its own notebooks do the same)
+    cast = torch.autocast("cuda", dtype=torch.bfloat16) if where == "cuda" else contextlib.nullcontext()
     with torch.inference_mode(), cast:
         masks = tracked(count, args.at, prompts,
                         lambda first, end, start, given, reverse: follow(predictor, frames, first, end, start, given,

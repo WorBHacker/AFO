@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 
 GIVEN = ("HF_HOME", "TORCH_HOME", "XDG_CACHE_HOME", "MPLCONFIGDIR", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE",
-         "PYTHONNOUSERSITE", "VIRTUAL_ENV", "PYTHONPATH", "TEMP", "TMP")  # fmt: skip
+         "PYTHONNOUSERSITE", "VIRTUAL_ENV", "PYTHONPATH", "TEMP", "TMP", "PYTORCH_ENABLE_MPS_FALLBACK")  # fmt: skip
 
 
 def value(args, flag):

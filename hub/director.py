@@ -61,6 +61,7 @@ from common.picture_sizes import SECONDS, frames_for, scene_modes
 from . import audio_cpp, enhance, ffmpeg, hearing, model_settings, visual
 from .db import Database, utc_now
 from .events import EventBus
+from .gpu_card import MAC
 from .judge import Judge, JudgeError
 from .sound import Sound, SoundError, seconds_of
 
@@ -74,6 +75,12 @@ FADE_S = (0.0, 1.0)  # a cross-fade at each joint of the joined film
 NEAR = 0.2  # a storyboard this far from the length asked is asked again, once
 WRITE_TIMEOUT_S = 180.0  # one answer of the director's
 TEXT_CHARS = {"prompt": 2000, "words": 400, "say": 400}
+# a film on a Mac's chip (M3.1): many scenes, each tens of minutes (visual.MAC_VIDEO_S) - refused in words
+MAC_FILM_WORDS = N_("фильм на Mac — нет: графика чипа снимает каждую сцену десятки минут; короткий ролик снимите во "
+                    "вкладке «Видео»")  # fmt: skip
+# what a chat waits for while the card is the film's, scene after scene (50.7); a Mac's chip in its own words (M3.1)
+FILM_WORDS = (N_("графика чипа снимает фильм — ответ начнётся после него; «Стоп» в Студии её освободит") if MAC else
+              N_("видеокарта снимает фильм — ответ начнётся после него; «Стоп» в Студии её освободит"))  # fmt: skip
 SYSTEM = """You are the director of a short product video. You get an idea, the length of the film and - when one is \
 attached - a photo of the product. Write the storyboard: the scenes in order. A video model films each scene from \
 your prompt, a few seconds each; the scenes are then joined into one film.
@@ -822,6 +829,8 @@ class Director:
         idea = str(spec.get("idea") or "").strip()
         if not idea:
             raise DirectorError(tr("нужна идея ролика: о чём он"), 422)
+        if await self._studio.on_chip():  # before its storyboard is written (M3.1)
+            raise DirectorError(tr(MAC_FILM_WORDS))
         added = self._added(spec)
         if added.get("music") == "file":
             raise DirectorError(tr("свой файл музыки добавляется к начатому фильму"), 422)
@@ -1303,6 +1312,8 @@ class Director:
         (63.1б) `proposed`, with `only` - «Переснять по описанию режиссёра»: the scene is filmed by the description
         the look proposed for it, which is the scene's own from now on - and the look's to change again."""
         found = await self._film(film_id)
+        if await self._studio.on_chip():  # a film made before (M3.1)
+            raise DirectorError(tr(MAC_FILM_WORDS))
         model = await self.video_model(found)
         scenes = [s for s in found["scenes"] if (s["n"] == only if only else s["status"] != "done")]
         if not scenes:
@@ -1371,8 +1382,7 @@ class Director:
 
     def _keep_card(self, stop: asyncio.Event) -> None:
         """The card stays the Studio's between the film's scenes; taken from the film meanwhile - the film stops."""
-        self._studio.keep(stop.set, tr("видеокарта снимает фильм — ответ начнётся после него; «Стоп» в Студии её "
-                                       "освободит"))  # fmt: skip
+        self._studio.keep(stop.set, tr(FILM_WORDS))
 
     async def _take(self, found: dict[str, Any], model: dict[str, Any], n: int, stop: asyncio.Event,
                     looked: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:  # fmt: skip

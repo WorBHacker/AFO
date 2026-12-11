@@ -24,8 +24,15 @@ Glass {
         width: parent.width
         height: 52
         Row {
-            x: 16
+            objectName: "brandRow"
+            // a Mac's traffic lights stand here (Д8.2: AppKit's, 19-73 points of the window in a title of 52), but not
+            // in full screen. They are the window's, and the panel floats a margin in from its edges (Д14): the row
+            // keeps the lights' line and its place after them in the window, not in the panel (Д15.11)
+            readonly property bool lights: Qt.platform.os === "osx" && sidebar.Window.window
+                                           && sidebar.Window.window.visibility !== Window.FullScreen
+            x: lights ? 86 - sidebar.x : 16
             anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: lights ? -sidebar.y : 0
             spacing: Theme.gap.lg
             Image {  // AFO's logo (app/ui/brand.py)
                 objectName: "logo"
@@ -89,7 +96,7 @@ Glass {
                     id: tab
                     required property var modelData
                     readonly property bool chosen: App.mode === modelData.id
-                    readonly property string tip: modelData.name + " · " + modelData.key
+                    readonly property string tip: modelData.name + " · " + Theme.keys(modelData.key)  // ⌘1 on a Mac (Д8.2)
                     objectName: "tab-" + modelData.id
                     width: chosen ? tabs.open : tabs.shut
                     height: tabs.height - 6
@@ -604,7 +611,8 @@ Glass {
             }
             // video memory and Windows' memory, each whole (Design.md, Д3.1б: «GPU 5 % · 4…» was cut even at the
             // navigator's usual width): side by side where they fit, else one under the other; the graphics' load and
-            // heat - the card's tooltip says them
+            // heat - the card's tooltip says them. A Mac's chip: its one memory alone - its graphics holds no memory of
+            // its own, Metal's share is the tooltip's (rows.status_parts, «Правила минимализма», 1)
             TextMetrics {
                 id: oneLine
                 font: memoryLine.font
@@ -640,7 +648,8 @@ Glass {
                 onClicked: App.askUnloadLocal()
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
-                ToolTip.text: qsTr("Выгрузить модель из видеопамяти и ОЗУ (с подтверждением)")
+                ToolTip.text: App.status.unified ? qsTr("Выгрузить модель из памяти (с подтверждением)")  // a Mac's chip: one memory
+                                                 : qsTr("Выгрузить модель из видеопамяти и ОЗУ (с подтверждением)")
             }
         }
 
@@ -683,7 +692,7 @@ Glass {
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
                 iconName: "sliders"
-                tip: qsTr("Настройки (Ctrl+,)")
+                tip: Theme.keys(qsTr("Настройки (Ctrl+,)"))
                 onClicked: sidebar.settingsRequested()
             }
             IconButton {

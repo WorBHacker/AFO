@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import re
 import string
+import sys
 from functools import cache
 
 from .i18n import LANGUAGES, N_, SOURCE, catalog, tr
+
+MAC = sys.platform == "darwin"  # a Mac's graphics and processor share one memory: its words say so (M2.3)
 
 # (what the technical text says, a short title, what to do) - the first that matches wins
 RULES: list[tuple[re.Pattern[str], str, str]] = [
@@ -191,11 +194,20 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
 ]
 
 
+MAC_HINTS = {  # a rule's words on a Mac, where they are not Windows'
+    RULES[0][2]: N_(
+        "Модели не хватило общей памяти Mac — её делят графика чипа, macOS и программы. Закройте браузер и другие "
+        "программы, выберите вариант модели поменьше или уменьшите контекст в «Настройке моделей → Запуск "
+        "модели»."
+    ),
+}
+
+
 def explain(text: str) -> tuple[str, str] | None:
     """(title, what to do) for a technical error text, or None when it is not one of the usual."""
     for pattern, title, hint in RULES:
         if pattern.search(text or ""):
-            return tr(title), tr(hint)
+            return tr(title), tr(MAC_HINTS.get(hint, hint) if MAC else hint)
     return None
 
 

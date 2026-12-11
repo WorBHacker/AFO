@@ -17,6 +17,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtQuick import QQuickWindow
 
 from .. import palette
+from .mac_window import keys
 
 MODES = ["system", "light", "dark"]
 # moves (Design.md, Д1.5): "system" - as Windows says, "on", "off" - nothing moves; app.ini's ui/motion, read at the
@@ -31,7 +32,11 @@ SYSTEM_GLASS_BUILD = 22621  # Windows 11 22H2: the first that gives a window its
 
 def system_animates() -> bool:
     """Windows' «Анимация в Windows» (Специальные возможности → Визуальные эффекты): off is the person asking for less
-    motion. Elsewhere yes - a Mac's own setting is the Mac branch's."""
+    motion; a Mac's «Уменьшить движение» on is the same (Design.md, Д8). Elsewhere yes."""
+    if sys.platform == "darwin":
+        from .mac_window import reduce_motion
+
+        return not reduce_motion()
     if sys.platform != "win32":
         return True
     import ctypes
@@ -99,7 +104,8 @@ class Theme(QObject):
     motionChanged = Signal()
     glassChanged = Signal()
 
-    def __init__(self, mode: str = "system", motion: str = "system", parent=None, glass=GLASS_DEFAULT):
+    def __init__(self, mode: str = "system", motion: str = "system", parent=None, glass=GLASS_DEFAULT,
+                 mac_glass: bool = False):  # fmt: skip
         super().__init__(parent)
         self._mode = mode if mode in MODES else "system"
         self._glass = glass_share(glass)
@@ -115,9 +121,11 @@ class Theme(QObject):
         self._effects = QQuickWindow.sceneGraphBackend() != "software"
         # the system's own glass under the side panel (Design.md, Д15.1): what lies behind the window, blurred by
         # Windows 11 itself. Drawn by graphics only - the processor's window is a layered one, and a layered window gets
-        # no system backdrop
-        self._system_glass = (self._effects and sys.platform == "win32"
-                              and sys.getwindowsversion().build >= SYSTEM_GLASS_BUILD)  # fmt: skip
+        # no system backdrop. A Mac: AppKit's own material there - a trial asked for in app.ini (Д8.4, `mac_glass`)
+        self._system_glass = self._effects and (
+            (sys.platform == "win32" and sys.getwindowsversion().build >= SYSTEM_GLASS_BUILD)
+            or (sys.platform == "darwin" and mac_glass)
+        )
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -221,6 +229,11 @@ class Theme(QObject):
         """Less motion asked: every move is 0 ms, and a scene (Scene.qml) stands on its frame."""
         return self._still
 
+    @Slot(str, result=str)
+    def keys(self, text: str) -> str:
+        """Words about keys as this system says them (Design.md, Д8.2, З29): «Ctrl+K» is «⌘K» on a Mac."""
+        return keys(text)
+
     @Property(bool, constant=True)
     def effects(self) -> bool:
         """Drawn by graphics, not by the processor (Design.md, Д7.1): what only graphics draws comes so - a video by
@@ -232,7 +245,8 @@ class Theme(QObject):
     def systemGlass(self) -> bool:
         """The system's own glass under the side panel (Design.md, Д15.1; the user's word, 2026-12-10): the window is
         see-through under the panel's shape, the system draws what lies behind the window blurred, the panel's tint
-        (desk_glass, the slider's share let through) over it. One for the run."""
+        (desk_glass, the slider's share let through) over it. A Mac: AppKit's material is that system's glass - a trial
+        asked for in app.ini (Д8.4). One for the run."""
         return self._system_glass
 
     @Property(str, notify=motionChanged)

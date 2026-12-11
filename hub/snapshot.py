@@ -16,6 +16,9 @@ over http cannot open a file: address, so a frame to a file beside the project s
 closed to whatever the page asks for as well - a frame, a script's request, a redirect - by Edge's host rule
 (`closed`).
 
+A Mac has no Edge of its own (M5.3в): Edge from a folder of programs, else Google Chrome - the same program inside, the
+same switches, and the Keychain not asked (`QUIET`: Chrome's passwords' key, a window of the Mac's own).
+
 ВО74: the server's address has a mark of the picture's own as the first part of its path, and its first answer gives
 Edge the mark as a cookie (for addresses from the root, `/assets/app.js`): another program of this computer that
 finds the port while the page is drawn gets nothing. A text file it gives goes through the secret filter - a key in
@@ -34,6 +37,7 @@ import shutil
 import socket
 import socketserver
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -46,6 +50,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import psutil
 
+from .processes import listening_sockets
 from .projects import ProjectError, resolve_inside, secret_file
 from .secret_filter import clean, is_secret_file
 
@@ -97,14 +102,27 @@ PAGE_SNAPSHOT: dict[str, Any] = {
     },
 }
 NAME = PAGE_SNAPSHOT["name"]
+# a Mac's browsers for pages, the first one there: Edge as on Windows, else Chrome (M5.3в)
+MAC_BROWSERS = ("Microsoft Edge", "Google Chrome")
+MAC_FOLDERS = (Path("/Applications"), Path.home() / "Applications")
+# a Mac's Chrome asks the Keychain for its passwords' key at start - a window of the Mac's own; a test keychain instead
+QUIET = ["--use-mock-keychain"] if sys.platform == "darwin" else []
 
 
 class SnapshotError(Exception):
     """The picture cannot be taken; the message is for the model."""
 
 
-def edge() -> Path | None:
-    """Edge's program: where Windows says it is (App Paths), else where it is put."""
+def edge(folders: Iterable[Path] = MAC_FOLDERS) -> Path | None:
+    """The browser's program: Edge - where Windows says it is (App Paths), else where it is put; on a Mac Edge, else
+    Chrome, in a folder of programs (`folders`), the program inside its .app."""
+    if sys.platform == "darwin":
+        for name in MAC_BROWSERS:
+            for folder in folders:
+                program = Path(folder) / f"{name}.app" / "Contents" / "MacOS" / name
+                if program.is_file() and os.access(program, os.X_OK):
+                    return program
+        return None
     found: list[str] = []
     try:
         import winreg
@@ -122,6 +140,18 @@ def edge() -> Path | None:
         if os.environ.get(folder):
             found.append(str(Path(os.environ[folder]) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
     return next((Path(p.strip('"')) for p in found if p and Path(p.strip('"')).is_file()), None)
+
+
+def who(program: Path) -> str:
+    """The browser in what the model is told: Edge (Windows' msedge.exe, a Mac's Microsoft Edge), or Chrome."""
+    return "Chrome" if "chrome" in program.name.lower() else "Edge"
+
+
+def missing(tool: str) -> str:
+    """No browser for `tool`: which would do."""
+    if sys.platform == "darwin":
+        return f"neither Microsoft Edge nor Google Chrome is found on this Mac: {tool} needs one of them"
+    return f"Microsoft Edge is not found on this computer: {tool} needs it"
 
 
 def page_url(url: Any, own_ports: set[int]) -> str:
@@ -374,22 +404,22 @@ def closed(own_ports: Iterable[int]) -> list[str]:
 def started_by(ports: set[int]) -> set[int]:
     """The ports the programs started by whoever listens on `ports` listen on - llama-swap's models' own servers
     (llama-server, sd-server), which a page could reach as it could llama-swap (ВО74). The hub itself is not looked
-    into: what its terminals start is the person's. From the system's list of connections: nobody is asked."""
-    try:
-        listening = [c for c in psutil.net_connections(kind="tcp") if c.status == psutil.CONN_LISTEN and c.pid]
-    except psutil.Error, OSError:
-        return set()
-    holders = {c.pid for c in listening if c.laddr and c.laddr.port in ports and c.pid != os.getpid()}
+    into: what its terminals start is the person's. From the system's list of connections - a Mac gives it to root
+    alone, and there each process's own sockets are read (processes.listening_sockets, M1.3б): nobody is asked."""
+    listening = listening_sockets()
+    holders = {pid for pid, _address, port in listening if port in ports and pid != os.getpid()}
     family: set[int] = set()
     for pid in holders:
         with contextlib.suppress(psutil.Error):
             family |= {child.pid for child in psutil.Process(pid).children(recursive=True)}
-    return {c.laddr.port for c in listening if c.pid in family and c.laddr}
+    return {port for pid, _address, port in listening if pid in family}
 
 
 def page_file(root: Path, path: Any) -> FilePage:
-    """An HTML file inside `root` as take() opens it, or SnapshotError: inside, an HTML file, there, not secret."""
-    rel = str(path or "").replace("\\", "/").strip().strip("/")
+    """An HTML file inside `root` as take() opens it, or SnapshotError: inside, an HTML file, there, not secret. A
+    full path is read as the hub's tools read it - on a Mac from `/` (M1.4б): into the project, or refused."""
+    rel = str(path or "").replace("\\", "/").strip()
+    rel = rel.rstrip("/") if os.name != "nt" and rel.startswith("/") else rel.strip("/")
     if not rel:
         raise SnapshotError("`path`: the HTML file, as the files name it")
     if Path(rel).suffix.lower() not in PAGES:
@@ -424,7 +454,7 @@ def take(page: str | FilePage, width: int = WIDTH, height: int = HEIGHT, *, own_
     Edge is not there, does not end in time or leaves no picture."""
     program = program or edge()
     if program is None:
-        raise SnapshotError("Microsoft Edge is not found on this computer: page_snapshot needs it")
+        raise SnapshotError(missing("page_snapshot"))
     with served(page) as address:
         return _take(address, width, height, closed(own_ports), program, timeout_s)
 
@@ -434,7 +464,7 @@ def _take(page: str, width: int, height: int, rules: list[str], program: Path, t
     shot = folder / "page.png"
     command = [str(program), "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
                "--disable-extensions", "--disable-sync", "--disable-background-networking",
-               "--disable-component-update", "--hide-scrollbars", f"--proxy-server={NOWHERE}", *rules,
+               "--disable-component-update", "--hide-scrollbars", f"--proxy-server={NOWHERE}", *rules, *QUIET,
                f"--user-data-dir={folder / 'profile'}", f"--window-size={width},{height}",
                f"--virtual-time-budget={SCRIPTS_MS}", f"--screenshot={shot}", page]  # fmt: skip
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -444,7 +474,7 @@ def _take(page: str, width: int, height: int, rules: list[str], program: Path, t
                                     stderr=subprocess.DEVNULL, creationflags=flags)  # fmt: skip
     except OSError as exc:
         shutil.rmtree(folder, ignore_errors=True)
-        raise SnapshotError(f"Edge did not start: {exc}") from None
+        raise SnapshotError(f"{who(program)} did not start: {exc}") from None
     data: bytes | None = None
     try:
         data = _drawn(edge_run, shot, folder.name, began + timeout_s)
@@ -454,7 +484,7 @@ def _take(page: str, width: int, height: int, rules: list[str], program: Path, t
     if data is None:
         raise SnapshotError(f"the page was not drawn in {timeout_s:.0f} s")
     if not data.startswith(PNG):
-        raise SnapshotError("Edge drew no picture of the page")
+        raise SnapshotError(f"{who(program)} drew no picture of the page")
     return data
 
 
@@ -488,11 +518,13 @@ def _whole(shot: Path) -> bytes | None:
 
 def _left(mark: str) -> list[psutil.Process]:
     """Edge's processes of this picture: its profile's folder in their command line - the person's own Edge is not
-    one of them."""
+    one of them. On a Mac the browser's (Microsoft Edge Helper (Renderer), Google Chrome Helper (GPU), ...)."""
     found = []
     for process in psutil.process_iter(["name", "cmdline"]):
         name = (process.info.get("name") or "").lower()
-        if name.startswith("msedge") and any(mark in arg for arg in process.info.get("cmdline") or []):
+        ours = name.startswith(("microsoft edge", "google chrome")) if sys.platform == "darwin" else name.startswith(
+            "msedge")  # fmt: skip
+        if ours and any(mark in arg for arg in process.info.get("cmdline") or []):
             found.append(process)
     return found
 

@@ -22,6 +22,7 @@ from common.i18n import N_, tr
 from common.plain_errors import explain
 
 from .. import presenter
+from .mac_window import keys
 from .project_rows import local_time
 from .rows import model_name, model_vector, refusal_items, refusal_name
 
@@ -390,7 +391,7 @@ class AutonomyView(QObject):
     @Property(str, notify=changed)
     def placeholder(self) -> str:
         if not self._running():
-            return tr("Что сделать агенту? Опишите, как человеку.  Enter — начать, Shift+Enter — новая строка")
+            return keys(tr("Что сделать агенту? Опишите, как человеку.  Enter — начать, Shift+Enter — новая строка"))
         if any(q["status"] == "pending" for q in self._detail.get("questions") or []):
             return tr("Ответ на вопрос агента…  Enter — отправить")
         return tr("Написать агенту по ходу работы: уточнение, ограничение — он учтёт со следующего шага")
