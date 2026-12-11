@@ -560,6 +560,10 @@ def test_the_inputs_parameters_close_on_a_press_beside_them_inside_the_input_too
     wait_until(lambda: panel.property("opened"))
     click(text)  # the input's own text: inside the card the panel belongs to
     wait_until(lambda: not panel.property("visible"))
+    # a press on the chip within 80 ms of the panel's going is taken for the press that sent it away (ComposerPanel).
+    # Without motion the panel is gone at once and the test's next press came that soon - a person's does not (CI,
+    # where both systems ask for less motion)
+    QTest.qWait(100)
     click(chip)
     wait_until(lambda: panel.property("opened"))
     click(chip)  # its own chip: closed, and not opened again by the same click
