@@ -170,6 +170,10 @@ class MacGlass(QObject):
             picture.window.show()
         if picture.own:
             mac_window.ride(picture.window, self._window)
+            # shown, a window as large as the screen comes out smaller than asked (Qt keeps a new window some
+            # points inside the screen): asked again once it is there, it takes the main window's place whole
+            if picture.window.geometry() != self._window.geometry():
+                picture.window.setGeometry(self._window.geometry())
         if picture.keys:
             picture.window.requestActivate()
         if glass and not any(one is ground for one, _plate, _radius in picture.plates):

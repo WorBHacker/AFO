@@ -958,6 +958,10 @@ def settle(seconds):
         time.sleep(0.01)
 settle(1.0)
 panel = window.findChild(QObject, "sidebar")
+# the panel at its usual width: the runs of this test share one app.ini, and the width one run dragged it to was
+# the next one's start - 90 more did not fit a window as narrow as a small screen leaves it (GitHub's Mac, 924)
+quick.controller.setSidebarWidth(0)
+settle(0.3)
 def seen():
     return {"panel": [panel.property("x"), panel.property("width")], "window": [window.width(), window.height()],
             "theme": quick.theme.dark, **mac_window.glass_under(window)}
@@ -1196,6 +1200,8 @@ quick = QuickApp(app, paths, connect=False, hidden=True)
 window = quick.window
 window.setFlags(window.flags() | Qt.WindowType.WindowDoesNotAcceptFocus)  # nobody's keyboard taken
 window.setOpacity(0.0)  # seen by nobody, laid out all the same
+from tests.conftest import out_of_the_way
+out_of_the_way(window)  # on the second screen, where there is one
 window.show()
 def settle(seconds, until=lambda: False):
     end = time.monotonic() + seconds
@@ -1219,6 +1225,7 @@ def seen(name):
             "ground": [at.x(), at.y(), at.width(), at.height()], "radius": ground.property("radius"),
             "own": ground.property("own"), "glassy": ground.property("glassy"),
             "alpha": QColor(ground.property("color")).alpha(), "dark": quick.theme.dark,
+            "window": [window.width(), window.height()],
             "keys": "the layer" if layer.layer is not None and focus == layer.layer else "elsewhere", **layer.said()}
 root = layer.layer.contentItem() if layer.layer is not None else None
 said = {"at start": layer.said(),
@@ -1292,7 +1299,13 @@ def test_a_macs_windows_in_the_middle_stand_on_macos_own_glass():
         assert question["in the layer"] and question["own"] and not question["glassy"], (word, question)
         assert question["alpha"] == 255 and question["standing"] == 2 and len(question["plates"]) == 1, (word, question)
         assert question["plates"][0]["frame"] == pytest.approx(said["settings"]["ground"], abs=0.5), (word, question)
-        assert said["smaller"]["ground"][0] == said["settings"]["ground"][0] - 50, (word, said)
+        # the window made smaller, the settings stay in its middle - whatever size the screen left the window
+        # (on GitHub's Mac it is narrower than the settings' own width: they fill it, and move nowhere)
+        before, after = said["settings"], said["smaller"]
+        assert after["window"][0] < before["window"][0], f"{before['window']} -> {after['window']}"
+        for step in (before, after):
+            middle = (step["window"][0] - step["ground"][2]) / 2
+            assert step["ground"][0] == pytest.approx(middle, abs=0.5), f"{step['ground']} in {step['window']}"
         assert said["other"]["dark"] is not said["settings"]["dark"], (word, said)
         for key in ("closed", "at the end"):
             left = {name: said[key][name] for name in ("layer", "shown", "standing", "plates")}
@@ -1325,6 +1338,10 @@ window.setOpacity(0.0)  # seen by nobody, laid out all the same
 glass = quick.mac_glass
 if glass.menu_layer is not None:
     glass.menu_layer.setOpacity(0.0)
+# on the second screen, where there is one: the menus' window takes every press where it lies, seen or not -
+# on the person's own screen it would take theirs
+from tests.conftest import out_of_the_way
+out_of_the_way(window)
 window.show()
 def settle(seconds, until=lambda: False):
     end = time.monotonic() + seconds
@@ -1370,7 +1387,10 @@ def seen(name):
             "ground": [at.x(), at.y(), at.width(), at.height()],
             "radius": ground.property("radius"), "alpha": QColor(ground.property("color")).alpha(),
             "dark": quick.theme.dark, "keys": where(QGuiApplication.focusWindow()),
-            "over the window": menus is not None and menus.geometry() == window.geometry(), **glass.said()}
+            "over the window": menus is not None and menus.geometry() == window.geometry(),
+            "window at": [window.x(), window.y(), window.width(), window.height()],
+            "menus at": [menus.x(), menus.y(), menus.width(), menus.height()] if menus is not None else None,
+            **glass.said()}
 class NSPoint(ctypes.Structure):
     _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
 objc = _objc()
@@ -1471,6 +1491,13 @@ QMetaObject.invokeMethod(popups["themeMenu"], "openAt", Q_ARG("QVariant", anchor
 wait("themeMenu")
 said["moved"] = seen("themeMenu")
 shut("themeMenu")
+# the window as large as the screen (zoomed; a small screen): the menus' picture as large
+window.setGeometry(window.screen().availableGeometry())
+settle(0.6)
+QMetaObject.invokeMethod(popups["themeMenu"], "openAt", Q_ARG("QVariant", anchor))
+wait("themeMenu")
+said["whole screen"] = seen("themeMenu")
+shut("themeMenu")
 # something that stood in the menus' picture and was deleted without a word of its closing
 if on:
     lost = QQuickItem()
@@ -1502,7 +1529,10 @@ def test_a_macs_menus_stand_on_macos_own_glass_in_a_window_that_rides_the_main_o
     one is the window's. A press that reaches the window's own picture under an open menu closes the menu too. A menu
     opened from the settings has its own plate over the settings' one, and the keyboard stays the settings'. The
     question that stays until answered (the new program's) is not in that picture: it would hold the whole window.
-    The picture follows the window moved and resized; something deleted while it stood there leaves nothing shown.
+    The picture follows the window moved and resized, and is as large as a window that fills the screen (found
+    by GitHub's Mac, whose screen is smaller than the window's own size: shown, a window that large came out 20 by
+    18 points smaller than asked, and the menus' picture did not reach the main window's right and bottom edges);
+    something deleted while it stood there leaves nothing shown.
     With `ui/macGlass=own`, or where macOS has no Liquid Glass, there is no such picture: the menus open in the
     window's own, on its own glass. What a press beside a menu does there is Qt's own way and not this test's to
     hold: given as AppKit gives a mouse's to a window nobody sees, it was not the same from run to run (2026-12-12,
@@ -1523,7 +1553,8 @@ def test_a_macs_menus_stand_on_macos_own_glass_in_a_window_that_rides_the_main_o
         assert start["layer"] is on and not start["menus"] and start["menu plates"] == [], (word, start)
         hung = {"themeMenu", "modelMenu", "chatMenu", "settingsMenu", "activityList", "approvalsList"}
         assert {name for name, there in said["parents"].items() if there} == (hung if on else set()), (word, said)
-        menus = [said[key] for key in ("theme", "at a point", "theme back", "activityList", "approvalsList", "moved")]
+        menus = [said[key] for key in ("theme", "at a point", "theme back", "activityList", "approvalsList", "moved",
+                                       "whole screen")]  # fmt: skip
         menus += [said["beside"]["model"], said["over the settings"]]
         assert all(menu["opened"] for menu in menus), (word, said)
         theme, point, back = said["theme"], said["at a point"], said["theme back"]
@@ -1547,7 +1578,8 @@ def test_a_macs_menus_stand_on_macos_own_glass_in_a_window_that_rides_the_main_o
         for menu in menus:  # in the menus' picture, on its plate
             assert menu["picture"] == "the menus'" and menu["on glass"], (word, menu)
             assert menu["alpha"] == round(255 * 0.65) and menu["menus"] and menu["rides"], (word, menu)
-            assert menu["over the window"] and menu["hanging"] == 1 and len(menu["menu plates"]) == 1, (word, menu)
+            assert menu["over the window"], f"the menus' window at {menu['menus at']}, the main at {menu['window at']}"
+            assert menu["hanging"] == 1 and len(menu["menu plates"]) == 1, f"{menu['hanging']}: {menu['menu plates']}"
             plate = menu["menu plates"][0]
             assert plate["frame"] == pytest.approx(menu["ground"], abs=0.5), (word, menu)
             assert plate["radius"] == menu["radius"] and plate["alpha"] == 1 and not plate["hidden"], (word, menu)
