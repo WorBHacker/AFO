@@ -27,7 +27,7 @@ Popup {
 
     readonly property real tallest: Math.min(720, (parent ? parent.height : 600) - 64)
     readonly property real wants: head.height + body.height + 32
-    parent: Overlay.overlay
+    parent: MacGlass.root ? MacGlass.root : Overlay.overlay  // a Mac: the layer on macOS's glass (Д15.17)
     width: Math.min(wide ? Theme.window.wide : Theme.window.normal, (parent ? parent.width : 960) - 64)
     readonly property real fits: Math.round(wide ? Math.max(Math.min(480, tallest), Math.min(tallest, wants))
                                                  : Math.min(Math.max(240, wants), (parent ? parent.height : 600) - 64))

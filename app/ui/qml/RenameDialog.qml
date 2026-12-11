@@ -12,7 +12,7 @@ Popup {
         open()
     }
 
-    parent: Overlay.overlay
+    parent: MacGlass.root ? MacGlass.root : Overlay.overlay  // a Mac: the layer on macOS's glass (Д15.17)
     anchors.centerIn: parent
     width: 420
     padding: 20

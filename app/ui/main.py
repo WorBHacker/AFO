@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
+from PySide6.QtCore import QObject, QPoint, QProcess, QSettings, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QSurfaceFormat, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
@@ -27,6 +27,7 @@ from .controller import Controller
 from .ground import Frost, GroundProvider
 from .icons import IconProvider
 from .live import Live, LiveProvider
+from .mac_layer import MacGlass
 from .notify import Notifier
 from .scenes import SceneProvider
 from .theme import GLASS_DEFAULT, Theme
@@ -184,7 +185,7 @@ class QuickApp:
             str(self.settings.value("ui/theme", "system")),
             str(self.settings.value("ui/motion", "system")),
             glass=self.settings.value("ui/glass", GLASS_DEFAULT),
-            mac_glass=mac_window.wants_system_glass(self.settings),  # a Mac's own glass (Д8.4, a trial in app.ini)
+            mac_glass=mac_window.wants_system_glass(self.settings),  # a Mac's own glass (Д8.4, Д15.16)
         )
         self.controller = Controller(paths, self.settings, self.theme)
         video_surface.register()  # a video's picture, drawn by the CPU (48.12.7)
@@ -198,6 +199,7 @@ class QuickApp:
         self.ground = GroundProvider()  # the window's ground with its spots (Д1.2)
         self.engine.addImageProvider("ground", self.ground)
         self.frost = Frost(self.ground)  # the dialogs' frozen glass (Д1.4)
+        self.mac_glass = MacGlass()  # a Mac's windows in the middle on macOS's own glass (Д15.17); else no layer
         self.engine.addImageProvider("pictures", self.controller.visual_view.provider)  # «Нарисовать» (29.5)
         context = self.engine.rootContext()
         context.setContextProperty("App", self.controller)
@@ -240,6 +242,7 @@ class QuickApp:
         context.setContextProperty("Services", self.controller.connections)  # "Connections" is a QML type
         context.setContextProperty("Theme", self.theme)
         context.setContextProperty("Frost", self.frost)
+        context.setContextProperty("MacGlass", self.mac_glass)
         context.setContextProperty("Gpu", self.controller.gpu_view)
         context.setContextProperty("Activity", self.controller.activity)  # the title bar's capsule (Д3.2)
         context.setContextProperty("Scenes", self.controller.scenes)  # their clock and «Уютные сценки» (Д5)
@@ -260,14 +263,21 @@ class QuickApp:
             self.window.setPersistentSceneGraph(False)  # textures - and takes it again when shown
         glass = self.theme.systemGlass
         self.glass_asked = native_frame_touches(self.window, glass=glass, dark=self.theme.dark)
-        if glass and sys.platform == "win32":  # Windows' glass is tinted as the theme: dark or light, changed with it
+        if glass and sys.platform in ("win32", "darwin"):  # the system's glass is dark or light as the theme
             self.theme.changed.connect(self._glass_tint)
         # Windows' snapping to edges and corners, Win+arrows; with the glass, Windows hears the window is active
         self.snap = snap.install(app, self.window, activation=glass)
         keep_frame_shown(self.window)  # a Mac: the frame stays while another program is in front (M5.3а)
         mac_window.unify(self.window)  # a Mac: its traffic lights in the middle of a title as tall as the bars (Д8.2)
-        if glass:  # a Mac's trial (Д8.4): AppKit's material under the see-through window, as Windows' Acrylic (Д15.1)
-            mac_window.system_glass(self.window)
+        if glass and sys.platform == "darwin":  # macOS's own glass under the see-through window (Д15.16), as
+            # Windows' Acrylic (Д15.1): a strip as wide as the side panel, following its right edge
+            mac_window.system_glass(self.window, dark=self.theme.dark, reach=self._glass_reach())
+            panel = self.window.findChild(QObject, "sidebar")
+            if panel is not None:
+                for moved in (panel.xChanged, panel.widthChanged):
+                    moved.connect(lambda: mac_window.glass_reach(self.window, self._glass_reach()))
+            # and the windows in the middle on that glass: a second picture over the window's, plates between (Д15.17)
+            self.mac_glass.install(self.window, self.theme.dark)
         self.menu_bar = mac_window.menu_bar(self._settings_asked, self.quit_all)  # a Mac's «Настройки… ⌘,», ⌘Q
         self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End, ⌃⌥⌘. (D41)
         self._maximize = restore_geometry(self.window, self.settings, show=not hidden) and hidden
@@ -335,9 +345,21 @@ class QuickApp:
             self.window.setWindowStates(self.window.windowStates() & ~Qt.WindowState.WindowMaximized)
 
     def _glass_tint(self) -> None:
-        """Windows' glass under the side panel (Д15.1) dark or light, as the theme is now."""
+        """The system's glass under the side panel (Д15.1, Д15.16) dark or light, as the theme is now."""
         if self.window is not None and Shiboken.isValid(self.window):
-            dwm_attribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(self.theme.dark))
+            if sys.platform == "darwin":
+                mac_window.glass_theme(self.window, self.theme.dark)
+                self.mac_glass.set_dark(self.theme.dark)
+            else:
+                dwm_attribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(self.theme.dark))
+
+    def _glass_reach(self) -> float:
+        """How wide the strip of macOS's glass under the window is: to the side panel's right edge and a little
+        past it, under the ground drawn beside the panel (mac_window.GLASS_SLACK)."""
+        panel = self.window.findChild(QObject, "sidebar") if self.window is not None else None
+        if panel is None:
+            return float(mac_window.GLASS_SLACK)
+        return float(panel.property("x")) + float(panel.property("width")) + mac_window.GLASS_SLACK
 
     def _glass_live(self) -> None:
         """The window is shown: Windows' glass under it is live from then on, whoever is in front (Д15.15). Shown
@@ -437,6 +459,7 @@ class QuickApp:
             self.single.close()
             self.single = None
         self.controller.shutdown()  # the hub keeps running (D2)
+        self.mac_glass.close()  # a Mac's plates of glass out of the window
         # the engine and its window go now, before the controller, so no binding ever sees App gone
         self.window = None
         self.frost.window = None

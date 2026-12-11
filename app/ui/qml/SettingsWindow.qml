@@ -115,7 +115,7 @@ Popup {
         }
     }
     onFitsChanged: fit()
-    parent: Overlay.overlay
+    parent: MacGlass.root ? MacGlass.root : Overlay.overlay  // a Mac: the layer on macOS's glass (Д15.17)
     x: Math.round((parent.width - width) / 2)
     y: Math.round((parent.height - tallest) / 2)
     width: Math.min(Theme.window.wide, parent.width - 64)  // the wide window (Д3.4)

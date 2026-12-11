@@ -121,7 +121,8 @@ class Theme(QObject):
         self._effects = QQuickWindow.sceneGraphBackend() != "software"
         # the system's own glass under the side panel (Design.md, Д15.1): what lies behind the window, blurred by
         # Windows 11 itself. Drawn by graphics only - the processor's window is a layered one, and a layered window gets
-        # no system backdrop. A Mac: AppKit's own material there - a trial asked for in app.ini (Д8.4, `mac_glass`)
+        # no system backdrop. A Mac: macOS's own glass there - Liquid Glass where macOS has it, or as app.ini asks
+        # (mac_window.wants_system_glass, Д8.4, Д15.16; `mac_glass`)
         self._system_glass = self._effects and (
             (sys.platform == "win32" and sys.getwindowsversion().build >= SYSTEM_GLASS_BUILD)
             or (sys.platform == "darwin" and mac_glass)
@@ -245,8 +246,8 @@ class Theme(QObject):
     def systemGlass(self) -> bool:
         """The system's own glass under the side panel (Design.md, Д15.1; the user's word, 2026-12-10): the window is
         see-through under the panel's shape, the system draws what lies behind the window blurred, the panel's tint
-        (desk_glass, the slider's share let through) over it. A Mac: AppKit's material is that system's glass - a trial
-        asked for in app.ini (Д8.4). One for the run."""
+        (desk_glass, the slider's share let through) over it. A Mac: macOS's Liquid Glass is that system's glass
+        (macOS 26 and later; Д15.16). One for the run."""
         return self._system_glass
 
     @Property(str, notify=motionChanged)

@@ -1255,6 +1255,185 @@ def test_the_side_panel_over_the_desktop_shows_it_and_its_main_words_read(palett
     assert apart(35) >= 25 and apart(60) > apart(35) > apart(10), [apart(s) for s in (10, 35, 60)]
 
 
+# macOS's own glass under a Mac's side panel (Design.md, Д15.16) as the window server drew it on a Mac with Apple's
+# chip, macOS 27.2 (measured 2026-12-11: NSGlassEffectView, regular, dark or light as AFO's theme, under the working
+# copy's real window): a window of one plain colour of the screen right behind AFO's, the panel's own tint taken away,
+# the picture read at the panel's free spot. Not the active window: 5×5×5 colours behind (each channel 0, 64, 128, 192,
+# 255; red the outermost, as six hex digits each), read twice, in both orders. The active one: 3×3×3 (0, 128, 255).
+# Between the points - straight lines: thirteen colours read apart lie within 5 of 255 of them. On the first of the
+# light theme's passes 21 of the 125 came out about a fifth darker (no channel over 207), on the two later ones not:
+# the later ones are here, and the words' rule is counted for a glass a fifth darker too (MAC_GLASS_DIMMED).
+MAC_GLASS_STEPS, MAC_GLASS_COARSE, MAC_GLASS_DIMMED = (0, 64, 128, 192, 255), (0, 128, 255), 207 / 255
+MAC_GLASS = {
+    True: (
+        "13131312125911119e1010e20f0fff084a080748480647870545c40443ff007400007137006f6f006da5006ada009000008c27008957"
+        "0086860083b3009d00009919009541009169008e8e561010540f54530e98510dd94f0cff4545054343434141804040bb3e3ef4346d00"
+        "326a323068682f659c2d63ce2486002283222180501f7d7d1e7aa8169200158e15148a3b138660118383950d0d930c4f910a918e09d1"
+        "8c08ff7e40027b3e3e793c79763bb27439e965660063632d6161615e5e935c5cc34e7d004c7a1e4a774a48747445719c398700378311"
+        "367f36347c58327878d10909ce084acb078ac806c8c505ffb23b00af3939ac3772a936a9a634de935e00905c288d5a5a8a578a8655b7"
+        "74740071711a6e6e436b6b6b686891587c0055780e5375305071504d6e6eff0606ff0545ff0483fc03bff902f9e23600de3434da326b"
+        "d631a0d32fd3bb5800b85524b35353b05181ac4eac956c009169168e663d8a63638660867171006e6e0c6a6a2b676748636363"
+    ),
+    False: (
+        "9191918f8fc68d8dfb8b8bff8989ff7cb37c7ab1b178afe676adff74abff67d56765d39c63d1d161cfff5fcdff52f85250f5874ef3bc"
+        "4cf1f149efff3dff3d3bff7239ffa737ffdc35ffffc28b8bc089c0be87f5bc84ffba82ffadad76abababa9a9e0a7a7ffa4a4ff98cf61"
+        "96cd9694cbcb92c9ff8fc7ff83f14c81ef817fedb67cebeb7ae9ff6eff376cff6c6affa168ffd666fffff38484f182baef80efed7eff"
+        "eb7cffdea76fdca5a5daa2dad8a0ffd59effc9c95ac7c78fc5c5c5c2c2fac0c0ffb4eb45b2e97ab0e7b0ade5e5abe3ff9fff319dff66"
+        "9bff9b99ffd097ffffff7e7eff7cb3ff7ae8ff78ffff76ffffa069ff9e9eff9cd3ff9affff98fffac354f8c089f6bebef4bcf3f1baff"
+        "e5e53fe3e374e1e0a9dedededcdcffd0ff2aceff5fccff95caffcac8fefeff7878ff76adff74e2ff72ffff70ffff9a63ff9898ff96cd"
+        "ff94ffff92ffffbc4effba83ffb8b8ffb6edffb4ffffdf39ffdc6effdaa3ffd8d8ffd6ffffff24fefe59fcfc8efafac3f8f8f8"
+    ),
+}
+MAC_GLASS_ACTIVE = {
+    True: (
+        "1e1e1e1a1aa21717ff017801007373006fe000a400009c45009595991313951095900dff6a6a006565656060c93d8e00398739358080"
+        "ff0b0bff0887fe06fec25c00ba5757b352b379790072722e6c6c6c"
+    ),
+    False: (
+        "9595959292ff8e8eff6fe36f6adfdf65dbff39ff3932ffaf2bfffffc8b8bf987f9f583ffd7d761d3d3d3ceceffa3ff249cff9c95ffff"
+        "ff7f7fff7befff77ffffca51ffc5c5ffc0ffffff0affff86ffffff"
+    ),
+}
+
+
+def _mac_points(digits, steps):
+    colours = [tuple(int(digits[i + k : i + k + 2], 16) for k in (0, 2, 4)) for i in range(0, len(digits), 6)]
+    return dict(zip([(r, g, b) for r in steps for g in steps for b in steps], colours, strict=True))
+
+
+def _between(table, steps, behind):
+    """A table over a grid of colours, at a colour between its points: straight lines along each of the three."""
+    sides = []
+    for value in behind:
+        low = max(step for step in steps[:-1] if step <= value)
+        high = steps[steps.index(low) + 1]
+        sides.append(((low, 1 - (value - low) / (high - low)), (high, (value - low) / (high - low))))
+    found = [0.0, 0.0, 0.0]
+    for r, by_r in sides[0]:
+        for g, by_g in sides[1]:
+            for b, by_b in sides[2]:
+                for k, part in enumerate(table[(r, g, b)]):
+                    found[k] += by_r * by_g * by_b * part
+    return found
+
+
+def mac_glass(behind, dark, active=False, dimmed=1.0):
+    """What macOS's glass shows under a Mac's side panel over this colour behind the window, as it was measured."""
+    still = _mac_points(MAC_GLASS[dark], MAC_GLASS_STEPS)
+    found = _between(still, MAC_GLASS_STEPS, behind)
+    if active:  # measured at fewer points: what the active window adds to the other at them
+        lit = _mac_points(MAC_GLASS_ACTIVE[dark], MAC_GLASS_COARSE)
+        more = {at: tuple(a - b for a, b in zip(lit[at], still[at], strict=True)) for at in lit}
+        found = [a + b for a, b in zip(found, _between(more, MAC_GLASS_COARSE, behind), strict=True)]
+    return "#" + "".join(f"{min(255, max(0, round(v * dimmed))):02x}" for v in found)
+
+
+@pytest.mark.parametrize("active", [False, True], ids=["not the active window", "the active window"])
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_a_macs_side_panel_over_macos_own_glass_shows_the_desktop_and_its_words_read(palette, active):
+    """Design.md, Д15.16 (the user, 2026-12-11: «где liquid glass оно не работает нужно сделать жидкий стекло через сам
+    мак»; of the plan's steps: «Да, шаги 1 и 2»): on a Mac with macOS 26 or later the side panel is its tint
+    (desk_glass) over macOS's own glass, and the slider's share of that shows through - Д15.1's layout, the glass
+    another. macOS's glass is not Windows' (it keeps the colour of what lies behind almost whole and holds its
+    brightness in a narrow band), so Windows' rule is counted over it anew, with the glass as it was measured
+    (MAC_GLASS): over any colour behind the window (a 9×9×9 cube) the main words read at 4.5:1 at every share of the
+    slider, on the panel and on a row under the mouse; at the usual 35 % the softer ones too, there and on a row of
+    choices, and every other colour of words at 3:1 at least; white and black behind the window differ on the panel by
+    25 steps of 255 at 35 %, by more at 60 % than at 10 %; a red, a green and a blue thing behind it tint the panel
+    each its own way. The words' part holds on a glass a fifth darker too - as the light theme's was once seen.
+    That the real window's panel is this table: test_graphics.py, on a real Mac."""
+    steps = (0, 32, 64, 96, 128, 160, 192, 224, 255)
+    cube = [(r, g, b) for r in steps for g in steps for b in steps]
+
+    def panel(behind, share, dimmed=1.0):
+        glass = mac_glass(behind, palette.dark, active, dimmed)
+        return over(tinted(palette.desk_glass, 1 - share / 100), glass)
+
+    for dimmed in (1.0, MAC_GLASS_DIMMED):
+        for share in range(10, 61, 5):
+            for behind in cube:
+                ground = panel(behind, share, dimmed)
+                for name, at in (("the panel", ground), ("a row under the mouse", over(palette.item_hover, ground))):
+                    found = contrast(palette.text, at)
+                    assert found >= 4.5, f"text on {name} over {behind} at {share} %, glass x{dimmed:.2f}: {found:.2f}"
+        for behind in cube:
+            ground = panel(behind, 35, dimmed)
+            rows = {"the panel": ground, "a row under the mouse": over(palette.item_hover, ground),
+                    "a row of choices": over(palette.segment_track, ground)}  # fmt: skip
+            for name, at in rows.items():
+                found = contrast(palette.text_soft, at)
+                assert found >= 4.5, f"text_soft on {name} over {behind}, glass x{dimmed:.2f}: {found:.2f}"
+            for ink in ("muted", "link", "accent", "warn", "error", "ok"):
+                for name in ("the panel", "a row under the mouse"):
+                    found = contrast(getattr(palette, ink), rows[name])
+                    assert found >= 3, f"{ink} on {name} over {behind}, glass x{dimmed:.2f}: {found:.2f}"
+
+    def apart(share):
+        white, black = (QColor(panel(behind, share)).lightness() for behind in ((255,) * 3, (0,) * 3))
+        return abs(white - black)
+
+    assert apart(35) >= 25 and apart(60) > apart(35) > apart(10), [apart(s) for s in (10, 35, 60)]
+    # the colour of what lies behind the window is seen: over a red, a green and a blue thing the panel is strongest
+    # in that thing's own channel - by 10 steps at least at the usual share, by more at the slider's end
+    for n, thing in enumerate(((232, 72, 63), (63, 191, 107), (63, 143, 232))):
+        ahead = []
+        for share in (35, 60):
+            shown = QColor(panel(thing, share)).getRgb()[:3]
+            ahead.append(shown[n] - max(v for k, v in enumerate(shown) if k != n))
+        assert ahead[1] > ahead[0] >= 10, (thing, ahead)
+
+
+@pytest.mark.parametrize("active", [False, True], ids=["not the active window", "the active window"])
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_a_macs_window_in_the_middle_over_macos_own_glass(palette, active):
+    """Design.md, Д15.17 (the user, 2026-12-11: «что насчёт окон в самом ПО у них нет liqiud glass»): on a Mac with
+    Liquid Glass a window in the middle - the settings, a question - is the side panel's tint (desk_glass) over
+    macOS's own glass, and under that glass lies the window's own picture - anything: a chat, a picture in the
+    Studio. The window in the middle dims what is under it (scrim), the glass too, so the tint is thinner by that
+    much: the slider's share of the glass shows, as through the panel. Its words keep the side panel's rule
+    (Д15.1, Д15.16), counted over the glass as it was measured (MAC_GLASS), with any colour under it (a 9×9×9 cube):
+    the main words at 4.5:1 at every share of the slider, on the window's ground and on a row under the mouse; at the
+    usual 35 % the softer ones too, there and on a row of choices, and every other colour of words at 3:1 at least.
+    A glass button on it (a question's «Отмена») keeps the buttons' rule over the desktop: its words and the softer
+    ones at 4.5:1, a «dangerous» one's at 3:1. And what lies under the window shows: white and black under it differ
+    on its ground by 25 steps of 255 at 35 %."""
+    steps = (0, 32, 64, 96, 128, 160, 192, 224, 255)
+    cube = [(r, g, b) for r in steps for g in steps for b in steps]
+
+    veil = float(re.fullmatch(r"rgba\(.*,\s*([\d.]+)\)", palette.scrim).group(1))
+
+    def ground(under, share):  # Frosted.qml: the tint is thinner by what the scrim dims already
+        dimmed = over(palette.scrim, mac_glass(under, palette.dark, active))
+        return over(tinted(palette.desk_glass, max(0.0, 1 - share / 100 / (1 - veil))), dimmed)
+
+    for share in range(10, 61, 5):
+        for under in cube:
+            at = ground(under, share)
+            for name, lit in (("the ground", at), ("a row under the mouse", over(palette.item_hover, at))):
+                found = contrast(palette.text, lit)
+                assert found >= 4.5, f"text on {name} over {under} at {share} %: {found:.2f}"
+    for under in cube:
+        at = ground(under, 35)
+        rows = {"the ground": at, "a row under the mouse": over(palette.item_hover, at),
+                "a row of choices": over(palette.segment_track, at)}  # fmt: skip
+        for name, lit in rows.items():
+            found = contrast(palette.text_soft, lit)
+            assert found >= 4.5, f"text_soft on {name} over {under}: {found:.2f}"
+        for ink in ("muted", "link", "accent", "warn", "error", "ok"):
+            for name in ("the ground", "a row under the mouse"):
+                found = contrast(getattr(palette, ink), rows[name])
+                assert found >= 3, f"{ink} on {name} over {under}: {found:.2f}"
+        fills = {"at rest, its top": over(palette.glass_button, at),
+                 "at rest, its bottom": over(palette.glass_button_low, at),
+                 "under the mouse": over(palette.item_hover, over(palette.glass_button, at))}  # fmt: skip
+        for state, fill in fills.items():
+            for ink, least in (("text", 4.5), ("text_soft", 4.5), ("error", 3)):
+                found = contrast(getattr(palette, ink), fill)
+                assert found >= least, f"{ink} on a glass button {state} over {under}: {found:.2f}"
+    white, black = (QColor(ground(under, 35)).lightness() for under in ((255,) * 3, (0,) * 3))
+    assert abs(white - black) >= 25, (white, black)
+
+
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_words_read_on_a_glass_button_on_every_ground(palette):
     """Design.md, Д15.3 (the user's word, 2026-12-10: «все кнопки тоже должен быть из стекла»): a button's see-through

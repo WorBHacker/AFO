@@ -12,7 +12,7 @@ Popup {
     property var items: []
     property int current: -1
 
-    parent: Overlay.overlay
+    parent: MacGlass.root ? MacGlass.root : Overlay.overlay  // a Mac: the layer on macOS's glass (Д15.17)
     x: (parent.width - width) / 2
     y: 96
     width: Math.min(Theme.window.normal, parent.width - 80)  // the usual window's width (Д3.4)

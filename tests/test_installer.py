@@ -609,7 +609,8 @@ def test_a_macs_app_is_checked_drawn_by_metal_with_the_live_glass(tmp_path, monk
     app` starts it there - by Metal on the chip, in a real window seen by nobody: its first frame, the settings window
     on live glass, the light, a picture, no QML warning; a Mac with no Metal device (a virtual one) says so and is not
     held up. Here each script of the check runs in the tests' Python, in the check's environment: on the old code none
-    of them drew a window by Metal."""
+    of them drew a window by Metal. Since Д15.17 the settings window's glass is macOS's own where macOS has it: the
+    check counts that plate with the live glasses."""
     ran = []
     monkeypatch.setattr(build, "_run", lambda command, **options: ran.append(command[1:]))
     build.check(tmp_path / "AFO.app")
@@ -633,7 +634,9 @@ def test_a_macs_app_is_checked_drawn_by_metal_with_the_live_glass(tmp_path, monk
     assert (metal["device"], metal["way"], metal["reason"], metal["api"]) == (device["name"], "integrated", "chip",
                                                                               "Metal"), metal  # fmt: skip
     assert metal["frames"] > 0 and metal["drawn"] and metal["marked"] and not metal["left"], metal
-    assert metal["effects"] and metal["glass"] == ["liquidRim", "liveGlass"] and metal["seen"] >= 2, metal
+    assert metal["effects"] and metal["glass"] == ["liquidRim", "liveGlass"], metal
+    # Д15.17: where macOS has Liquid Glass the settings window stands on a plate of it, the input on the live glass
+    assert metal["seen"] + metal["plates"] >= 2, metal
     assert len(metal["shaders"]) >= 4 and metal["unbaked"] == [] and metal["failed"] == [], metal  # Д15.11
     assert metal["colours"] > 5 and metal["warnings"] == [], metal
 

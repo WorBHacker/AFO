@@ -145,6 +145,19 @@ def isolation(folder: Path) -> dict[str, str]:
     }
 
 
+def out_of_the_way(window) -> None:
+    """A test's real window that is seen on the screen (a Mac's glass, as the window server draws it) stands on a
+    screen that is not the main one, where there is one: the person works on the main one (the user, 2026-12-11:
+    «можешь тесты в втором экране сделать»). With one screen it stays where Qt puts it."""
+    from PySide6.QtGui import QGuiApplication
+
+    others = [screen for screen in QGuiApplication.screens() if screen != QGuiApplication.primaryScreen()]
+    if others:
+        window.setScreen(others[0])
+        at = others[0].availableGeometry()
+        window.setPosition(at.x() + 40, at.y() + 40)
+
+
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path, monkeypatch):
     """Every test gets the environment of `isolation`."""

@@ -12,10 +12,18 @@ title (З28), the keys said as a Mac says them (З29), and the menu bar's «На
 - The menu bar: «Настройки…» (⌘,) and «Завершить AFO» (⌘Q) in AFO's own menu, where every Mac program has them; Qt
   puts an action of their roles there and names it in the language of the window (qtbase's translations). ⌘Q is the
   tray's «Выход»: everything stops.
-- The system's glass (Д8.4, a trial): `ui/macGlass=system` in app.ini, on a window drawn by Metal - the window is not
-  opaque, AppKit's own material (NSVisualEffectView, a sidebar's, blending what is behind the window) stands under
-  Qt's view, and the window's ground is not drawn under the navigator: the desktop shows blurred through its glass,
-  as in Xcode. Off (the default) - the window's own glass, as on Windows (Д7.2).
+- The system's glass (Д8.4, Д15.16): on a window drawn by Metal the window is not opaque, AppKit's own glass stands
+  under Qt's view, and the window's ground is not drawn under the side panel's shape (Д15.1's layout, as Windows 11's
+  Acrylic): what lies behind the window shows through the panel, blurred by macOS itself. macOS 26 and later -
+  Liquid Glass (NSGlassEffectView), on by itself (the user, 2026-12-11: «нужно сделать жидкий стекло через сам мак»);
+  `ui/macGlass=own` in app.ini keeps the window's own glass (Д7.2). Older macOS has no such view: the window's own
+  glass, or with `ui/macGlass=system` the sidebar's material (NSVisualEffectView) - the trial of Д8.4.
+  All of AFO's window is one picture of Qt's, and AppKit's glass is a layer of its own: it lies under all of that
+  picture or over all of it. Under it - the side panel's strip.
+- The windows in the middle on that glass (Д15.17; the user, 2026-12-11: «что насчёт окон в самом ПО у них нет
+  liqiud glass»): they are drawn in a second picture of Qt's, a child window over the window's own (mac_layer.py),
+  and between the two pictures stands a plate of Liquid Glass for each - a view of AppKit's inside Qt's own view,
+  under the child's (glass_plate, plate_place): macOS blurs and bends under it what the window itself draws there.
 """
 
 from __future__ import annotations
@@ -125,7 +133,10 @@ def unify(window: QWindow) -> bool:
     return True
 
 
-SYSTEM_GLASS = "ui/macGlass"  # app.ini: "system" - the trial of Д8.4
+APPKIT = "/System/Library/Frameworks/AppKit.framework/AppKit"
+SYSTEM_GLASS = "ui/macGlass"  # app.ini: "own" - the window's own glass; "system" - AppKit's, on an older macOS too
+LIQUID_GLASS = "NSGlassEffectView"  # macOS 26: Liquid Glass as a view of AppKit's own
+REGULAR = 0  # NSGlassEffectViewStyleRegular
 SIDEBAR, BEHIND_WINDOW, ACTIVE = (
     7,
     0,
@@ -134,6 +145,10 @@ SIDEBAR, BEHIND_WINDOW, ACTIVE = (
 WIDTH_SIZABLE, HEIGHT_SIZABLE = 2, 16  # NSViewWidthSizable, NSViewHeightSizable
 BELOW = -1  # NSWindowBelow
 GLASS_ID = "AFO.systemGlass"
+# how far past the side panel's right edge the glass under it reaches: the ground Qt draws beside the panel covers
+# that, so a panel dragged wider never shows the bare desktop for the frame AppKit's view is behind Qt's picture
+GLASS_SLACK = 24
+DARK_AQUA, AQUA = "NSAppearanceNameDarkAqua", "NSAppearanceNameAqua"
 
 
 def _string(text: str) -> int:
@@ -142,14 +157,36 @@ def _string(text: str) -> int:
                                                    text.encode())  # fmt: skip
 
 
+def liquid_glass() -> bool:
+    """macOS's own Liquid Glass is here: AppKit has its view (macOS 26 and later)."""
+    if not MAC:
+        return False
+    ctypes.CDLL(APPKIT)  # a window's Qt has it loaded, the tests' offscreen one may not
+    return bool(_objc().objc_getClass(LIQUID_GLASS.encode()))
+
+
 def wants_system_glass(settings) -> bool:
-    """The trial asked for in app.ini, on a Mac."""
-    return MAC and str(settings.value(SYSTEM_GLASS, "") or "").strip().lower() == "system"
+    """The system's glass under the side panel, on a Mac. Where macOS has Liquid Glass - by itself, as Windows 11
+    turns its own on (Design.md, Д15.1, Д15.16); `ui/macGlass=own` in app.ini keeps the window's own glass. An older
+    macOS - only by the word `ui/macGlass=system` (the trial of Д8.4: the sidebar's material). Only for a window of
+    AppKit's own: a Qt without one (the tests' offscreen) has nothing to put the glass under, and a window that
+    believed in it left its ground undrawn (found by the ground's tests, 2026-12-11)."""
+    if not MAC or QGuiApplication.platformName() != "cocoa":
+        return False
+    word = str(settings.value(SYSTEM_GLASS, "") or "").strip().lower()
+    return word == "system" or (word != "own" and liquid_glass())
 
 
-def system_glass(window: QWindow) -> bool:
-    """AppKit's material under the whole of Qt's view, the window not opaque (Qt's own view is transparent where the
-    QML draws nothing: its window was made with an alpha channel). False without an AppKit window."""
+def system_glass(window: QWindow, *, dark: bool = True, reach: float | None = None) -> bool:
+    """AppKit's glass under Qt's view, the window not opaque (Qt's own view is transparent where the QML draws
+    nothing: its window was made with an alpha channel). False without an AppKit window.
+    macOS 26 and later - Liquid Glass (NSGlassEffectView), its regular style: over a white page behind the window
+    the clear one left the panel's softer words grey on grey (the shots of 2026-12-11). `reach` points wide from the
+    window's left edge - the side panel and GLASS_SLACK more - and as tall as the window: macOS blurs what is behind
+    that strip, not behind all of the window. Its own rim lies under the ground Qt draws round the panel - the
+    panel's rim is the window's (GlassRim.qml), as over Windows' glass.
+    Older macOS - the sidebar's material (NSVisualEffectView) under the whole view.
+    `dark`: AFO's theme - the glass is dark or light as the window, whatever the system's own look is."""
     ns = _ns_window(window)
     if ns is None:
         return False
@@ -161,27 +198,35 @@ def system_glass(window: QWindow) -> bool:
         _send(None, ctypes.c_void_p)(ns, _sel("setBackgroundColor:"), clear)
         content = _send(ctypes.c_void_p)(ns, _sel("contentView"))
         bounds = _send(Rect)(content, _sel("bounds"))
-        effect = _send(ctypes.c_void_p)(objc.objc_getClass(b"NSVisualEffectView"), _sel("alloc"))
-        effect = _send(ctypes.c_void_p, Rect)(effect, _sel("initWithFrame:"), Rect(0, 0, bounds.w, bounds.h))
-        _send(None, ctypes.c_long)(effect, _sel("setMaterial:"), SIDEBAR)
-        _send(None, ctypes.c_long)(effect, _sel("setBlendingMode:"), BEHIND_WINDOW)
-        _send(None, ctypes.c_long)(effect, _sel("setState:"), ACTIVE)
-        _send(None, ctypes.c_ulong)(effect, _sel("setAutoresizingMask:"), WIDTH_SIZABLE | HEIGHT_SIZABLE)
-        _send(None, ctypes.c_void_p)(effect, _sel("setIdentifier:"), _string(GLASS_ID))  # AFO's own, to be found
+        liquid = objc.objc_getClass(LIQUID_GLASS.encode())
+        if liquid:
+            glass = _send(ctypes.c_void_p)(liquid, _sel("alloc"))
+            wide = bounds.w if reach is None else reach
+            glass = _send(ctypes.c_void_p, Rect)(glass, _sel("initWithFrame:"), Rect(0, 0, wide, bounds.h))
+            _send(None, ctypes.c_long)(glass, _sel("setStyle:"), REGULAR)
+            _send(None, ctypes.c_double)(glass, _sel("setCornerRadius:"), 0.0)  # its corners are under Qt's ground
+            sizable = HEIGHT_SIZABLE if reach is not None else WIDTH_SIZABLE | HEIGHT_SIZABLE
+        else:
+            glass = _send(ctypes.c_void_p)(objc.objc_getClass(b"NSVisualEffectView"), _sel("alloc"))
+            glass = _send(ctypes.c_void_p, Rect)(glass, _sel("initWithFrame:"), Rect(0, 0, bounds.w, bounds.h))
+            _send(None, ctypes.c_long)(glass, _sel("setMaterial:"), SIDEBAR)
+            _send(None, ctypes.c_long)(glass, _sel("setBlendingMode:"), BEHIND_WINDOW)
+            _send(None, ctypes.c_long)(glass, _sel("setState:"), ACTIVE)
+            sizable = WIDTH_SIZABLE | HEIGHT_SIZABLE
+        _send(None, ctypes.c_ulong)(glass, _sel("setAutoresizingMask:"), sizable)
+        _send(None, ctypes.c_void_p)(glass, _sel("setIdentifier:"), _string(GLASS_ID))  # AFO's own, to be found
         frame = _send(ctypes.c_void_p)(content, _sel("superview"))  # the window's frame view: Qt's view on top
         _send(None, ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p)(frame, _sel("addSubview:positioned:relativeTo:"),
-                                                                     effect, BELOW, content)  # fmt: skip
-        _send(None)(effect, _sel("release"))  # its superview holds it
+                                                                     glass, BELOW, content)  # fmt: skip
+        _send(None)(glass, _sel("release"))  # its superview holds it
     finally:
         objc.objc_autoreleasePoolPop(pool)
+    glass_theme(window, dark)
     return True
 
 
-def material_under(window: QWindow) -> bool:
-    """Whether AppKit's material stands under Qt's view (the test's look); False without an AppKit window."""
-    ns = _ns_window(window)
-    if ns is None:
-        return False
+def _glass_view(ns: int) -> int | None:
+    """AFO's glass among the views under Qt's own in the window's frame view; None - nothing of AFO's under it."""
     content = _send(ctypes.c_void_p)(ns, _sel("contentView"))
     frame = _send(ctypes.c_void_p)(content, _sel("superview"))
     views = _send(ctypes.c_void_p)(frame, _sel("subviews"))
@@ -189,11 +234,166 @@ def material_under(window: QWindow) -> bool:
     for i in range(count):  # back to front
         view = _send(ctypes.c_void_p, ctypes.c_ulong)(views, _sel("objectAtIndex:"), i)
         if view == content:
-            return False  # Qt's view came first: nothing of AFO's under it
+            return None  # Qt's view came first
         name = _send(ctypes.c_void_p)(view, _sel("identifier"))
         if name and _send(ctypes.c_char_p)(name, _sel("UTF8String")) == GLASS_ID.encode():
-            return not _send(ctypes.c_bool)(ns, _sel("isOpaque"))
-    return False
+            return view
+    return None
+
+
+def glass_theme(window: QWindow, dark: bool) -> bool:
+    """The glass under the window dark or light, as AFO's theme is now: left to itself it follows the system's
+    look, and under a light AFO on a dark macOS the panel's glass was dark. False where no glass stands."""
+    ns = _ns_window(window)
+    view = _glass_view(ns) if ns is not None else None
+    if view is None:
+        return False
+    objc = _objc()
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        look = _send(ctypes.c_void_p, ctypes.c_void_p)(objc.objc_getClass(b"NSAppearance"), _sel("appearanceNamed:"),
+                                                       _string(DARK_AQUA if dark else AQUA))  # fmt: skip
+        _send(None, ctypes.c_void_p)(view, _sel("setAppearance:"), look)
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
+    return True
+
+
+def glass_reach(window: QWindow, reach: float) -> bool:
+    """The strip of Liquid Glass under the window `reach` points wide from its left edge: the side panel's right edge
+    moved. False where no such strip stands (the older material lies under the whole view and grows with it)."""
+    ns = _ns_window(window)
+    view = _glass_view(ns) if ns is not None else None
+    if view is None or glass_under(window)["kind"] != LIQUID_GLASS:
+        return False
+    frame = _send(Rect)(view, _sel("frame"))
+    _send(None, Rect)(view, _sel("setFrame:"), Rect(0, 0, reach, frame.h))
+    return True
+
+
+def glass_under(window: QWindow) -> dict:
+    """What of AppKit's stands under Qt's view (the tests' look): its kind (the view's class; "" - nothing), its
+    frame in the window from the left and the bottom, whether it is dark."""
+    ns = _ns_window(window)
+    view = _glass_view(ns) if ns is not None else None
+    if view is None:
+        return {"kind": "", "frame": [], "dark": None}
+    objc = _objc()
+    kind = ""  # by what it is, not by its class's name: AppKit watches the view through a subclass of its own
+    for name in (LIQUID_GLASS, "NSVisualEffectView"):
+        found = objc.objc_getClass(name.encode())
+        if found and _send(ctypes.c_bool, ctypes.c_void_p)(view, _sel("isKindOfClass:"), found):
+            kind = name
+            break
+    frame = _send(Rect)(view, _sel("frame"))
+    look = _send(ctypes.c_void_p)(view, _sel("appearance"))
+    name = _send(ctypes.c_void_p)(look, _sel("name")) if look else None
+    said = _send(ctypes.c_char_p)(name, _sel("UTF8String")).decode() if name else ""
+    return {
+        "kind": kind,
+        "frame": [frame.x, frame.y, frame.w, frame.h],
+        "dark": None if not said else said == DARK_AQUA,
+    }
+
+
+PLATE_ID = "AFO.glassPlate"
+
+
+def _qt_view(window: QWindow) -> int | None:
+    """Qt's own view of a window in AppKit (the window is made if it was not yet); None off a Mac's own Qt."""
+    if not MAC or QGuiApplication.platformName() != "cocoa":
+        return None
+    return int(window.winId()) or None
+
+
+def glass_plate(window: QWindow, *, dark: bool = True) -> int | None:
+    """A plate of Liquid Glass inside the window's own view: over Qt's picture of the window and under every other
+    view in it - under the picture of a child window of Qt's, where the windows in the middle are drawn
+    (mac_layer.py; Design.md, Д15.17). macOS blurs and bends under the plate what the window itself draws there.
+    Hidden and of no size until plate_place() puts it somewhere. None where macOS has no Liquid Glass, or without
+    an AppKit window. `dark`: AFO's theme, as for the glass under the window."""
+    view = _qt_view(window)
+    objc = _objc()
+    liquid = objc.objc_getClass(LIQUID_GLASS.encode()) if view else None
+    if not liquid:
+        return None
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        plate = _send(ctypes.c_void_p)(liquid, _sel("alloc"))
+        plate = _send(ctypes.c_void_p, Rect)(plate, _sel("initWithFrame:"), Rect(0, 0, 0, 0))
+        _send(None, ctypes.c_long)(plate, _sel("setStyle:"), REGULAR)
+        _send(None, ctypes.c_bool)(plate, _sel("setHidden:"), True)
+        _send(None, ctypes.c_void_p)(plate, _sel("setIdentifier:"), _string(PLATE_ID))
+        _send(None, ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p)(view, _sel("addSubview:positioned:relativeTo:"),
+                                                                     plate, BELOW, None)  # fmt: skip
+        _send(None)(plate, _sel("release"))  # Qt's view holds it
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
+    plate_theme(plate, dark)
+    return plate
+
+
+def plate_place(plate: int, frame: tuple[float, float, float, float], radius: float, alpha: float) -> None:
+    """The plate at `frame` - x, y from the window's left and top (Qt's own view counts from the top, as Qt does),
+    width, height - with corners of `radius`, shown through by `alpha`: 0 hides it."""
+    x, y, wide, tall = frame
+    shown = alpha > 0 and wide > 0 and tall > 0
+    if shown:
+        _send(None, Rect)(plate, _sel("setFrame:"), Rect(x, y, wide, tall))
+        _send(None, ctypes.c_double)(plate, _sel("setCornerRadius:"), float(radius))
+        _send(None, ctypes.c_double)(plate, _sel("setAlphaValue:"), min(1.0, float(alpha)))
+    _send(None, ctypes.c_bool)(plate, _sel("setHidden:"), not shown)
+
+
+def plate_theme(plate: int, dark: bool) -> None:
+    """The plate dark or light as AFO's theme, whatever the system's own look is."""
+    objc = _objc()
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        look = _send(ctypes.c_void_p, ctypes.c_void_p)(objc.objc_getClass(b"NSAppearance"), _sel("appearanceNamed:"),
+                                                       _string(DARK_AQUA if dark else AQUA))  # fmt: skip
+        _send(None, ctypes.c_void_p)(plate, _sel("setAppearance:"), look)
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
+
+
+def plate_drop(plate: int) -> None:
+    """The plate out of the window: Qt's view held it, so it is gone."""
+    _send(None)(plate, _sel("removeFromSuperview"))
+
+
+def plates(window: QWindow) -> list[dict]:
+    """The plates of Liquid Glass inside the window's own view, back to front (the tests' look): each one's frame
+    from the window's left and top, its corners' radius, how much it shows, whether it is hidden, whether dark."""
+    view = _qt_view(window)
+    if view is None:
+        return []
+    views = _send(ctypes.c_void_p)(view, _sel("subviews"))
+    found = []
+    for i in range(_send(ctypes.c_ulong)(views, _sel("count"))):
+        one = _send(ctypes.c_void_p, ctypes.c_ulong)(views, _sel("objectAtIndex:"), i)
+        name = _send(ctypes.c_void_p)(one, _sel("identifier"))
+        if not name or _send(ctypes.c_char_p)(name, _sel("UTF8String")) != PLATE_ID.encode():
+            continue
+        frame = _send(Rect)(one, _sel("frame"))
+        look = _send(ctypes.c_void_p)(one, _sel("appearance"))
+        look = _send(ctypes.c_void_p)(look, _sel("name")) if look else None
+        said = _send(ctypes.c_char_p)(look, _sel("UTF8String")).decode() if look else ""
+        found.append({
+            "frame": [frame.x, frame.y, frame.w, frame.h],
+            "radius": _send(ctypes.c_double)(one, _sel("cornerRadius")),
+            "alpha": _send(ctypes.c_double)(one, _sel("alphaValue")),
+            "hidden": bool(_send(ctypes.c_bool)(one, _sel("isHidden"))),
+            "dark": None if not said else said == DARK_AQUA,
+        })  # fmt: skip
+    return found
+
+
+def material_under(window: QWindow) -> bool:
+    """Whether AppKit's glass stands under Qt's view and shows (the window is not opaque); False without an AppKit
+    window."""
+    ns = _ns_window(window)
+    return ns is not None and _glass_view(ns) is not None and not _send(ctypes.c_bool)(ns, _sel("isOpaque"))
 
 
 def lights(window: QWindow) -> list[tuple[float, float, float, float]]:
@@ -210,9 +410,6 @@ def lights(window: QWindow) -> list[tuple[float, float, float, float]]:
         title = _send(Rect)(_send(ctypes.c_void_p)(button, _sel("superview")), _sel("frame"))
         out.append((frame.x, title.h - frame.y - frame.h, frame.w, frame.h))  # AppKit counts y from the bottom
     return out
-
-
-APPKIT = "/System/Library/Frameworks/AppKit.framework/AppKit"
 
 
 def reduce_motion() -> bool:

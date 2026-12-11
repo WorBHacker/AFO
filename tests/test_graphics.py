@@ -915,14 +915,19 @@ def test_a_macs_window_is_drawn_by_metal_on_its_chip_with_the_live_glass():
     (installer/build.py). On the old code: the processor, no glass.
     Д15.11: AFO's own shaders - the liquid lens, the rim's light, a button's bead, a list's fade (Д11-Д15) - are baked
     for Metal too and drawn by it on the chip, none failed; the check that looked for the light of Д7.2, gone with
-    Д15, found no glass."""
+    Д15, found no glass.
+    Д15.17: where macOS has Liquid Glass the settings window stands on a plate of it, the input's card on the live
+    glass still; the check that counted two live glasses found one."""
+    from app.ui import mac_window
+
     done = subprocess.run([sys.executable, "-c", build.METAL_CHECK], cwd=PROJECT_ROOT, capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
     said = json.loads(done.stdout.strip().splitlines()[-1])
     assert (said["way"], said["reason"], said["api"]) == ("integrated", "chip", "Metal"), said
     assert said["frames"] > 0 and said["drawn"] and said["marked"] and not said["left"] and said["effects"], said
-    assert said["glass"] == ["liquidRim", "liveGlass"] and said["seen"] >= 2 and said["warnings"] == [], said
+    assert said["glass"] == ["liquidRim", "liveGlass"] and said["warnings"] == [], said
+    assert said["plates"] == (1 if mac_window.liquid_glass() else 0) and said["seen"] + said["plates"] >= 2, said
     assert said["unbaked"] == [] and said["failed"] == [], said
     assert set(said["compiled"]) >= set(said["shaders"]) >= {"bead.frag.qsb", "fade.frag.qsb", "liquid.frag.qsb",
                                                              "rim.frag.qsb"}, said  # fmt: skip
@@ -946,39 +951,351 @@ quick = QuickApp(app, paths, connect=False, hidden=True)
 window = quick.window
 window.setOpacity(0.0)
 window.show()
-end = time.monotonic() + 1.0
-while time.monotonic() < end:
-    app.processEvents()
-    time.sleep(0.01)
+def settle(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+settle(1.0)
+panel = window.findChild(QObject, "sidebar")
+def seen():
+    return {"panel": [panel.property("x"), panel.property("width")], "window": [window.width(), window.height()],
+            "theme": quick.theme.dark, **mac_window.glass_under(window)}
 said = {"glass": quick.theme.systemGlass, "under": mac_window.material_under(window),
         "alpha": window.format().alphaBufferSize(), "ground": window.findChild(QObject, "ground").property("visible"),
         "around": window.findChild(QObject, "groundAround") is not None,
-        "desk": window.findChild(QObject, "sidebar").property("desk"), "asked": quick.glass_asked,
-        "warnings": quick.warnings}
+        "desk": panel.property("desk"), "asked": quick.glass_asked, "first": seen()}
+quick.controller.setSidebarWidth(int(panel.property("width")) + 90)  # the panel's edge dragged
+settle(0.4)
+said["wider"] = seen()
+window.resize(window.width() - 100, window.height() - 80)
+settle(0.4)
+said["smaller"] = seen()
+quick.controller.setTheme("light" if quick.theme.dark else "dark")
+settle(0.4)
+said["other"] = seen()
+said["warnings"] = quick.warnings
 quick.close()
 print(json.dumps(said))
 """
 
 
 @pytest.mark.skipif(not (mac_hardware.here() and mac_hardware.metal_device()), reason="a Mac's chip, Metal")
-def test_a_macs_own_glass_is_a_trial_asked_for_in_its_settings_file():
-    """Design.md, Д8.4 (a trial): `ui/macGlass=system` in app.ini, on a window drawn by Metal - AppKit's own material
-    stands under Qt's view, the window is not opaque and has an alpha channel, and the window's ground is not drawn
-    under the navigator: the desktop shows blurred through its glass. Without the word - the window's own glass:
-    nothing of AppKit's under it.
-    Д15.11: the trial stands on Д15.1's layout, as Windows 11's glass does - the navigator floats, the ground is
-    drawn round its rounded shape (GroundAround.qml), its glass is a tint over the desktop (Glass.qml's `desk`). The
-    trial of before Д14 began the ground at the navigator's right edge: under the floating panel that left its
-    margin and its corners bare. What is Windows' own keeps silent on a Mac, the trial on or off: nothing is asked
-    of DWM - its glass, its tint, the colour of its caption (Д15.1, Д15.8)."""
-    for word, on in (("system", True), ("", False)):
+def test_macos_own_glass_stands_under_a_macs_side_panel(qapp):  # noqa: F811 - the fixture
+    """Design.md, Д15.16 (the user, 2026-12-11, of the working copy's window on the Mac: «где liquid glass оно не
+    работает нужно сделать жидкий стекло через сам мак»; of the plan's first two steps: «Да, шаги 1 и 2»). On a
+    window drawn by Metal, where macOS has Liquid Glass (macOS 26 and later), it stands under Qt's view by itself -
+    no word in app.ini, as Windows 11 turns its own glass on: the window is not opaque and has an alpha channel, its
+    ground is drawn round the side panel's rounded shape only (Д15.1's layout: GroundAround.qml, Glass.qml's
+    `desk`), and under the panel lies NSGlassEffectView - a strip from the window's left edge to the panel's right
+    one and GLASS_SLACK more, as tall as the window. The strip follows the panel's edge when it is dragged and the
+    window's height when it is resized; it is dark or light as AFO's theme, and changes with it.
+    `ui/macGlass=own` keeps the window's own glass: nothing of AppKit's under it. An older macOS has no such view:
+    the window's own glass, and with `ui/macGlass=system` the sidebar's material under the whole view (the trial
+    of Д8.4). What is Windows' own keeps silent on a Mac whatever the word: nothing is asked of DWM (Д15.1, Д15.8).
+    A Qt without a window of AppKit's (the tests' offscreen one) never has that glass, whatever the word: it has
+    nothing to put it under, and a window that believed in it left its ground undrawn (the ground's tests found it).
+    On the code before: without a word nothing stood under the window, and with it - the older material."""
+    from app.ui import mac_window
+
+    class Asked:
+        def value(self, key, default=None):
+            return "system"
+
+    assert qapp.platformName() == "offscreen" and not mac_window.wants_system_glass(Asked())
+    liquid = mac_window.liquid_glass()
+    for word in ("", "system", "own"):
+        on = word == "system" or (word == "" and liquid)
         done = subprocess.run([sys.executable, "-c", MAC_GLASS, word], cwd=PROJECT_ROOT, capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
         assert done.returncode == 0, done.stderr[-3000:]
         said = json.loads(done.stdout.strip().splitlines()[-1])
-        assert said["glass"] is on and said["under"] is on and said["warnings"] == [], said
-        assert (said["alpha"] > 0) is on and said["ground"] is not on, said
-        assert said["around"] is on and said["desk"] is on and said["asked"] == {}, said
+        assert said["glass"] is on and said["under"] is on and said["warnings"] == [], (word, said)
+        assert (said["alpha"] > 0) is on and said["ground"] is not on, (word, said)
+        assert said["around"] is on and said["desk"] is on and said["asked"] == {}, (word, said)
+        first, wider, smaller, other = (said[k] for k in ("first", "wider", "smaller", "other"))
+        if not on:
+            assert first["kind"] == "" and other["kind"] == "", (word, said)
+            continue
+        assert wider["panel"][1] == first["panel"][1] + 90 and smaller["window"][1] == first["window"][1] - 80, said
+        for step in (first, wider, smaller, other):
+            reach = step["panel"][0] + step["panel"][1] + mac_window.GLASS_SLACK
+            wide = reach if liquid else step["window"][0]
+            assert step["kind"] == ("NSGlassEffectView" if liquid else "NSVisualEffectView"), (word, step)
+            assert step["frame"] == [0, 0, wide, step["window"][1]], (word, step)
+            assert step["dark"] is step["theme"], (word, step)
+        assert other["theme"] is not first["theme"], said
+
+
+MAC_GLASS_SEEN = """
+import ctypes, json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "cocoa"
+from PySide6.QtCore import QObject, QPointF, QSettings, Qt
+from PySide6.QtGui import QImage
+from app.ui import graphics, mac_window
+from app.ui.mac_window import Rect, _ns_window, _objc, _sel, _send
+graphics.use(graphics.choose(QSettings(), None, graphics.found_adapters()))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from app.ui.main import QuickApp
+from common.paths import data_paths
+paths = data_paths().ensure()
+ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+ini.setValue("ui/theme", sys.argv[1])
+ini.setValue("ui/motion", "off")  # no light follows a mouse that happens to stand over the panel
+ini.sync()
+quick = QuickApp(app, paths, connect=False, hidden=True)
+window = quick.window
+window.setFlags(window.flags() | Qt.WindowType.WindowDoesNotAcceptFocus)  # seen, and nobody's keyboard taken
+from tests.conftest import out_of_the_way
+out_of_the_way(window)  # on the second screen, where there is one
+window.show()
+def settle(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+settle(1.5)
+V, L, UL, D, B = ctypes.c_void_p, ctypes.c_long, ctypes.c_ulong, ctypes.c_double, ctypes.c_bool
+objc = _objc()
+pool = objc.objc_autoreleasePoolPush()
+ns = _ns_window(window)
+number = _send(L)(ns, _sel("windowNumber"))
+frame = _send(Rect)(ns, _sel("frame"))
+STRIP = 380.0  # the panel, the glass's strip under it and what its blur takes in
+behind = _send(V)(objc.objc_getClass(b"NSWindow"), _sel("alloc"))
+behind = _send(V, Rect, UL, UL, B)(behind, _sel("initWithContentRect:styleMask:backing:defer:"),
+                                   Rect(frame.x, frame.y, STRIP, frame.h), 0, 2, False)
+for word in ("setReleasedWhenClosed:", "setHasShadow:"):
+    _send(None, B)(behind, _sel(word), False)
+_send(None, B)(behind, _sel("setIgnoresMouseEvents:"), True)
+def plain(r, g, b):  # the screen's own colours
+    colour = _send(V, D, D, D, D)(objc.objc_getClass(b"NSColor"), _sel("colorWithDisplayP3Red:green:blue:alpha:"),
+                                  r / 255, g / 255, b / 255, 1.0)
+    _send(None, V)(behind, _sel("setBackgroundColor:"), colour)
+    _send(None)(behind, _sel("display"))
+plain(0, 0, 0)
+_send(None, L, L)(behind, _sel("orderWindow:relativeTo:"), -1, number)  # right behind AFO's window
+class CGRect(ctypes.Structure):
+    _fields_ = [("x", D), ("y", D), ("w", D), ("h", D)]
+cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+io = ctypes.CDLL("/System/Library/Frameworks/ImageIO.framework/ImageIO")
+cg.CGWindowListCreateImage.restype = V
+cg.CGWindowListCreateImage.argtypes = [CGRect, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
+cf.CFStringCreateWithCString.restype = V
+cf.CFStringCreateWithCString.argtypes = [V, ctypes.c_char_p, ctypes.c_uint32]
+cf.CFURLCreateFromFileSystemRepresentation.restype = V
+cf.CFURLCreateFromFileSystemRepresentation.argtypes = [V, ctypes.c_char_p, ctypes.c_long, B]
+io.CGImageDestinationCreateWithURL.restype = V
+io.CGImageDestinationCreateWithURL.argtypes = [V, V, ctypes.c_size_t, V]
+io.CGImageDestinationAddImage.argtypes = [V, V, V]
+io.CGImageDestinationFinalize.argtypes = [V]
+io.CGImageDestinationFinalize.restype = B
+shot = str(paths.root / "panel.png")
+panel = window.findChild(QObject, "sidebar")
+top = panel.mapToScene(QPointF(0, 0))
+free = (top.x() + panel.width() / 2, top.y() + panel.height() * 3 / 5)  # between the chats and the machine
+behind_number = _send(L)(behind, _sel("windowNumber"))
+def seen(alone=False):
+    # the window server's own picture of the window and of what is on the screen below it: its own windows need
+    # no «Запись экрана»; Qt's grab has no AppKit view in it. `alone` - of the window behind by itself: the colour
+    # this screen shows for the one asked (another screen, another colour)
+    geo = window.geometry()
+    strip = CGRect(geo.x(), geo.y(), STRIP, geo.height())
+    image = cg.CGWindowListCreateImage(strip, 8, behind_number, 8) if alone else \\
+        cg.CGWindowListCreateImage(strip, 4 | 8, number, 8)
+    if not image:
+        return None
+    name = shot.encode()
+    url = cf.CFURLCreateFromFileSystemRepresentation(None, name, len(name), False)
+    kind = cf.CFStringCreateWithCString(None, b"public.png", 0x08000100)
+    made = io.CGImageDestinationCreateWithURL(url, kind, 1, None)
+    io.CGImageDestinationAddImage(made, image, None)
+    io.CGImageDestinationFinalize(made)
+    picture = QImage(shot)
+    scale = picture.width() / STRIP
+    total = [0, 0, 0]
+    spots = [(round(free[0] * scale) + dx, round(free[1] * scale) + dy) for dx in (-8, 0, 8) for dy in (-8, 0, 8)]
+    for x, y in spots:
+        colour = picture.pixelColor(x, y)
+        for i, part in enumerate((colour.red(), colour.green(), colour.blue())):
+            total[i] += part
+    return [round(part / len(spots)) for part in total]
+said = {"glass": mac_window.glass_under(window), "active": window.isActive(), "dark": quick.theme.dark,
+        "share": quick.theme.glass, "panels": [], "behind": [], "screen": window.screen().name()}
+for colour in json.loads(sys.argv[2]):
+    plain(*colour)
+    settle(0.7)
+    said["panels"].append(seen())
+    said["behind"].append(seen(alone=True))
+said["warnings"] = quick.warnings
+quick.close()
+print(json.dumps(said))
+"""
+
+
+@pytest.mark.skipif(not (mac_hardware.here() and mac_hardware.metal_device()), reason="a Mac's chip, Metal")
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_through_a_macs_side_panel_the_colour_behind_the_window_is_seen(theme):
+    """Design.md, Д15.16 (the user, 2026-12-11: «где liquid glass оно не работает нужно сделать жидкий стекло через
+    сам мак»): the real window on Metal, seen on the screen and taking nobody's keyboard, a window of one plain colour
+    right behind it - and the window server's own picture of both, read at the side panel's free spot. The panel is
+    what the words' rule counts with (test_ui_bounds.py): the panel's tint at the usual share over macOS's glass as it
+    was measured, over the colour the screen showed behind (a second screen shows another blue than the first) - the
+    same numbers on this run, within 6 of 255; white and black behind the window differ on the
+    panel by 25 steps at least; a red, a green and a blue thing behind it are seen as red, green and blue.
+    A newer macOS that draws another glass fails this test: the table is to be measured anew then.
+    Not on a virtual Mac (GitHub's): what its window server draws for the glass was not measured.
+    On the code before: no glass of macOS under the panel - the window's own ground, the same over every colour."""
+    from PySide6.QtGui import QColor
+
+    from app.palette import DARK, LIGHT
+    from app.ui import mac_window
+    from tests.test_ui_bounds import mac_glass, over, tinted
+
+    if not mac_window.liquid_glass():
+        pytest.skip("no Liquid Glass before macOS 26")
+    if mac_hardware.sysctl_number("kern.hv_vmm_present") == 1:
+        pytest.skip("a virtual Mac: its window server's glass was not measured")
+    behind = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0), (0, 0, 255), (128, 128, 128)]
+    done = subprocess.run([sys.executable, "-c", MAC_GLASS_SEEN, theme, json.dumps(behind)], cwd=PROJECT_ROOT,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    palette = DARK if theme == "dark" else LIGHT
+    assert said["glass"]["kind"] == "NSGlassEffectView" and said["dark"] is palette.dark, said
+    assert said["warnings"] == [] and None not in said["panels"] + said["behind"], said
+    for shown, panel in zip(said["behind"], said["panels"], strict=True):  # the colour this screen showed behind
+        glass = mac_glass(shown, palette.dark, active=said["active"])
+        counted = QColor(over(tinted(palette.desk_glass, 1 - said["share"] / 100), glass)).getRgb()[:3]
+        assert max(abs(a - b) for a, b in zip(counted, panel, strict=True)) <= 6, (shown, counted, panel, said)
+    black, white, red, green, blue = (said["panels"][i] for i in range(5))
+    assert abs(QColor(*white).lightness() - QColor(*black).lightness()) >= 25, said
+    assert red[0] > max(red[1:]) + 20 and green[1] > max(green[0], green[2]) + 20, said
+    assert blue[2] > max(blue[:2]) + 20, said
+
+
+MAC_LAYER = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "cocoa"
+from PySide6.QtCore import QMetaObject, QObject, QRectF, QSettings, Qt
+from PySide6.QtGui import QColor, QGuiApplication
+from app.ui import graphics, mac_window
+graphics.use(graphics.choose(QSettings(), None, graphics.found_adapters()))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from app.ui.main import QuickApp
+from common.paths import data_paths
+paths = data_paths().ensure()
+ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+ini.setValue(mac_window.SYSTEM_GLASS, sys.argv[1])
+ini.setValue("ui/motion", "off")
+ini.sync()
+quick = QuickApp(app, paths, connect=False, hidden=True)
+window = quick.window
+window.setFlags(window.flags() | Qt.WindowType.WindowDoesNotAcceptFocus)  # nobody's keyboard taken
+window.setOpacity(0.0)  # seen by nobody, laid out all the same
+window.show()
+def settle(seconds, until=lambda: False):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not until():
+        app.processEvents()
+        time.sleep(0.01)
+settle(1.0)
+layer = quick.mac_glass
+names = ["settingsWindow", "budgetsSheet", "confirmDialog", "renameDialog", "palette"]
+popups = {name: window.findChild(QObject, name) for name in names}
+def opened(name, way="open"):
+    QMetaObject.invokeMethod(popups[name], way)
+    settle(2.0, lambda: bool(popups[name].property("opened")) is (way == "open"))
+    settle(0.4)
+def seen(name):
+    ground = popups[name].property("background")
+    at = ground.mapRectToScene(QRectF(0, 0, ground.width(), ground.height()))
+    focus = QGuiApplication.focusWindow()
+    return {"opened": bool(popups[name].property("opened")),
+            "in the layer": layer.layer is not None and ground.window() == layer.layer,
+            "ground": [at.x(), at.y(), at.width(), at.height()], "radius": ground.property("radius"),
+            "own": ground.property("own"), "glassy": ground.property("glassy"),
+            "alpha": QColor(ground.property("color")).alpha(), "dark": quick.theme.dark,
+            "keys": "the layer" if layer.layer is not None and focus == layer.layer else "elsewhere", **layer.said()}
+root = layer.layer.contentItem() if layer.layer is not None else None
+said = {"at start": layer.said(),
+        "parents": {name: root is not None and popup.property("parent") == root for name, popup in popups.items()}}
+opened("settingsWindow")
+said["settings"] = seen("settingsWindow")
+opened("confirmDialog")  # a question over the settings
+said["question"] = seen("confirmDialog")
+opened("confirmDialog", "close")
+window.resize(window.width() - 100, window.height() - 80)
+settle(0.5)
+said["smaller"] = seen("settingsWindow")
+quick.controller.setTheme("light" if quick.theme.dark else "dark")
+settle(0.5)
+said["other"] = seen("settingsWindow")
+opened("settingsWindow", "close")
+said["closed"] = layer.said()
+said["alone"] = {}
+for name in ("budgetsSheet", "confirmDialog", "renameDialog", "palette"):
+    opened(name)
+    said["alone"][name] = seen(name)
+    opened(name, "close")
+said["at the end"] = layer.said()
+said["warnings"] = quick.warnings
+quick.close()
+print(json.dumps(said))
+"""
+
+
+@pytest.mark.skipif(not (mac_hardware.here() and mac_hardware.metal_device()), reason="a Mac's chip, Metal")
+def test_a_macs_windows_in_the_middle_stand_on_macos_own_glass():
+    """Design.md, Д15.17 (the user, 2026-12-11, of the working copy's window: «что насчёт окон в самом ПО у них нет
+    liqiud glass»). On a Mac with Liquid Glass, the window drawn by Metal, the windows in the middle - the settings,
+    the budgets and their like, a question, a new name, the search - are children of a second picture over the
+    window's own (mac_layer.py), and under each, between the two pictures, stands a plate of macOS's glass: where
+    the window's ground is, with its corners, dark or light as AFO's theme. The window's ground is the side panel's
+    tint, see-through; the keys go to the layer while one is shown. The plate follows the window made smaller and
+    the theme changed. A question opened over the settings gets no plate of its own - it would lie under both - and
+    keeps its own colour. Once the last one is closed no plate is left, and the layer hides: the main picture has the
+    mouse again. With `ui/macGlass=own`, or where macOS has no Liquid Glass, there is no layer: the same windows
+    open in the window's own picture, on its own glass.
+    On the code before: no layer - the windows in the middle were dark plates of the window's own glass."""
+    from app.ui import mac_window
+
+    liquid = mac_window.liquid_glass()
+    for word in ("", "own"):
+        on = liquid and word == ""
+        done = subprocess.run([sys.executable, "-c", MAC_LAYER, word], cwd=PROJECT_ROOT, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=180)  # fmt: skip
+        assert done.returncode == 0, done.stderr[-3000:]
+        said = json.loads(done.stdout.strip().splitlines()[-1])
+        assert said["warnings"] == [] and said["at start"]["layer"] is on, (word, said)
+        assert said["at start"]["shown"] is False and said["at start"]["plates"] == [], (word, said)
+        assert all(parent is on for parent in said["parents"].values()), (word, said["parents"])
+        steps = [said[key] for key in ("settings", "smaller", "other")] + list(said["alone"].values())
+        assert all(step["opened"] for step in [*steps, said["question"]]), (word, said)
+        if not on:
+            for step in [*steps, said["question"]]:
+                assert not step["in the layer"] and not step["own"] and not step["glassy"], (word, step)
+                assert step["alpha"] == 255 and step["plates"] == [] and step["shown"] is False, (word, step)
+            continue
+        for step in steps:  # one window of the layer, alone: on its plate
+            assert step["in the layer"] and step["own"] and step["glassy"] and step["alpha"] < 255, (word, step)
+            assert step["shown"] and step["standing"] == 1 and step["keys"] == "the layer", (word, step)
+            assert len(step["plates"]) == 1, (word, step)
+            plate = step["plates"][0]
+            assert plate["frame"] == pytest.approx(step["ground"], abs=0.5), (word, step)
+            assert plate["radius"] == step["radius"] and plate["alpha"] == 1 and not plate["hidden"], (word, step)
+            assert plate["dark"] is step["dark"], (word, step)
+        question = said["question"]  # over the settings: in the layer, its own colour, no plate of its own
+        assert question["in the layer"] and question["own"] and not question["glassy"], (word, question)
+        assert question["alpha"] == 255 and question["standing"] == 2 and len(question["plates"]) == 1, (word, question)
+        assert question["plates"][0]["frame"] == pytest.approx(said["settings"]["ground"], abs=0.5), (word, question)
+        assert said["smaller"]["ground"][0] == said["settings"]["ground"][0] - 50, (word, said)
+        assert said["other"]["dark"] is not said["settings"]["dark"], (word, said)
+        for key in ("closed", "at the end"):
+            assert said[key] == {"layer": True, "shown": False, "standing": 0, "plates": []}, (word, key, said[key])
 
 
 def test_the_processors_window_says_once_where_its_glass_is_switched_on(qapp):  # noqa: F811
