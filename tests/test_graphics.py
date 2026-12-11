@@ -507,6 +507,17 @@ settle(2, lambda: not menu.property("visible"))
 import ctypes
 from ctypes import wintypes
 hwnd = int(window.winId())
+# shown and never made active - no focus is the test window's, as a window that comes up behind a video's -,
+# Windows still holds it for an active one (Д15.15): its WINDOWINFO's status says so
+class Held(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("window", wintypes.RECT), ("client", wintypes.RECT),
+                ("style", wintypes.DWORD), ("ex_style", wintypes.DWORD), ("status", wintypes.DWORD),
+                ("borders_x", wintypes.UINT), ("borders_y", wintypes.UINT), ("atom", wintypes.ATOM),
+                ("version", wintypes.WORD)]
+held_first = Held()
+held_first.size = ctypes.sizeof(held_first)
+ctypes.windll.user32.GetWindowInfo(hwnd, ctypes.byref(held_first))
+at_first = [held_first.status & 1, getattr(quick.snap, "woken", 0)]  # WS_ACTIVECAPTION; told by AFO itself
 def dwm(attribute):
     value = ctypes.c_int(-1)
     refused = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
@@ -520,7 +531,7 @@ def alphas():
             "title": shot.pixelColor(900, 20).alpha()}
 said["desk"] = {"on": quick.theme.property("systemGlass"), "alpha": window.format().alphaBufferSize(),
                 "backdrop": dwm(38), "dark": dwm(20), "usual": alphas(),
-                "caption": getattr(quick, "glass_asked", {}).get("caption", -1)}
+                "caption": getattr(quick, "glass_asked", {}).get("caption", -1), "at_first": at_first}
 quick.controller.setGlass(60)
 settle(0.4)
 said["desk"]["sixty"] = alphas()["panel"]
@@ -645,6 +656,10 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
         assert usual["margin"] == usual["corner"] == usual["work"] == usual["title"] == 255, desk
         assert desk["dark"] == 1 and desk["light"] == 0 and desk["activations"] == 1, desk
         assert desk["let_go"] == 1 and desk["behind"] == 1, desk  # behind too, an active window's glass: live
+        # and from its first show, never made active (Д15.15; the user, 2026-12-11: «когда ты его запустил оно было
+        # не прозрачным я смотрел видео в это время и при закрытие этого видео стекло нашего ПО заработал»): AFO
+        # itself told Windows so. On the old code: a window behind's, a flat colour, till the person went to it
+        assert desk["at_first"][0] == 1 and desk["at_first"][1] >= 1, desk
         # Windows was asked to paint no title bar colour of its own over the glass, and did not refuse (Д15.8):
         # the person's accent colour stood as a band at the top of the see-through panel
         assert desk["caption"] == 0, desk

@@ -290,6 +290,8 @@ class QuickApp:
         if self.notifier.tray is not None:  # the cross hides the window: AFO quits by «Выход» or the cross set so
             app.setQuitOnLastWindowClosed(False)
         self.window.visibleChanged.connect(lambda _visible: self._shown())
+        self.window.visibleChanged.connect(lambda _visible: self._glass_live())  # shown now, or from the tray later
+        self._glass_live()
         self.controller.restartRequested.connect(self.restart)
         self.notifier.quiet = self.controller.schedules_view.quiet_now  # notices wait out the quiet hours (Q23)
         view = self.controller.computer_view  # «Стоп» in the tray's menu too, while the agent acts (D41)
@@ -336,6 +338,17 @@ class QuickApp:
         """Windows' glass under the side panel (Д15.1) dark or light, as the theme is now."""
         if self.window is not None and Shiboken.isValid(self.window):
             dwm_attribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(self.theme.dark))
+
+    def _glass_live(self) -> None:
+        """The window is shown: Windows' glass under it is live from then on, whoever is in front (Д15.15). Shown
+        behind another program's window it is never made active, and Windows drew its glass as a window behind's
+        - a flat colour - till the person went to it: Windows is told it is active (snap.SnapFrame.wake), and
+        looks at the glass anew only when one of its attributes changes - the tint, there and back."""
+        if self.window is None or self.snap is None or not self.snap.activation or not self.window.isVisible():
+            return
+        self.snap.wake()
+        dwm_attribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(not self.theme.dark))
+        dwm_attribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, int(self.theme.dark))
 
     def _shown(self) -> None:
         """The window hidden: in the tray (the cross, 43.2) - AFO goes on; closed - AFO quits: after «Выход» everything
