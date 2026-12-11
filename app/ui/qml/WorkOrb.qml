@@ -9,6 +9,10 @@ import QtQuick
 // they spring back. Its picture is larger than its own square (Live.orbRoom, the orb in its middle): the particles
 // the mouse moves fly past the square - they were cut at its edge, as by a frame (the user, 2026-12-10). Less motion:
 // it stands, the percent and the mark in it; the mouse moves nothing.
+// A press (Д15.13; the user, 2026-12-11: «нужно чуть обновить орбитальные шары и интеркативность… нужен волна… при
+// нажатом куросре когда я буду двигать курсор оно не должно само сброситься»): a wave runs out over the ball from
+// where the press was; held, the points stay open round the cursor wherever it goes (a PointHandler's press: a
+// TapHandler's ended at the cursor's first move).
 Item {
     id: orb
     property real percent: -1  // the work's, 0-100; -1 - none yet (a model loads)
@@ -22,7 +26,20 @@ Item {
     property int before: -1  // the one they said before: its figures that stay, stay
     property real gather: 1  // how far a new figure has come together from the ball's points, 0-1
     property point aim: Qt.point(-1, -1)  // the cursor over it, in hundredths of its picture; read at the clock's tick
-    property real thrown: press.pressed ? 1 : 0  // a press opens the particles wider; let go, they spring back
+    property real thrown: press.active ? 1 : 0  // held, the particles stay open wide; let go, they spring back
+    property point waveAt: Qt.point(-1, -1)  // where the press was, in hundredths of its picture
+    property real wave: 0  // how far the press's wave has gone, 0-1; 0 - none
+    property int waveFrom: -1  // the clock's time at the press; -1 - no wave goes
+    function inPicture(place) {  // the square's point in the picture's hundredths (the picture is larger); held past
+        const across = Math.min(1, Math.max(0, place.x / Math.max(1, orb.width)))  // the square's edge - the edge
+        const down = Math.min(1, Math.max(0, place.y / Math.max(1, orb.height)))
+        return Qt.point(50 + (100 * across - 50) / Live.orbRoom, 50 + (100 * down - 50) / Live.orbRoom)
+    }
+    function ripple(place) {
+        waveAt = inPicture(place)
+        waveFrom = Live.time
+        wave = 0.01
+    }
     Behavior on thrown {
         enabled: !Theme.still
         SpringAnimation { spring: Theme.spring.bouncy.spring; damping: Theme.spring.bouncy.damping; epsilon: 0.01 }
@@ -64,10 +81,15 @@ Item {
     Connections {  // the mouse, read at the clock's tick: the particles move at its pace, not at every move
         target: Live
         enabled: orb.active
-        function onTimeChanged() {  // the square's point in the picture's hundredths: the picture is larger
-            orb.aim = hover.hovered ? Qt.point(50 + (100 * hover.point.position.x / orb.width - 50) / Live.orbRoom,
-                                               50 + (100 * hover.point.position.y / orb.height - 50) / Live.orbRoom)
-                                    : Qt.point(-1, -1)
+        function onTimeChanged() {  // held, the cursor is the press's own point: followed past the first move
+            orb.aim = press.active ? orb.inPicture(press.point.position)
+                                   : hover.hovered ? orb.inPicture(hover.point.position) : Qt.point(-1, -1)
+            if (orb.waveFrom >= 0) {  // the wave's way gone, by the clock
+                const gone = (Live.time - orb.waveFrom) / Math.max(1, Theme.move.wave)
+                orb.wave = gone >= 0 && gone < 1 ? Math.max(0.01, gone) : 0
+                if (orb.wave === 0)
+                    orb.waveFrom = -1
+            }
         }
     }
 
@@ -90,13 +112,18 @@ Item {
             picture: "orb"
             running: orb.active && !orb.failed
             // touched, the particles answer at a quicker pace
-            fps: Live.fps(hover.hovered || orb.thrown > 0.01 ? "orb-touched" : "orb")
+            fps: Live.fps(hover.hovered || orb.thrown > 0.01 || orb.wave > 0 ? "orb-touched" : "orb")
             level: orb.failed ? -2 : orb.figure
             colours: orb.failed ? [Theme.p.error, Theme.p.faint] : [Theme.p.accent, Theme.p.text]
             more: [Math.round(orb.gather * 20), orb.before, orb.video ? 1 : 2, orb.aim.x, orb.aim.y,
-                   Math.round(Math.max(0, orb.thrown) * 20)]
+                   Math.round(Math.max(0, orb.thrown) * 20), orb.waveAt.x, orb.waveAt.y, Math.round(100 * orb.wave)]
         }
         HoverHandler { id: hover; enabled: orb.active }
-        TapHandler { id: press; enabled: orb.active }  // it only moves the particles: nothing is asked by a press
+        PointHandler {  // it only moves the particles: nothing is asked by a press, and it takes it from nobody
+            id: press
+            enabled: orb.active
+            acceptedButtons: Qt.LeftButton
+            onActiveChanged: if (active && !Theme.still) orb.ripple(point.position)
+        }
     }
 }

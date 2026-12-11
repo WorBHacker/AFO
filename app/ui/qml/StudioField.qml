@@ -15,14 +15,33 @@ import QtQuick
 // does not go out - its particles fall together, turning, into a ball where the work's own shape will stand
 // (`ball`, `ballRadius`), and that shape comes out of the ball (`falling`: what takes the canvas waits for it).
 // The canvas empty again - they fly back out of the ball. Less motion: no fall, as before.
+// A press (Д15.13; the user, 2026-12-11: «при нажатие оно просто расходится вокруг курсора и всё нужен волна… и
+// при нажатом куросре когда я буду двигать курсор оно не должно само сброситься как сейчас»): a wave runs out
+// from where the press was, over the whole field (`waveAt`, `wave` - its way gone, stepped at the clock's tick);
+// and held, the particles stay open round the cursor wherever it goes - the press is a PointHandler's, which
+// keeps it till the button is let go (a TapHandler's ended at the cursor's first move: a tap is not a drag).
 Item {
     id: field
     property bool shown: false
     property rect calm: Qt.rect(width / 2, height / 2, 0, 0)  // x, y - its middle; width, height - its half-sizes
     property point aim: Qt.point(-1, -1)  // the cursor over it, in thousandths of it; read at the clock's tick
     property bool stirred: false  // the cursor moved a moment ago: the points answer at a quicker pace
-    property real thrown: press.pressed ? 1 : 0  // a press opens the particles wider; let go, they spring back
-    readonly property bool touched: stirred || thrown > 0.01
+    property real thrown: press.active ? 1 : 0  // held, the particles stay open wide; let go, they spring back
+    // a little past its place and back, both ways (less motion: the move's time is nothing, and it is there at once)
+    Behavior on thrown { NumberAnimation { duration: Theme.move.slow; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+    property point waveAt: Qt.point(-1, -1)  // where the press was, in thousandths of it: its wave runs out from there
+    property real wave: 0  // how far that wave has gone, 0-1; 0 - none
+    property int waveFrom: -1  // the clock's time at the press; -1 - no wave goes
+    readonly property bool touched: stirred || thrown > 0.01 || wave > 0
+    function inThousandths(place) {  // a place in this item's points; held past its edge, the edge
+        return Qt.point(Math.round(1000 * Math.min(1, Math.max(0, place.x / Math.max(1, field.width)))),
+                        Math.round(1000 * Math.min(1, Math.max(0, place.y / Math.max(1, field.height)))))
+    }
+    function ripple(place) {
+        waveAt = inThousandths(place)
+        waveFrom = Live.time
+        wave = 0.01
+    }
     property bool working: false  // the work's shape takes the canvas now: its card, or its orb
     property point ball: Qt.point(calm.x, calm.y)  // where that shape's middle will be
     property real ballRadius: 80
@@ -39,6 +58,8 @@ Item {
     }
     onShownChanged: {
         if (!shown) {
+            waveFrom = -1
+            wave = 0
             forgetting.restart()  // not for a work: in a moment there is nothing to fall
             return
         }
@@ -78,14 +99,21 @@ Item {
         target: Live
         enabled: field.shown && !Theme.still
         function onTimeChanged() {
-            const at = hover.hovered ? Qt.point(Math.round(1000 * hover.point.position.x / Math.max(1, field.width)),
-                                                Math.round(1000 * hover.point.position.y / Math.max(1, field.height)))
-                                     : Qt.point(-1, -1)
+            // held, the cursor is the press's own point: it is followed past the first move, and past the edge
+            const over = press.active || hover.hovered
+            const at = press.active ? field.inThousandths(press.point.position)
+                                    : hover.hovered ? field.inThousandths(hover.point.position) : Qt.point(-1, -1)
             if (at.x !== field.aim.x || at.y !== field.aim.y) {
                 field.aim = at
-                field.stirred = hover.hovered
-                if (hover.hovered)
+                field.stirred = over
+                if (over)
                     calming.restart()
+            }
+            if (field.waveFrom >= 0) {  // the wave's way gone, by the clock
+                const gone = (Live.time - field.waveFrom) / Math.max(1, Theme.move.wave)
+                field.wave = gone >= 0 && gone < 1 ? Math.max(0.01, gone) : 0
+                if (field.wave === 0)
+                    field.waveFrom = -1
             }
         }
     }
@@ -103,8 +131,14 @@ Item {
                1000 * field.calm.x / Math.max(1, field.width), 1000 * field.calm.y / Math.max(1, field.height),
                1000 * field.calm.width / Math.max(1, field.width), 1000 * field.calm.height / Math.max(1, field.height),
                Math.round(100 * field.gather), 1000 * field.ball.x / Math.max(1, field.width),
-               1000 * field.ball.y / Math.max(1, field.height), 1000 * field.ballRadius / Math.max(1, field.width)]
+               1000 * field.ball.y / Math.max(1, field.height), 1000 * field.ballRadius / Math.max(1, field.width),
+               field.waveAt.x, field.waveAt.y, Math.round(100 * field.wave)]
     }
     HoverHandler { id: hover; enabled: field.shown }
-    TapHandler { id: press; enabled: field.shown && !Theme.still }  // it only moves the particles: a press asks nothing
+    PointHandler {  // it only moves the particles: a press asks nothing, and takes the press from nobody
+        id: press
+        enabled: field.shown && !Theme.still
+        acceptedButtons: Qt.LeftButton
+        onActiveChanged: if (active) field.ripple(point.position)
+    }
 }

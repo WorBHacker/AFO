@@ -221,6 +221,8 @@ ORB_INSIDE = (600, 1200)
 ORB_STRAYS = 60
 LOADING, FAILED = -1, -2  # the orb's levels besides a percent
 GATHERED = 20  # `more[0]`: the figures gathered, of 20
+# the press's wave (Д15.13), in the ball's radii: how far it runs, half its ring's width, how far it lifts a point
+ORB_WAVE_FAR, ORB_WAVE_BAND, ORB_WAVE_PUSH = 2.6, 0.34, 0.2
 _GOLDEN = math.pi * (3 - math.sqrt(5))
 _TILT = math.radians(18)
 _LIGHT = (lambda x, y, z: (x / (n := math.sqrt(x * x + y * y + z * z)), y / n, z / n))(-0.86, -0.38, -0.2)
@@ -363,6 +365,15 @@ def _effects() -> int:
     return int(QQuickWindow.sceneGraphBackend() != "software")
 
 
+def wave_ring(going: float, far: float, push: float) -> tuple[float, float]:
+    """The press's wave (Design.md, Д15.13; the user, 2026-12-11: «при нажатие оно просто расходится вокруг курсора
+    и всё нужен волна»): a ring running out from where the press was. At `going` (0-1) of its way - its radius,
+    `far` at the end, quick at first and slowing; and how far it lifts a point it passes - `push` at the start,
+    nothing at the end: it dies away as it spreads."""
+    going = min(max(going, 0.0), 1.0)
+    return far * (1 - (1 - going) ** 1.6), push * (1 - going) ** 0.5
+
+
 def _words(level: int) -> str:
     return f"{level}%" if level >= 0 else ""
 
@@ -374,8 +385,11 @@ def orb(
     """`level`: the work's percent 0-100; LOADING - the particles circle inside; FAILED - the points settled at the
     bottom. colours: the points, the lit edge and the figures (the error's colour, failed). `more`: the figures gathered
     (0-20), the percent before (or -1), the mark ("video" 1, "image" 2, none 0), the cursor's place in hundredths of the
-    picture (x, y; -1 - not over it), the press thrown (0-20). `side`: the picture's - ORB_ROOM of the orb's square."""
-    gathered, before, mark, aim_x, aim_y, thrown = (tuple(more) + (GATHERED, -1, 0, -1, -1, 0)[len(more) :])[:6]
+    picture (x, y; -1 - not over it), the press thrown (0-20), then the press's wave (Д15.13): where it began, in
+    the picture's hundredths (-1 - the ball's middle), and how far it has gone, in hundredths (0 - none). `side`:
+    the picture's - ORB_ROOM of the orb's square."""
+    gathered, before, mark, aim_x, aim_y, thrown, wave_x, wave_y, waved = (
+        tuple(more) + (GATHERED, -1, 0, -1, -1, 0, -1, -1, 0)[len(more) :])[:9]  # fmt: skip
     dot, lit = colours[0], colours[1] if len(colours) > 1 else colours[0]
     middle, unit = side / 2, side / (200 * ORB_ROOM)  # the dots' widths are for an orb of 200 pixels
     radius = side * ORB_RADIUS * (1 + 0.02 * math.sin(2 * math.pi * frame / 90))  # it breathes every three seconds
@@ -398,8 +412,16 @@ def orb(
     aim = (side * aim_x / 100, side * aim_y / 100) if aim_x >= 0 and aim_y >= 0 else None
     if aim is None and thrown_by:
         aim = (middle, middle)
+    # the press's wave (Д15.13): a ring running out from where the press was, lifting the points it passes
+    ring, band = None, radius * ORB_WAVE_BAND
+    going = min(max(waved, 0), 100) / 100
+    if 0 < going < 1:
+        from_x, from_y = (side * wave_x / 100, side * wave_y / 100) if wave_x >= 0 and wave_y >= 0 else (middle, middle)
+        far_out, lift = wave_ring(going, radius * ORB_WAVE_FAR, radius * ORB_WAVE_PUSH)
+        ring = (from_x, from_y, far_out, lift)
 
     def moved(x: float, y: float, i: int) -> QPointF:
+        to_x, to_y = x, y
         if aim is not None:
             dx, dy = x - aim[0], y - aim[1]
             far = math.hypot(dx, dy)
@@ -407,8 +429,16 @@ def orb(
                 own = 0.55 + 0.45 * ((i * 2654435761) % 997) / 997
                 push = (1 - far / reach) ** 2 * radius * (0.24 + 0.6 * thrown_by * own)
                 far = far or 1.0
-                x, y = x + dx / far * push, y + dy / far * push
-        return QPointF(x, y)
+                to_x, to_y = to_x + dx / far * push, to_y + dy / far * push
+        if ring is not None:
+            dx, dy = x - ring[0], y - ring[1]
+            far = math.hypot(dx, dy)
+            off = (far - ring[2]) / band
+            if -1 < off < 1:
+                lift = (1 - off * off) ** 2 * ring[3]
+                far = far or 1.0
+                to_x, to_y = to_x + dx / far * lift, to_y + dy / far * lift
+        return QPointF(to_x, to_y)
 
     turn = 2 * math.pi * frame / ORB_TURN
     cos_t, sin_t, cos_a, sin_a = math.cos(turn), math.sin(turn), math.cos(_TILT), math.sin(_TILT)
@@ -848,6 +878,9 @@ FIELD_FULL = 1_400_000
 FIELD_REACH, FIELD_THROWN = 110, 190  # points: how far the cursor is felt; how much farther, pressed
 FIELD_PUSH, FIELD_FLY = 26, 96  # points: how far a particle gives way under the cursor; flies, pressed
 FIELD_SWIRL = 1.1  # radians: how far the field turns round its middle while it falls into the work's ball
+FIELD_WAVE_BAND, FIELD_WAVE_PUSH = 72, 44  # points: half the width of a ring of the wave; how far it lifts a point
+FIELD_WAVE_NEXT, FIELD_WAVE_LESS = 190, 0.55  # the wave's second ring: this far behind the first, this much of it
+_CELL_REACH = FIELD_CELL * math.sqrt(2) / 2  # from a cell's middle to its corner
 
 
 @dataclass(frozen=True)
@@ -942,9 +975,13 @@ def field(
     and the ball it falls into - its middle and its radius, in thousandths of the canvas's width and height (the
     radius - of its width). Every point goes straight to its own place in the ball, the whole field turning
     round its middle on the way: at 100 all of it is the ball. Falling, it gives no way to the cursor and keeps
-    no calm place - the ball forms where the mark stood."""
-    aim_x, aim_y, thrown, density, calm_x, calm_y, calm_w, calm_h, fallen, ball_x, ball_y, ball_r = (
-        *more, -1, -1, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0)[:12]  # fmt: skip
+    no calm place - the ball forms where the mark stood.
+    Last, the press's wave (Д15.13; the user, 2026-12-11: «при нажатие оно просто расходится вокруг курсора и всё
+    нужен волна»): where the press was, in thousandths of the canvas, and how far the wave has gone, in hundredths
+    (0 - none) - a ring running out from there to the canvas's farthest corner, lifting outward the points it
+    passes (they bunch at its front and lie brighter there), dying away as it spreads."""
+    (aim_x, aim_y, thrown, density, calm_x, calm_y, calm_w, calm_h, fallen, ball_x, ball_y, ball_r,
+     wave_x, wave_y, waved) = (*more, -1, -1, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0)[:15]  # fmt: skip
     unit = max(0.5, density / 100)
     wide, tall = side / unit, painter.device().height() / unit  # the canvas in points
     dot, lit = colours[0], colours[1] if len(colours) > 1 else colours[0]
@@ -954,8 +991,16 @@ def field(
     aim = (wide * aim_x / 1000, tall * aim_y / 1000) if aim_x >= 0 and aim_y >= 0 else None
     mx, my = (wide * calm_x / 1000, tall * calm_y / 1000) if calm_x > 0 and calm_y > 0 else (wide / 2, tall / 2)
     fall = min(max(fallen, 0), 100) / 100
+    ring = None  # the press's wave: where it began, and its rings now - each one's radius and how far it lifts
+    going = min(max(waved, 0), 100) / 100
     if fall > 0:
         aim = None
+    elif 0 < going < 1 and wave_x >= 0 and wave_y >= 0:
+        from_x, from_y = wide * wave_x / 1000, tall * wave_y / 1000
+        span = max(math.hypot(x - from_x, y - from_y) for x in (0, wide) for y in (0, tall)) + FIELD_WAVE_BAND
+        far_out, push = wave_ring(going, span, FIELD_WAVE_PUSH)
+        ring = (from_x, from_y, tuple((r, p) for r, p in (
+            (far_out, push), (far_out - FIELD_WAVE_NEXT, push * FIELD_WAVE_LESS)) if r > 0))  # fmt: skip
     effects = _effects()
     thin = max(10, math.ceil(10 * wide * tall / FIELD_FULL)) / 10  # a large canvas: the same count, farther apart
 
@@ -965,20 +1010,75 @@ def field(
         one.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(one)
 
-    def given_way(x: float, y: float, key: int) -> QPointF:
-        """A point the cursor reaches: off from it, each its own way."""
-        dx, dy = x - aim[0], y - aim[1]
-        far = math.hypot(dx, dy)
-        own = 0.55 + 0.45 * (key * 2654435761 % 997) / 997
-        push = (1 - far / reach) ** 2 * (FIELD_PUSH + FIELD_FLY * thrown_by * own)
-        far = far or 1.0
-        return QPointF(x + dx / far * push, y + dy / far * push)
+    def felt(x: float, y: float) -> bool:
+        """Whether the cursor reaches a point, or the wave is passing it."""
+        if aim is not None and (x - aim[0]) ** 2 + (y - aim[1]) ** 2 < reach * reach:
+            return True
+        if ring is None:
+            return False
+        far = math.hypot(x - ring[0], y - ring[1])
+        return any(abs(far - r) < FIELD_WAVE_BAND for r, _p in ring[2])
 
-    hole = None
-    if aim is not None:  # what the cursor reaches is left out of the whole polygons: drawn point by point
+    def cell_felt(x: float, y: float) -> bool:
+        """Whether a cell with its middle here may hold such points."""
+        if not (-_CELL_REACH < x < wide + _CELL_REACH and -_CELL_REACH < y < tall + _CELL_REACH):
+            return False  # off the canvas
+        if aim is not None and math.hypot(x - aim[0], y - aim[1]) < reach + _CELL_REACH:
+            return True
+        if ring is None:
+            return False
+        far = math.hypot(x - ring[0], y - ring[1])
+        return any(abs(far - r) < FIELD_WAVE_BAND + _CELL_REACH for r, _p in ring[2])
+
+    def given_way(x: float, y: float, key: int, crest: list[QPointF]) -> QPointF | None:
+        """A point the cursor reaches goes off from it, each its own way; one the wave passes is lifted outward
+        from where the press was. A point high on the wave goes to `crest` (drawn brighter), not back."""
+        to_x, to_y, high = x, y, False
+        if aim is not None:
+            dx, dy = x - aim[0], y - aim[1]
+            far = math.hypot(dx, dy)
+            if far < reach:
+                own = 0.55 + 0.45 * (key * 2654435761 % 997) / 997
+                push = (1 - far / reach) ** 2 * (FIELD_PUSH + FIELD_FLY * thrown_by * own)
+                far = far or 1.0
+                to_x, to_y = to_x + dx / far * push, to_y + dy / far * push
+        if ring is not None:
+            dx, dy = x - ring[0], y - ring[1]
+            far = math.hypot(dx, dy)
+            for r, p in ring[2]:
+                off = (far - r) / FIELD_WAVE_BAND
+                if -1 < off < 1:
+                    up = (1 - off * off) ** 2
+                    by = up * p / (far or 1.0)
+                    to_x, to_y = to_x + dx * by, to_y + dy * by
+                    high = up > 0.25
+        if high:
+            crest.append(QPointF(to_x, to_y))
+            return None
+        return QPointF(to_x, to_y)
+
+    # what the cursor reaches and what the wave is passing is left out of the whole polygons: drawn point by point
+    holes = []
+    if aim is not None:
         hole = QPainterPath()
         hole.addRect(QRectF(0, 0, wide, tall))
         hole.addEllipse(QPointF(*aim), reach, reach)
+        holes.append(hole)
+    for r, _p in ring[2] if ring is not None else ():
+        hole = QPainterPath()  # all but the ring: outside it, and inside it
+        hole.addRect(QRectF(0, 0, wide, tall))
+        hole.addEllipse(QPointF(ring[0], ring[1]), r + FIELD_WAVE_BAND, r + FIELD_WAVE_BAND)
+        if r > FIELD_WAVE_BAND:
+            hole.addEllipse(QPointF(ring[0], ring[1]), r - FIELD_WAVE_BAND, r - FIELD_WAVE_BAND)
+        holes.append(hole)
+    lift = ring[2][0][1] / FIELD_WAVE_PUSH if ring is not None else 0.0  # how strong the wave still is, 0-1
+
+    def crest_pen(width: float, share: float, alpha: float) -> None:
+        pen(
+            width * (1 + 0.6 * lift),
+            _mixed(dot, lit, min(1.0, share + 0.7 * lift), min(1.0, alpha * (1 + 0.7 * lift))),
+        )
+
     rim = max(math.hypot(x - mx, y - my) for x in (0, wide) for y in (0, tall))
     into = None  # the fall: a point p goes to ball + (p - middle) * small, turned round the middle on its way
     shrink = 1.0
@@ -1004,35 +1104,51 @@ def field(
         turned = QTransform().translate(mx, my).rotate(math.degrees(angle)).scale(size, size).map(polygon)
         if into is not None:
             turned = into.map(turned)
-        if hole is not None:
+        if holes:
             painter.save()
-            painter.setClipPath(hole)
+            for n, hole in enumerate(holes):
+                painter.setClipPath(hole, Qt.ClipOperation.IntersectClip if n else Qt.ClipOperation.ReplaceClip)
             painter.drawPoints(turned)
             painter.restore()
         else:
             painter.drawPoints(turned)
-        if aim is None:
             continue
         cos_a, sin_a = math.cos(angle), math.sin(angle)
-        ax, ay = (aim[0] - mx) / size, (aim[1] - my) / size  # the cursor in the disc's own places
-        ax, ay = ax * cos_a + ay * sin_a, ay * cos_a - ax * sin_a
-        span = reach / size
-        moved = []
-        for c in range(int((ax - span) // FIELD_CELL), int((ax + span) // FIELD_CELL) + 1):
-            for r in range(int((ay - span) // FIELD_CELL), int((ay + span) // FIELD_CELL) + 1):
-                for k, (x, y) in enumerate(grid.get((c, r), ())):
-                    if (x - ax) ** 2 + (y - ay) ** 2 < span * span:
+        moved, crest, seen = [], [], set()
+        # the cells the cursor's reach and the wave's ring may touch, in the disc's own places
+        places = [(aim[0], aim[1], reach)] if aim is not None else []
+        if ring is not None:
+            places.append((ring[0], ring[1], ring[2][0][0] + FIELD_WAVE_BAND))
+        for at_x, at_y, far_out in places:
+            ax, ay = (at_x - mx) / size, (at_y - my) / size
+            ax, ay = ax * cos_a + ay * sin_a, ay * cos_a - ax * sin_a
+            span = far_out / size
+            for c in range(int((ax - span) // FIELD_CELL), int((ax + span) // FIELD_CELL) + 1):
+                for r in range(int((ay - span) // FIELD_CELL), int((ay + span) // FIELD_CELL) + 1):
+                    if (c, r) in seen or (c, r) not in grid:
+                        continue
+                    seen.add((c, r))
+                    x, y = (c + 0.5) * FIELD_CELL, (r + 0.5) * FIELD_CELL
+                    if not cell_felt(mx + size * (x * cos_a - y * sin_a), my + size * (x * sin_a + y * cos_a)):
+                        continue
+                    for k, (x, y) in enumerate(grid[(c, r)]):
                         px, py = mx + size * (x * cos_a - y * sin_a), my + size * (x * sin_a + y * cos_a)
-                        moved.append(given_way(px, py, (c * 131 + r) * 97 + k))
+                        if felt(px, py):
+                            point = given_way(px, py, (c * 131 + r) * 97 + k, crest)
+                            if point is not None:
+                                moved.append(point)
         if moved:
             painter.drawPoints(QPolygonF(moved))
+        if crest:
+            crest_pen(disc.width, disc.lit, disc.alpha * breath)
+            painter.drawPoints(QPolygonF(crest))
 
     for index, sheet in enumerate(SHEETS):
         cells = _sheet(index, round(sheet.room[effects] * thin))
         ox, oy = field_drift(index, frame)
         breath = 0.86 + 0.14 * math.sin(2 * math.pi * (sheet.breath * frame / FIELD_LOOP + index / 3))
         pen(sheet.width / shrink, _mixed(dot, lit, sheet.lit, sheet.alpha * breath))  # a dot keeps its size
-        moved = []
+        moved, crest = [], []
         if into is not None:
             painter.save()
             painter.setTransform(into, True)
@@ -1051,22 +1167,27 @@ def field(
                 painter.translate(tx, ty)
                 for c in range(first_c, last_c + 1):
                     left = tx + c * FIELD_CELL
-                    near_x = aim is not None and left - reach < aim[0] < left + FIELD_CELL + reach
                     for r in range(first_r, last_r + 1):
                         found = cells.get((c, r))
                         if found is None:
                             continue
                         top = ty + r * FIELD_CELL
-                        if not (near_x and top - reach < aim[1] < top + FIELD_CELL + reach):
-                            painter.drawPoints(found[0])  # nobody's cursor near: the cell as it is
+                        if not ((aim is not None or ring is not None)
+                                and cell_felt(left + FIELD_CELL / 2, top + FIELD_CELL / 2)):  # fmt: skip
+                            painter.drawPoints(found[0])  # no cursor near, no wave: the cell as it is
                             continue
-                        for k, (x, y) in enumerate(found[1]):  # under the cursor: each gives way
+                        for k, (x, y) in enumerate(found[1]):  # under the cursor, on the wave: each gives way
                             x, y = x + tx, y + ty
-                            near = (x - aim[0]) ** 2 + (y - aim[1]) ** 2 < reach * reach
-                            moved.append(given_way(x, y, (c * FIELD_CELLS + r) * 97 + k) if near else QPointF(x, y))
+                            point = (given_way(x, y, (c * FIELD_CELLS + r) * 97 + k, crest) if felt(x, y)
+                                     else QPointF(x, y))  # fmt: skip
+                            if point is not None:
+                                moved.append(point)
                 painter.restore()
         if moved:
             painter.drawPoints(QPolygonF(moved))
+        if crest:
+            crest_pen(sheet.width / shrink, sheet.lit, sheet.alpha * breath)
+            painter.drawPoints(QPolygonF(crest))
         if into is not None:
             painter.restore()
 

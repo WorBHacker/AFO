@@ -234,7 +234,18 @@ def test_the_director_shows_its_work_as_the_orb_and_the_studio_one_that_did_not_
         assert picture.property("fps") == app_live_fps(quick, "orb-touched")
         QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
         wait_until(lambda: more(picture)[5] > 10)  # a press throws the particles out
-        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
+        # Д15.13 (the user, 2026-12-11: «нужен волна… при нажатом куросре когда я буду двигать курсор оно не должно
+        # само сброситься»): a wave runs out from where the press was; held, the cursor is followed - on the old
+        # code the first move let the particles go
+        wait_until(lambda: more(picture)[8] > 0)
+        assert abs(more(picture)[6] - 50) < 5 and abs(more(picture)[7] - 50) < 5
+        for step in range(1, 5):
+            QTest.mouseMove(window, middle.toPoint() + QPoint(10 * step, 8 * step))
+        wait_until(lambda: more(picture)[3] > 57)  # the cursor's new place, the button down
+        wait_until(lambda: more(picture)[8] == 0, timeout=4)  # the wave has run out
+        assert more(picture)[5] > 10, "held and moved: the particles stay open"
+        aside = middle.toPoint() + QPoint(40, 32)
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, aside)
         wait_until(lambda: more(picture)[5] == 0, timeout=3)  # and they spring back
         assert quick.warnings == []
     finally:
@@ -1436,6 +1447,70 @@ def test_the_field_is_the_orb_s_points_over_a_whole_canvas_drifting_and_answerin
     assert lit_in(twice, 2 * at[0] - 2, 2 * at[1] - 2, 2 * at[0] + 3, 2 * at[1] + 3, over=90) > 2
 
 
+def test_a_press_sends_a_wave_through_the_field_and_over_the_orb(qapp):  # noqa: F811
+    """Design.md, Д15.13 (the user, 2026-12-11: «при нажатие оно просто расходится вокруг курсора и всё нужен волна»):
+    a press sends a wave out from where it was - two rings, the second behind the first and weaker, running to the
+    canvas's farthest corner, quick at first, dying away as they spread. The points a ring passes are lifted outward
+    and lie brighter; the rest of the field is as it was, point for point. No wave while the field falls into the
+    work's ball; the orb's points are lifted the same way."""
+    from app.ui.live import FIELD_WAVE_BAND, FIELD_WAVE_NEXT, FIELD_WAVE_PUSH, frame_image, wave_ring
+
+    assert wave_ring(0, 500, 40) == (0, 40) and wave_ring(1, 500, 40) == (500, 0)
+    radii = [wave_ring(at / 10, 500, 40)[0] for at in range(11)]
+    lifts = [wave_ring(at / 10, 500, 40)[1] for at in range(11)]
+    assert radii == sorted(radii) and lifts == sorted(lifts, reverse=True)
+    assert radii[3] - radii[2] > radii[9] - radii[8]  # quick at first, slowing
+
+    wide, tall = 660, 440
+    lavender, cream = "#b8a4e3", "#f3ede2"
+    press = (300, 450)  # thousandths of the canvas
+    here = (wide * press[0] / 1000, tall * press[1] / 1000)
+
+    def image(wave=0, fallen=0):
+        return frame_image("field", 0, -1, (lavender, cream), wide, (-1, -1, 0, 100, 0, 0, 0, 0, fallen, 500, 500, 100,
+                                                                     *press, wave), tall)  # fmt: skip
+
+    rest = image()
+    same = lambda one, other: bytes(one.constBits()) == bytes(other.constBits())  # noqa: E731
+    assert same(image(100), rest)  # the wave has run out: the field as it was
+    span = max(((x - here[0]) ** 2 + (y - here[1]) ** 2) ** 0.5 for x in (0, wide) for y in (0, tall)) + FIELD_WAVE_BAND
+
+    def changed(going):
+        """Points of the picture that are not as at rest: on the wave's rings, and off them."""
+        first, push = wave_ring(going / 100, span, FIELD_WAVE_PUSH)
+        rings = [r for r in (first, first - FIELD_WAVE_NEXT) if r > 0]
+        picture = image(going)  # held while its bytes are read: they are the picture's own
+        waved, plain = bytes(picture.constBits()), bytes(rest.constBits())
+        on = off = 0
+        for y in range(tall):
+            for x in range(wide):
+                at = 4 * (y * wide + x)
+                if waved[at : at + 4] == plain[at : at + 4]:
+                    continue
+                far = ((x - here[0]) ** 2 + (y - here[1]) ** 2) ** 0.5
+                if any(r - FIELD_WAVE_BAND - 6 < far < r + FIELD_WAVE_BAND + push + 6 for r in rings):
+                    on += 1
+                else:
+                    off += 1
+        return on, off, rings
+
+    on, off, rings = changed(30)
+    assert len(rings) == 2 and on > 300 and off == 0, (on, off, rings)  # both rings on the canvas, nothing else moved
+    later, off_later, rings_later = changed(60)
+    assert rings_later[0] > rings[0] + 80 and later > 100 and off_later == 0, (later, off_later, rings_later)
+    # the points high on a ring are drawn brighter and larger: the field with a wave in it holds more light
+    light = lambda picture: sum(bytes(picture.constBits())[3::4])  # noqa: E731
+    assert light(image(15)) > 1.05 * light(rest)
+    # falling into the work's ball the field makes no wave
+    assert same(image(30, fallen=50), image(0, fallen=50))
+
+    def orb(wave):
+        return frame_image("orb", 30, 40, (lavender, cream), 300, (20, -1, 1, 38, 45, 0, 38, 45, wave))
+
+    assert not same(orb(40), orb(0))  # over the ball too
+    assert same(orb(100), orb(0))
+
+
 def test_the_dots_of_a_picture_being_made_are_the_example_s_grid_swelling_round_a_point(qapp):  # noqa: F811
     """Design.md, Д15.8, the user's example («Image Generation» of BeUI, MIT - its arithmetic): the drawing "dither" is
     a grid of small faint dots ten points apart in the card's own shape; round the point the dots are larger, brighter
@@ -1531,7 +1606,21 @@ def test_the_empty_studio_lies_under_the_orb_s_particles_and_they_answer_the_mou
         assert picture.property("fps") == app_live_fps(quick, "field-touched")
         QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
         wait_until(lambda: more(picture)[2] > 10)
-        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
+        # Д15.13 (the user, 2026-12-11: «при нажатие оно просто расходится вокруг курсора и всё нужен волна… и при
+        # нажатом куросре когда я буду двигать курсор оно не должно само сброситься как сейчас»): the press sends a
+        # wave from where it was; held, the particles stay open round the cursor wherever it goes - on the old
+        # code the first move let them go
+        wait_until(lambda: more(picture)[14] > 0)
+        assert abs(more(picture)[12] - 300) < 8 and abs(more(picture)[13] - 250) < 8
+        assert picture.property("fps") == app_live_fps(quick, "field-touched")
+        for step in range(1, 7):
+            QTest.mouseMove(window, spot + QPoint(40 * step, 20 * step))
+        there = round(1000 * (field.width() * 0.3 + 240) / field.width())
+        wait_until(lambda: abs(more(picture)[0] - there) < 8)  # the cursor's new place, the button down
+        wait_until(lambda: more(picture)[14] == 0, timeout=4)  # the wave has run out
+        assert more(picture)[2] > 10, "held and moved: the particles stay open"
+        assert abs(more(picture)[12] - 300) < 8  # the wave began where the press was, not where the cursor went
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot + QPoint(240, 120))
         wait_until(lambda: more(picture)[2] == 0, timeout=3)
         wait_until(lambda: picture.property("fps") == app_live_fps(quick, "field"), timeout=4)  # the cursor rests
 
