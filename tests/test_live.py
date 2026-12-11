@@ -2,9 +2,13 @@
 moves and springs they take by name."""
 
 import itertools
+import json
 import math
+import os
+import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSize, Qt, QUrl
@@ -19,6 +23,7 @@ from common.paths import data_paths
 from tests.test_ui import qapp, wait_until  # noqa: F401 - the qapp fixture
 
 RED = "#ff0000"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -1377,12 +1382,13 @@ def test_the_living_elements_draw_their_frames_at_the_screen_s_pixels_and_the_gl
             DotLoader { objectName: "dots"; x: 440; y: 380; kind: "lava"; size: "lg" }
         }""")  # fmt: skip
         window.grabWindow()
-        # the orb's picture is larger than its square - room for the points the mouse moves (live.ORB_ROOM, Д15.7)
+        # the orb's picture is larger than its square - room for the points the mouse moves (live.ORB_ROOM, Д15.7).
+        # Qt asks the provider for `sourceSize` times the screen's pixels to a point: that product is the frame's side
         for name, side in (("orb", 420 * live.ORB_ROOM * density), ("figure", 360 * density), ("dots", 64)):
             image = item_named(item_named(box, name), "liveImage")
             wait_until(lambda image=image: image.property("implicitWidth") > 0)  # its frame came
-            assert image.property("sourceSize").toTuple() == (round(side), round(side)), name
-            assert image.property("implicitWidth") == round(side), name  # the frame drawn at that size
+            assert image.property("sourceSize").toTuple() == (round(side / density), round(side / density)), name
+            assert image.property("implicitWidth") * density == round(side), name  # the frame drawn at that size
 
         box.setProperty("visible", False)  # hidden: they stand (the orb's own `visible` is a binding of its own)
         clock = quick.live
@@ -1409,6 +1415,87 @@ def test_the_living_elements_draw_their_frames_at_the_screen_s_pixels_and_the_gl
     finally:
         app.setMotion("system")
         quick.close()
+
+
+SCALED = """
+import json, os, sys, time
+from PySide6.QtCore import QObject, QUrl
+from PySide6.QtQml import QQmlComponent
+from PySide6.QtWidgets import QApplication
+from app.ui import live
+
+asked = {}
+painted = live._paint
+
+def noted(name, frame, level, colours, side, more, tall=0):
+    made = painted(name, frame, level, colours, side, more, tall)
+    asked[name] = [side, tall, list(more), made.width(), made.height()]
+    return made
+
+live._paint = noted
+app = QApplication(sys.argv[:1])
+from app.ui.main import QML_DIR, QuickApp
+from common.paths import data_paths
+quick = QuickApp(app, data_paths().ensure(), connect=False)
+quick.controller.setMotion("on")
+quick.window.show()
+QML = '''Item {
+    width: 1000; height: 700
+    StudioField { objectName: "field"; width: 900; height: 600; shown: true }
+    WorkOrb { objectName: "orb"; x: 20; y: 20; size: 200; active: true; percent: 45; video: true }
+    GlowFigure { objectName: "figure"; x: 440; width: 180; height: 180 }
+    DotLoader { objectName: "dots"; x: 440; y: 380; kind: "lava"; size: "lg" }
+}'''
+component = QQmlComponent(quick.engine)
+component.setData(f'import QtQuick; import "{QUrl.fromLocalFile(str(QML_DIR)).toString()}"; {QML}'.encode(), QUrl())
+box = component.create()
+assert box is not None, component.errors()
+box.setParentItem(quick.window.contentItem())
+said = {"scale": quick.window.devicePixelRatio(), "items": {}}
+end = time.monotonic() + 20
+while time.monotonic() < end and not {"field", "orb", "figure", "dots-lava"} <= set(asked):
+    app.processEvents()
+    quick.window.grabWindow()
+    time.sleep(0.02)
+for name in ("field", "orb", "figure", "dots"):
+    image = box.findChild(QObject, name).findChild(QObject, "liveImage")
+    holder = image.parentItem()
+    side, tall, more, wide, high = asked[holder.property("picture")]
+    said["items"][name] = {"points": [holder.width(), holder.height()], "asked": [side, tall], "more": more,
+                           "given": [wide, high],
+                           "implicit": [image.property("implicitWidth"), image.property("implicitHeight")]}
+said["warnings"] = [str(w) for w in quick.warnings]
+print(json.dumps(said))
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+@pytest.mark.parametrize("scale", [2, 1.5])
+def test_on_a_screen_of_more_pixels_to_a_point_a_living_picture_is_its_own_points_drawn_finer(scale):
+    """The user, 2026-12-11, of the Mac's window: «все элементы орбитальных шаров овальные не так как оригинал».
+    Qt asks an image provider for `sourceSize` times the screen's pixels to a point by itself, and LiveImage named
+    that size in pixels already: on a Mac's screen (two to a point) a frame was asked at four times its points, at
+    Windows' 150 % - at two and a quarter. The field and the card's dots count their canvas from the picture's size:
+    they drew a canvas twice as wide as the item (every particle half its size, four times as many), and what was
+    over 2048 pixels was cut each way on its own - an oval. Now a frame is asked at the screen's pixels once: in a
+    window of its own on such a screen the field's canvas is its item's points, the ball's, the figure's and the
+    dots' frames are as many pixels as they are shown at, and each lies on its item point for point."""
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=str(scale))
+    done = subprocess.run([sys.executable, "-c", SCALED], cwd=PROJECT_ROOT, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    assert said["scale"] == scale and said["warnings"] == [], said
+    field, orb, figure, dots = (said["items"][name] for name in ("field", "orb", "figure", "dots"))
+    assert field["points"] == [900, 600] and field["asked"] == [900 * scale, 600 * scale], field
+    assert field["more"][3] == 100 * scale  # the pixels to a point the drawing is told: its canvas is 900 by 600
+    assert orb["asked"][0] == 200 * live.ORB_ROOM * scale and figure["asked"][0] == 180 * scale, (orb, figure)
+    assert abs(dots["asked"][0] - 64) <= 1, dots  # the dots keep two pixels to a point of theirs on any screen
+    for name, item in said["items"].items():
+        assert item["given"][0] == item["asked"][0], (name, item)  # none of them over the largest: as asked
+        if name != "dots":  # at the screen's pixels: point for point on its item (the dots' pixels are their own)
+            assert all(abs(a - b) <= 1 for a, b in zip(item["implicit"], item["points"], strict=True)), (name, item)
 
 
 def lit_in(picture, x0: int, y0: int, x1: int, y1: int, over: int = 40) -> int:
@@ -1465,6 +1552,61 @@ def test_the_field_is_the_orb_s_points_over_a_whole_canvas_drifting_and_answerin
     twice = frame_image("field", 0, -1, (lavender, cream), 2 * wide, (-1, -1, 0, 200), 2 * tall)
     assert (twice.width(), twice.height()) == (2 * wide, 2 * tall)
     assert lit_in(twice, 2 * at[0] - 2, 2 * at[1] - 2, 2 * at[0] + 3, 2 * at[1] + 3, over=90) > 2
+
+
+def test_a_picture_too_large_is_the_drawing_asked_for_held_smaller_not_cut_one_way(qapp):  # noqa: F811
+    """The user, 2026-12-11, of the Mac's window: «все элементы орбитальных шаров овальные не так как оригинал».
+    A picture's width and its height were each cut at 2048 pixels on their own. On a Mac's screen - two pixels to a
+    point - the empty Studio's field is wider than that in an ordinary window (1096 points, 2192 pixels) and not as
+    tall: its picture came 2048 wide, drawn for a canvas of 1024 points, and was stretched across the item - every
+    particle, the wave's ring, the ball the field falls into were wider than tall. Now a picture too large is the
+    drawing asked for, held smaller with its proportions kept: laid on its item it is stretched alike both ways,
+    and the canvas is the one asked for, point for point."""
+    from app.ui.live import LiveProvider, frame_image
+
+    lavender, cream = "#b8a4e3", "#f3ede2"
+    colours = f"?{lavender[1:]}-{cream[1:]}"
+    provider = LiveProvider()
+    wide, tall = 1096, 840  # the field of a window 1440 points wide, in points
+
+    def asked(density):
+        numbers = (-1, -1, 0, density)
+        return f"field/0/-1{''.join(f'/{n}' for n in numbers)}{colours}"
+
+    got = provider.requestImage(asked(200), QSize(), QSize(2 * wide, 2 * tall))  # at a Mac's two pixels to a point
+    assert max(got.width(), got.height()) == 2048  # no larger than the largest
+    assert abs(got.width() / got.height() - wide / tall) < 0.002  # and as wide to its height as its item
+    # the canvas it shows is the one asked for: where the field has a point at one pixel to a point, it has it here
+    plain = frame_image("field", 0, -1, (lavender, cream), wide, (-1, -1, 0, 100), tall)
+    assert (plain.width(), plain.height()) == (wide, tall)  # under the largest: as wide and as tall as asked
+    points: list[tuple[int, int]] = []  # forty of its points in the right half, apart from one another
+    for y in range(60, tall - 60, 2):
+        for x in range(wide // 2, wide - 60):
+            if plain.pixelColor(x, y).alpha() > 150 and all(abs(x - a) + abs(y - b) > 12 for a, b in points[-6:]):
+                points.append((x, y))
+        if len(points) >= 40:
+            break
+    assert len(points) >= 40
+    across, down = got.width() / wide, got.height() / tall
+    there = [lit_in(got, round(x * across) - 3, round(y * down) - 3, round(x * across) + 4, round(y * down) + 4,
+                    over=90) > 2 for x, y in points]  # fmt: skip
+    assert sum(there) >= 38, sum(there)  # the old cut's picture - a narrower canvas, stretched - had 2 of the 40
+    # the dots of a picture being made count their canvas the same way: a wide card of a large window on such a screen
+    across, down = 1536, 864
+    card = frame_image("dither", 0, -1, (cream,), across, (500, 500, 100, 16), down)
+    large = frame_image("dither", 0, -1, (cream,), 2 * across, (500, 500, 200, 16), 2 * down)
+    assert large.size() == QSize(2048, 1152)
+    dots: list[tuple[int, int]] = []  # its swollen dots round the point, apart from one another
+    for y in range(40, down - 40, 3):
+        for x in range(40, across - 40):
+            if card.pixelColor(x, y).alpha() > 200 and all(abs(x - a) + abs(y - b) > 30 for a, b in dots[-8:]):
+                dots.append((x, y))
+    assert len(dots) >= 12  # each is where it was (the old cut's picture, 2048 by 2048: none of them)
+    assert all(large.pixelColor(round(x * 2048 / across), round(y * 1152 / down)).alpha() > 150 for x, y in dots)
+    # a square drawing too large is square still, and one under the largest is as large as asked
+    ball = provider.requestImage(f"orb/0/40{colours}", QSize(), QSize(2400, 2400))
+    assert (ball.width(), ball.height()) == (2048, 2048)
+    assert provider.requestImage(asked(200), QSize(), QSize(1800, 1400)).size() == QSize(1800, 1400)
 
 
 def test_a_press_sends_a_wave_through_the_field_and_over_the_orb(qapp):  # noqa: F811

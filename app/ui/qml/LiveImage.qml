@@ -49,7 +49,14 @@ Item {
     Image {
         objectName: "liveImage"
         anchors.fill: parent
-        sourceSize: Qt.size(Math.ceil(live.width * live.density), Math.ceil(live.height * live.density))
+        // Qt asks a provider for `sourceSize` times the screen's pixels to a point by itself, so the size named here
+        // is the frame's in pixels divided by them: a frame is `density` pixels to a point, once. Named in pixels
+        // (till 2026-12-11) it was asked twice over wherever the screen is not 1 : 1 - four times the points on a
+        // Mac's - and the field and the card's dots, which count their canvas from the picture's size, drew one twice
+        // as wide as the item: every particle half its size, and, cut at the largest picture, an oval (the user:
+        // «все элементы орбитальных шаров овальные не так как оригинал»)
+        readonly property real named: live.density / Math.max(0.01, Screen.devicePixelRatio)
+        sourceSize: Qt.size(Math.ceil(live.width * named), Math.ceil(live.height * named))
         source: live.picture === "" || live.width <= 0 || !live.visible ? ""  // hidden: no frame asked for
                 : "image://live/" + live.picture + "/" + live.frame
                   + (live.level !== -1 || live.more.length ? "/" + live.level : "")

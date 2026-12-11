@@ -97,17 +97,30 @@ def parse(live_id: str) -> tuple[str, int, int, tuple[str, ...], tuple[int, ...]
     return bits[0], frame, level, shades, more
 
 
+LARGEST = 2048  # pixels: a picture's longer side at most
+
+
 def _paint(
     name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...], tall: int = 0
 ) -> QImage:
+    """A picture larger than LARGEST is the drawing asked for held smaller, its proportions kept: the drawing draws
+    for the size asked (`side`, and the painter's window - its height), the painter lays it into the smaller picture.
+    The user, 2026-12-11, of the Mac's window: «все элементы орбитальных шаров овальные не так как оригинал» - the
+    width and the height were each cut at 2048 on their own, and on a Mac's two pixels to a point the empty Studio's
+    field (2192 by 1680 in a window 1440 points wide) came 2048 wide, drawn for a narrower canvas and stretched
+    across its item."""
     found = DRAWINGS.get(name)
-    image = QImage(side, tall if tall > 0 and found is not None and found.wide else side,
-                   QImage.Format.Format_ARGB32_Premultiplied)  # fmt: skip
+    high = tall if tall > 0 and found is not None and found.wide else side
+    fit = min(1.0, LARGEST / max(side, high, 1))
+    image = QImage(max(1, round(side * fit)), max(1, round(high * fit)), QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
     if found is None:
         return image
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if fit < 1:
+        painter.setWindow(0, 0, side, high)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     found.draw(painter, side, frame % found.frames, level, tuple(QColor(c) for c in colours), more)
     painter.end()
     return image
@@ -136,9 +149,9 @@ class LiveProvider(QQuickImageProvider):
 
     def requestImage(self, live_id: str, size: QSize, requested: QSize) -> QImage:
         name, frame, level, colours, more = parse(live_id)
-        side = max(1, min(requested.width() if requested.width() > 0 else 64, 2048))
-        tall = max(1, min(requested.height() if requested.height() > 0 else side, 2048))
-        return frame_image(name, frame, level, colours, side, more, tall)
+        side = requested.width() if requested.width() > 0 else 64
+        tall = requested.height() if requested.height() > 0 else side
+        return frame_image(name, frame, level, colours, side, more, tall)  # no larger than LARGEST: `_paint`
 
 
 class Live(QObject):
@@ -983,7 +996,7 @@ def field(
     (aim_x, aim_y, thrown, density, calm_x, calm_y, calm_w, calm_h, fallen, ball_x, ball_y, ball_r,
      wave_x, wave_y, waved) = (*more, -1, -1, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0)[:15]  # fmt: skip
     unit = max(0.5, density / 100)
-    wide, tall = side / unit, painter.device().height() / unit  # the canvas in points
+    wide, tall = side / unit, painter.window().height() / unit  # the canvas in points
     dot, lit = colours[0], colours[1] if len(colours) > 1 else colours[0]
     painter.scale(unit, unit)
     thrown_by = max(0, thrown) / 20
@@ -1261,7 +1274,7 @@ def dither(
     hundredths, the card's corners' radius in points (its dots are cut by them)."""
     aim_x, aim_y, density, corner = (*more, 500, 500, 100, 0)[:4]
     unit = max(0.5, density / 100)
-    wide, tall = side / unit, painter.device().height() / unit
+    wide, tall = side / unit, painter.window().height() / unit
     painter.scale(unit, unit)
     left, top, columns, rows, dots = _dither_grid(round(wide), round(tall))
     px, py = wide * aim_x / 1000, tall * aim_y / 1000
