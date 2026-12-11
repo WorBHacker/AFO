@@ -145,10 +145,16 @@ def test_the_window_shows_the_spots_where_no_rows_lie(qapp):  # noqa: F811
 GROUND_SCALED = """
 import json, os, sys, time
 from PySide6.QtCore import QObject, QPointF
+from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 from PySide6.QtWidgets import QApplication
 from app import palette
 from app.ui import ground
 
+# the window the processor draws, as the tests' own (test_ui): it is the one whose ground is this one picture. Left
+# to Qt's choice, on Windows 11 the window was one for graphics, over Windows' own glass (Д15.1) - the picture hidden,
+# its ground another item with the side panel's hole - and with the corner taken away nothing lay there at all
+# (found on Windows, 2026-12-12: black, at 100 % too)
+QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
 asked = []
 painted = ground.picture
 
