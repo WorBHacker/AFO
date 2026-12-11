@@ -1116,10 +1116,11 @@ def lifts(x, ys, beside):  # the line over the ground beside it, down a stretch 
 
 said = {"api": window.rendererInterface().graphicsApi().name, "drawn": frames.n > 0, "row": projects.railRow,
         # the faint part down the last two rows, through their joint - over the ground beside it; the strong part at
-        # the tree's top and down the deeper rows to the dot, through their joint - its own light
-        "faint": [lifts(x, range(3 * 26 + 10, 5 * 26 - 2), 8) for x in (3, 4)],
-        "strong": [[light(x, y) for y in range(2, 24)] for x in (3, 4)],
-        "joint": [[light(x, y) for y in range(26 + 10, 2 * 26 + 8)] for x in (17, 18)],
+        # the tree's top and down the deeper rows to the dot, through their joint - its own light. The straight
+        # stretches: a bend takes ten points each side of the joint where the depth changes (Д15.10)
+        "faint": [lifts(x, range(3 * 26 + 12, 5 * 26 - 2), 8) for x in (3, 4)],
+        "strong": [[light(x, y) for y in range(2, 15)] for x in (3, 4)],
+        "joint": [[light(x, y) for y in range(26 + 12, 2 * 26 + 8)] for x in (17, 18)],
         "warnings": quick.warnings}
 print(json.dumps(said))
 sys.stdout.flush()

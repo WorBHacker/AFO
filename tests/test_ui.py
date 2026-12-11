@@ -23968,6 +23968,8 @@ def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         job = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-08T10:00:01.000Z"}
         send(app, "visual.changed", {"job": job})
+        # the work's card stands once the empty Studio's particles have fallen together into its place (Д15.9)
+        wait_until(lambda: item_named(studio, "visualCard").property("active"), timeout=4)
         window.grabWindow()
         preview = base64.b64encode(PICTURE).decode()
         step = {"id": job["id"], "step": 2, "steps": 4, "preview": preview}
@@ -23981,10 +23983,7 @@ def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
         assert heavy.isdisjoint(read) and sum(read.values()) < 40, read
         window.grabWindow()
         assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 2 из 4"
-        # the preview is under the dots of the work's card (Design.md, Д15.8), not in the tile of what is made. The
-        # card comes out of the ball the Studio's particles fall into (Д15.9): where there is motion it is not there
-        # until they have fallen - 900 ms, more than all of the above takes on a quick computer (found on a Mac)
-        wait_until(lambda: item_named(studio, "visualCard").property("active"))
+        # the preview is under the dots of the work's card (Design.md, Д15.8), not in the tile of what is made
         assert item_named(studio, "cardPreview").property("source").toString().startswith("image://pictures/preview/")
         assert item_named(studio, "visualPicture").property("source").toString() == ""
         assert listed(app)[f"studio-{job['id']}"]["note"] == "рисую: шаг 2 из 4"  # the capsule follows the step
