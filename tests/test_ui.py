@@ -25085,7 +25085,11 @@ def test_a_downloads_step_changes_its_one_card_and_row_in_place(qapp):
         assert made() == [] and item_saying(sheet, "New Q4_K_M") is None
         assert progress.property("text") == view.jobs[0]["progress"] and item_saying(tabs, "Установки (1)") is not None
 
-        # the repository open: its variant's line and glow follow the step in their own items too
+        # the repository open: its variant's line and glow follow the step in their own items too. The mouse out of
+        # the window first: it stands where «Продолжить» was pressed, and there the open repository has a place's
+        # button. The window tells an item that came under a still mouse so at its next frame of its own, and the
+        # button then makes the bead of its ground (Д15.7) - before the step's mark or after it, by chance (CI)
+        QCoreApplication.sendEvent(window, QEvent(QEvent.Type.Leave))
         view.openRepo(gemma)
         wait_until(lambda: not app.bg.busy and len(view.variants) == 2)
         window.grabWindow()
