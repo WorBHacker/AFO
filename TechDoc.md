@@ -574,7 +574,8 @@
   левой панелью там, где нет стекла Windows (Д7.2, Д14); это liquid glass
   (Д11, путь 1 Т15): линза у края, свет кромки (`GlassRim.qml`) за мышью над владельцем (`scope`) и тонкая обводка,
   если её просит владелец (`edge`)
-- `app/ui/qml/shaders/` — шейдеры liquid glass (Д11): `liquid.frag` (линза), `rim.frag` (кромка), `bead.frag`
+- `app/ui/qml/shaders/` — шейдеры liquid glass (Д11): `liquid.frag` (линза; картинка под стеклом цветнее — Д15.14),
+  `rim.frag` (кромка), `bead.frag`
   (бусина кнопки), `fade.frag` (плавный уход прокрутки) и готовые `.qsb`;
   после правки `.frag` — `pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -c -o X.frag.qsb X.frag` (`-c` —
   готовый код Direct3D, нужен `fxc.exe` из Windows SDK в PATH)

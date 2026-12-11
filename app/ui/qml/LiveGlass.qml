@@ -20,6 +20,10 @@ import QtQuick.Effects
 // between them - seen as matte spots under every word and icon, as lit plates under the rows of the search window, as
 // a window within the settings window: «какой-то матовое поверхность нужно это убрать нужно сделать чистым». No mask
 // now: one glass under words and between them.
+// Д15.14 (the user, 2026-12-11, the slider at its end: «вообще эффекта стекла не видно цвета обекта под ним»): the
+// picture under the glass is drawn more colourful (Theme.glassVivid) - blurred hard and dimmed into the band, a
+// thing's colour was all but gone -, and past the usual share the band widens to the slider's end
+// (Theme.glassBandWide): the glass may be brighter there, the main words still read on it.
 // The shaders' .qsb are compiled once and kept with them - Direct3D's part ready made (-c: fxc.exe of the Windows SDK
 // on PATH), so that no window compiles it as it first shows the glass:
 //     pyside6-qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -c -o <name>.frag.qsb <name>.frag
@@ -120,7 +124,12 @@ Item {
             // the words on the glass counts with them
             readonly property real sheen: Theme.glassSheen
             readonly property real gleam: Theme.glassGleam
-            readonly property point band: Qt.point(Theme.glassBand[0], Theme.glassBand[1])
+            // past the usual share the band widens, to the wide one at the slider's end
+            readonly property real wider: Math.max(0, Math.min(1, (Theme.glass - Theme.glassBounds.usual)
+                                                                / Math.max(1, Theme.glassBounds.to - Theme.glassBounds.usual)))
+            readonly property point band: Qt.point(Theme.glassBand[0] + (Theme.glassBandWide[0] - Theme.glassBand[0]) * wider,
+                                                   Theme.glassBand[1] + (Theme.glassBandWide[1] - Theme.glassBand[1]) * wider)
+            readonly property real vivid: Theme.glassVivid
             readonly property vector4d dim: glass.premultiplied(Theme.p.frost_dim)
             readonly property vector4d frost: glass.premultiplied(Theme.p.frost)
             readonly property vector4d ground: glass.premultiplied(glass.base)

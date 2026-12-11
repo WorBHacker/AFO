@@ -1086,19 +1086,38 @@ def brightness(colour):
 LIQUID_KNEE = 0.6  # shaders/liquid.frag: how far towards the band's edge the brightness is left as it is
 
 
+def liquid_band(palette, share):
+    """The band the glass's brightness is kept in at a share (LiveGlass.qml, Д15.14): the palette's liquid_band up to
+    the usual share, widening from there to its liquid_band_wide at the slider's end."""
+    from app.ui.theme import GLASS_DEFAULT, GLASS_MAX
+
+    wider = max(0.0, min(1.0, (100 * share - GLASS_DEFAULT) / (GLASS_MAX - GLASS_DEFAULT)))
+    return tuple(a + (b - a) * wider for a, b in zip(palette.liquid_band, palette.liquid_band_wide, strict=True))
+
+
+def vivid(palette, under):
+    """What lies under the glass, as the shader takes it (Д15.14): more colourful by the palette's liquid_vivid, its
+    grey kept; 0-1 a channel."""
+    seen = [v / 255 for v in under]
+    grey = 0.299 * seen[0] + 0.587 * seen[1] + 0.114 * seen[2]
+    return [min(1.0, max(0.0, grey + (v - grey) * palette.liquid_vivid)) for v in seen]
+
+
 def liquid(palette, under, share, top=True):
     """What shaders/liquid.frag draws inside the glass (no nearer its edge than `clear`), over an opaque colour under
     it (r, g, b): the glass's own colour - frost over frost_dim over the window, at its `top` lighter by the palette's
-    liquid_sheen - with `share` of what is under it; its brightness, in linear light, kept in the palette's
-    liquid_band all over the glass - as it is through LIQUID_KNEE of the way from the glass's own to the band's edge,
+    liquid_sheen - with `share` of what is under it, that drawn more colourful than it is (`vivid`); its brightness,
+    in linear light, kept in the band of that share (`liquid_band`) all over the glass - as it is through
+    LIQUID_KNEE of the way from the glass's own to the band's edge,
     past that ever slower towards the edge, never past it -, its hue kept as far as that brightness lets. Encoded and
     cut to 0-255, as the window's picture keeps it."""
     own = [v / 255 for v in QColor(over(palette.frost, over(palette.frost_dim, palette.window))).getRgb()[:3]]
     own = [v + (1 - v) * palette.liquid_sheen * (1 if top else 0) for v in own]
-    seen = [v / 255 for v in under]
+    seen = vivid(palette, under)
     glass = [linear(o + (u - o) * share) for o, u in zip(own, seen, strict=True)]
     now, base = brightness(glass), brightness([linear(v) for v in own])
-    low, high = min(palette.liquid_band[0], base), max(palette.liquid_band[1], base)
+    band = liquid_band(palette, share)
+    low, high = min(band[0], base), max(band[1], base)
     room = max(high - base, 0.0001) if now > base else max(base - low, 0.0001)
     way = abs(now - base) / room
     if way > LIQUID_KNEE:
@@ -1121,7 +1140,16 @@ def test_words_read_on_liquid_glass_at_every_share_whatever_lies_under_it(palett
     чистым», «мне не нужно чтобы было прозрачно»): the band holds all over the glass - there is no denser place under
     words, so every point of it is a ground words read on. It still shows what lies under it: white and black under
     it differ at every share - by 15 steps of 255 at the least -, and what is no brighter than the glass's own colour
-    by more than LIQUID_KNEE of the way to the band's edge shows as it is."""
+    by more than LIQUID_KNEE of the way to the band's edge shows as it is.
+    Д15.14 (the user, 2026-12-11, the slider at its end: «вообще эффекта стекла не видно цвета обекта под ним»;
+    shown the glass three ways over bright colours, they chose the first, «Вариант 1»): what lies under the glass
+    is drawn more colourful - a red, a green, a blue thing under it are a red, a green, a blue glass, far apart -,
+    and past the usual share the band widens to the slider's end: up to the usual share every colour of words
+    reads at 4.5:1 as before; past it - the person's own choice of more see-through - the main words (text,
+    text_soft) still do, the muted and the coloured ones read at 3:1 at the least. On the old code: the three
+    glasses all but one dark colour."""
+    from app.ui.theme import GLASS_DEFAULT
+
     steps = (0, 32, 64, 96, 128, 160, 192, 224, 255)
     unders = [(r, g, b) for r in steps for g in steps for b in steps]
     low, high = palette.liquid_band
@@ -1135,12 +1163,14 @@ def test_words_read_on_liquid_glass_at_every_share_whatever_lies_under_it(palett
                 for ink in ("text", "text_soft", "muted", "link", "accent", "warn", "error", "ok"):
                     rows = {"glass": ground, "a row under the mouse": over(palette.item_hover, ground),
                             "a chosen row": over(palette.item_selected, ground)}  # fmt: skip
+                    least = 4.5 if share <= GLASS_DEFAULT or ink in ("text", "text_soft") else 3.0
                     for name, at in rows.items():
                         found = contrast(getattr(palette, ink), at)
-                        assert found >= 4.5, f"{ink} on {name} over {under} at {share} %: {found:.2f}"
+                        assert found >= least, f"{ink} on {name} over {under} at {share} %: {found:.2f}"
                 for ink in ("text", "text_soft", "muted"):
+                    least = 4.5 if share <= GLASS_DEFAULT or ink != "muted" else 3.0
                     found = contrast(getattr(palette, ink), over(palette.segment_track, ground))
-                    assert found >= 4.5, f"{ink} on a row of choices over {under} at {share} %: {found:.2f}"
+                    assert found >= least, f"{ink} on a row of choices over {under} at {share} %: {found:.2f}"
 
     def apart(share):
         white, black = (QColor(liquid(palette, under, share)) for under in ((255,) * 3, (0,) * 3))
@@ -1151,9 +1181,16 @@ def test_words_read_on_liquid_glass_at_every_share_whatever_lies_under_it(palett
     plain = QColor(palette.window).getRgb()[:3]
     for share in (0.1, 0.35, 0.6):
         own = [v / 255 for v in QColor(over(palette.frost, over(palette.frost_dim, palette.window))).getRgb()[:3]]
-        mixed = [round((o + (u / 255 - o) * share) * 255) for o, u in zip(own, plain, strict=True)]
+        mixed = [round((o + (u - o) * share) * 255) for o, u in zip(own, vivid(palette, plain), strict=True)]
         shown = QColor(liquid(palette, plain, share, top=False)).getRgb()[:3]
         assert all(abs(a - b) <= 1 for a, b in zip(shown, mixed, strict=True)), (share, shown, mixed)
+
+    # the colour of what lies under the glass is seen (Д15.14): a red, a green and a blue thing under it at the
+    # slider's end are three glasses far apart - each strongest in its own channel, well over the other two
+    for n, thing in enumerate(((232, 72, 63), (63, 191, 107), (63, 143, 232))):
+        shown = QColor(liquid(palette, thing, 0.6, top=False)).getRgb()[:3]
+        others = [v for k, v in enumerate(shown) if k != n]
+        assert shown[n] - max(others) >= 30, (thing, shown)
 
 
 # Windows 11's Acrylic as measured on the probe's real screen shots over stripes of six colours (Design.md, Д7.4; the
@@ -1228,13 +1265,15 @@ def test_words_read_on_a_glass_button_on_every_ground(palette):
     under the row's tint (with the bottom's shade there a «dangerous» one's words fell to 4.3 in «День»), and they read
     there too. Over the desktop the panel's rule holds (Д15.1): the main and the softer words 4.5:1, a «dangerous»
     one's 3:1. The main button's words read on its lavender and on the darker lavender of its bottom: at rest, under
-    the mouse, held down."""
+    the mouse, held down. On liquid glass past the usual share (Д15.14: the glass may be brighter there, the
+    person's own choice) the same rule as over the desktop: at the slider's end a «dangerous» one's words 3:1."""
     grounds = {"window": palette.window, "panel": palette.panel, "popup": palette.popup, "card": palette.card,
                "glass": over(palette.glass, palette.window)}  # fmt: skip
     for under in ("#ffffff", "#000000"):
         grounds[f"frost over {under}"] = over(palette.frost, over(palette.frost_dim, under))
         behind = QColor(under).getRgb()[:3]
-        grounds[f"liquid glass over {under}"] = liquid(palette, behind, 0.6)
+        grounds[f"liquid glass over {under}"] = liquid(palette, behind, 0.35)
+        grounds[f"liquid glass at the slider's end over {under}"] = liquid(palette, behind, 0.6)
         grounds[f"the side panel over {under} behind the window"] = over(tinted(palette.desk_glass, 0.65),
                                                                          acrylic(behind, palette.dark))  # fmt: skip
     for name, ground in grounds.items():
@@ -1244,7 +1283,8 @@ def test_words_read_on_a_glass_button_on_every_ground(palette):
         for state, at in fills.items():
             for ink in ("text", "text_soft", "error"):
                 found = contrast(getattr(palette, ink), at)
-                least = 3 if ink == "error" and name.startswith("the side panel over") else 4.5
+                weaker = name.startswith(("the side panel over", "liquid glass at the slider's end"))
+                least = 3 if ink == "error" and weaker else 4.5
                 assert found >= least, f"{ink} on a glass button {state} on {name}: {found:.2f}"
     for fill in (palette.accent_fill, palette.accent_hover, darker(palette.accent_hover, 1.15)):
         for ground in (fill, darker(fill, 1.14)):

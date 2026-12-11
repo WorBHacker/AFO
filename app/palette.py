@@ -85,6 +85,15 @@ class Palette:
     # in linear light - kept in this band all over it: every colour of words (faint drawn as muted) reads at 4.5:1
     # on it over any colour under it, on a row under the mouse and on a row of choices (test_ui_bounds)
     liquid_band: tuple[float, float]
+    # past the usual share the glass may be brighter (Д15.14; the user, 2026-12-11, with the slider at its end:
+    # «вообще эффекта стекла не видно цвета обекта под ним»): the band widens from the usual share to the
+    # slider's end, where it is this one - the main words (text, text_soft) still read at 4.5:1 on it, the muted
+    # and the coloured ones at 3:1. More see-through is the person's own choice; up to the usual share - as before
+    liquid_band_wide: tuple[float, float]
+    # how much more colourful than it is the picture under the glass is drawn (Д15.14): blurred hard and dimmed
+    # into the band, a thing's colour was all but gone; its brightness - what words are read against - is not
+    # changed by this
+    liquid_vivid: float
     # liquid glass's own light (Д15.2): this much towards white at its top, none at its bottom - the glass is seen
     # over a flat ground too; with it the glass's own colour still lies in the band
     liquid_sheen: float
@@ -161,6 +170,10 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     frost_dim="rgba(0, 0, 0, 0.8)",
     frost="rgba(37, 31, 46, 0.78)",
     liquid_band=(0.0, 0.033),  # no brighter than 52 of 255 (0.035 is the edge: muted on a row under the mouse, 4.5)
+    # no brighter than 75 of 255: text 6.7, text_soft 5.4, muted 3.3, accent 3.4 (0.075 left a glass button's softer
+    # words under the mouse 4.48 over white)
+    liquid_band_wide=(0.0, 0.07),
+    liquid_vivid=2.4,
     liquid_sheen=0.045,  # «Ночь»'s glass is all but the window's colour: over a flat ground it was not seen (244)
     liquid_gleam=0.1,
     glass_button="rgba(243, 237, 226, 0.06)",  # 0.085 left a «dangerous» button's words 4.2 on liquid glass over white
@@ -223,6 +236,8 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     frost_dim="rgba(255, 255, 255, 0.65)",
     frost="rgba(255, 253, 249, 0.72)",
     liquid_band=(0.8, 1.0),  # no darker than 231 of 255 (0.793 is the edge)
+    liquid_band_wide=(0.5, 1.0),  # no darker than 188 of 255: text 6.9, text_soft 5.5, muted 3.14, accent 3.04
+    liquid_vivid=2.4,
     liquid_sheen=0.0,  # white already
     liquid_gleam=0.35,  # on white a light is not seen: its shade is
     glass_button="rgba(255, 255, 255, 0.85)",

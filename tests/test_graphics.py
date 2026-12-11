@@ -857,7 +857,10 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     lies (the glass of Д13: 100 of 765 apart over the white).
     Д15.2 (the shots of 2026-12-10: the conversation's words were read through a menu between its own rows): what lies
     under the glass is taken at a quarter of its points and blurred hard - bars as tall as a line of words, black and
-    white, under a question's glass leave its brightness all but even (21 of 765; the glass of Д13: 61)."""
+    white, under a question's glass leave its brightness all but even (21 of 765; the glass of Д13: 61).
+    Д15.14 (the user, 2026-12-11: «вообще эффекта стекла не видно цвета обекта под ним»; of three glasses shown
+    they chose the first): past the usual share the glass may be brighter - at 60 % over the white up to 77 of 255 a
+    channel (it was 55 at every share); the words on the settings window still read there."""
     from tests.test_ui_bounds import contrast
 
     done = subprocess.run([sys.executable, "-c", LIQUID], cwd=PROJECT_ROOT, capture_output=True, text=True,
@@ -869,9 +872,10 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     for text, ink, ground in said["words"]:
         assert contrast(ink, ground) >= 4.5, (text, ink, ground, round(contrast(ink, ground), 2))
     sixty, ten = said["free"]
-    # the white under it shows - more of it at 60 % than at 10 % - as far as the band lets: no brighter than 55 of 255
-    # a channel, and no brighter than the dimmed white beside the window (bare, it showed through as light spots)
-    assert sixty - ten >= 15 and sixty <= 3 * 56, said["free"]
+    # the white under it shows - more of it at 60 % than at 10 % - as far as the band lets: at 10 % no brighter than
+    # 55 of 255 a channel, at the slider's end - where the band is the wide one (Д15.14) - than 77; and no brighter
+    # than the dimmed white beside the window (bare, it showed through as light spots)
+    assert sixty - ten >= 15 and ten <= 3 * 56 and sixty <= 3 * 78, said["free"]
     assert sixty <= said["beside"] + 30, (said["free"], said["beside"])
     # one glass under words and between them: beside the window's title as where nothing lies (the old glass: 100 apart)
     assert abs(said["by_a_word"] - sixty) <= 15, (said["by_a_word"], sixty)

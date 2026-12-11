@@ -8,7 +8,9 @@
 // brightness, in linear light, is kept in `band` everywhere - as it is near the glass's own, ever slower towards the
 // band's edges, never past them: every colour of words reads on it at 4.5:1 whatever lies under it
 // (palette.liquid_band, test_ui_bounds), so words need no ground of their own. Under a dialog the window is dimmed
-// (`veil`), and what the glass shows is dimmed so too. The light bends at its edge as at a thick glass's: within `rim` the picture is taken from further in (a
+// (`veil`), and what the glass shows is dimmed so too. What lies under it is drawn more colourful than it is (`vivid`,
+// Д15.14: «вообще эффекта стекла не видно цвета обекта под ним» - blurred hard and dimmed into the band, a thing's
+// colour was all but gone; its brightness, what words are read against, is the band's as before). The light bends at its edge as at a thick glass's: within `rim` the picture is taken from further in (a
 // lens; the picture is the blurred one - no word and no colour of its own is drawn there), and within `clear` of the
 // edge, where no word stands, the side that faces the light is lit, the far one catches the light that went through
 // the glass, and a thin shade just inside the edge gives it its thickness (`gleam`: how strong). Compiled by
@@ -26,6 +28,7 @@ layout(std140, binding = 0) uniform buf {
     float share;     // how much of what lies under it shows through, 0..1
     float sheen;     // the glass's own light: this much towards white at its top, none at its bottom
     float gleam;     // the light its edge catches, 0..1: added where it faces the light and on the far side
+    float vivid;     // how much more colourful than it is the picture under the glass is drawn: 1 - as it is
     vec2 band;       // its brightness, linear, is kept from band.x to band.y
     vec4 dim;        // the first tint, premultiplied
     vec4 frost;      // the second, premultiplied
@@ -100,6 +103,8 @@ void main()
     vec2 shift = -n * lens * bend / extent; // taken from further in
     vec4 seen = texture(source, clamp(qt_TexCoord0 + shift, 0.0, 1.0));
     vec3 under = over(veil, over(seen, ground)).rgb;
+    float grey = dot(under, vec3(0.299, 0.587, 0.114));
+    under = clamp(vec3(grey) + (under - vec3(grey)) * vivid, 0.0, 1.0); // its colour, stronger
     vec3 own = over(frost, over(dim, ground)).rgb;
     own = mix(own, vec3(1.0), sheen * (1.0 - qt_TexCoord0.y));
     vec3 glass = lin(mix(own, under, share));
