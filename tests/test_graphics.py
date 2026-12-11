@@ -507,6 +507,17 @@ settle(2, lambda: not menu.property("visible"))
 import ctypes
 from ctypes import wintypes
 hwnd = int(window.winId())
+# shown and never made active - no focus is the test window's, as a window that comes up behind a video's -,
+# Windows still holds it for an active one (Д15.15): its WINDOWINFO's status says so
+class Held(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("window", wintypes.RECT), ("client", wintypes.RECT),
+                ("style", wintypes.DWORD), ("ex_style", wintypes.DWORD), ("status", wintypes.DWORD),
+                ("borders_x", wintypes.UINT), ("borders_y", wintypes.UINT), ("atom", wintypes.ATOM),
+                ("version", wintypes.WORD)]
+held_first = Held()
+held_first.size = ctypes.sizeof(held_first)
+ctypes.windll.user32.GetWindowInfo(hwnd, ctypes.byref(held_first))
+at_first = [held_first.status & 1, getattr(quick.snap, "woken", 0)]  # WS_ACTIVECAPTION; told by AFO itself
 def dwm(attribute):
     value = ctypes.c_int(-1)
     refused = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
@@ -520,7 +531,7 @@ def alphas():
             "title": shot.pixelColor(900, 20).alpha()}
 said["desk"] = {"on": quick.theme.property("systemGlass"), "alpha": window.format().alphaBufferSize(),
                 "backdrop": dwm(38), "dark": dwm(20), "usual": alphas(),
-                "caption": getattr(quick, "glass_asked", {}).get("caption", -1)}
+                "caption": getattr(quick, "glass_asked", {}).get("caption", -1), "at_first": at_first}
 quick.controller.setGlass(60)
 settle(0.4)
 said["desk"]["sixty"] = alphas()["panel"]
@@ -645,6 +656,10 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
         assert usual["margin"] == usual["corner"] == usual["work"] == usual["title"] == 255, desk
         assert desk["dark"] == 1 and desk["light"] == 0 and desk["activations"] == 1, desk
         assert desk["let_go"] == 1 and desk["behind"] == 1, desk  # behind too, an active window's glass: live
+        # and from its first show, never made active (Д15.15; the user, 2026-12-11: «когда ты его запустил оно было
+        # не прозрачным я смотрел видео в это время и при закрытие этого видео стекло нашего ПО заработал»): AFO
+        # itself told Windows so. On the old code: a window behind's, a flat colour, till the person went to it
+        assert desk["at_first"][0] == 1 and desk["at_first"][1] >= 1, desk
         # Windows was asked to paint no title bar colour of its own over the glass, and did not refuse (Д15.8):
         # the person's accent colour stood as a band at the top of the see-through panel
         assert desk["caption"] == 0, desk
@@ -857,7 +872,10 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     lies (the glass of Д13: 100 of 765 apart over the white).
     Д15.2 (the shots of 2026-12-10: the conversation's words were read through a menu between its own rows): what lies
     under the glass is taken at a quarter of its points and blurred hard - bars as tall as a line of words, black and
-    white, under a question's glass leave its brightness all but even (21 of 765; the glass of Д13: 61)."""
+    white, under a question's glass leave its brightness all but even (21 of 765; the glass of Д13: 61).
+    Д15.14 (the user, 2026-12-11: «вообще эффекта стекла не видно цвета обекта под ним»; of three glasses shown
+    they chose the first): past the usual share the glass may be brighter - at 60 % over the white up to 77 of 255 a
+    channel (it was 55 at every share); the words on the settings window still read there."""
     from tests.test_ui_bounds import contrast
 
     done = subprocess.run([sys.executable, "-c", LIQUID], cwd=PROJECT_ROOT, capture_output=True, text=True,
@@ -869,9 +887,10 @@ def test_liquid_glass_shows_the_sliders_share_and_its_words_read_over_white():
     for text, ink, ground in said["words"]:
         assert contrast(ink, ground) >= 4.5, (text, ink, ground, round(contrast(ink, ground), 2))
     sixty, ten = said["free"]
-    # the white under it shows - more of it at 60 % than at 10 % - as far as the band lets: no brighter than 55 of 255
-    # a channel, and no brighter than the dimmed white beside the window (bare, it showed through as light spots)
-    assert sixty - ten >= 15 and sixty <= 3 * 56, said["free"]
+    # the white under it shows - more of it at 60 % than at 10 % - as far as the band lets: at 10 % no brighter than
+    # 55 of 255 a channel, at the slider's end - where the band is the wide one (Д15.14) - than 77; and no brighter
+    # than the dimmed white beside the window (bare, it showed through as light spots)
+    assert sixty - ten >= 15 and ten <= 3 * 56 and sixty <= 3 * 78, said["free"]
     assert sixty <= said["beside"] + 30, (said["free"], said["beside"])
     # one glass under words and between them: beside the window's title as where nothing lies (the old glass: 100 apart)
     assert abs(said["by_a_word"] - sixty) <= 15, (said["by_a_word"], sixty)

@@ -9,6 +9,7 @@ client area is kept inside the screen: Windows places a maximized window's frame
 With the desktop under the side panel (Design.md, Д15.1) WM_NCACTIVATE goes to Windows itself: Qt answers it for a
 frameless window, Windows never hears the window is active, and draws an inactive window's flat grey for the glass.
 And it goes there as an active window's every time: the glass stays live while the person works in another program.
+A window shown behind another program's gets no WM_NCACTIVATE at all (Д15.15): Windows is told so here (`wake`).
 """
 
 from __future__ import annotations
@@ -58,9 +59,20 @@ class SnapFrame(QAbstractNativeEventFilter):
         self.hwnd = hwnd
         self.activation = activation
         self.activations = 0  # how many went to Windows: the tests read it
+        self.woken = 0  # how many times Windows was told the window is active with no message of its own
         self._user32 = ctypes.windll.user32
         self._user32.DefWindowProcW.restype = ctypes.c_ssize_t
         self._user32.DefWindowProcW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
+
+    def wake(self) -> None:
+        """Windows is told the window is active though nothing made it so (Design.md, Д15.15; the user, 2026-12-11:
+        «когда ты его запустил оно было не прозрачным я смотрел видео в это время и при закрытие этого видео стекло
+        нашего ПО заработал»). A window shown behind another program's - the person watches a video as AFO starts,
+        AFO comes up with Windows - is never made active: no WM_NCACTIVATE comes for the filter to answer,
+        Windows holds it for a window behind, and its glass was a flat colour until the person first went to it."""
+        if self.activation:
+            self.woken += 1
+            self._user32.DefWindowProcW(self.hwnd, WM_NCACTIVATE, 1, 0)
 
     def nativeEventFilter(self, event_type, message):
         if bytes(event_type) != b"windows_generic_MSG":

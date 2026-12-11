@@ -271,6 +271,17 @@ class Theme(QObject):
         """Liquid glass's brightness, in linear light, is kept within [low, high] all over it (palette.liquid_band)."""
         return list(palette.current().liquid_band)
 
+    @Property(list, notify=changed)
+    def glassBandWide(self) -> list:
+        """The band at the slider's end (palette.liquid_band_wide, Д15.14): past the usual share the glass's band
+        widens from `glassBand` to this one."""
+        return list(palette.current().liquid_band_wide)
+
+    @Property(float, notify=changed)
+    def glassVivid(self) -> float:
+        """How much more colourful the picture under liquid glass is drawn (palette.liquid_vivid, Д15.14)."""
+        return palette.current().liquid_vivid
+
     @Property(float, notify=changed)
     def glassSheen(self) -> float:
         """Liquid glass's own light at its top (palette.liquid_sheen, Д15.2)."""
@@ -288,5 +299,5 @@ class Theme(QObject):
 
     @Property("QVariantMap", constant=True)
     def glassBounds(self) -> dict:
-        """The slider's: from, to, step (Д13)."""
-        return {"from": GLASS_MIN, "to": GLASS_MAX, "step": GLASS_STEP}
+        """The slider's: from, to, step (Д13), and the usual share - up to it the glass's band is the narrow one."""
+        return {"from": GLASS_MIN, "to": GLASS_MAX, "step": GLASS_STEP, "usual": GLASS_DEFAULT}
