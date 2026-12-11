@@ -202,7 +202,8 @@ def cut(image: QImage, rect: QRect, radius: float) -> QImage:
 
 
 class GroundProvider(QQuickImageProvider):
-    """«image://ground/dark» or «…/light» - the ground at the size asked (the window's); «…/shadow/20/dark» - a
+    """«image://ground/dark/1280/820» or «…/light/…» - the ground of a window of that many points (without them -
+    at the size asked); «…/shadow/20/dark» - a
     shadow for corners of 20; «…/bead/35/32/16/0/60/ffffff» - the light on a bead of glass 35 x 32 with corners
     of 16, not under the mouse, at 0.60, white (bead_light); «…/corner/dark/1280/820/1412/52/20/tr» - the ground
     of a 1280 x 820 window at that point, outside a rounding of 20 (corner_ground). `made` counts the grounds
@@ -225,9 +226,13 @@ class GroundProvider(QQuickImageProvider):
         if name.startswith("shadow/"):
             _, corner, theme = name.split("/")
             return shadow(int(corner), SHADOW.get(theme, SHADOW["dark"]))
+        name, _, points = name.partition("/")  # «dark/1280/820»: the window's size in points
         theme = palette.PALETTES.get(name, palette.DARK)
-        width = requested.width() if requested.width() > 0 else 1280
-        height = requested.height() if requested.height() > 0 else 820
+        if points:  # as the corners' ground is named: the same picture on any screen, laid over the window
+            width, height = (int(side) for side in points.split("/"))
+        else:
+            width = requested.width() if requested.width() > 0 else 1280
+            height = requested.height() if requested.height() > 0 else 820
         self.made += 1
         return picture(theme, width, height)
 

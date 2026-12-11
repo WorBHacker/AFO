@@ -125,7 +125,7 @@ def test_the_window_shows_the_spots_where_no_rows_lie(qapp):  # noqa: F811
         for theme in ("dark", "light"):
             app.setTheme(theme)
             wait_until(lambda theme=theme: window.grabWindow() is not None
-                       and picture.property("source").toString().endswith(theme)
+                       and f"ground/{theme}/" in picture.property("source").toString()
                        and picture.property("implicitWidth") == SIZE[0])  # fmt: skip
             QGuiApplication.processEvents()
             shown = window.grabWindow()
@@ -140,3 +140,82 @@ def test_the_window_shows_the_spots_where_no_rows_lie(qapp):  # noqa: F811
     finally:
         quick.controller.setTheme("dark")  # the palette in use is the process's: as the other tests expect it
         quick.close()
+
+
+GROUND_SCALED = """
+import json, os, sys, time
+from PySide6.QtCore import QObject, QPointF
+from PySide6.QtWidgets import QApplication
+from app import palette
+from app.ui import ground
+
+asked = []
+painted = ground.picture
+
+def noted(theme, width, height):
+    asked.append([width, height])
+    return painted(theme, width, height)
+
+ground.picture = noted
+app = QApplication(sys.argv[:1])
+from app.ui.main import QuickApp
+from common.paths import data_paths
+quick = QuickApp(app, data_paths().ensure(), connect=False)
+quick.controller.setTheme("dark")
+window = quick.window
+window.show()
+size = [window.width(), window.height()]
+shown = window.findChild(QObject, "ground")
+beside = window.findChild(QObject, "workFrame").parentItem()  # the corners lie beside the work area's frame
+corner = None
+end = time.monotonic() + 20
+while time.monotonic() < end and (corner is None or min(shown.implicitWidth(), corner.implicitWidth()) <= 0):
+    app.processEvents()
+    window.grabWindow()
+    time.sleep(0.02)
+    corner = next((c for c in beside.childItems() if c.objectName() == "workCorner-tr"), None)
+scale = window.devicePixelRatio()
+at = corner.mapToScene(QPointF(corner.width() - 2, 2))  # outside the rounding: the window's ground
+
+def seen():
+    for _ in range(5):
+        app.processEvents()
+    c = window.grabWindow().pixelColor(round(at.x() * scale), round(at.y() * scale))
+    return [c.red(), c.green(), c.blue()]
+
+said = {"scale": scale, "window": size, "asked": asked, "implicit": [shown.implicitWidth(), shown.implicitHeight()],
+        "with": seen()}
+corner.setProperty("visible", False)
+said["without"] = seen()
+c = painted(palette.DARK, *size).pixelColor(round(at.x()), round(at.y()))
+said["painted"] = [c.red(), c.green(), c.blue()]
+said["warnings"] = [str(w) for w in quick.warnings]
+print(json.dumps(said))
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+@pytest.mark.parametrize("scale", [2, 1.5])
+def test_on_a_screen_of_more_pixels_to_a_point_the_ground_is_the_same_ground(scale):
+    """Found on a Mac, 2026-12-11 (its screen: two pixels to a point). Qt asks the provider for the ground's
+    `sourceSize` times the screen's pixels to a point, and the ground's top spots are 180 pixels deep (TOP_DEPTH):
+    on such a screen the light along the window's top edge was half as deep as at 100 %, and the corners of the work
+    area - the ground painted for the window's points, laid over it (Д15.8) - were another tone than the ground
+    round them (7 of 255 at the top right at night: a lighter notch at the rounding). Now the ground is painted for
+    the window's points on any screen: in a window of its own the picture asked is the window's size, what is seen
+    outside the rounding is that ground point for point, and the corner laid over it changes nothing."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=str(scale))
+    done = subprocess.run([sys.executable, "-c", GROUND_SCALED], cwd=Path(__file__).resolve().parent.parent, env=env,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    assert said["scale"] == scale and said["warnings"] == [], said
+    assert said["asked"] and all(size == said["window"] for size in said["asked"]), said  # the window's points
+    for one, other in (("with", "without"), ("without", "painted")):
+        assert all(abs(a - b) <= 1 for a, b in zip(said[one], said[other], strict=True)), said

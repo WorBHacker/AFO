@@ -60,8 +60,13 @@ Window {
             anchors.fill: parent
             visible: !Theme.systemGlass
             property size madeFor
-            source: madeFor.width > 0 ? "image://ground/" + (Theme.dark ? "dark" : "light") : ""
-            sourceSize: madeFor
+            // painted for the window's points, named in the address: Qt asks a provider for `sourceSize` times the
+            // screen's pixels to a point, and the ground's top spots are a count of the picture's pixels deep
+            // (ground.TOP_DEPTH) - on a Mac's screen, two pixels to a point, the light along the top edge was half
+            // as deep as at 100 %, and the work area's corners below, cut from the ground painted for the points,
+            // were another tone than the ground round them (found 2026-12-11)
+            source: madeFor.width > 0 ? "image://ground/" + (Theme.dark ? "dark" : "light") + "/" + madeFor.width
+                                        + "/" + madeFor.height : ""
             cache: false
             smooth: true
             Component.onCompleted: madeFor = Qt.size(root.width, root.height)
