@@ -20,8 +20,11 @@ Item {
     readonly property bool seen: visible && Window.window !== null && Window.visibility !== Window.Minimized
                                  && Window.visibility !== Window.Hidden
     readonly property bool going: running && !Theme.still && seen && picture !== ""
-    // the drawing's own time: the clock's at its speed - the window shows `fps` of them a second
-    readonly property int frame: going ? Math.floor(Live.time * Live.speed(picture) / 1000) % Live.frames(picture)
+    // the drawing's own time: the clock's at its speed - the window shows `fps` of them a second. The clock's time
+    // is its steps' (live.py, Д15.19): a step of a thirtieth of a second is one frame of a drawing at 30 a second,
+    // whole - the hair added keeps a sum of such steps from falling a hair short of the frame it has reached
+    readonly property int frame: going ? Math.floor(Live.time * Live.speed(picture) / 1000 + 0.000001)
+                                         % Live.frames(picture)
                                        : Live.still(picture)
     property int told: 0  // the rate the clock was told of this one going; 0 - not going
 

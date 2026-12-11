@@ -13,16 +13,20 @@ element asks and stands when none goes - the window hidden, minimized, the eleme
 (LiveImage.qml). Its `time` is milliseconds of the clock: a drawing's frame is that time at the drawing's own speed
 (the orb turns once in twelve seconds whether the window shows 12 of its frames a second or 30). Each rate is the
 place's: fewer frames when the processor draws the window, more when graphics do (`Theme.effects`, Д7.1) - RATES.
+The time is the steps' own, not the wall clock's (Д15.19): each step moves it by the rate's whole share of a second,
+so a drawing at 30 frames a second shown 30 times a second moves one frame a step, every step - read off the wall
+clock, a timer of 32 or 33 ms against frames of 33.3 showed one frame twice every second or so, and a late step
+jumped over one. A step that comes late moves the time no further: the drawing waits with the window.
 Rendered by the CPU, as the scenes are; nothing of it runs on Qt's render thread (Д6.8).
 """
 
 from __future__ import annotations
 
 import functools
+import gc
 import itertools
 import math
 import random
-import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -121,7 +125,17 @@ def _paint(
     if fit < 1:
         painter.setWindow(0, 0, side, high)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    found.draw(painter, side, frame % found.frames, level, tuple(QColor(c) for c in colours), more)
+    # Python's collector waits while a frame is drawn (Д15.19). The orb makes a point for each of its thousands of
+    # particles, and all of them live till the frame's end: the collector, woken by their number, found nothing to
+    # take, counted each waking, and every few seconds went through all the program's memory for it - 50 ms the
+    # window stood, an orb's frame and a half. The points go at the frame's end by themselves
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        found.draw(painter, side, frame % found.frames, level, tuple(QColor(c) for c in colours), more)
+    finally:
+        if collecting:
+            gc.enable()
     painter.end()
     return image
 
@@ -156,21 +170,27 @@ class LiveProvider(QQuickImageProvider):
 
 class Live(QObject):
     """The one clock of the living elements (`time`, ms): it steps at the highest rate any element that goes and is
-    seen asks for, and stands when none goes."""
+    seen asks for, and stands when none goes. Each step moves the time by that rate's share of a second, whole
+    (Д15.19; the user, 2026-12-12, of the orbs in the Mac's window: «как будто они дёрганные»)."""
 
     timeChanged = Signal()
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
         self._effects = QQuickWindow.sceneGraphBackend() != "software"  # as Theme.effects: fixed for the run
-        self._start = time.monotonic()
-        self._time = 0
+        # the time is where it stood when the rate last changed and the steps made since, each a second by the
+        # rate (ms) - counted, not added one to another: a sum of a million thirds would drift off the frames
+        self._since, self._steps, self._share = 0.0, 0, 0.0
         self._rates: Counter[int] = Counter()
         self._timer = QTimer(self)
+        if self._effects:
+            # graphics show 30 frames a second: a step a few milliseconds early or late is seen there. The
+            # processor's 8 to 24 keep the timer they had (what a precise one costs it was not measured)
+            self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._step)
 
     def _step(self) -> None:
-        self._time = int((time.monotonic() - self._start) * 1000)
+        self._steps += 1
         self.timeChanged.emit()
 
     @Slot(int, bool)
@@ -181,13 +201,16 @@ class Live(QObject):
         if not self._rates:
             self._timer.stop()
             return
-        interval = max(1, round(1000 / max(self._rates)))
+        share = 1000 / max(self._rates)
+        if share != self._share:
+            self._since, self._steps, self._share = self.time, 0, share
+        interval = max(1, round(share))
         if self._timer.interval() != interval or not self._timer.isActive():
             self._timer.start(interval)
 
-    @Property(int, notify=timeChanged)
-    def time(self) -> int:
-        return self._time
+    @Property(float, notify=timeChanged)
+    def time(self) -> float:
+        return self._since + self._steps * self._share
 
     @Slot(str, result=int)
     def fps(self, name: str) -> int:

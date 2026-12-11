@@ -1,6 +1,7 @@
 """«Живые элементы» (Design.md, Д10): their drawings as frames (app/ui/live.py), the one clock that steps them, the
 moves and springs they take by name."""
 
+import gc
 import itertools
 import json
 import math
@@ -94,6 +95,108 @@ def test_the_clock_steps_at_the_highest_rate_asked_and_stands_when_nothing_goes(
     clock.going(12, True)
     assert clock._timer.interval() == 83
     assert (clock.fps("orb"), clock.fps("figure"), clock.fps("dots")) == (12, 10, 11)  # the processor draws here
+
+
+def test_each_step_of_the_clock_moves_a_drawing_by_the_rates_whole_share_whatever_the_wall_clock_says(qapp):  # noqa: F811
+    """Design.md, Д15.19 (the user, 2026-12-12, of the orbs in the Mac's window: «нужно оптимизировать орбитальные
+    шары всех видов как будто они дёрганные»). The clock's time is its steps': a step moves it by a second by the
+    rate, whole. So a drawing of 30 frames a second shown 30 times a second moves one frame a step, every step, a
+    thousand steps on, however near one another or far apart the steps come; shown 15 times a second - two frames;
+    at the processor's 12 - two and three by turns. A rate changed, the time goes on from where it stood. The frame
+    is read off the time as the window reads it (LiveImage.qml).
+    On the code before the time was the wall clock's: a timer of 32-33 ms against frames of 33.3 showed one frame
+    twice about every second and now and then jumped over one (measured in the Mac's window on Metal: 8 frames
+    twice and one jumped in 6 s) - here, steps one right after another all stood on one frame."""
+    clock = live.Live()
+
+    def frames(steps, speed=30):
+        shown = []
+        for _ in range(steps):
+            clock._step()
+            shown.append(math.floor(clock.property("time") * speed / 1000 + 0.000001))  # LiveImage.qml's own
+        return shown
+
+    def moved(shown):
+        return [b - a for a, b in itertools.pairwise(shown)]
+
+    clock.going(30, True)
+    at_30 = frames(1000)
+    assert moved(at_30) == [1] * 999
+    time.sleep(0.12)  # the window stood: the drawing waited with it, and goes on from where it was
+    assert frames(1) == [at_30[-1] + 1]
+    clock.going(15, True)  # one more element, a slower one: the clock keeps the faster rate
+    assert frames(1) == [at_30[-1] + 2]
+    clock.going(30, False)  # the field alone, 15 times a second: two frames a step
+    before = clock.property("time")
+    at_15 = frames(300)
+    assert at_15[0] == at_30[-1] + 4 and moved(at_15) == [2] * 299
+    assert clock.property("time") == pytest.approx(before + 300 * 1000 / 15)
+    clock.going(12, True)
+    clock.going(15, False)  # the processor's orb: two and a half frames a step - two and three by turns
+    by_turns = moved([at_15[-1], *frames(200)])
+    assert set(by_turns) == {2, 3} and all(a + b == 5 for a, b in zip(by_turns[::2], by_turns[1::2], strict=True))
+    clock.going(12, False)
+    assert not clock._timer.isActive()
+
+
+CLOCKS_TIMER = """
+import sys
+from PySide6.QtGui import QGuiApplication
+app = QGuiApplication([])
+from app.ui import graphics
+graphics.use(graphics.Drawing(*{"cpu": ("cpu", -1, ""), "graphics": ("integrated", 0, "")}[sys.argv[1]]))
+from app.ui import live
+clock = live.Live()
+print(clock._timer.timerType().name, clock.fps("orb"), clock.fps("field"))
+"""
+
+
+@pytest.mark.parametrize(("drawn", "said"), [("graphics", "PreciseTimer 30 15"), ("cpu", "CoarseTimer 12 8")])
+def test_where_graphics_draw_the_window_the_clocks_timer_is_a_precise_one(drawn, said):
+    """Д15.19: graphics show 30 of a drawing's frames a second, and a step a few milliseconds early or late is seen
+    there - the clock's timer is a precise one (an ordinary one on Windows steps in sixteenths of a second's
+    hundred: 31 ms, then 47). Where the processor draws, 8 to 12 times a second, the timer is the one it was: what
+    a precise one costs there was not measured. The rates are the place's, as they were.
+    On the code before: the ordinary timer everywhere."""
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+    done = subprocess.run([sys.executable, "-c", CLOCKS_TIMER, drawn], cwd=PROJECT_ROOT, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=60, env=env)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip().splitlines()[-1] == said
+
+
+def test_pythons_collector_waits_while_a_frame_is_drawn(qapp):  # noqa: F811
+    """Д15.19: the orb makes a point for each of its thousands of particles, and all of them live till the frame's
+    end. Python's collector, woken by their number in the middle of the frame, found nothing to take and counted
+    each waking - and every few seconds went through all the program's memory for it: the window stood 50 ms, a
+    frame and a half of the orb's (measured in the Mac's window: one such stop in 6 s, the step 60 ms long instead
+    of 11). While a frame is drawn the collector waits: no waking in six frames of the orb; and it is switched on
+    again after - unless it was off before the frame, which a frame does not undo.
+    On the code before: the collector woke in every frame."""
+    from app.ui.live import frame_image
+    from app.ui.theme import load_fonts
+
+    load_fonts()
+    two = ("#b8a4e3", "#f3ede2")
+    woken = []
+
+    def seen_waking(phase, info):
+        if phase == "start":
+            woken.append(info["generation"])
+
+    frame_image("orb", 0, 40, two, 300, (20, -1, 1, -1, -1, 0))  # its tables are made once: not the frames' own
+    gc.collect()
+    gc.callbacks.append(seen_waking)
+    try:
+        for frame in range(1, 7):
+            assert frame_image("orb", 7 * frame, 40, two, 300, (20, -1, 1, -1, -1, 0)).width() == 300
+        assert woken == [] and gc.isenabled()
+        gc.disable()
+        frame_image("orb", 50, 40, two, 300, (20, -1, 1, -1, -1, 0))
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+        gc.callbacks.remove(seen_waking)
 
 
 def test_the_orb_is_drawn_turning_lit_filled_its_figures_and_mark_of_particles_and_answering_the_mouse(qapp):  # noqa: F811
