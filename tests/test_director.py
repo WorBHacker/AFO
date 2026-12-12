@@ -207,10 +207,10 @@ def _until(hub, film_id, done, timeout=30.0):  # noqa: F811
     raise AssertionError(f"the film did not get there: {found['status']}, {[s['status'] for s in found['scenes']]}")
 
 
-def _colour(b64: str) -> tuple[int, int, int]:
+def _colour(b64: str, x: int = 32) -> tuple[int, int, int]:
     from PySide6.QtGui import QImage
 
-    pixel = QImage.fromData(base64.b64decode(b64), "PNG").pixelColor(32, 32)
+    pixel = QImage.fromData(base64.b64decode(b64), "PNG").pixelColor(x, 32)
     return pixel.red(), pixel.green(), pixel.blue()
 
 
@@ -1707,7 +1707,8 @@ def test_a_scene_is_described_in_full_with_its_first_frame_before_the_directors_
         state = hub.app.state
         photo = base64.b64encode(PICTURE).decode()
         film_id = hub.portal.call(state.director.create, {"idea": "Ролик о латунной лампе", "seconds": 15,
-                                                          "photo_png": photo, "checks": False})["id"]  # fmt: skip
+                                                          "photo_png": photo, "checks": False,
+                                                          "shape": "square"})["id"]  # fmt: skip
         written = hub.portal.call(state.director.write, film_id)
         briefs = [s["prompt"] for s in BOARD["scenes"]]
         assert (written["status"], written["error"], written["appearance"]) == ("ready", "", LOOKS)
@@ -1757,6 +1758,46 @@ def test_a_scene_is_described_in_full_with_its_first_frame_before_the_directors_
         steel = _until(hub, film_id, lambda f: f["status"] == "ready")
         assert steel["scenes"][0]["prompt"].startswith("The steel lamp stands")
         assert "A steel lamp, cold light." in cloud.asked[-1]["messages"][1]["content"][0]["text"]
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_director_sees_the_photo_as_the_film_begins_with_it_not_whole(hub, monkeypatch):  # noqa: F811
+    """64.0е, on the real models: a photo wider than the film's frame is cropped by the engine - of a fox's head at
+    the photo's edge the first frame kept the nose - while the director was shown the whole photo, and described a
+    head, a neck and shoulders that were not there. Now the storyboard and the scene's description are written from
+    what is left of it; of another shape of the film - another piece, and the scene is described anew."""
+    from hub.visual import png_size
+    from tests.test_ffmpeg import GREEN, ORANGE, _near
+    from tests.test_visual import _install, png
+
+    _watch_frames(monkeypatch)
+    _install(hub, "film", LONG_LTX)
+    wide = png(128, 64, lambda x, _y: ORANGE if 16 <= x < 112 else GREEN)  # the film's 3:2 leaves the orange alone
+    cloud = SeeingCloud([json.dumps({**BOARD, "appearance": LOOKS}, ensure_ascii=False), _said("The lamp stands")])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        state = hub.app.state
+        film_id = hub.portal.call(
+            state.director.create,
+            {"idea": "Ролик о лампе", "seconds": 15, "checks": False, "photo_png": base64.b64encode(wide).decode()},
+        )["id"]
+        hub.portal.call(state.director.write, film_id)
+        for asked in cloud.asked:  # the storyboard's question and the first scene's
+            (shown,) = _pictures(asked)
+            assert png_size(base64.b64decode(shown)) == (96, 64)  # the old code: 128 by 64
+            assert all(_near(_colour(shown, x), ORANGE) for x in (0, 48, 95))
+        assert len(cloud.asked) == 2
+
+        hub.portal.call(state.director.change, film_id, {"shape": "tall"})
+        cloud.answers[:] = [_said("The tall lamp stands")]
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert found["scenes"][0]["prompt"].startswith("The tall lamp stands")
+        width, height = png_size(base64.b64decode(_pictures(cloud.asked[-1])[0]))
+        assert height == 64 and abs(width / height - 2 / 3) < 0.03
     finally:
         cloud.close()
 
@@ -1904,7 +1945,8 @@ def test_a_wish_for_a_scene_not_described_yet_is_in_its_full_description(hub):  
         roles(hub, director="studio-cloud/eye")
         state = hub.app.state
         film_id = hub.portal.call(state.director.create, {"idea": "Ролик о лампе", "seconds": 15, "photo_png":
-                                                          base64.b64encode(PICTURE).decode()})["id"]  # fmt: skip
+                                                          base64.b64encode(PICTURE).decode(),
+                                                          "shape": "square"})["id"]  # fmt: skip
         hub.portal.call(state.director.write, film_id)
         hub.portal.call(state.director.rewrite_scene, film_id, 2, "Пусть мигнёт")
         waits = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][1]

@@ -1276,6 +1276,25 @@ class Visual:
         async with self._ffmpeg:
             return await self._ffmpeg_does(take)
 
+    async def as_filmed(self, picture: bytes, width: int, height: int, *, fetch: bool = False) -> bytes:
+        """(64.0) A photo (PNG) as a `width` x `height` video begins with it: the engine crops what the frame has no
+        room for, and the director has to write of what is left, not of the whole photo. `fetch` - ffmpeg is fetched
+        when it is not here yet. What cannot be cropped is given whole: a description is worth more than this."""
+        size = png_size(picture)
+        if size is None or abs(size[0] * height / (size[1] * width) - 1) < 0.01:
+            return picture
+        try:
+            program = await asyncio.to_thread(ffmpeg.find, self.tools)
+            if program is None and fetch:
+                async with self._ffmpeg:  # held to fetch it only: a film being joined keeps no director waiting
+                    program = await self._ffmpeg_does(lambda found: found)
+            if program is None:
+                return picture
+            return await asyncio.to_thread(ffmpeg.cropped, program, picture, width, height)
+        except (EngineError, VisualError, OSError) as exc:
+            log.warning("the photo is shown to the director whole: %s", exc)
+            return picture
+
     async def source(self, spec: dict[str, Any]) -> bytes | None:
         """«По картинке» (29.6б): the source's PNG - a job's picture, a chat's (by its sha256), one sent - or None.
         (50.3) A job that is a video gives its last frame: the next scene goes on from where that one ended."""

@@ -105,7 +105,7 @@ what is behind the subject, the small things that move by themselves. Only what 
 meanings, no praise.
 - Name the parts that must keep their number, shape and place, and say that they keep them. Invent no text, logos \
 or labels on the product.
-- The subject, the place and the light are those of the whole film: call them by the same words.{end}
+- The subject, the place and the light are those of the whole film: call them by the same words{shown}.{end}
 - No headings, labels, lists, timings or cuts. Do not write "static" or "still" of a subject that moves.{sound}
 
 Answer with the JSON object only: {form}"""  # i18n: keep
@@ -120,6 +120,7 @@ PICTURES = {"picture": " The picture attached is the product's photo - the scene
             "frames": " Two pictures are attached: the scene's first frame - the last frame of the scene before - and "
                       "the product's photo, the frame the scene ends on.",
             "text": ""}  # fmt: skip
+TRUE = " - but where a picture shows them otherwise, the picture is right"
 END = " The last sentence brings the motion to the second picture - the frame the scene ends on."
 SOUND = "\n- What is heard is written apart: leave the sounds out."
 FORM = '{{"prompt": "<{low} to {high} words>"}}'
@@ -134,6 +135,7 @@ def question(film: dict[str, Any], scene: dict[str, Any], seconds: float, room: 
     form = FORM.format(low=low, high=high)
     system = SYSTEM.format(pictures=PICTURES[scene["mode"]], low=low, high=high, seconds=seconds, form=form,
                            opening=TOLD if scene["mode"] == "text" else SHOWN,
+                           shown="" if scene["mode"] == "text" else TRUE,
                            end=END if scene["mode"] == "frames" else "",
                            sound=SOUND if scene.get("sound_words") else "")  # fmt: skip
     listed = "\n".join(f"{s['n']}. {s['words']}" for s in film["scenes"])

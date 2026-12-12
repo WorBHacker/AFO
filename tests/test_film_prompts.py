@@ -37,6 +37,7 @@ def test_the_director_is_told_what_pictures_it_sees_and_how_much_to_write(mode):
     assert "the lamp lights up" in prompt and "Scene 2 of 2" in prompt and "5 seconds" in system
     assert ("first sentence says who or what moves" in system) and "{" not in system.replace(form, "")
     assert ("Nothing is shown to the video model" in system) == (mode == "text")
+    assert ("the picture is right" in system) == (mode != "text")  # the film's look may be wrong of a detail
     assert ("Two pictures are attached" in system) == ("brings the motion to the second picture" in system) == (
         mode == "frames")  # fmt: skip
     assert "leave the sounds out" not in system

@@ -240,6 +240,7 @@
  "ffmpeg не изменил темп диктора: {said}": "ffmpeg did not change the narrator's pace: {said}",
  "ffmpeg не наложил субтитры: {said}": "ffmpeg did not draw the subtitles: {said}",
  "ffmpeg не нашёл стыки сцен: {said}": "ffmpeg did not find the scenes' joints: {said}",
+ "ffmpeg не обрезал картинку: {said}": "ffmpeg did not crop the picture: {said}",
  "ffmpeg не перевёл видео в MP4: {said}": "ffmpeg did not turn the video into MP4: {said}",
  "ffmpeg не перевёл видео в WebP: {said}": "ffmpeg did not turn the video into WebP: {said}",
  "ffmpeg не продлил фон на весь ролик: {said}": "ffmpeg did not stretch the background over the whole film: {said}",

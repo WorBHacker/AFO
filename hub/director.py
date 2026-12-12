@@ -61,7 +61,7 @@ from pathlib import Path
 from typing import Any
 
 from common.i18n import N_, decimal, language, tr
-from common.picture_sizes import SECONDS, frames_for, scene_modes
+from common.picture_sizes import SECONDS, frames_for, scene_modes, video_size
 
 from . import audio_cpp, enhance, ffmpeg, film_prompts, hearing, model_settings, visual
 from .db import Database, utc_now
@@ -1089,6 +1089,19 @@ class Director:
         data = await asyncio.to_thread(path.read_bytes)
         return [{"media_type": kind, "data": base64.b64encode(data).decode("ascii")}]
 
+    async def _framed(self, found: dict[str, Any], model: dict[str, Any], *, fetch: bool = False,
+                      ) -> list[dict[str, str]]:  # fmt: skip
+        """(64.0) The product's photo as the film's scenes begin with it or end on it: cropped to their frame, as the
+        engine crops it - a head whole in the photo may be a nose at the frame's edge."""
+        images = await self._photo(found)
+        width, height = video_size(found["shape"], False, model["clip"])
+        for photo in images:
+            if photo["media_type"] == "image/png":  # as the Studio films from
+                whole = base64.b64decode(photo["data"])
+                left = await self._studio.as_filmed(whole, width, height, fetch=fetch)
+                photo["data"] = base64.b64encode(left).decode("ascii")
+        return images
+
     async def write(self, film_id: str, *, timeout_s: float = WRITE_TIMEOUT_S,
                     background: bool = False) -> dict[str, Any]:  # fmt: skip
         """«Собрать сценарий» (50.6): the director's model - the film's, else the role's - is asked for the scenes
@@ -1103,7 +1116,7 @@ class Director:
             chosen = found["director"] or await self._db.acall(role_model)
             if not chosen:
                 raise DirectorError(tr("выберите модель для роли «Режиссёр»: «Модели» → «Роли»"), 422)
-            images = await self._photo(found)
+            images = await self._framed(found, model)
             # (52.6) what is heard - asked of a film with sound: its video model films it, or (53.4) the engine of
             # sound makes it for the scenes filmed without
             loud = bool(found["sound"]) and (bool(model.get("sound")) or await self._sound.ready("effects"))
@@ -1549,19 +1562,21 @@ class Director:
         if scene["mode"] in ("picture", "frames"):
             if not found["photo"]:
                 return ""
-            frames.append(found["photo"])
+            frames.append(f"{found['photo']}@{found['shape']}")  # cropped to the film's shape
         looks = hashlib.sha256(found["appearance"].encode()).hexdigest()[:8] if found["appearance"] else ""
         return "|".join([scene["mode"], *frames, looks])
 
-    async def _ends_on(self, found: dict[str, Any], scene: dict[str, Any]) -> list[dict[str, str]]:
+    async def _ends_on(self, found: dict[str, Any], model: dict[str, Any],
+                       scene: dict[str, Any]) -> list[dict[str, str]]:  # fmt: skip
         """(64.0) The pictures a scene begins and ends on, as a question's: the last frame of the scene before, the
-        product's photo - in that order (`film_prompts.PICTURES`)."""
+        product's photo as it is filmed - in that order (`film_prompts.PICTURES`)."""
         images = []
         if scene["mode"] in ("continue", "frames"):
             before = next(s for s in found["scenes"] if s["n"] == scene["n"] - 1)
             frame = await self._studio.source({"from_job": before["job_id"]})
             images.append({"media_type": "image/png", "data": base64.b64encode(frame).decode("ascii")})
-        return images + (await self._photo(found) if scene["mode"] in ("picture", "frames") else [])
+        return images + (await self._framed(found, model, fetch=True) if scene["mode"] in ("picture", "frames")
+                         else [])  # fmt: skip
 
     async def _describe(self, film_id: str, model: dict[str, Any], n: int, tells: dict[str, Any],
                         stop: asyncio.Event, *, kept: bool = False) -> None:  # fmt: skip
@@ -1588,7 +1603,7 @@ class Director:
         self._telling[film_id] = n
         await self._changed(film_id)
         try:
-            images = await self._ends_on(found, scene)
+            images = await self._ends_on(found, model, scene)
             if local and kept:  # its answer comes from the card: the film lets it go for the question (51.3)
                 self._studio.lend(stop.set)
             shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}  # (М4) as the look is asked
