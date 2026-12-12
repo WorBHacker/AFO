@@ -20429,6 +20429,16 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("update", "f1", {"music": "made"}))
         window.grabWindow()
         assert words.property("visible")
+        # 64.7 (problem 215): the director puts these words into English by itself - English is asked for only with no
+        # model to do it
+        fields = [(words, "placeholderText"), (named("filmBedWords"), "placeholderText"),
+                  (window.findChild(QObject, "sceneSoundLabel"), "text")]  # fmt: skip
+        assert not [f.property(p) for f, p in fields if "по-английски" in f.property(p)]  # the old code: all three
+        writer, films._writer = films._writer, lambda: ""
+        films.changed.emit()
+        assert all("по-английски" in f.property(p) for f, p in fields)
+        films._writer = writer
+        films.changed.emit()
         words.setProperty("text", "calm warm piano")
         click(window, named("soundDone"))  # «Готово»: the description is kept
         wait_until(lambda: not sheet.property("opened") and not app.bg.busy)
@@ -22727,6 +22737,17 @@ def test_an_object_is_replaced_by_a_sample_picture_chosen_in_the_sheet(qapp, tmp
         wait_until(lambda: improve.sampleName == photo.name)
         window.grabWindow()
         assert not offered.property("visible") and named("improveSampleName").property("text").endswith(photo.name)
+
+        # 64.7 (problem 242): the film's subtitles are in its picture - what draws the picture anew says so
+        assert "субтитры" not in improve.note  # one thing is replaced: the rest stays as it is
+        film = {"id": "f1", "voice": "ryan", "subtitles": True}
+        app.film_view.open_film = lambda: film
+        for choice, drawn in (("Перерисовать всё", True), ("Заменить предмет", False), ("Заменить фон", True)):
+            click(window, item_saying(named("improveSubject"), choice))
+            wait_until(lambda: not app.bg.busy)
+            assert ("вшиты субтитры" in improve.note) is drawn, choice
+        film["subtitles"] = False
+        assert "субтитры" not in improve.note
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

@@ -269,6 +269,17 @@ class FilmView(QObject):
         chosen = self.director
         return chosen if chosen in self.app.models else self.app.role_model("director")
 
+    @Property(bool, notify=changed)
+    def translates(self) -> bool:
+        """(64.7; DirectorIssues, problem 215) Whether what the engine of sound is to make may be described in any
+        language: the director's model puts it into English (63.2к). With none the fields ask for English."""
+        return bool(self._writer())
+
+    @Property(bool, notify=changed)
+    def soundTranslates(self) -> bool:
+        """The same of a scene's sound: the one the video model films goes to it as it is written."""
+        return self.translates and not self._films_sound()
+
     @Property(str, notify=changed)
     def directorName(self) -> str:
         writer = self._writer()

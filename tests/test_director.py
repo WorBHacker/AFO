@@ -1008,7 +1008,10 @@ def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkey
     takes lie beside it (`takes`), and the person may choose one: the scenes that go on from the scene are stale
     then, the joined film forgotten. A take is the scene's while what the video model was given stays: a prompt
     changed by hand forgets them. «Переснять» by hand adds a take; the scene keeps four at most. A take that is not
-    the scene's own may be deleted in the Studio, and leaves the list; the cleanup of old pictures leaves them."""
+    the scene's own may be deleted in the Studio, and leaves the list; the cleanup of old pictures leaves them.
+    64.7 (problem 241): the takes forgotten came out into the Studio's list as ordinary videos. Now a spare take no
+    scene has any use for goes for good: the oldest of five at once, those of a changed scene once it is filmed anew -
+    till then they are nowhere to be seen -, the rest with the film. The scene's own clips stay in the Studio."""
     from hub import ffmpeg
     from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
     from tests.test_visual import FakeDrawSwap, _install
@@ -1092,12 +1095,32 @@ def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkey
         assert [t["now"] for t in more["takes"]] == [False, False, False, True] and more["job_id"] == fresh[-1]
         assert more["takes"][-1]["score"] is None  # nobody looked at it
 
+        def studio():
+            return {j["id"] for j in hub.get("/v1/visual/jobs").json()["jobs"]}
+
+        def here(job_id):
+            return hub.get(f"/v1/visual/jobs/{job_id}").status_code == 200
+
+        assert not here(first) and first not in studio()  # the fifth take's place: the old code left it in the list
+
         # while the film is at work a take is not chosen; a prompt changed by hand forgets the takes
         hub.portal.call(lambda: state.director.shoot(film_id, only=1))
         assert hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": third}).status_code == 409
         _until(hub, film_id, lambda f: f["status"] == "ready")
+        own, spare = filmed[-1][0], [*fresh]
         edited = hub.put(f"/v1/films/{film_id}/scenes/1", json={"prompt": "another scene altogether"}).json()["film"]
         assert edited["scenes"][0]["takes"] == [] and edited["scenes"][0]["status"] == "stale"
+        assert own in studio() and not {*spare} & studio()  # the old code: all of them in the Studio's list
+        assert all(here(job) for job in (own, *spare)) and {own, *spare} <= state.db.call(director.kept)
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))  # the changed scene is filmed
+        anew = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]
+        assert [(t["job"], t["now"]) for t in anew["takes"]] == [(filmed[-1][0], True)]
+        assert not any(here(job) for job in spare) and here(own) and own in studio()
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        last, before = filmed[-1][0], filmed[-2][0]
+        assert hub.delete(f"/v1/films/{film_id}").status_code == 200
+        assert here(last) and last in studio() and not here(before)
     finally:
         cloud.close()
 

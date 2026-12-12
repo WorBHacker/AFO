@@ -137,11 +137,18 @@ SOUND_RULE = ('- "sound": English, one short sentence: what is heard in the scen
               "hum - where a scene has only air, name what the air moves (leaves rustling, a flag flapping, rain "
               "on a roof).\n")  # fmt: skip
 # (53.3) asked of a film with a narrator: the line read while the scene goes
-SAY_CPS = 11  # characters a second a line may have: the voices read 12-14 (53.1) - a breath is left
+SAY_CPS = 11  # characters a second a line may have: the voices read 12-14 (53.1) - a breath is left; (64.7;
+# DirectorIssues, problem 216) at the voice's own pace: a narrator asked to read slower has shorter lines
 SAY_RULE = ('- "say": the narrator\'s line read while the scene goes, in the language of the idea - a voice-over that '
             "sells, not a description of the picture; at most {cps} characters for each second of the scene (a scene "
             'of 3 seconds - {three} characters); "" for a scene the narrator is silent in. The lines together are one '
-            "short text that makes sense heard without the picture.\n")  # fmt: skip
+            "short text that makes sense heard without the picture. Hours, prices, dates and phone numbers are the "
+            "idea's own, none changed or left unsaid in part: {figures}\n")  # fmt: skip
+# (64.7; DirectorIssues, problem 275) a director on this computer turned «9:00 - 21:45» into «from nine to nine
+# forty-five»: a voice that reads figures right (audio_cpp.MODELS, `figures`) gets them as the idea has them
+FIGURES = {True: "write them in figures, exactly as the idea does.",
+           False: "write them out in words, each number whole - 21:45 is said \"twenty-one forty-five\" in the "
+                  "language of the idea, never \"nine forty-five\"."}  # fmt: skip
 # (53.4) asked of a film whose music is made
 MUSIC_RULE = ('\nThe storyboard also names the film\'s music - "music": English, one sentence: the genre, the '
               "instruments, the mood, the tempo; no vocals.\n")  # fmt: skip
@@ -268,15 +275,26 @@ def refitted(scene: dict[str, Any], found: dict[str, Any], photo: bool, was: dic
     return fields | UNLOOKED | {"proposed": ""}
 
 
-def takes_of(kept: str | None) -> list[dict[str, Any]]:
+def takes_of(kept: str | None, *, old: bool = False) -> list[dict[str, Any]]:
     """A scene's takes as its row keeps them (63.1а; film_scenes.takes, JSON), the oldest first: [{job, score - the
     look's mark, None: nobody looked -, verdict, reason, prompt and cfg - what it was filmed from -, from - the clip
-    of the scene before it went on from, None: from none}]; [] - none."""
+    of the scene before it went on from, None: from none}]; [] - none. (64.7) Not those of the scene as it was before a
+    change (`outdated`), unless `old`."""
     try:
         found = json.loads(kept) if kept else []
     except json.JSONDecodeError:
         return []
-    return [t for t in found if isinstance(t, dict) and t.get("job")] if isinstance(found, list) else []
+    found = [t for t in found if isinstance(t, dict) and t.get("job")] if isinstance(found, list) else []
+    return found if old else [t for t in found if not t.get("old")]
+
+
+def outdated(kept: str | None, own: str | None) -> str:
+    """(64.7; DirectorIssues, problem 241) The takes a scene keeps, once the scene is changed: none of them is its take
+    any more. They were forgotten at once, and their clips came out into the Studio's list as ordinary videos, one more
+    set at each change. Now the spare ones are marked `old` - not shown anywhere - and go for good when the scene as it
+    is now is filmed. The clip the scene has (`own`) is no spare: it stays, a video of the Studio's as it was."""
+    spare = [t | {"old": True} for t in takes_of(kept, old=True) if t["job"] != own]
+    return json.dumps(spare, ensure_ascii=False) if spare else ""
 
 
 def _takes(conn: sqlite3.Connection, scenes: list[sqlite3.Row]) -> dict[int, list[dict[str, Any]]]:
@@ -431,23 +449,26 @@ def role_model(conn: sqlite3.Connection) -> str | None:
 
 
 def question(idea: str, seconds: int, shape: str, modes: list[str], photo: bool, *, sound: bool = False,
-             say: bool = False, music: bool = False, appearance: bool = False) -> tuple[str, str, str]:  # fmt: skip
+             say: bool = False, music: bool = False, appearance: bool = False, pace: float = 1.0,
+             figures: bool = False) -> tuple[str, str, str]:  # fmt: skip
     """What the director is asked: (system, prompt, form) - the form is said again when the answer is not it.
     `sound` (52.6) - the film is filmed with sound: what is heard in each scene is asked too; `say` (53.3) - the
-    film has a narrator: each scene's line; `music` (53.4) - its music is made: what music; `appearance` (64.0) -
+    film has a narrator: each scene's line, (64.7) as long as fits at the narrator's `pace`, its numbers in `figures`
+    for a voice that reads them; `music` (53.4) - its music is made: what music; `appearance` (64.0) -
     its scenes are described one by one later: how the whole film looks."""
     can = scene_modes(modes, photo)
     form = FORM.format(modes=" | ".join(f'"{m}"' for m in can), seconds=seconds,
                        sound=', "sound": "..."' if sound else "", say=', "say": "..."' if say else "",
                        music=(', "music": "..."' if music else "")
                        + (', "appearance": "..."' if appearance else ""))  # fmt: skip
+    cps = int(SAY_CPS * pace)
     chain = ""  # (63.1е) only of a film that can come back to the photo: by a scene that ends on it, or begins with it
     if "continue" in can and ("frames" in can or "picture" in can):
         chain = (CHAIN_RULE if "frames" in can else CHAIN_PHOTO).format(count=CHAIN)
     system = SYSTEM.format(modes="\n".join(MODE_WORDS[m] for m in can), low=SCENE_S[0], high=SCENE_S[1], form=form,
                            chain=chain,
                            sound=SOUND_RULE if sound else "",
-                           say=SAY_RULE.format(cps=SAY_CPS, three=3 * SAY_CPS) if say else "",
+                           say=SAY_RULE.format(cps=cps, three=3 * cps, figures=FIGURES[figures]) if say else "",
                            music=(MUSIC_RULE if music else "")
                            + (film_prompts.APPEARANCE_RULE if appearance else ""))  # fmt: skip
     frame = {"wide": "wide (landscape)", "tall": "tall (portrait, for a phone)", "square": "square"}[shape]
@@ -742,19 +763,20 @@ def kept(conn: sqlite3.Connection) -> set[str]:
     clips = {row[0] for row in conn.execute("SELECT job_id FROM film_scenes WHERE job_id IS NOT NULL")}
     # (63.1а) the takes that lie beside a scene's own: the person may still choose one
     takes = {t["job"] for row in conn.execute("SELECT takes FROM film_scenes WHERE takes != ''")
-             for t in takes_of(row[0])}  # fmt: skip
+             for t in takes_of(row[0], old=True)}  # fmt: skip
     return names | lipped | before | clips | takes
 
 
-def service_jobs(conn: sqlite3.Connection) -> set[str]:
-    """(63.1и; DirectorIssues, problem 38) The films' clips that are no videos of the Studio's list: a scene's
-    takes beside the one it has, its take before while a new one is filmed, its clip with the lips made - they
-    are the film's own, shown in «Режиссёр». A scene's own clip is a video of the Studio's, as it was."""
+def service_jobs(conn: sqlite3.Connection, film_id: str | None = None) -> set[str]:
+    """(63.1и; DirectorIssues, problem 38) The films' clips - one film's, (64.7) when it is named - that are no videos
+    of the Studio's list: a scene's takes beside the one it has, its take before while a new one is filmed, its clip
+    with the lips made - they are the film's own, shown in «Режиссёр». A scene's own clip is a video of the Studio's,
+    as it was."""
     hidden: set[str] = set()
-    rows = conn.execute("SELECT job_id, takes, lips, before FROM film_scenes WHERE takes != '' OR lips != '' OR "
-                        "before != ''").fetchall()  # fmt: skip
+    rows = conn.execute("SELECT job_id, takes, lips, before FROM film_scenes WHERE (takes != '' OR lips != '' OR "
+                        "before != '') AND film_id = COALESCE(?, film_id)", (film_id,)).fetchall()  # fmt: skip
     for job_id, takes, lips, before in rows:
-        hidden |= {t["job"] for t in takes_of(takes) if t["job"] != job_id}
+        hidden |= {t["job"] for t in takes_of(takes, old=True) if t["job"] != job_id}
         hidden |= {str(heard_of(lips).get("job") or ""), str(heard_of(before).get("job_id") or "")}
     return hidden - {""}
 
@@ -1118,7 +1140,9 @@ class Director:
                 conn.execute("UPDATE film_scenes SET status = 'stale' WHERE film_id = ? AND status = 'done'",
                              (film_id,))  # fmt: skip
                 # (63.1а) the takes are of the film as it looked
-                conn.execute("UPDATE film_scenes SET takes = '' WHERE film_id = ?", (film_id,))
+                for n, takes, own in conn.execute("SELECT n, takes, job_id FROM film_scenes WHERE film_id = ? AND "
+                                                  "takes != ''", (film_id,)).fetchall():  # fmt: skip
+                    update_scene(conn, film_id, n, takes=outdated(takes, own))
 
         copied: list[Path] = []
         try:
@@ -1142,8 +1166,9 @@ class Director:
 
     @one_at_a_time
     async def remove(self, film_id: str) -> None:
-        """The film gone, its photo and its joined file with it; its scenes' clips stay videos of the Studio's - the
-        cleanup of old pictures comes to them as to any other."""
+        """The film gone, its photo and its joined file with it, (64.7) and its scenes' spare takes, which were never
+        videos of the Studio's list; its scenes' clips stay there - the cleanup of old pictures comes to them as to any
+        other."""
         await self._film(film_id)
         # (the Studio's audit, А3) its improved videos are its own files, and their rows went on standing in the
         # Studio's «Последние» with nothing behind them: they go with the film - one that waits or goes on is
@@ -1155,13 +1180,26 @@ class Director:
         for job_id in jobs:
             with contextlib.suppress(visual.VisualError):
                 await self._studio.until_done(job_id, stop)
+        spare = await self._db.acall(lambda conn: service_jobs(conn, film_id))
         await self._db.acall(lambda conn: delete_film(conn, film_id))
+        await self._forget(spare)
         await asyncio.to_thread(self._unlink, film_id, "*")
         await self._db.acall(lambda conn: conn.execute("DELETE FROM visual_jobs WHERE film_id = ?", (film_id,)))
         for job_id in jobs:
             await self._bus.publish("visual.deleted", {"id": job_id}, persist=False)
         await self._bus.publish("film.deleted", {"id": film_id}, persist=False)
         self._locks.pop(film_id, None)  # one waiting for it has it still, and finds no film
+
+    async def _forget(self, jobs: set[str]) -> None:
+        """(64.7; DirectorIssues, problem 241) Clips no film has any use for now - spare takes of a scene that was
+        changed and filmed anew, of a storyboard written anew, of a film deleted - are deleted from the Studio for good.
+        One that cannot be - an improvement is being made from it, Windows holds its file - stays there, a video as any
+        other."""
+        for job_id in jobs - await self._db.acall(kept):
+            try:
+                await self._studio.remove(job_id)
+            except visual.VisualError as exc:
+                log.info("a spare take %s stays in the Studio: %s", job_id, exc)
 
     async def video_model(self, found: dict[str, Any]) -> dict[str, Any]:
         """The video model that films this film (`film_model`): the person's choice, else the one «Авто» took for it,
@@ -1326,8 +1364,11 @@ class Director:
             recipe = film_prompts.recipe(model)
             full = any(recipe.words(m) for m in scene_modes(model["modes"], bool(images)))
             asks = {"sound": loud, "say": bool(found["voice"]), "music": tune, "appearance": full}
-            system, prompt, form = question(found["idea"], found["seconds"], found["shape"], model["modes"],
-                                            bool(images), **asks)  # fmt: skip
+            voice = await self._makes(found, "voice") if found["voice"] else ""
+            system, prompt, form = question(
+                found["idea"], found["seconds"], found["shape"], model["modes"], bool(images), **asks,
+                pace=float(found.get("voice_tempo") or 1.0),
+                figures=bool(audio_cpp.MODELS.get(voice, {}).get("figures")))  # fmt: skip
             read = reader(clip=model["clip"], modes=model["modes"], photo=bool(images), seconds=found["seconds"],
                           **asks)  # fmt: skip
             if stop.is_set():
@@ -1350,7 +1391,10 @@ class Director:
                 self._stops.pop(film_id, None)
                 raise
 
+            spare: set[str] = set()  # (64.7) the takes of the storyboard before
+
             def keep(conn: sqlite3.Connection) -> None:
+                spare.update(service_jobs(conn, film_id))
                 set_scenes(conn, film_id, got["scenes"])
                 spent = conn.execute("SELECT tokens, cost_usd FROM films WHERE id = ?", (film_id,)).fetchone()
                 update_film(
@@ -1370,6 +1414,7 @@ class Director:
 
             try:
                 await self._db.acall(keep)
+                await self._forget(spare)
                 began = await self._changed(film_id)
                 if not full:
                     return began
@@ -1452,13 +1497,17 @@ class Director:
             fields["edited"] = 1  # (63.1б) the person's own words: the look does not rewrite them by itself
         if other:
             # (63.1а) its takes are of the scene as it was - and (63.1б) what the look proposed for it
-            fields |= UNLOOKED | {"takes": "", "proposed": ""}
+            fields |= UNLOOKED | {"proposed": ""}
         if "sound_words" in fields and fields["sound_words"] != scene["sound_words"]:
             fields["heard"] = ""  # (53.13) what was heard is of the sound asked before
         if other and scene["status"] != "new":
             fields |= {"status": "stale" if scene["job_id"] and scene["status"] != "failed" else "new", "error": ""}
 
         def write(conn: sqlite3.Connection) -> None:
+            if other:
+                row = conn.execute("SELECT takes, job_id FROM film_scenes WHERE film_id = ? AND n = ?",
+                                   (film_id, n)).fetchone()  # fmt: skip
+                fields["takes"] = outdated(*row)
             if fields:
                 update_scene(conn, film_id, n, **fields)
             if other:
@@ -1746,15 +1795,15 @@ class Director:
         done = await self._studio.until_done(job["id"], stop)
         if done is not None and done["status"] == "done":
 
-            def filmed(conn: sqlite3.Connection) -> None:
+            def filmed(conn: sqlite3.Connection) -> set[str]:
                 _stale_after(conn, film_id, n)
-                kept_takes = takes_of(conn.execute("SELECT takes FROM film_scenes WHERE film_id = ? AND n = ?",
-                                                   (film_id, n)).fetchone()[0])  # fmt: skip
+                row = conn.execute("SELECT takes FROM film_scenes WHERE film_id = ? AND n = ?", (film_id, n)).fetchone()
                 # the oldest go first; the newest is the scene's own now
-                update_scene(conn, film_id, n, status="done", before="",
-                             takes=json.dumps([*kept_takes, take][-TAKES:], ensure_ascii=False))  # fmt: skip
+                stay = [*takes_of(row[0]), take][-TAKES:]
+                update_scene(conn, film_id, n, status="done", before="", takes=json.dumps(stay, ensure_ascii=False))
+                return {t["job"] for t in takes_of(row[0], old=True)} - {t["job"] for t in stay}
 
-            await self._db.acall(filmed)
+            await self._forget(await self._db.acall(filmed))
             await self._changed(film_id)
             return done, ""
         if stop.is_set():
@@ -1955,7 +2004,7 @@ class Director:
         """(63.1а) What the look said of a take - its mark, the verdict, the reason - written to that take."""
         row = conn.execute("SELECT takes FROM film_scenes WHERE film_id = ? AND n = ?", (film_id, n)).fetchone()
         if row is not None:
-            takes = [t | said if t["job"] == job_id else t for t in takes_of(row["takes"])]
+            takes = [t | said if t["job"] == job_id else t for t in takes_of(row["takes"], old=True)]
             update_scene(conn, film_id, n, takes=json.dumps(takes, ensure_ascii=False))
 
     async def _best(self, film_id: str, n: int, job: dict[str, Any] | None, shot: list[str]) -> dict[str, Any] | None:

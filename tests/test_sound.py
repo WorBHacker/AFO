@@ -867,6 +867,14 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
     system, _prompt, form = director.question("Дождевик", 9, "wide", ["text"], False, **asks)
     assert '"say": "..."' in form and '"music": "..."' in form and "narrator's line" in system
     assert "33 characters" in system and '"music": English' in system
+    # 64.7 (problem 216): a narrator asked to read slower gets shorter lines, a quick one longer; (275) the idea's
+    # figures stay figures for a voice that reads them right, and are written out whole for another
+    assert "whole - 21:45" in system and "in figures" not in system
+    slow, _prompt, _form = director.question("Дождевик", 9, "wide", ["text"], False, **asks, pace=0.8, figures=True)
+    assert "at most 8 characters" in slow and "24 characters" in slow
+    assert "in figures, exactly as the idea does" in slow and "whole - 21:45" not in slow
+    quick, _prompt, _form = director.question("Дождевик", 9, "wide", ["text"], False, **asks, pace=1.25)
+    assert "at most 13 characters" in quick
     system, _prompt, form = director.question("Дождевик", 9, "wide", ["text"], False)
     assert '"say"' not in form and '"music"' not in form and "narrator" not in system
     clip = {"fps": 24, "step": 8}

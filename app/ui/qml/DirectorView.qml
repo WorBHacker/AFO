@@ -282,7 +282,8 @@ Item {
                     enabled: !Films.busy
                     width: soundSheet.availableWidth
                     height: 48
-                    placeholder: qsTr("Какая музыка, по-английски: calm warm piano, slow. Пусто — режиссёр предложит сам вместе со сценарием")
+                    placeholder: Films.translates ? qsTr("Какая музыка: спокойное тёплое пианино, медленно. Пусто — режиссёр предложит сам вместе со сценарием")
+                                                  : qsTr("Какая музыка, по-английски: calm warm piano, slow. Пусто — режиссёр предложит сам вместе со сценарием")
                 }
                 Row {  // (63.2б) the music made now and heard, before the film is joined
                     visible: Films.music === "made"
@@ -363,7 +364,8 @@ Item {
                     enabled: !Films.busy
                     width: soundSheet.availableWidth
                     height: 48
-                    placeholder: qsTr("Что слышно вокруг весь ролик, по-английски: steady rain on a street. Пусто — без фона")
+                    placeholder: Films.translates ? qsTr("Что слышно вокруг весь ролик: ровный дождь на улице. Пусто — без фона")
+                                                  : qsTr("Что слышно вокруг весь ролик, по-английски: steady rain on a street. Пусто — без фона")
                 }
                 Note {
                     width: soundSheet.availableWidth
@@ -822,7 +824,11 @@ Item {
                     }
                 }
             }
-            Label { text: qsTr("Звук: что слышно (по-английски)"); visible: sceneSound.visible }
+            Label {
+                objectName: "sceneSoundLabel"
+                text: Films.soundTranslates ? qsTr("Звук: что слышно") : qsTr("Звук: что слышно (по-английски)")
+                visible: sceneSound.visible
+            }
             Area {  // 52.6: a film with sound
                 id: sceneSound
                 edit.objectName: "sceneSound"

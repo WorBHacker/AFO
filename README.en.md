@@ -69,6 +69,15 @@ offers a first model for chat, code and images. Open it again with Settings → 
   for others starts from their result. Each writing agent edits its own copy of the project, and a task may carry
   criteria the Goal mode's judge checks, up to three rounds. A coordinator's run shows a Tasks bar and a board; only
   your “Apply all” puts the changes into the project.
+- **The director** (Studio → Director): a short film from your idea - an ad, an opening, a scene -, made on this
+  computer. Write what it is about and, if you have one, give a photo of the product. The model of the “Director” role
+  (any chat model of yours, local or cloud) writes the storyboard; a video model films the scenes; the director looks at
+  each take and films a bad one anew, twice at most - every take lies beside the scene for you to choose. Then the
+  sound: a narrator (nine voices), music by a description or your own file, the scenes' sounds, a background,
+  subtitles; a sound that came out wrong is heard and made again. Video, voice, music and effects have a model each:
+  choose them, or leave “Auto” - it takes one of those installed and says why. A finished film can be enlarged, made
+  smoother, given another format, have an object or the background replaced, the lips moved to a voice. A film of 15
+  seconds takes from a few minutes to half an hour on a 16 GB card. On a Mac - single short videos only.
 - **Mail for the agent** (any IMAP/SMTP mailbox; it sends only after your “yes”) and **API keys for the agent** (a key
   goes only to its own site; the model never sees it).
 - **Transfer settings**: all settings in one file to load on another computer — no keys, passwords or chats in it.
