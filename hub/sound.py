@@ -385,7 +385,8 @@ class Sound:
         """(64.5а; DirectorIssues, recommendation Т32) These pieces made at once, the model of each loaded once for all
         of its own: `speak` and `effect`, asked for them inside, take them ready. Inside `working`. A model asked for
         one piece is left to make it in its turn; a list the engine did not make - its words in the log - is made piece
-        by piece, as it always was."""
+        by piece, as it always was. Two pieces asked for by the same words, length and seed - two scenes with one
+        sound - are one sound: it is made once, and each has a copy."""
         by: dict[str, list[Ask]] = {}
         for ask in asks:
             by.setdefault(ask[0], []).append(ask)
@@ -399,7 +400,7 @@ class Sound:
 
                     def work(program: Path, backend: str, halt: threading.Event, mine: list[Ask] = mine,
                              commands: list[list[str]] = commands, folder: Path = folder) -> list[Path]:  # fmt: skip
-                        commands.extend(args(backend) for _model, args in mine)
+                        commands[:] = [list(c) for c in dict.fromkeys(tuple(args(backend)) for _model, args in mine)]
                         return audio_cpp.run_all(program, commands, folder, halt)
 
                     try:
@@ -410,7 +411,7 @@ class Sound:
                         log.warning("%s: %s pieces are made one by one: %s", model, len(mine), exc)
                         continue
                     self._ahead |= {tuple(args): path for args, path in zip(commands, made, strict=True)}
-                    await self._took(model, time.monotonic() - began, len(mine))
+                    await self._took(model, time.monotonic() - began, len(made))
                 yield
             finally:
                 self._ahead.clear()
@@ -422,10 +423,10 @@ class Sound:
                 await self.measured(model, seconds / pieces)
 
     async def _make(self, model: str, target: Path, cancel: asyncio.Event, args: Callable[[str], list[str]]) -> Path:
-        ready = self._ahead.pop(tuple(args(audio_cpp.backend_of(await self.build()))), None)
+        ready = self._ahead.get(tuple(args(audio_cpp.backend_of(await self.build()))))
         if ready is not None:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread(shutil.move, ready, target)
+            await asyncio.to_thread(shutil.copyfile, ready, target)
         else:
             began = time.monotonic()
             await self._run(

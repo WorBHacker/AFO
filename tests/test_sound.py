@@ -1256,7 +1256,8 @@ def test_two_scenes_with_the_same_sound_each_get_their_own(stand, monkeypatch, t
         joined = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]))
         assert joined["error"] == "" and joined["file"]  # the old code: «внутренняя ошибка хаба», no film
         assert len(list(media.glob(f"*/film-{film_id}-fx-*.wav"))) == 2 and not list(media.glob("*/*.take*"))
-        assert [a["text"] for a in hub.asked() if a["family"] == "moss_soundeffect"] == ["rain", "rain"]
+        # (64.5а) the same words, length and seed are the same sound: made once, each scene has its own file of it
+        assert [a["text"] for a in hub.asked() if a["family"] == "moss_soundeffect"] == ["rain"]
         # («мелочи» С6) one line of two scenes is one file of the narrator's: read once, not twice into one place
         assert [a["text"] for a in hub.asked() if a["family"] == "qwen3_tts"] == ["Дождь."]
         film = media / joined["file"]
