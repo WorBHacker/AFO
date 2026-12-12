@@ -840,6 +840,15 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert room == (2.0, 6.0, 5.0) and director.cfg_room({"cfg": 2.5}, scene) == (1.5, 4.5, 2.5)
     guided = director.look_question(scene, photo=True, cfg=room)
     assert '"cfg": <number>' in guided[2] and "2 to 6 (it was 5)" in guided[0]
+    # (64.4б) a scene rejected before: what for, and that the prompt is to ask for less, not to say more; a scene the
+    # next one goes on from: its subject is to be in the last frame. The old code said neither
+    assert "ask for less" not in system and "the next scene goes on" not in system
+    broken = {**scene, "tries": 1, "verdict": "reject", "reason": "томоэ стало четыре"}
+    assert "that take was rejected: томоэ стало четыре. If the same fault" in director.look_question(
+        broken, photo=True, cfg=None)[0]  # fmt: skip
+    assert "ask for less" not in director.look_question({**broken, "tries": 0}, photo=True, cfg=None)[0]
+    assert "has left the frame by the last picture" in director.look_question(
+        scene, photo=True, cfg=None, goes_on=True)[0]  # fmt: skip
 
     read = director.look_reader(None)
     assert read('Fine.\n{"ok": true}') == {"ok": True, "why": "", "reason": "", "prompt": "", "cfg": None,
@@ -929,6 +938,10 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
         assert base64.b64decode(shown[3].split(",")[1]) == PICTURE
         assert "That is not the JSON" in cloud.asked[1]["messages"][-1]["content"]  # no verdict: asked once more
         assert "Лампа загорается" in cloud.asked[3]["messages"][1]["content"][0]["text"]  # the second scene's look
+        # (64.4б) the first take's look - the next scene goes on from it; the second take's - what the first was for
+        systems = [a["messages"][0]["content"] for a in cloud.asked]
+        assert "the next scene goes on from that very frame" in systems[0] and "ask for less" not in systems[0]
+        assert f"that take was rejected: {NO['reason']}" in systems[2] and "ask for less" not in systems[3]
         assert held == ["studio"] * 3  # a cloud's answer: the card stays the film's
         # (М4) a cloud director is asked as before: the hub's depth, no cap on its answer's length
         assert [(a["reasoning_effort"], a.get("max_tokens")) for a in cloud.asked] == [("medium", None)] * 4

@@ -108,6 +108,9 @@ briefly. Describe the product as the photo shows it; invent no text, logos or la
 give each a scene of its own: a video model asked for two in one take does neither well.
 - Name the parts that must keep their number, shape and place ("the three marks, evenly spaced around the \
 centre") and say that they keep them - a video model left to itself adds, drops and bends them.
+- Small intricate things - a pattern of marks, gears, lettering, fingers at work - break first. When the idea is not \
+about their own motion, let them rest where they are and move the camera or the light. When it is, give that motion a \
+scene of its own: slow, one way, everything else holding its place.
 - A scene that begins with a picture ("picture", "continue", "frames"): the video model sees that frame already - \
 do not spend the prompt retelling what it shows, say what happens next. A crisp picture described by its looks \
 alone stays a still picture.
@@ -121,10 +124,14 @@ Answer with the JSON object only: {form}"""  # i18n: keep
 MODE_WORDS = {
     "picture": '- "picture": the scene begins with the product\'s photo as its first frame - the product itself, as '
                "it is.",
-    "continue": '- "continue": the scene goes on from the last frame of the scene before - one unbroken shot. Not for '
-                "the first scene.",
+    "continue": '- "continue": the scene goes on from the last frame of the scene before - one unbroken shot: the '
+                "scene before leaves its subject in the frame. Not for the first scene.",
+    # (64.4б; DirectorIssues: problem 267, recommendation Т49) a fox two scenes away from where its photo has it was
+    # to end on that photo: it melted into it, as a slide does
     "frames": '- "frames": the scene goes from the last frame of the scene before to the product\'s photo as its last '
-              "frame - a return to the product. Not for the first scene.",
+              "frame - a return to the product. Only while the subject is still where the photo has it: one that has "
+              "walked, turned or been carried away cannot be back in a few seconds - end the film with another mode "
+              "then. Not for the first scene.",
     "text": '- "text": by your words alone, nothing shown to the video model.',
 }  # fmt: skip
 # (52.6) asked only of a film whose video model films with sound
@@ -643,7 +650,7 @@ the scene asks for no such change.
 blank or noise.
 - "colours": the colours or the light drift from where the take began - it greys, darkens or burns out.
 - "scene": the take shows something other than the scene asked for - an action the prompt does not have, or one \
-it has is missing.
+it has is missing{next}.
 Grain, a slight flicker, a soft frame stay: a take filmed anew costs minutes. But a fault is not accepted because \
 the rest of the take is good.
 
@@ -653,12 +660,19 @@ by how near it is to a good one.
 
 When you reject, write the prompt anew so that the fault does not come back: {anew} If the prompt asked for two \
 actions, keep the one the scene is about. Name the parts that must keep their number, shape and place, and say that \
-they keep them. {retell}Do not write "static" or "still" in a scene whose subject moves.{cfg}
+they keep them. {retell}Do not write "static" or "still" in a scene whose subject moves.{again}{cfg}
 
 Answer with the JSON object only: {form}"""  # i18n: keep
 LOOK_ANEW = ("English, one paragraph, the same scene. Begin with the motion - who or what moves and how. One action "
              "only.")  # fmt: skip
 LOOK_RETELL = "Do not retell what the first frame shows. "
+# (64.4б; DirectorIssues, problem 1) a part that broke once broke again by a longer prompt about the same motion: the
+# second time the scene asks for less
+LOOK_AGAIN = (" The scene was filmed before, and that take was rejected: {reason} If the same fault is in this take "
+              "too, more words about it will not mend it: ask for less. Let the part that broke rest where it is, as "
+              "the first frame has it, and let the camera or the light do the moving.")  # fmt: skip
+LOOK_NEXT = ("; or the subject has left the frame by the last picture - the next scene goes on from that very frame, "
+             "and needs it there")  # fmt: skip
 LOOK_PHOTO = ", then the product's photo - the last picture"
 LOOK_PRODUCT = {True: "the product is not the one in the photo - another shape or colour, another thing",
                 False: "the product turns into another thing during the take - another shape or colour"}  # fmt: skip
@@ -684,10 +698,11 @@ def cfg_room(model: dict[str, Any], scene: dict[str, Any]) -> tuple[float, float
 
 
 def look_question(scene: dict[str, Any], *, photo: bool, cfg: tuple[float, float, float] | None,
-                  frames: int = LOOK_FRAMES,
-                  room: film_prompts.Words | None = None) -> tuple[str, str, str]:  # fmt: skip
+                  frames: int = LOOK_FRAMES, room: film_prompts.Words | None = None,
+                  goes_on: bool = False) -> tuple[str, str, str]:  # fmt: skip
     """What the look at a filmed scene asks (51.2): (system, prompt, form). `cfg` - `cfg_room`'s; `room` (64.0) - the
-    words of a full prompt, when the video model wants one: the prompt written anew is as full."""
+    words of a full prompt, when the video model wants one: the prompt written anew is as full. (64.4б) `goes_on` - the
+    next scene begins with this take's last frame. A scene rejected before says for what."""
     # (63.8, the live film) told «in the language of what happens in the scene», a model on this computer gave
     # the reason of three rejected takes of four in English: the window's language is named to it, as the
     # listener's is (hearing.TONGUES, 53.16)
@@ -695,9 +710,12 @@ def look_question(scene: dict[str, Any], *, photo: bool, cfg: tuple[float, float
                             tongue=hearing.TONGUES.get(language(), "English"),
                             length=film_prompts.length(room))  # fmt: skip
     said = LOOK_CFG.format(low=cfg[0], high=cfg[1], now=cfg[2]) if cfg else ""
+    before = scene.get("reason") if scene.get("tries") and scene.get("verdict") == "reject" else ""
+    before = before and before.rstrip(" .!") + "."
     system = LOOK_SYSTEM.format(frames=frames, photo=LOOK_PHOTO if photo else "", product=LOOK_PRODUCT[photo],
                                 cfg=said, form=form, anew=film_prompts.anew(room) or LOOK_ANEW,
-                                retell="" if room else LOOK_RETELL)  # fmt: skip
+                                retell="" if room else LOOK_RETELL, next=LOOK_NEXT if goes_on else "",
+                                again=LOOK_AGAIN.format(reason=before) if before else "")  # fmt: skip
     prompt = (f"<scene>\nWhat happens: {scene['words']}\nIt begins {BEGINS[scene['mode']]}.\n"
               f"The prompt it was filmed from: {scene['prompt']}\n</scene>\n"
               f"The pictures: the take's {frames} frames in order" + (", then the product's photo" if photo else "")
@@ -2049,7 +2067,11 @@ class Director:
             photo = await self._photo(found)
             images = [{"media_type": "image/jpeg", "data": base64.b64encode(f).decode("ascii")} for f in frames]
             full = film_prompts.recipe(model).words(scene["mode"])  # (64.0г) as full as the video model wants it
-            system, prompt, form = look_question(scene, photo=bool(photo), cfg=room, frames=len(frames), room=full)
+            after = next((s for s in found["scenes"] if s["n"] == n + 1), None)
+            system, prompt, form = look_question(
+                scene | ({"tries": 0} if only else {}),  # «Проверить сцену» looks at the take it has: none before it
+                photo=bool(photo), cfg=room, frames=len(frames), room=full,
+                goes_on=after is not None and after["mode"] in ("continue", "frames"))  # fmt: skip
             if local and kept:  # its answer comes from the card: the film lets it go for the question
                 self._studio.lend(stop.set)
             # (63.1в) a look alone keeps no card: «Выгрузить» while its director here answers stops it, as a film
