@@ -2145,6 +2145,12 @@ class Director:
                 (tokens, cost, film_id)))  # fmt: skip
 
     async def _shoot(self, found: dict[str, Any], model: dict[str, Any], numbers: list[int]) -> None:
+        """The scenes `numbers` filmed in the background, in order (50.7), each looked at (51.3) and its sound heard
+        (53.14). (64.5в) A director on this computer and the video model take turns on one card: after every scene the
+        one was unloaded and the other loaded - a quarter of a shooting's time, measured. Now it looks at the scenes
+        nothing goes on from all together, once they are filmed; those to be filmed anew are filmed together too, and
+        looked at again. A scene the next one goes on from is looked at there and then, as before: the next begins with
+        its last frame."""
         film_id, error = found["id"], ""
         stop = self._stops[film_id]
         self._keep_card(stop)
@@ -2157,29 +2163,54 @@ class Director:
                  "only": not found["retakes"]}  # (63.1г) the film's look only marks its scenes  # fmt: skip
         hears = {"spent": 0.0, "off": "", "kept": True}  # (53.14) the words on the scenes' own sound
         tells = self._tells()
+        who = found["director"] or await self._db.acall(role_model)
+        together = bool(who) and self._judge.local(who)
+        modes = {s["n"]: s["mode"] for s in found["scenes"]}
+        shot: dict[int, list[str]] = {}  # (63.1а) this shooting's takes of each scene, the scene being at work still
+
+        async def settled(n: int, job: dict[str, Any]) -> None:
+            job = await self._best(film_id, n, job, shot.pop(n))
+            await self._heard_filmed(found, n, job, hears, stop)
+
         try:
-            for n in numbers:
-                if stop.is_set():
-                    break
-                scene = await self._the_scene(film_id, n)
-                looked = {key: scene[key] for key in ("tries", "verdict", "reason")}  # of the take before (Б3)
-                await self._db.acall(lambda conn, n=n: update_scene(conn, film_id, n, tries=0, verdict="", reason="",
-                                                                    proposed=""))  # fmt: skip
-                await self._describe(film_id, model, n, tells, stop, kept=True)  # (64.0в) its first frame is here now
-                shot: list[str] = []  # (63.1а) this shooting's takes of the scene
-                while True:
-                    job, error = await self._take(found, model, n, stop, looked)
-                    looked = None  # a take filmed anew after a look: the look's own words stay
-                    if job is not None:
-                        shot.append(job["id"])
-                        spent, filmed = spent + float(job.get("seconds") or 0), filmed + 1
-                    if job is None or not looks["on"] or not await self._look(found, model, n, job, looks, stop):
+            going = numbers
+            while going and not error and not stop.is_set():
+                later: list[tuple[int, dict[str, Any]]] = []  # (64.5в) filmed, and looked at once the rest is
+                for n in going:
+                    if stop.is_set():
                         break
-                if job is None:  # not filmed, or «Стоп»: the next scene would go on from nothing
-                    await self._best(film_id, n, None, shot)  # of the takes that did come out
-                    break
-                job = await self._best(film_id, n, job, shot)
-                await self._heard_filmed(found, n, job, hears, stop)
+                    looked = None  # a take filmed anew after a look: the look's own words stay
+                    if n not in shot:
+                        scene = await self._the_scene(film_id, n)
+                        looked = {key: scene[key] for key in ("tries", "verdict", "reason")}  # the take before's (Б3)
+                        await self._db.acall(lambda conn, n=n: update_scene(
+                            conn, film_id, n, tries=0, verdict="", reason="", proposed=""))  # fmt: skip
+                        # (64.0в) its first frame is here now
+                        await self._describe(film_id, model, n, tells, stop, kept=True)
+                        shot[n] = []
+                    waits = together and not (n + 1 in numbers and modes.get(n + 1) in ("continue", "frames"))
+                    while True:
+                        job, error = await self._take(found, model, n, stop, looked)
+                        looked = None
+                        if job is not None:
+                            shot[n].append(job["id"])
+                            spent, filmed = spent + float(job.get("seconds") or 0), filmed + 1
+                        if job is None or waits or not looks["on"] or not await self._look(
+                                found, model, n, job, looks, stop):  # fmt: skip
+                            break
+                    if job is None:  # not filmed, or «Стоп»: the next scene would go on from nothing
+                        break
+                    if waits:
+                        later.append((n, job))
+                    else:
+                        await settled(n, job)
+                again = {n for n, job in later if looks["on"] and await self._look(found, model, n, job, looks, stop)}
+                for n, job in later:
+                    if n not in again:
+                        await settled(n, job)
+                going = sorted(again)
+            for n, takes in shot.items():  # stopped, or not filmed: the best of the takes that did come out
+                await self._best(film_id, n, None, takes)
             error = error or looks["off"] or unlooked(looks["missed"], looks["why"]) or undescribed(tells)
             if filmed and not stop.is_set():
                 beside, who = (time.monotonic() - began - spent) / filmed, await self._looker(found)

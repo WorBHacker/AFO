@@ -1529,6 +1529,53 @@ def test_a_director_on_this_computer_thinks_shorter_and_one_silent_look_stops_no
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_director_on_this_computer_looks_at_the_scenes_together(hub, monkeypatch):  # noqa: F811
+    """64.5в: a director on this computer and the video model take turns on one card, and after each scene the one was
+    unloaded for the other - 27 % of a film's shooting, measured. Now the scenes nothing goes on from are looked at
+    together once all are filmed, the rejected ones filmed anew together and looked at again; a scene the next one goes
+    on from is looked at before the next is filmed. A director in the cloud takes no card: it looks after each."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state, video, order = hub.app.state, hub.app.state.visual.video, []
+    scenes = [{"mode": "text", "words": f"Сцена {n}", "prompt": f"scene {n}", "frames": 25} for n in (1, 2, 3)]
+    scenes.append({"mode": "continue", "words": "Сцена 4", "prompt": "scene 4", "frames": 25})
+    yes, no = '{"ok": true, "score": 8}', json.dumps({**NO, "score": 3, "prompt": "scene 2 anew"}, ensure_ascii=False)
+
+    def shot(locality, answers):
+        director_, asked = SeeingCloud(answers), []
+        try:
+            use(hub, OpenAICompatProvider(f"studio-{locality}", director_.url, locality=locality, api_key="k"))
+            film_id = _film_of(hub, scenes, checks=True, director=f"studio-{locality}/eye")
+
+            async def watched(spec, client):
+                order.append((spec["prompt"], len(director_.asked)))  # what is filmed, after how many looks
+                return await video(spec, client)
+
+            monkeypatch.setattr(state.visual, "video", watched)
+            order.clear()
+            hub.portal.call(state.director.shoot, film_id)
+            found = _until(hub, film_id, lambda f: f["status"] == "ready")
+            asked.extend(director_.asked)
+        finally:
+            director_.close()
+        assert [(s["status"], s["verdict"], s["tries"]) for s in found["scenes"]] == [
+            ("done", "ok", 0), ("done", "ok", 1), ("done", "ok", 0), ("done", "ok", 0)], found["error"]  # fmt: skip
+        assert len(asked) == 5 and found["scenes"][1]["prompt"] == "scene 2 anew" and state.card.holder == ""
+        return list(order)
+
+    assert shot("local", [yes, yes, no, yes, yes]) == [
+        ("scene 1", 0), ("scene 2", 0), ("scene 3", 0), ("scene 4", 1), ("scene 2 anew", 4)]  # fmt: skip
+    assert shot("cloud", [yes, no, yes, yes, yes]) == [
+        ("scene 1", 0), ("scene 2", 1), ("scene 2 anew", 2), ("scene 3", 3), ("scene 4", 4)]  # fmt: skip
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_unload_while_the_director_on_this_computer_looks_stops_the_film(hub, monkeypatch):  # noqa: F811
     """The Studio's audit, Б5: for the look of a director's model that runs on this computer the film lets the card
     go - its answer comes from the card. «Выгрузить» pressed in that time found nobody holding the card and nobody to
