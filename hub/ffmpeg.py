@@ -239,6 +239,18 @@ def last_frame(program: Path, source: Path, target: Path) -> None:
              N_("ffmpeg не взял последний кадр: {said}"))  # fmt: skip
 
 
+def cropped(program: Path, picture: bytes, width: int, height: int) -> bytes:
+    """(64.0, blocking) A picture without what a `width` x `height` video has no room for, as a PNG: the engine crops
+    a photo to the video's proportions, evenly from both sides - this is what is left of it."""
+    with tempfile.TemporaryDirectory() as folder:
+        source, target = Path(folder) / "whole.png", Path(folder) / "cropped.png"
+        source.write_bytes(picture)
+        crop = f"crop='min(iw,ih*{width}/{height})':'min(ih,iw*{height}/{width})'"
+        _written(program, ["-i", str(source), "-vf", crop, "-frames:v", "1", "-update", "1", *PNG], target,
+                 N_("ffmpeg не обрезал картинку: {said}"))  # fmt: skip
+        return target.read_bytes()
+
+
 def frames_at(program: Path, source: Path, folder: Path, numbers: list[int], *, small: int = 0) -> list[Path]:
     """The clip's frames with these numbers (from 0) as PNGs in `folder` - 1.png, 2.png... in the clip's order (50.3,
     blocking): a look at a scene - its beginning, middle and end. `small` (51.2) - for a model's look: the longer

@@ -2532,6 +2532,11 @@ class Controller(QObject):
         if getattr(error, "code", None) != "licence":
             return False
         data = getattr(error, "data", None) or {}
+        if data.get("terms"):  # (64.1) it does not forbid such use: it asks something for it - said as it is
+            self._ask(tr("«{name}» — условия лицензии", name=data.get("name") or ""),
+                      tr("{terms} Соблюдать эти условия — за вами.", terms=data["terms"]),
+                      tr("Понимаю, скачать"), lambda yes: again() if yes else None)  # fmt: skip
+            return True
         self._ask(tr("«{name}» — не для коммерческого использования", name=data.get("name") or ""),
                   tr("Лицензия {licence} запрещает коммерческое использование. Модель — только для проб и для себя. "
                      "Ответственность за её использование — на вас.", licence=data.get("licence") or "?"),

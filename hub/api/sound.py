@@ -1,12 +1,13 @@
 """/v1/sound - the sound added to a film (stage 53; hub/sound.py): the engine and its parts. The desktop app's.
 
-GET / - the engine's build and whether it is here, the parts (voice, music, effects: ready, loading - how far,
-missing - its size), the voices; POST /parts/<id> - «Скачать»: the engine the first time, and the part's model, in
-the background; POST /parts/<id>/stop - the download stopped, what came stays; DELETE /parts/<id> - the part's model
-gone from the disk. Event: sound.changed (the same as GET /).
+GET / - the engine's build and whether it is here, the parts (voice, music, effects, listener: ready, loading - how
+far, missing - its size), each with its `models` the same way (64.1), the voices; POST /parts/<id> - «Скачать»: the
+engine the first time, and the model, in the background; POST /parts/<id>/stop - the download stopped, what came
+stays; DELETE /parts/<id> - the model gone from the disk. <id> - a model's, or a part's: its first model then.
+Event: sound.changed (the same as GET /).
 
 («Стабилизация», portion 5) The Studio's «Аудио» - pieces of sound of their own (hub/sound_pieces.py): GET /pieces -
-the latest, the newest first; POST /pieces {kind, words, voice, seconds} - one into the queue; POST
+the latest, the newest first; POST /pieces {kind, words, voice, seconds, model} - one into the queue; POST
 /pieces/<id>/cancel - ✕; DELETE /pieces/<id> - gone for good, its file too; GET /pieces/<id>/file - its WAV. Event:
 sound.piece {piece} - one asked for, going on, done, failed, removed (status «removed»). («Доделки» П11) A piece's
 `waits` - "chat" while it waits for a local chat's answer to end, before the models are unloaded.
@@ -46,6 +47,7 @@ class Piece(BaseModel):
     words: str = Field(min_length=1, max_length=sp.WORDS)
     voice: str = Field(default="", max_length=40)
     seconds: float | None = None
+    model: str = Field(default="", max_length=60)  # (64.1) which model makes it; '' - the first that is here
 
 
 @router.get("/pieces")

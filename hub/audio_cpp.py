@@ -8,13 +8,17 @@ driver - its runtime is a second archive), else the processor's. The Vulkan buil
 a tar.gz with its program at the top (`audiocpp_cli`) - audio.cpp calls its Metal support early, which models work
 on it is seen live (M3.4). The sha256 GitHub gives is checked; the build lies in <app>/tools/audio.cpp/<tag>-<build>.
 
-The models are single GGUF files of audio-cpp/audio.cpp-gguf on Hugging Face, pinned by size and sha256 (`PARTS`):
-the voice (Qwen3-TTS 1.7B Base: it reads by a clip of a voice - nine clips lie beside this module, `VOICE_CLIPS`;
-Russian among its ten languages), music (ACE-Step 1.5 turbo),
-sound effects (MOSS-SoundEffect v2), and the listener (CED small: it says what is heard in a sound - AudioSet's
-527 names; 0.2 s on the processor, the card not needed). Measured on an RTX 5080: 12 s of speech in 3-5 s and
-2.3-3.5 GB of the card (15 s on the processor alone), 20 s of music in 8 s and 9.8 GB, 10 s of a sound effect in
-15 s and 5.4 GB - none of them fits beside a video model, so the hub unloads the models first (hub/sound.py).
+A part (`PARTS`) is made by one of its models (`MODELS`, 64.1): single GGUF files of audio-cpp/audio.cpp-gguf on
+Hugging Face, pinned by size and sha256. The first of a part's is the one it had alone till then: the voice
+(Qwen3-TTS 1.7B Base: it reads by a clip of a voice - nine clips lie beside this module, `VOICE_CLIPS`; Russian among
+its ten languages), music (ACE-Step 1.5 turbo), sound effects (MOSS-SoundEffect v2), and the listener (CED small: it
+says what is heard in a sound - AudioSet's 527 names; 0.2 s on the processor, the card not needed). Measured on an RTX
+5080: 12 s of speech in 3-5 s and 2.3-3.5 GB of the card (15 s on the processor alone), 20 s of music in 8 s and
+9.8 GB, 10 s of a sound effect in 15 s and 5.4 GB - none of them fits beside a video model, so the hub unloads the
+models first (hub/sound.py). The models of 64.1, measured there on 2026-12-13: a line of 5-6 s in 3-4 s and 2-4 GB by
+each of the four voices, each as steady from line to line as the first. MiDashengLM-Gen was tried for the scenes' sounds
+and is not here: four times as fast, but no rain in 22 makings, and nothing above 8 kHz. How each family is asked -
+`speak_args`, `music_args`, `effect_args`: by the engine's own docs/models/*.md and docs/tts.md at `TAG`.
 """
 
 from __future__ import annotations
@@ -58,34 +62,97 @@ ARCHIVES = {
     "cpu": ("bin-windows-x64-cpu-portable",),
     "metal": ("bin-macos-arm64-metal",),
 }
-MODELS = "audio-cpp/audio.cpp-gguf"  # the repository on Hugging Face
+MODELS_REPO = "audio-cpp/audio.cpp-gguf"  # the repository on Hugging Face
 REVISION = "32c1ce1fea57a513eb9386aa62408d47b1cf7ab2"  # as it was on 2026-11-19: the files measured in 53.1
-PARTS: dict[str, dict[str, Any]] = {
-    "voice": {
-        "name": N_("Голос диктора"), "about": N_("Qwen3-TTS 1.7B: читает голосом по образцу, девять голосов"),
+PARTS: dict[str, str] = {
+    "voice": N_("Голос диктора"), "music": N_("Музыка"), "effects": N_("Звуки сцен"), "listener": N_("Слушатель"),
+}  # fmt: skip
+# (64.1) what a licence asks of the person, when it is neither free for any work nor closed to it: said before the
+# download (hf.NotForWork). Stability AI Community License, as the engine's docs/model_licenses.md tells it
+STABILITY = N_("Модель бесплатна, пока ваш доход меньше 1 млн долларов в год. Для рекламы и другой работы Stability AI "
+               "просит зарегистрироваться у них и показать в ролике надпись «Powered by Stability AI».")  # fmt: skip
+# (64.1) the models of each part, the first of a part's - the one it had alone: a film and a piece made by it are named
+# as they always were (hub/director.py: `_piece`). Their names are their authors', not translated
+MODELS: dict[str, dict[str, Any]] = {
+    "qwen3-tts-1.7b": {
+        "part": "voice", "name": "Qwen3-TTS 1.7B", "about": N_("читает голосом по образцу, девять голосов"),
         "path": "Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf",
         "size": 2695186240, "sha256": "92641a8022d521efd79a5db45e952589b3f2b781680f9abfcf26f075d37b86c6",
         "family": "qwen3_tts", "licence": "Apache-2.0",
     },
-    "music": {
-        "name": N_("Музыка"), "about": N_("ACE-Step 1.5 turbo: музыка без слов по описанию"),
+    "voxcpm2": {
+        "part": "voice", "name": "VoxCPM2", "about": N_("те же девять голосов, 30 языков, звук 48 кГц"),
+        "path": "VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
+        "size": 2955007488, "sha256": "8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72",
+        "family": "voxcpm2", "licence": "Apache-2.0",
+    },
+    "cosyvoice3": {
+        "part": "voice", "name": "CosyVoice3", "about": N_("те же девять голосов, девять языков, русский среди них"),
+        "path": "CosyVoice3-GGUF/cosyvoice3-q8_0.gguf",
+        "size": 2257658336, "sha256": "d13bd731ead92d6d514d5749d9b59ea1b3ae735569fa46978250caaf5c983133",
+        "family": "cosyvoice3", "licence": "Apache-2.0",
+    },
+    "qwen3-tts-0.6b": {
+        "part": "voice", "name": "Qwen3-TTS 0.6B", "about": N_("младшая из Qwen: легче и быстрее"),
+        "path": "Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-q8_0.gguf",
+        "size": 1991217728, "sha256": "c7d0e6c9485a25ae1f6a4c0796f0023230a0051c44cbd2bd05d73770f2cce637",
+        "family": "qwen3_tts", "licence": "Apache-2.0",
+    },
+    "ace-step-1.5-turbo": {
+        "part": "music", "name": "ACE-Step 1.5 turbo", "about": N_("музыка без слов по описанию, быстро"),
         "path": "ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-q8_0.gguf",
         "size": 6185468096, "sha256": "1f0015f81c10a1182531e6207c7aeaa060b8cad3470a2f88daa3cb74ed636e63",
         "family": "ace_step", "licence": "MIT",
     },
-    "effects": {
-        "name": N_("Звуки сцен"), "about": N_("MOSS-SoundEffect v2: звук сцены по описанию — для видео без звука"),
+    "ace-step-1.5-base": {
+        "part": "music", "name": "ACE-Step 1.5 base", "about": N_("тех же авторов, 50 шагов вместо 8: делает дольше"),
+        "path": "ACE-Step1.5-GGUF/base/ace-step-1.5-base-q8_0.gguf",
+        "size": 6185466944, "sha256": "2fb7bc3627c79bc99486510619d4264da22d40814edff0415dd3337164336e4a",
+        "family": "ace_step", "licence": "MIT",
+        # its makers' own steps and guidance (the engine's tests/ace_step, `base_*`): turbo has 8 steps and none
+        "args": ("--num-inference-steps", "50", "--guidance-scale", "7.0", "--request-option", "shift=3.0"),
+    },
+    "stable-audio-3-medium": {
+        "part": "music", "name": "Stable Audio 3 Medium", "about": N_("музыка без слов по описанию, звучит иначе"),
+        "path": "Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf",
+        "size": 3582601408, "sha256": "d239eba564bd049b6fc0b103ee51cf179dc1a836ac7904c0d50088c6d45018a3",
+        "family": "stable_audio", "licence": "Stability AI Community", "terms": STABILITY,
+    },
+    "moss-soundeffect-v2": {
+        "part": "effects", "name": "MOSS-SoundEffect v2", "about": N_("звук сцены по описанию — для видео без звука"),
         "path": "MOSS-SoundEffect-v2-GGUF/moss-soundeffect-v2-q8_0.gguf",
         "size": 4001175520, "sha256": "99feab80176e5fdd178aa005fa5e4079f8f6a8c45e576b8c4b48f26981ce63a1",
         "family": "moss_soundeffect", "licence": "Apache-2.0",
     },
-    "listener": {
-        "name": N_("Слушатель"), "about": N_("CED small: узнаёт, что слышно в звуке сцены, — проверка звука"),
+    "stable-audio-3-sfx": {
+        "part": "effects", "name": "Stable Audio 3 Small SFX", "about": N_("короткие звуки по описанию, самая лёгкая"),
+        "path": "Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-q8_0.gguf",
+        "size": 1683576512, "sha256": "bfe435d2c5841868a7025433929ee250e51e491be369a279f341221539c71841",
+        "family": "stable_audio", "licence": "Stability AI Community", "terms": STABILITY,
+    },
+    "ced-small": {
+        "part": "listener", "name": "CED small", "about": N_("узнаёт, что слышно в звуке сцены, — проверка звука"),
         "path": "CED-GGUF/ced-small-f32.gguf",
         "size": 86607904, "sha256": "82c3c1535552717a76d9a9ea934c7dd9f2f0f801bba7cbf24631b06db53f8e12",
         "family": "ced", "licence": "Apache-2.0",
     },
 }  # fmt: skip
+
+
+def models_of(part: str) -> list[str]:
+    """(64.1) The ids of a part's models, the first - the one it had alone."""
+    return [model for model, spec in MODELS.items() if spec["part"] == part]
+
+
+def first_of(part: str) -> str:
+    return models_of(part)[0]
+
+
+def model_named(name: str) -> str | None:
+    """(64.1) A model by its id - or by a part's: that part's first; None - neither."""
+    return name if name in MODELS else first_of(name) if name in PARTS else None
+
+
 # The narrator's voices. Each is a clip beside this module (voices/<id>.wav, 7-12 s of Russian, 24 kHz mono): the
 # model reads a line by the clip's voice. (53.8, the user's ear: «говорят несколько голосов») The model with the
 # voices built in (CustomVoice) did not hold a voice from one short Russian line to the next - a man's «ryan» came
@@ -198,22 +265,22 @@ def install(found: dict[str, Any], into: Path, cancel: threading.Event,
     return target / program_of(found["build"])
 
 
-def model_file(models: Path, part: str) -> Path:
-    """Where a part's model lies: <models>/audio/<its file>."""
-    return models / "audio" / PARTS[part]["path"].rsplit("/", 1)[1]
+def model_file(models: Path, model: str) -> Path:
+    """Where a model lies: <models>/audio/<its file>."""
+    return models / "audio" / MODELS[model]["path"].rsplit("/", 1)[1]
 
 
-def has(models: Path, part: str) -> bool:
-    path = model_file(models, part)
-    return path.is_file() and path.stat().st_size == PARTS[part]["size"]
+def has(models: Path, model: str) -> bool:
+    path = model_file(models, model)
+    return path.is_file() and path.stat().st_size == MODELS[model]["size"]
 
 
-def fetch_model(models: Path, part: str, cancel: threading.Event, report: Callable[[int], None],
+def fetch_model(models: Path, model: str, cancel: threading.Event, report: Callable[[int], None],
                 progress: hf.Progress | None = None) -> Path:  # fmt: skip
-    """A part's model downloaded whole, its sha256 checked (blocking)."""
-    spec, target = PARTS[part], model_file(models, part)
+    """A model downloaded whole, its sha256 checked (blocking)."""
+    spec, target = MODELS[model], model_file(models, model)
     target.parent.mkdir(parents=True, exist_ok=True)
-    hf.download(hf.file_url(MODELS, spec["path"], REVISION), target, size=spec["size"], sha256=spec["sha256"],
+    hf.download(hf.file_url(MODELS_REPO, spec["path"], REVISION), target, size=spec["size"], sha256=spec["sha256"],
                 token=None, report=report, cancel=cancel, progress=progress)  # fmt: skip
     return target
 
@@ -290,8 +357,8 @@ def hear(program: Path, args: list[str], cancel: threading.Event, *,
     raise EngineError(tr("движок звука не сказал, что слышно: {said}", said=" ".join(text.split())[-300:] or code))
 
 
-def _model(models: Path, part: str, backend: str) -> list[str]:
-    return ["--family", PARTS[part]["family"], "--model", str(model_file(models, part)), "--backend", backend]
+def _model(models: Path, model: str, backend: str) -> list[str]:
+    return ["--family", MODELS[model]["family"], "--model", str(model_file(models, model)), "--backend", backend]
 
 
 def language_of(text: str) -> str:
@@ -310,12 +377,18 @@ def say_seconds(text: str) -> float:
     return SAY_LONG[0] * len(text) / SPEECH_CPS + SAY_LONG[1]
 
 
-def speak_args(models: Path, backend: str, *, text: str, voice: str, take: int = 0) -> list[str]:
-    """A line read by a voice's clip - a WAV of 24 kHz, mono. The clip gives the voice alone (its words are not
-    the model's business: `x_vector_only_mode`); `take` - which reading it is: another seed."""
+def speak_args(models: Path, backend: str, *, text: str, voice: str, take: int = 0,
+               model: str) -> list[str]:  # fmt: skip
+    """A line read by a voice's clip - a WAV, mono. The clip gives the voice alone (its words are not the model's
+    business: Qwen3-TTS's `x_vector_only_mode`; CosyVoice3's `cross_lingual`, the one template that asks for no
+    transcript); `take` - which reading it is: another seed. VoxCPM2 and CosyVoice3 tell the language by the text,
+    and end a reading that does not end by the text's own length."""
+    read = ["--task", "tts", *_model(models, model, backend), "--text", text, "--voice-ref", str(voice_clip(voice))]
+    if (family := MODELS[model]["family"]) != "qwen3_tts":
+        way = ["--request-option", "template_name=cross_lingual"] if family == "cosyvoice3" else []
+        return [*read, *way, "--request-option", f"seed={SEED + take}"]
     named = language_of(text)
-    return ["--task", "tts", *_model(models, "voice", backend), "--text", text, "--voice-ref",
-            str(voice_clip(voice)), "--request-option", "x_vector_only_mode=true",
+    return [*read, "--request-option", "x_vector_only_mode=true",
             *(["--language", named] if named else []), "--seed", str(SEED + take), "--max-tokens",
             str(math.ceil(CODEC_HZ * say_seconds(text)))]  # fmt: skip
 
@@ -428,27 +501,37 @@ def cut_to(path: Path, seconds: float, fade: float) -> None:
     os.replace(part, path)
 
 
-def music_args(models: Path, backend: str, *, words: str, seconds: float, take: int = 0) -> list[str]:
-    """Music without words by its description - a WAV of 48 kHz, stereo. `take` (portion 5: the Studio's «Аудио») -
-    which making of it this is: another seed, another piece."""
+def music_over(model: str) -> tuple[float, ...]:
+    """How much longer than the film its music is asked for, try after try: Stable Audio composes a piece to the length
+    it is given, its end with it - asked as long as the film first; ACE-Step ends by itself sooner (MUSIC_OVER)."""
+    return (1.0, MUSIC_OVER[0]) if MODELS[model]["family"] == "stable_audio" else MUSIC_OVER
+
+
+def music_args(models: Path, backend: str, *, words: str, seconds: float, take: int = 0,
+               model: str) -> list[str]:  # fmt: skip
+    """Music without words by its description - a WAV, stereo. `take` (portion 5: the Studio's «Аудио») - which making
+    of it this is: another seed, another piece."""
     length = min(MUSIC_S[1], max(MUSIC_S[0], seconds))
-    return ["--task", "gen", *_model(models, "music", backend), "--task-route", "text2music", "--text",
-            f"{words.rstrip('. ')}, instrumental, no vocals", "--lyrics", "[instrumental]", "--duration-seconds",
-            f"{length:.1f}", "--seed", str(SEED + take)]  # fmt: skip
+    route = ["--task-route", "text2music"] if MODELS[model]["family"] == "ace_step" else []
+    lyrics = ["--lyrics", "[instrumental]"] if route else []
+    return ["--task", "gen", *_model(models, model, backend), *route, "--text",
+            f"{words.rstrip('. ')}, instrumental, no vocals", *lyrics, "--duration-seconds",
+            f"{length:.1f}", "--seed", str(SEED + take), *MODELS[model].get("args", ())]  # fmt: skip
 
 
-def effect_args(models: Path, backend: str, *, words: str, seconds: float, take: int = 0) -> list[str]:
-    """What is heard, by its description in English - a WAV of 48 kHz, mono, 30 s at most. `take` (53.13) - which
-    making of it this is: another seed, another sound."""
+def effect_args(models: Path, backend: str, *, words: str, seconds: float, take: int = 0,
+                model: str) -> list[str]:  # fmt: skip
+    """What is heard, by its description in English - a WAV, 30 s at most. `take` (53.13) - which making of it this is:
+    another seed, another sound."""
     length = min(EFFECT_S[1], max(EFFECT_S[0], seconds))
-    return ["--task", "gen", *_model(models, "effects", backend), "--text", words, "--request-option",
+    return ["--task", "gen", *_model(models, model, backend), "--text", words, "--request-option",
             f"duration_sec={length:.1f}", "--request-option", f"seed={SEED + take}"]  # fmt: skip
 
 
 def listen_args(models: Path, *, audio: Path) -> list[str]:
     """What is heard in a sound file (a WAV) - on the processor, whatever the build: it takes a fifth of a second
     there (53.10), and the card is someone else's meanwhile."""
-    return ["--task", "cls", *_model(models, "listener", "cpu"), "--audio", str(audio), "--threads",
+    return ["--task", "cls", *_model(models, "ced-small", "cpu"), "--audio", str(audio), "--threads",
             str(min(8, os.cpu_count() or 4)), "--request-option", f"top_k={HEARD}"]  # fmt: skip
 
 

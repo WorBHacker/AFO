@@ -45,8 +45,9 @@ ARCHIVES = {
         [audio_cpp.PROGRAM, "ggml-cuda.dll", "model_specs/qwen3_tts.json", "LICENSE"]),
     f"audio-{audio_cpp.TAG}-{audio_cpp.ARCHIVES[BUILD][1]}.zip": archive(["cudart64_13.dll", "cublas64_13.dll"]),
 }  # fmt: skip
-MODELS = {part: (part.encode() + b"-gguf-") * 4000 for part in audio_cpp.PARTS}  # a few tens of kilobytes each
-MODELS["effects"] *= 64  # three megabytes: comes in several of the hub's chunks, to be stopped on the way
+MODELS = {m: (m.encode() + b"-gguf-") * 4000 for m in audio_cpp.MODELS}  # a few tens of kilobytes each
+VOICE, MUSIC, EFFECTS, LISTENER = (audio_cpp.first_of(p) for p in ("voice", "music", "effects", "listener"))
+MODELS[EFFECTS] *= 64  # three megabytes: comes in several of the hub's chunks, to be stopped on the way
 
 
 class FakeSources(BaseHTTPRequestHandler):
@@ -55,7 +56,7 @@ class FakeSources(BaseHTTPRequestHandler):
     port = 0
     slow = 0.0  # seconds a chunk of a model's file
     late = 0.0  # seconds before an archive of the engine begins to come
-    corrupt: ClassVar[set] = set()  # the parts whose file comes with a wrong byte
+    corrupt: ClassVar[set] = set()  # the models whose file comes with a wrong byte
     asked: ClassVar[list] = []
 
     def log_message(self, *args):
@@ -91,10 +92,10 @@ class FakeSources(BaseHTTPRequestHandler):
             return self._send({"tag_name": audio_cpp.TAG, "assets": assets})
         if self.path.startswith("/download/") and (name := self.path.removeprefix("/download/")) in ARCHIVES:
             return self._send(ARCHIVES[name], "application/zip")
-        for part, spec in audio_cpp.PARTS.items():
-            if self.path == f"/{audio_cpp.MODELS}/resolve/{audio_cpp.REVISION}/{spec['path']}":
-                data = MODELS[part]
-                if part in self.corrupt:
+        for model, spec in audio_cpp.MODELS.items():
+            if self.path == f"/{audio_cpp.MODELS_REPO}/resolve/{audio_cpp.REVISION}/{spec['path']}":
+                data = MODELS[model]
+                if model in self.corrupt:
                     data = b"X" + data[1:]
                 first = int((self.headers.get("Range") or "bytes=0-").removeprefix("bytes=").split("-")[0])
                 return self._send(data[first:], "application/octet-stream", 206 if first else 200, first, len(data))
@@ -112,9 +113,9 @@ def stand(hub, monkeypatch, tmp_path):  # noqa: F811
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv(hf.BASE_ENV, f"http://127.0.0.1:{server.server_port}")
-    for part, data in MODELS.items():
-        monkeypatch.setitem(audio_cpp.PARTS, part, {**audio_cpp.PARTS[part], "size": len(data),
-                                                    "sha256": hashlib.sha256(data).hexdigest()})  # fmt: skip
+    for model, data in MODELS.items():
+        monkeypatch.setitem(audio_cpp.MODELS, model, {**audio_cpp.MODELS[model], "size": len(data),
+                                                      "sha256": hashlib.sha256(data).hexdigest()})  # fmt: skip
     monkeypatch.setattr(audio_cpp, "command", lambda _program: [sys.executable, str(CLI)])
     clips = tmp_path / "voices"  # the voices' clips: the stand-in's own voice, a tone of 220 Hz
     clips.mkdir()
@@ -161,6 +162,108 @@ def install(hub, *names):  # noqa: F811
         assert wait_part(hub, name, "ready", "missing")["state"] == "ready", name
 
 
+def install_one(hub, model):  # noqa: F811
+    """(64.1) One model of a part's, by its id, fetched and here."""
+    assert hub.post(f"/v1/sound/parts/{model}").status_code == 200
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        found = next(m for p in hub.get("/v1/sound").json()["parts"] for m in p["models"] if m["id"] == model)
+        if found["state"] != "loading":
+            assert found["state"] == "ready", found
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"{model} is still on its way")
+
+
+def test_each_sound_model_is_asked_in_its_own_way_and_the_first_of_a_part_as_it_always_was(tmp_path):
+    """64.1: a part of sound had one model, and its command was the part's. Now each family is asked by the engine's own
+    docs - and the first of a part's gets, word for word, the command it had: a film joined before is not made
+    anew."""
+    a, clip = audio_cpp, str(audio_cpp.voice_clip("ryan"))
+    at = lambda model: ["--model", str(tmp_path / "audio" / a.MODELS[model]["path"].rsplit("/", 1)[1]),  # noqa: E731
+                        "--backend", "cuda"]  # fmt: skip
+    line = {"text": "Привет", "voice": "ryan", "take": 2}
+    assert a.speak_args(tmp_path, "cuda", **line, model=VOICE) == [
+        "--task", "tts", "--family", "qwen3_tts", *at(VOICE), "--text", "Привет", "--voice-ref", clip,
+        "--request-option", "x_vector_only_mode=true", "--language", "Russian", "--seed", "9",
+        "--max-tokens", "38"]  # fmt: skip
+    assert a.speak_args(tmp_path, "cuda", **line, model="qwen3-tts-0.6b")[4:6] == at("qwen3-tts-0.6b")[:2]
+    assert a.speak_args(tmp_path, "cuda", **line, model="voxcpm2") == [
+        "--task", "tts", "--family", "voxcpm2", *at("voxcpm2"), "--text", "Привет", "--voice-ref", clip,
+        "--request-option", "seed=9"]  # fmt: skip
+    cosy = a.speak_args(tmp_path, "cuda", **line, model="cosyvoice3")
+    assert cosy[-4:] == ["--request-option", "template_name=cross_lingual", "--request-option", "seed=9"]
+    assert "x_vector_only_mode=true" not in cosy and "--language" not in cosy
+
+    tune = {"words": "calm piano. ", "seconds": 20.0, "take": 1}
+    turbo = ["--task", "gen", "--family", "ace_step", *at(MUSIC), "--task-route", "text2music", "--text",
+             "calm piano, instrumental, no vocals", "--lyrics", "[instrumental]", "--duration-seconds", "20.0",
+             "--seed", "8"]  # fmt: skip
+    assert a.music_args(tmp_path, "cuda", **tune, model=MUSIC) == turbo
+    base = a.music_args(tmp_path, "cuda", **tune, model="ace-step-1.5-base")
+    assert base[:4] == turbo[:4] and base[-6:] == [
+        "--num-inference-steps", "50", "--guidance-scale", "7.0", "--request-option", "shift=3.0"]  # fmt: skip
+    stable = a.music_args(tmp_path, "cuda", **tune, model="stable-audio-3-medium")
+    assert "--task-route" not in stable and "--lyrics" not in stable and stable[-4:] == [
+        "--duration-seconds", "20.0", "--seed", "8"]  # fmt: skip
+    assert a.music_over(MUSIC) == a.MUSIC_OVER and a.music_over("stable-audio-3-medium")[0] == 1.0
+
+    rain = {"words": "rain on a roof", "seconds": 3.0, "take": 0}
+    assert a.effect_args(tmp_path, "cuda", **rain, model=EFFECTS) == [
+        "--task", "gen", "--family", "moss_soundeffect", *at(EFFECTS), "--text", "rain on a roof",
+        "--request-option", "duration_sec=3.0", "--request-option", "seed=7"]  # fmt: skip
+    # each part's models are whole, and the first ones are those that were there alone
+    assert {m: s["part"] for m, s in a.MODELS.items() if a.first_of(s["part"]) == m} == {
+        "qwen3-tts-1.7b": "voice", "ace-step-1.5-turbo": "music", "moss-soundeffect-v2": "effects",
+        "ced-small": "listener"}  # fmt: skip
+    assert len({s["path"].rsplit("/", 1)[1] for s in a.MODELS.values()}) == len(a.MODELS)  # no file of two models
+
+
+def test_the_models_of_a_part_are_fetched_chosen_and_removed_one_by_one(stand):
+    """64.1 (the user's word of 2026-12-12: «можно было выбрать модель для всего от звука до видео»): each part of sound
+    has models, each with its own «Скачать», «Стоп» and «Удалить»; any one of them makes the part ready. A piece of
+    «Аудио» is made by the model named, or by one that is here; the model a piece waits for is not removed, the others
+    are. A licence that asks something of who earns by the model is said as it is - not that it forbids it. Before:
+    one model a part, the others were not known."""
+    hub = stand  # noqa: F811
+    was = part(hub.get("/v1/sound").json(), "voice")
+    assert [m["id"] for m in was["models"]] == [VOICE, "voxcpm2", "cosyvoice3", "qwen3-tts-0.6b"]
+    assert all(m["state"] == "missing" for m in was["models"]) and was["model"] == VOICE
+
+    assert hub.post("/v1/sound/parts/voxcpm2").status_code == 200
+    now = wait_part(hub, "voice", "ready")
+    assert now["model"] == "voxcpm2" and now["about"].startswith("VoxCPM2")
+    assert [m["state"] for m in now["models"]] == ["missing", "ready", "missing", "missing"]
+
+    refused = hub.post("/v1/sound/parts/stable-audio-3-sfx").json()["detail"]
+    assert refused["code"] == "licence" and "1 млн" in refused["terms"] and "запрещает" not in refused["message"]
+    assert hub.post("/v1/sound/parts/stable-audio-3-sfx", json={"licence_ok": True}).status_code == 200
+    assert wait_part(hub, "effects", "ready")["model"] == "stable-audio-3-sfx"
+
+    said = {"kind": "voice", "words": "Привет", "voice": "ryan"}
+    made = hub.post("/v1/sound/pieces", json=said).json()["piece"]  # none named: the one that is here
+    assert made["model"] == "voxcpm2" and _piece(hub, made["id"], "done", "failed")["status"] == "done"
+    assert hub.asked()[-1]["family"] == "voxcpm2" and "seed=7" in hub.asked()[-1]["args"]
+    none = hub.post("/v1/sound/pieces", json=said | {"model": VOICE})
+    assert none.status_code == 422 and "Qwen3-TTS 1.7B" in none.json()["detail"]  # named, and not here
+    assert hub.post("/v1/sound/pieces", json=said | {"model": EFFECTS}).status_code == 422  # not a voice's
+
+    install(hub, "voice")  # the part's first: both are here now
+    named = hub.post("/v1/sound/pieces", json=said | {"model": "voxcpm2"}).json()["piece"]
+    assert _piece(hub, named["id"], "done", "failed")["status"] == "done" and hub.asked()[-1]["family"] == "voxcpm2"
+    first = hub.post("/v1/sound/pieces", json=said).json()["piece"]
+    assert first["model"] == VOICE and _piece(hub, first["id"], "done", "failed")["status"] == "done"
+
+    hub.app.state.db.call(lambda conn: conn.execute(
+        "INSERT INTO sound_pieces (id, kind, words, status, model) VALUES ('waits', 'voice', 'x', 'queued', "
+        "'voxcpm2')"))  # fmt: skip
+    assert hub.delete("/v1/sound/parts/voxcpm2").status_code == 409  # a piece waits for it
+    left = hub.delete(f"/v1/sound/parts/{VOICE}")  # not for this one
+    assert left.status_code == 200 and part(left.json(), "voice")["model"] == "voxcpm2"
+    hub.app.state.db.call(lambda conn: conn.execute("DELETE FROM sound_pieces WHERE id = 'waits'"))
+    assert part(hub.delete("/v1/sound/parts/voxcpm2").json(), "voice")["state"] == "missing"
+
+
 def test_a_sound_part_comes_with_the_engine_and_a_piece_is_made_holding_the_card(stand, tmp_path, monkeypatch):
     """53.2: «Скачать» fetches the engine's build for this computer (the sha256 GitHub gives checked, its archives
     not kept) and the part's model (pinned by size and sha256); the window is told as it goes. A piece is made by
@@ -171,7 +274,8 @@ def test_a_sound_part_comes_with_the_engine_and_a_piece_is_made_holding_the_card
     was = hub.get("/v1/sound").json()
     assert was["engine"] == {"tag": audio_cpp.TAG, "build": BUILD, "ready": False}
     assert [(p["id"], p["state"], p["size"]) for p in was["parts"]] == [
-        (name, "missing", len(MODELS[name])) for name in ("voice", "music", "effects", "listener")]  # fmt: skip
+        (name, "missing", len(MODELS[audio_cpp.first_of(name)]))
+        for name in ("voice", "music", "effects", "listener")]  # fmt: skip
     assert [v["id"] for v in was["voices"]][:2] == ["ryan", "aiden"] and len(was["voices"]) == 9
     assert hub.post("/v1/sound/parts/drums").status_code == 404
 
@@ -182,7 +286,7 @@ def test_a_sound_part_comes_with_the_engine_and_a_piece_is_made_holding_the_card
     assert program is not None and (program.parent / "cudart64_13.dll").is_file()
     assert (program.parent / "model_specs" / "qwen3_tts.json").is_file()
     assert not (service.tools / "downloads" / "audio.cpp").exists()
-    assert audio_cpp.model_file(service.models, "voice").read_bytes() == MODELS["voice"]
+    assert audio_cpp.model_file(service.models, VOICE).read_bytes() == MODELS[VOICE]
     told = [payload for kind, payload in hub.seen if kind == "sound.changed"]
     assert any(part(p, "voice")["state"] == "loading" for p in told) and part(told[-1], "voice")["state"] == "ready"
 
@@ -205,7 +309,7 @@ def test_a_sound_part_comes_with_the_engine_and_a_piece_is_made_holding_the_card
     assert (asked["family"], asked["text"], asked["voice"], asked["language"], asked["backend"]) == (
         "qwen3_tts", "Привет, это диктор «АФО»", "serena", "Russian", "cuda")  # fmt: skip
     assert (asked["alone"], asked["seed"]) == ("true", "7")  # by the voice's clip, its voice alone; the first take
-    assert Path(asked["model"]) == audio_cpp.model_file(service.models, "voice")
+    assert Path(asked["model"]) == audio_cpp.model_file(service.models, VOICE)
     assert Path(asked["cwd"]) == program.parent  # the program's own folder: its model_specs lie there
     assert sound.seconds_of(target) == pytest.approx(len("Привет, это диктор «АФО»") / 12, abs=0.01)
     assert [p.name for p in tmp_path.glob("line*")] == ["line.wav"]
@@ -361,11 +465,11 @@ def test_a_sound_part_whose_licence_forbids_commercial_use_is_fetched_only_with_
     «Скачать» refused before the engine or the model is fetched, 409 with the code the window asks by; with
     «Понимаю, скачать» (`licence_ok`) - fetched as any other."""
     hub = stand  # noqa: F811
-    monkeypatch.setitem(audio_cpp.PARTS, "listener", audio_cpp.PARTS["listener"] | {"licence": "CC-BY-NC-4.0"})
+    monkeypatch.setitem(audio_cpp.MODELS, LISTENER, audio_cpp.MODELS[LISTENER] | {"licence": "CC-BY-NC-4.0"})
     refused = hub.post("/v1/sound/parts/listener")
     assert refused.status_code == 409
     detail = refused.json()["detail"]
-    assert (detail["code"], detail["name"], detail["licence"]) == ("licence", "Слушатель", "CC-BY-NC-4.0")
+    assert (detail["code"], detail["name"], detail["licence"]) == ("licence", "Слушатель — CED small", "CC-BY-NC-4.0")
     assert not FakeSources.asked and part(hub.get("/v1/sound").json(), "listener")["state"] == "missing"
     assert hub.post("/v1/sound/parts/listener", json={"licence_ok": True}).status_code == 200
     assert wait_part(hub, "listener", "ready", "missing")["state"] == "ready"
@@ -462,9 +566,9 @@ def test_the_listener_says_what_is_heard_in_a_sound_without_the_card(stand, tmp_
     assert missing.value.status == 422 and hub.asked() == []
 
     found = part(hub.get("/v1/sound").json(), "listener")
-    assert (found["state"], found["size"], found["licence"]) == ("missing", len(MODELS["listener"]), "Apache-2.0")
+    assert (found["state"], found["size"], found["licence"]) == ("missing", len(MODELS[LISTENER]), "Apache-2.0")
     install(hub, "listener")
-    assert audio_cpp.model_file(service.models, "listener").read_bytes() == MODELS["listener"]
+    assert audio_cpp.model_file(service.models, LISTENER).read_bytes() == MODELS[LISTENER]
 
     async def behind_the_studio():  # the card is the Studio's: the listener does not wait for it
         await card.take("studio", chats=True)
@@ -479,7 +583,7 @@ def test_the_listener_says_what_is_heard_in_a_sound_without_the_card(stand, tmp_
     assert FakeDrawSwap.unloaded == []  # the models llama-swap holds stay where they are
     asked = hub.asked()[-1]
     assert (asked["family"], asked["task"], asked["backend"], asked["top"]) == ("ced", "cls", "cpu", "8")
-    assert Path(asked["audio"]) == dog and Path(asked["model"]) == audio_cpp.model_file(service.models, "listener")
+    assert Path(asked["audio"]) == dog and Path(asked["model"]) == audio_cpp.model_file(service.models, LISTENER)
 
     monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")
     began = time.monotonic()
@@ -548,7 +652,7 @@ def test_the_listener_is_not_removed_while_it_listens(stand, tmp_path, monkeypat
         refused = hub.delete("/v1/sound/parts/listener")
         assert refused.status_code == 409, refused.text  # the old code: 200, the model gone from under the program
         assert "звук сейчас делается" in refused.json()["detail"]
-        assert audio_cpp.model_file(service.models, "listener").is_file()
+        assert audio_cpp.model_file(service.models, LISTENER).is_file()
     finally:
         hub.portal.call(stop.set)
         with pytest.raises(sound.SoundError):
@@ -562,10 +666,10 @@ def test_a_part_broken_on_the_way_stopped_and_removed(stand):
     goes on from there; «Удалить» takes the model's file away, the engine stays."""
     hub = stand  # noqa: F811
     service = hub.app.state.sound
-    FakeSources.corrupt = {"effects"}
+    FakeSources.corrupt = {EFFECTS}
     hub.post("/v1/sound/parts/effects")
     broken = wait_part(hub, "effects", "missing")
-    assert "sha256" in broken["error"] and not audio_cpp.model_file(service.models, "effects").exists()
+    assert "sha256" in broken["error"] and not audio_cpp.model_file(service.models, EFFECTS).exists()
     assert hub.get("/v1/sound").json()["engine"]["ready"]  # the engine came whole
 
     FakeSources.corrupt, FakeSources.slow = set(), 0.2
@@ -574,13 +678,13 @@ def test_a_part_broken_on_the_way_stopped_and_removed(stand):
     while part(hub.get("/v1/sound").json(), "effects")["got"] == 0 and time.monotonic() < deadline:
         time.sleep(0.05)
     stopped = part(hub.post("/v1/sound/parts/effects/stop").json(), "effects")
-    left = audio_cpp.model_file(service.models, "effects")
+    left = audio_cpp.model_file(service.models, EFFECTS)
     assert stopped["state"] == "missing" and stopped["error"] == ""
-    assert 0 < left.with_name(left.name + ".part").stat().st_size < len(MODELS["effects"])
+    assert 0 < left.with_name(left.name + ".part").stat().st_size < len(MODELS[EFFECTS])
 
     FakeSources.slow, FakeSources.asked = 0.0, []
     install(hub, "effects")
-    assert left.read_bytes() == MODELS["effects"]
+    assert left.read_bytes() == MODELS[EFFECTS]
     removed = hub.delete("/v1/sound/parts/effects").json()
     assert part(removed, "effects")["state"] == "missing" and removed["engine"]["ready"] and not left.exists()
 
@@ -606,7 +710,7 @@ def test_the_stop_of_a_part_that_waits_for_the_engine_answers_at_once(stand):
     assert part(hub.get("/v1/sound").json(), "voice")["state"] == "loading"  # the other goes on
     FakeSources.late = 0.0
     assert wait_part(hub, "voice", "ready", "missing")["state"] == "ready"
-    assert not [p for p in FakeSources.asked if p.endswith(audio_cpp.PARTS["music"]["path"])]
+    assert not [p for p in FakeSources.asked if p.endswith(audio_cpp.MODELS[MUSIC]["path"])]
 
 
 def test_download_pressed_twice_at_once_is_one_download(stand):
@@ -622,9 +726,9 @@ def test_download_pressed_twice_at_once_is_one_download(stand):
 
     hub.portal.call(twice)
     assert wait_part(hub, "effects", "ready", "missing")["state"] == "ready"
-    asked = [p for p in FakeSources.asked if p.endswith(audio_cpp.PARTS["effects"]["path"])]
+    asked = [p for p in FakeSources.asked if p.endswith(audio_cpp.MODELS[EFFECTS]["path"])]
     assert len(asked) == 1, asked  # the old code: 2
-    assert audio_cpp.model_file(service.models, "effects").read_bytes() == MODELS["effects"]
+    assert audio_cpp.model_file(service.models, EFFECTS).read_bytes() == MODELS[EFFECTS]
 
 
 BOARD = {"scenes": [
@@ -858,6 +962,57 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
         assert "one sentence: the genre" in asked and "one sentence: the genre" not in json.dumps(cloud.asked[1])
     finally:
         cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_sound_is_made_by_the_models_chosen_for_it(stand, monkeypatch, tmp_path):
+    """64.1: the narrator's voice, the music and the scenes' sounds of a film are each made by the model the person
+    chose, or by the one «Авто» took for this film - the same at the next join, whatever is put on the computer
+    since. Another model: the joined file is forgotten, the scenes stay, and that part's pieces alone are made anew;
+    the model's name is in the piece's, but the first of a part's - a film joined before keeps its pieces. A model
+    chosen and not here is refused in words before anything begins. Before: the file of a piece did not say what had
+    made it - another model, and the film would have got the old sound."""
+    from app.hub_client import HubError
+
+    with filmed(stand, monkeypatch, tmp_path, BOARD, "voice", "music", "effects", voice="ryan",
+                music="made", music_words="calm piano") as s:  # fmt: skip
+        hub, client, film_id = s.hub, s.client, s.film
+        one = s.join()
+        assert one["error"] == "" and one["file"], one["error"]
+        assert {p: one["chosen"][p]["model"] for p in ("voice", "music", "effects")} == {
+            "voice": VOICE, "music": MUSIC, "effects": EFFECTS}  # fmt: skip
+        assert {p: one[f"{p}_model"] for p in ("voice", "music", "effects")} == dict.fromkeys(
+            ("voice", "music", "effects"), "")  # fmt: skip
+        # the first model's line is named as it was before there was a choice
+        key = hashlib.sha256(repr(("clip", "ryan", "Дождь не страшен.")).encode()).hexdigest()[:10]
+        assert list(s.media.glob(f"*/film-{film_id}-say-{key}.wav"))
+
+        with pytest.raises(HubError, match="нет такой модели звука"):
+            client.update_film(film_id, {"voice_model": MUSIC})
+        same = client.update_film(film_id, {"voice_model": VOICE})["film"]  # the one «Авто» took, by its name
+        assert same["file"] == one["file"] and same["voice_model"] == VOICE
+        other = client.update_film(film_id, {"voice_model": "voxcpm2"})["film"]
+        assert other["file"] == "" and [x["status"] for x in other["scenes"]] == ["done"] * 3
+        with pytest.raises(HubError, match=r"VoxCPM2.*не установлена"):
+            client.join_film(film_id)
+
+        install_one(hub, "voxcpm2")
+        since = len(hub.asked())
+        two = s.join()
+        assert two["error"] == "" and two["file"]
+        assert [a["family"] for a in hub.asked()[since:]] == ["voxcpm2"] * 2  # the lines alone, anew
+
+        client.update_film(film_id, {"voice_model": ""})  # «Авто» again: the model it took, though both are here
+        since = len(hub.asked())
+        three = s.join()
+        assert three["error"] == "" and {a["family"] for a in hub.asked()[since:]} == {"qwen3_tts"}
+
+        install_one(hub, "ace-step-1.5-base")
+        client.update_film(film_id, {"music_model": "ace-step-1.5-base"})
+        since = len(hub.asked())
+        assert s.join()["error"] == ""
+        made = hub.asked()[since:]
+        assert {a["family"] for a in made} == {"ace_step"} and all("shift=3.0" in a["args"] for a in made)
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
