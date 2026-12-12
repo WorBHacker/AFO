@@ -28,7 +28,7 @@ import time
 import wave
 
 TONES = {"qwen3_tts": 220.0, "ace_step": 660.0, "moss_soundeffect": 1760.0,
-         "voxcpm2": 220.0, "cosyvoice3": 220.0, "midashenglm_gen": 1760.0}  # fmt: skip  # (64.1) the other models'
+         "voxcpm2": 220.0, "cosyvoice3": 220.0}  # fmt: skip  # (64.1) the other models'
 VOICES = ("qwen3_tts", "voxcpm2", "cosyvoice3")
 HEARD = {220.0: [("Speech", 0.9), ("Narration, monologue", 0.4)], 440.0: [("Dog", 0.82), ("Bark", 0.65)],
          660.0: [("Music", 0.8), ("Piano", 0.3)], 1760.0: [("Rain", 0.64), ("Rain on surface", 0.5)]}  # fmt: skip

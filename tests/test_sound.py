@@ -212,9 +212,6 @@ def test_each_sound_model_is_asked_in_its_own_way_and_the_first_of_a_part_as_it_
     assert a.effect_args(tmp_path, "cuda", **rain, model=EFFECTS) == [
         "--task", "gen", "--family", "moss_soundeffect", *at(EFFECTS), "--text", "rain on a roof",
         "--request-option", "duration_sec=3.0", "--request-option", "seed=7"]  # fmt: skip
-    dasheng = a.effect_args(tmp_path, "cuda", **rain, model="midashenglm-gen")
-    said = dasheng[dasheng.index("--text") + 1]
-    assert "<|sfx|> rain on a roof" in said and "<|speech|> <|unknown|>" in said and "<|music|> <|unknown|>" in said
     # each part's models are whole, and the first ones are those that were there alone
     assert {m: s["part"] for m, s in a.MODELS.items() if a.first_of(s["part"]) == m} == {
         "qwen3-tts-1.7b": "voice", "ace-step-1.5-turbo": "music", "moss-soundeffect-v2": "effects",

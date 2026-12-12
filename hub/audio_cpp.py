@@ -15,8 +15,10 @@ its ten languages), music (ACE-Step 1.5 turbo), sound effects (MOSS-SoundEffect 
 says what is heard in a sound - AudioSet's 527 names; 0.2 s on the processor, the card not needed). Measured on an RTX
 5080: 12 s of speech in 3-5 s and 2.3-3.5 GB of the card (15 s on the processor alone), 20 s of music in 8 s and
 9.8 GB, 10 s of a sound effect in 15 s and 5.4 GB - none of them fits beside a video model, so the hub unloads the
-models first (hub/sound.py). How each family is asked - `speak_args`, `music_args`, `effect_args`: by the engine's own
-docs/models/*.md and docs/tts.md at `TAG`.
+models first (hub/sound.py). The models of 64.1, measured there on 2026-12-13: a line of 5-6 s in 3-4 s and 2-4 GB by
+each of the four voices, each as steady from line to line as the first. MiDashengLM-Gen was tried for the scenes' sounds
+and is not here: four times as fast, but no rain in 22 makings, and nothing above 8 kHz. How each family is asked -
+`speak_args`, `music_args`, `effect_args`: by the engine's own docs/models/*.md and docs/tts.md at `TAG`.
 """
 
 from __future__ import annotations
@@ -121,12 +123,6 @@ MODELS: dict[str, dict[str, Any]] = {
         "path": "MOSS-SoundEffect-v2-GGUF/moss-soundeffect-v2-q8_0.gguf",
         "size": 4001175520, "sha256": "99feab80176e5fdd178aa005fa5e4079f8f6a8c45e576b8c4b48f26981ce63a1",
         "family": "moss_soundeffect", "licence": "Apache-2.0",
-    },
-    "midashenglm-gen": {
-        "part": "effects", "name": "MiDashengLM-Gen", "about": N_("звук сцены по описанию, звучит иначе"),
-        "path": "MiDashengLM-Gen-GGUF/midashenglm-gen-q8_0.gguf",
-        "size": 3381370752, "sha256": "1b0ec63a3e1c1711ee7ed26b6ea7ee2b1f013b61d751420c8c88d1d377e34677",
-        "family": "midashenglm_gen", "licence": "Apache-2.0",
     },
     "stable-audio-3-sfx": {
         "part": "effects", "name": "Stable Audio 3 Small SFX", "about": N_("короткие звуки по описанию, самая лёгкая"),
@@ -526,12 +522,8 @@ def music_args(models: Path, backend: str, *, words: str, seconds: float, take: 
 def effect_args(models: Path, backend: str, *, words: str, seconds: float, take: int = 0,
                 model: str) -> list[str]:  # fmt: skip
     """What is heard, by its description in English - a WAV, 30 s at most. `take` (53.13) - which making of it this is:
-    another seed, another sound. MiDashengLM-Gen makes speech and music too: it is told in its own tags that there are
-    none - the empty branches are said so, not left out."""
+    another seed, another sound."""
     length = min(EFFECT_S[1], max(EFFECT_S[0], seconds))
-    if MODELS[model]["family"] == "midashenglm_gen":
-        words = (f"<|caption|> {words} <|asr|> <|unknown|> <|speech|> <|unknown|> <|music|> <|unknown|> "
-                 f"<|sfx|> {words} <|env|> <|unknown|>")  # fmt: skip
     return ["--task", "gen", *_model(models, model, backend), "--text", words, "--request-option",
             f"duration_sec={length:.1f}", "--request-option", f"seed={SEED + take}"]  # fmt: skip
 
