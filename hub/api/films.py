@@ -33,6 +33,9 @@ their own language; the film is «writing» meanwhile, `checking` names the scen
 (64.0) A video model that wants full descriptions: the film's `appearance` - how it looks as a whole, in English
 (PATCH changes it: the scenes described from then on are described with it); a scene's `brief` - the storyboard's
 short prompt, `told_from` - '' while its full `prompt` is not written yet; `telling` - the scene described now.
+(64.1) What makes the film, at its beginning and in PATCH: `model` - the video model, `voice_model`, `music_model`,
+`effects_model` - its sound's (GET /v1/sound names them); '' - «Авто». `chosen` - what «Авто» took: {video | voice |
+music | effects: {model}}.
 """
 
 from __future__ import annotations
@@ -90,6 +93,9 @@ class New(Photo):
     voice: str = Field(default="", max_length=40)  # (53.3) the narrator's voice; '' - no narrator
     music: Literal["", "made"] = ""  # (53.4) music made by its description
     music_words: str = Field(default="", max_length=SOUND_WORDS)  # («доделки» П7) the hub's limit: it cut a longer one
+    voice_model: str = Field(default="", max_length=60)  # (64.1) which model makes each sound; '' - «Авто»
+    music_model: str = Field(default="", max_length=60)
+    effects_model: str = Field(default="", max_length=60)
 
 
 class Change(Photo):
@@ -118,6 +124,9 @@ class Change(Photo):
     subtitles: bool | None = None  # (63.2з) the narrator's lines drawn into the joined film's picture
     bed_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # (63.2ж) the surroundings' sound; '' - none
     appearance: str | None = Field(default=None, max_length=d.TEXT_CHARS["appearance"])  # (64.0) how the film looks
+    voice_model: str | None = Field(default=None, max_length=60)  # (64.1) as at its beginning
+    music_model: str | None = Field(default=None, max_length=60)
+    effects_model: str | None = Field(default=None, max_length=60)
 
 
 class Scene(BaseModel):

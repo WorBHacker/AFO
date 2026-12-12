@@ -15,7 +15,7 @@ import pytest
 
 from app.hub_client import HubClient, HubError
 from hub import director, retention, visual
-from hub.db import Database, migrate
+from hub.db import Database, available_migrations, migrate
 from hub.gateway.openai_compat import OpenAICompatProvider
 from tests.test_autonomous import use
 from tests.test_judge import SeeingCloud, roles
@@ -1961,3 +1961,118 @@ def test_a_wish_for_a_scene_not_described_yet_is_in_its_full_description(hub):  
         assert _full("The lamp stands").strip() in str(cloud.asked[3]["messages"][1]["content"])
     finally:
         cloud.close()
+
+
+WAN = {**LTX, "set": "wan2.2-i2v", "modes": ["picture"],
+       "clip": {"fps": 16, "step": 4, "grid": 16, "sizes": {"wide": [832, 480], "tall": [480, 832],
+                                                            "square": [640, 640]}}}  # fmt: skip
+
+
+def _named(hub, **names):  # noqa: F811
+    """The installed models' names: they are listed by them."""
+    for model, name in names.items():
+        hub.app.state.db.call(
+            lambda conn, model=model, name=name: conn.execute(
+                "UPDATE model_installs SET name = ? WHERE model_id = ?", (name, model)
+            )
+        )
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_film_is_filmed_by_the_video_model_it_began_with_or_by_the_one_chosen_for_it(hub, monkeypatch):  # noqa: F811
+    """64.1 (DirectorIssues, problem 266): a film without a model named was filmed by «the first that films so», counted
+    anew at each shooting - another model installed in the middle of a film filmed the rest of it, in another size, and
+    the film could not be joined. Now «Авто»'s model is kept with the film. The person may choose another: the scenes
+    filmed are stale, and each scene is fitted to it - as long in its own frames, beginning as it can, its full
+    description (written for the model before) back to the storyboard's short one; the person's own description stays.
+    The model «Авто» took, chosen by its name, changes nothing. A model chosen and here no more is said in words."""
+    from tests.test_visual import _install
+
+    engine = _watch_frames(monkeypatch)
+    _install(hub, "ltx", LONG_LTX)
+    _named(hub, ltx="LTX")
+    state, call = hub.app.state, hub.portal.call
+    film_id = _film_of(hub, [{**s, "brief": f"short {n}"} for n, s in enumerate(SCENES, start=1)])
+    state.db.call(lambda conn: [director.update_scene(conn, film_id, n, told_from="x") for n in (1, 2, 3)])
+    state.db.call(lambda conn: director.update_scene(conn, film_id, 2, edited=1))
+    call(lambda: state.director.shoot(film_id, only=1))
+    began = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert began["chosen"] == {"video": {"model": "ltx"}} and began["model_id"] == ""
+
+    _install(hub, "wan", WAN)
+    _named(hub, wan="A Wan")  # listed before the film's own, and films by a photo too
+    call(state.director.shoot, film_id)
+    found = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert [s["status"] for s in found["scenes"]] == ["done"] * 3, found["error"]
+    used = state.db.call(lambda conn: [visual.job(conn, s["job_id"])["model_id"] for s in found["scenes"]])
+    assert used == ["ltx"] * 3  # the old code: the second and the third - by Wan
+
+    same = call(state.director.change, film_id, {"model": "ltx"})
+    assert same["model_id"] == "ltx" and [s["status"] for s in same["scenes"]] == ["done"] * 3
+    other = call(state.director.change, film_id, {"model": "wan"})
+    assert [s["status"] for s in other["scenes"]] == ["stale"] * 3 and other["model_id"] == "wan"
+    # 4, 5 and 3 seconds in its own frames (16 a second, four and one); it does not end on a photo
+    assert [(s["mode"], s["frames"]) for s in other["scenes"]] == [("picture", 65), ("continue", 81), ("continue", 49)]
+    assert [s["prompt"] for s in other["scenes"]] == ["short 1", SCENES[1]["prompt"], "short 3"]
+    assert [s["told_from"] for s in other["scenes"]] == ["", "x", ""]
+    engine.video.clear()
+    call(state.director.shoot, film_id)
+    again = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert [s["status"] for s in again["scenes"]] == ["done"] * 3, again["error"]
+    assert [(v["width"], v["height"], v["video_frames"]) for v in engine.video] == [(832, 480, n) for n in (65, 81, 49)]
+
+    state.db.call(lambda conn: conn.execute("DELETE FROM model_installs WHERE model_id = 'wan'"))
+    with pytest.raises(director.DirectorError, match="больше нет"):
+        call(lambda: state.director.shoot(film_id, only=1))
+    back = call(state.director.change, film_id, {"model": ""})  # «Авто»: the one it took
+    assert [s["frames"] for s in back["scenes"]][1] == 121 and [s["status"] for s in back["scenes"]] == ["stale"] * 3
+    # «Авто»'s own is here no more: a film with scenes filmed is not gone on with by another without the person
+    state.db.call(lambda conn: director.update_scene(conn, film_id, 1, status="done"))
+    _install(hub, "wan", WAN)
+    state.db.call(lambda conn: conn.execute("DELETE FROM model_installs WHERE model_id = 'ltx'"))
+    with pytest.raises(director.DirectorError, match="снимала эти сцены"):
+        call(state.director.shoot, film_id)
+
+
+def test_a_model_that_films_only_by_a_picture_is_refused_a_film_without_a_photo_in_words(hub):  # noqa: F811
+    """64.1 (found by the window's sheet): such a model still goes on from the scene before - and that was taken for
+    «it can film this»: a film without the product's photo was written by it, and its first scene, which begins with
+    nothing, fell as an error inside the hub. Now it is said before the director is asked. The old code: no refusal
+    from `video_model`, and the storyboard's reading fell with StopIteration."""
+    from tests.test_visual import _install
+
+    _install(hub, "wan", WAN)
+    made = hub.post("/v1/films", json={"idea": "Ролик о лампе", "seconds": 15, "model": "wan"}).json()["film"]
+    assert made["model_id"] == "wan"
+    refused = hub.post(f"/v1/films/{made['id']}/storyboard")
+    assert refused.status_code == 422 and "только по картинке" in refused.json()["detail"], refused.text
+
+
+def test_a_film_begun_before_the_choice_keeps_the_model_its_scenes_were_filmed_by(tmp_path, monkeypatch):
+    """64.1, migration 085 on a database from before it: a film names no model; the one that filmed its scenes is what
+    «Авто» took for it - and a film not filmed yet, or with its model named, has nothing taken."""
+    import sys
+
+    steps, every = sys.modules["hub.db.migrate"], available_migrations()
+    monkeypatch.setattr(steps, "available_migrations", lambda: [m for m in every if m[0] < 85])
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+
+    def before(conn):
+        conn.execute("INSERT INTO visual_jobs (id, prompt, model_id, width, height, seed, fps, status) VALUES "
+                     "('a1', 'x', 'ltx', 768, 512, 7, 16, 'done')")  # fmt: skip
+        for film, named in (("filmed", ""), ("draft", ""), ("named", "wan")):
+            conn.execute("INSERT INTO films (id, idea, seconds, model_id) VALUES (?, 'x', 15, ?)", (film, named))
+            conn.execute("INSERT INTO film_scenes (film_id, n, mode, prompt, frames) VALUES (?, 1, 'text', 'x', 25)",
+                         (film,))  # fmt: skip
+        conn.execute("UPDATE film_scenes SET job_id = 'a1', status = 'done' WHERE film_id != 'draft'")
+
+    db.call(before)
+    monkeypatch.setattr(steps, "available_migrations", lambda: every)
+    assert 85 in db.call(migrate)
+    films = {f["id"]: f for f in db.call(director.films)}
+    assert films["filmed"]["chosen"] == {"video": {"model": "ltx"}}
+    assert films["draft"]["chosen"] == films["named"]["chosen"] == {}
+    assert {k: f["fps"] for k, f in films.items()} == {"filmed": 16, "draft": 0, "named": 16}
+    assert films["named"]["voice_model"] == "" and films["named"]["model_id"] == "wan"
+    db.close()

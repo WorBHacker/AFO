@@ -3,10 +3,10 @@
 data/media, listed newest first; the window plays it and saves it where the person says.
 
 The engine of sound makes them (hub/sound.py): its parts are the film's - fetched in the Studio too («Скачать») -,
-one piece at a time, the card held as a film's sound holds it (`Sound.working`: the models llama-swap holds unloaded
-first, local chats waiting). The same words made again give another piece: `take` - a seed of its own. A hub that
-stopped with pieces going or waiting fails them when it starts again; ✕ stops the one going on or takes one waiting
-out of the queue.
+one piece at a time, by the model the person chose for it (64.1; none chosen - the first of the part's that is here),
+the card held as a film's sound holds it (`Sound.working`: the models llama-swap holds unloaded first, local chats
+waiting). The same words made again give another piece: `take` - a seed of its own. A hub that stopped with pieces
+going or waiting fails them when it starts again; ✕ stops the one going on or takes one waiting out of the queue.
 """
 
 from __future__ import annotations
@@ -59,12 +59,12 @@ def piece(conn, piece_id: str) -> dict[str, Any] | None:
     return _row(found) if found else None
 
 
-def needs(conn, part: str) -> bool:
-    """Whether a piece waiting or going on is made with this part of the engine («мелочи» С5)."""
-    kinds = [kind for kind, its in PARTS.items() if its == part]
-    marks = ", ".join("?" * len(kinds))
-    return bool(kinds) and conn.execute(f"SELECT 1 FROM sound_pieces WHERE status IN ('queued', 'running') AND kind "
-                                        f"IN ({marks}) LIMIT 1", kinds).fetchone() is not None  # fmt: skip
+def needs(conn, name: str) -> bool:
+    """Whether a piece waiting or going on is made with this model of the engine's - or a part's first, by the part's
+    name («мелочи» С5; 64.1)."""
+    model = audio_cpp.model_named(name)
+    going = conn.execute("SELECT kind, model FROM sound_pieces WHERE status IN ('queued', 'running')").fetchall()
+    return any((its or audio_cpp.first_of(PARTS[kind])) == model for kind, its in going)
 
 
 def _update(conn, piece_id: str, **fields: Any) -> None:
@@ -123,7 +123,8 @@ class Pieces:
 
     async def make(self, spec: dict[str, Any], client: str) -> dict[str, Any]:
         """A piece asked for: {kind - voice, music or effect; words - the text read, or the description; voice - a
-        voice's (audio_cpp.VOICES); seconds - music's or a sound's length}. Its part not here - refused with words."""
+        voice's (audio_cpp.VOICES); seconds - music's or a sound's length; model - which of the part's makes it
+        (64.1), '' - one that is here}. Its part, or that model, not here - refused with words."""
         kind = str(spec.get("kind") or "")
         if kind not in PARTS:
             raise PieceError(tr("нет такого звука: {kind}", kind=kind), 422)
@@ -142,10 +143,12 @@ class Pieces:
             seconds = float(spec.get("seconds") or DEFAULT_S[kind])
             if not low <= seconds <= high:
                 raise PieceError(tr("длина — от {low:g} до {high:g} с", low=low, high=high), 422)
-        part = PARTS[kind]
-        if not await self.sound.ready(part):
-            raise PieceError(tr("«{part}» ещё не скачано — «Скачать» рядом", part=tr(audio_cpp.PARTS[part]["name"])),
-                             422)  # fmt: skip
+        part, named = PARTS[kind], str(spec.get("model") or "")
+        if named and named not in audio_cpp.models_of(part):
+            raise PieceError(tr("нет такой модели звука: {model}", model=named), 422)
+        if not (model := await self.sound.makes(part, named)):
+            what = audio_cpp.MODELS[named]["name"] if named else tr(audio_cpp.PARTS[part])
+            raise PieceError(tr("«{part}» ещё не скачано — «Скачать» рядом", part=what), 422)
         piece_id = uuid.uuid4().hex[:12]
 
         def add(conn) -> None:
@@ -154,9 +157,9 @@ class Pieces:
             take = conn.execute("SELECT COALESCE(MAX(take), -1) + 1 FROM sound_pieces WHERE kind = ? AND words = ? "
                                 "AND voice = ?", (kind, words, voice)).fetchone()[0]  # fmt: skip
             conn.execute(
-                "INSERT INTO sound_pieces (id, kind, words, voice, seconds, take, status, client) VALUES "
-                "(?, ?, ?, ?, ?, ?, 'queued', ?)",
-                (piece_id, kind, words, voice, seconds, take, client),
+                "INSERT INTO sound_pieces (id, kind, words, voice, seconds, take, status, client, model) VALUES "
+                "(?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                (piece_id, kind, words, voice, seconds, take, client, model),
             )
 
         await self._db.acall(add)
@@ -281,13 +284,13 @@ class Pieces:
                 await self._set(piece_id, status="running", error="")
                 if kind == "voice":
                     await self.sound.speak(target, stop, text=found["words"], voice=found["voice"],
-                                           take=found["take"])  # fmt: skip
+                                           take=found["take"], model=found["model"])  # fmt: skip
                 elif kind == "music":
                     await self.sound.music(target, stop, words=found["words"], seconds=found["seconds"],
-                                           take=found["take"])  # fmt: skip
+                                           take=found["take"], model=found["model"])  # fmt: skip
                 else:
                     await self.sound.effect(target, stop, words=found["words"], seconds=found["seconds"],
-                                            take=found["take"])  # fmt: skip
+                                            take=found["take"], model=found["model"])  # fmt: skip
         except SoundError as exc:
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(target.unlink, True)

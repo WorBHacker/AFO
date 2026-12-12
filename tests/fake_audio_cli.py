@@ -27,7 +27,9 @@ import sys
 import time
 import wave
 
-TONES = {"qwen3_tts": 220.0, "ace_step": 660.0, "moss_soundeffect": 1760.0}
+TONES = {"qwen3_tts": 220.0, "ace_step": 660.0, "moss_soundeffect": 1760.0,
+         "voxcpm2": 220.0, "cosyvoice3": 220.0, "midashenglm_gen": 1760.0}  # fmt: skip  # (64.1) the other models'
+VOICES = ("qwen3_tts", "voxcpm2", "cosyvoice3")
 HEARD = {220.0: [("Speech", 0.9), ("Narration, monologue", 0.4)], 440.0: [("Dog", 0.82), ("Bark", 0.65)],
          660.0: [("Music", 0.8), ("Piano", 0.3)], 1760.0: [("Rain", 0.64), ("Rain on surface", 0.5)]}  # fmt: skip
 
@@ -89,8 +91,10 @@ def main() -> int:
 
     options = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--request-option")
     family, text, out = value("--family"), value("--text"), value("--out")
-    tone, noise = TONES.get(family, 440.0), 0
-    if family == "qwen3_tts":
+    # (64.1) Stable Audio's one family makes music by one of its files and sounds by another
+    tune = family == "ace_step" or "medium" in os.path.basename(value("--model"))
+    tone, noise = TONES.get(family, TONES["ace_step" if tune else "moss_soundeffect"]), 0
+    if family in VOICES:
         seconds, rate, channels = max(0.3, len(text) / 12.0), 24000, 1
         before = 0
         if (log := os.environ.get("FAKE_AUDIO_LOG")) and os.path.isfile(log):
@@ -100,7 +104,7 @@ def main() -> int:
             tone *= 1.5
         if before < int(os.environ.get("FAKE_AUDIO_LONG") or 0):
             seconds = int(value("--max-tokens", "2048")) / 12.5
-    elif family == "ace_step":
+    elif tune:
         seconds, rate, channels = float(value("--duration-seconds", "10")), 48000, 2
     else:
         seconds, rate, channels = float(options.get("duration_sec", "10")), 48000, 1
@@ -117,7 +121,7 @@ def main() -> int:
                                 "backend": value("--backend"), "seed": value("--seed") or options.get("seed", ""),
                                 "voice": os.path.splitext(os.path.basename(value("--voice-ref")))[0],
                                 "alone": options.get("x_vector_only_mode", ""),
-                                "language": value("--language"), "lyrics": value("--lyrics"),
+                                "language": value("--language"), "lyrics": value("--lyrics"), "args": args,
                                 "cwd": os.getcwd()}, ensure_ascii=False) + "\n")  # fmt: skip
     if not os.path.isfile(value("--model")):
         print("error: model file not found")
@@ -134,7 +138,7 @@ def main() -> int:
         print("metrics.wall_ms=12.5")
         return 0
     frames = int(seconds * rate)
-    sounds = int(frames * float(os.environ.get("FAKE_AUDIO_ENDS") or 1)) if family == "ace_step" else frames
+    sounds = int(frames * float(os.environ.get("FAKE_AUDIO_ENDS") or 1)) if tune else frames
     step = 2 * math.pi * tone / rate
     hiss = random.Random(7)
     with wave.open(out, "wb") as sound:

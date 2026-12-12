@@ -274,15 +274,20 @@ def not_for_work(licence: str, commercial: bool | None = None) -> bool:
 class NotForWork(Exception):
     """(62, the user's word 2026-11-21) A download whose licence forbids commercial use, asked without the person's
     «Понимаю, скачать»: refused before anything starts; the window asks them and sends it again with their consent.
-    `detail` - what the API answers with (409): `code` «licence», the model's name, its licence."""
+    `detail` - what the API answers with (409): `code` «licence», the model's name, its licence - and (64.1) `terms`:
+    a licence that does not forbid such use but asks something for it, what it asks, in the window's language."""
 
-    def __init__(self, name: str, licence: str):
-        super().__init__(tr("«{name}»: лицензия {licence} запрещает коммерческое использование — скачивание только с "
-                            "вашего согласия", name=name, licence=licence))  # fmt: skip
-        self.name, self.licence = name, licence
+    def __init__(self, name: str, licence: str, terms: str = ""):
+        super().__init__(
+            tr("«{name}»: у лицензии {licence} есть условия — скачивание только с вашего согласия. {terms}",
+               name=name, licence=licence, terms=terms) if terms else
+            tr("«{name}»: лицензия {licence} запрещает коммерческое использование — скачивание только с "
+               "вашего согласия", name=name, licence=licence))  # fmt: skip
+        self.name, self.licence, self.terms = name, licence, terms
 
     def detail(self) -> dict[str, str]:
-        return {"code": "licence", "message": str(self), "name": self.name, "licence": self.licence}
+        said = {"code": "licence", "message": str(self), "name": self.name, "licence": self.licence}
+        return said | ({"terms": self.terms} if self.terms else {})
 
 
 def named_params(repo: str) -> int:
