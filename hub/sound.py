@@ -22,6 +22,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 import wave
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -78,6 +79,10 @@ class Sound:
         # the build this computer's card wants (the setup's): cuda-13 | cuda-12 | vulkan | cpu; tests give their own
         self.machine = build
         self._build: str | None = None
+        # (64.5) what is told of each piece made - its model, the seconds the program took (the hub's server gives it);
+        # `worked` - those of all the pieces so far: a joining counts its own by the difference
+        self.measured: Callable[[str, float], Awaitable[Any]] | None = None
+        self.worked = 0.0
         self._one = asyncio.Lock()  # one holder of the engine at a time
         self._listens = 0  # («доделки» П9) the listener's runs going on now: they need no holder (`listen`)
         self._engine = asyncio.Lock()  # one fetch of the engine
@@ -354,9 +359,14 @@ class Sound:
             raise SoundError(str(exc), 502) from None
 
     async def _make(self, model: str, target: Path, cancel: asyncio.Event, args: Callable[[str], list[str]]) -> Path:
+        began = time.monotonic()
         await self._run(
             model, cancel, lambda program, backend, halt: audio_cpp.run(program, args(backend), target, halt)
         )
+        took = time.monotonic() - began
+        self.worked += took
+        if self.measured is not None:
+            await self.measured(model, took)
         # («мелочи» С5) the engine said it did well, and its file is no WAV: a failure of the engine, in words - it
         # went on as a piece made, and whoever read its length failed «внутренняя ошибка хаба»
         try:

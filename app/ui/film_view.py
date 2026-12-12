@@ -94,6 +94,16 @@ def left_text(seconds: float) -> str:
     return tr("{hours} ч {minutes} мин", hours=minutes // 60, minutes=minutes % 60)
 
 
+def between_text(least: float, most: float) -> str:
+    """(64.5) «≈ 6-12 мин»: how long something is going to take, at least and at most; one figure when they are one."""
+    low, high = round(least / 60), round(most / 60)
+    if low == high or high < 1:
+        return "≈ " + left_text(most)
+    if high < 60:
+        return tr("≈ {least}–{most} мин", least=max(1, low), most=high) if high > 1 else "≈ " + left_text(most)
+    return tr("≈ от {least} до {most}", least=left_text(least), most=left_text(most))
+
+
 class FilmView(QObject):
     changed = Signal()
     scenesChanged = Signal()  # the cards alone: a list given anew takes the row back to its start
@@ -150,6 +160,8 @@ class FilmView(QObject):
         self._voice, self._music, self._music_words, self._music_path = "", "", "", ""
         self._music_db, self._effects_db = 0.0, 0.0  # (63.2а) the mix's levels of a film not begun yet
         self._tempo = 1.0  # (63.2в) the narrator's pace of a film not begun yet
+        self._wait: dict[str, Any] = {}  # (64.5) {shoot, join}: how long the film open is going to take, by the hub
+        self._wait_of: tuple[Any, ...] = ()  # the film, as it was, that this is of
         self._subtitles = False  # (63.2з) the narrator's lines as subtitles, of a film not begun yet
         self._bed_words = ""  # (63.2ж) the sound of the surroundings under the whole film, the same way
         self._appearance = ""  # (64.0д) «Облик ролика» as it is typed: the film's own, or a change not saved yet
@@ -410,7 +422,7 @@ class FilmView(QObject):
         if self.retakes == "no" or not scenes:
             return ""
         took = [(float(s["took"]), int(s["frames"])) for s in scenes if s.get("took") and s["status"] == "done"]
-        took = took or self.studio.video_times()
+        took = took or self._video_times()
         if not took:
             return ""
         one = sum(t for t, _f in took) / sum(f for _t, f in took) * sum(s["frames"] for s in scenes) / len(scenes)
@@ -941,12 +953,43 @@ class FilmView(QObject):
         """«Другая модель видео…»: «Подборка» of «Установки», at its video models."""
         self.app.install_view.offer("video")
 
+    def _video_times(self) -> list[tuple[float, int]]:
+        model = self._model()
+        return self.studio.video_times(model["model_id"]) if model is not None else []
+
+    def _ask_wait(self) -> None:
+        """(64.5) The film open has changed and is not at work: the hub is asked how long its shooting and its joining
+        are going to take now. A hub that does not say - an older one, gone - leaves the line without it."""
+        film, client = self._film, self.app.client
+        key = (film.get("id"), film.get("updated_at"), film.get("status"))
+        if client is None or not film.get("scenes") or film.get("status") in BUSY or key == self._wait_of:
+            return
+        self._wait_of, self._wait = key, {}
+
+        def came(said: dict[str, Any]) -> None:
+            if self._wait_of == key:
+                self._wait = said.get("wait") or {}
+                self.changed.emit()
+
+        self.app.call_or_fail(lambda: client.film_wait(film["id"]), came, lambda _exc: None)
+
+    def _wait_text(self, what: str) -> str:
+        """(64.5) How long `what` - "shoot" | "join" - is going to take, as the status line ends; '' - the hub has not
+        said. By this computer's own measures alone: with none it is said that there are none."""
+        if what not in self._wait:
+            return ""
+        known = self._wait[what]
+        if what == "shoot":
+            return " · " + (tr("снять — {time}", time=between_text(*known)) if known else
+                            tr("сколько снимать, станет видно после первой сцены"))  # fmt: skip
+        return " · " + (f"≈ {left_text(known)}" if known else tr("сколько это займёт, здесь ещё не замерено"))
+
     def _left(self) -> float | None:
         """Seconds the shooting going on still takes: the frames left to film by what a frame took here - in this
         film's scenes, else in the Studio's latest videos; None - nothing filmed here yet to tell by."""
         scenes = self._scenes()
         took = [(float(s["took"]), int(s["frames"])) for s in scenes if s.get("took") and s["status"] == "done"]
-        took = took or self.studio.video_times()
+        took = took or self._video_times()
         if not took:
             return None
         rate, left = sum(t for t, _f in took) / sum(f for _t, f in took), 0.0
@@ -1002,11 +1045,11 @@ class FilmView(QObject):
             return ""
         done = sum(s["status"] == "done" for s in scenes)
         if done < len(scenes):
-            return tr("снято сцен: {done} из {all}", done=done, all=len(scenes))
+            return tr("снято сцен: {done} из {all}", done=done, all=len(scenes)) + self._wait_text("shoot")
         if self._joined() is None:
             bad = ", ".join(str(s["n"]) for s in scenes if s.get("verdict") == "reject")
             return tr("все сцены сняты; проверку не прошли: {scenes} — посмотрите их", scenes=bad) if bad else tr(
-                "все сцены сняты — соберите ролик")  # fmt: skip
+                "все сцены сняты — соберите ролик") + self._wait_text("join")  # fmt: skip
         seconds = sum(s["frames"] - 1 for s in scenes) / self._fps() - film.get("fade", 0) * (len(scenes) - 1)
         return tr("ролик готов: {length}", length=length_text(seconds))
 
@@ -1285,6 +1328,7 @@ class FilmView(QObject):
         self._bed_words = film.get("bed_words") or ""
         self._appearance = film.get("appearance") or ""
         self._picked = {part: str(film.get(field) or "") for part, field in MODEL_FIELD.items()}
+        self._ask_wait()
         if not film.get("file"):  # not joined yet: its latest scene filmed plays
             filmed = [s["n"] for s in self._scenes() if s["status"] == "done" and self._clip(s) is not None]
             self._shown = filmed[-1] if filmed else 0
@@ -1316,6 +1360,7 @@ class FilmView(QObject):
             self._shown = 0
         if film["status"] != "filming":
             self._run = set()
+        self._ask_wait()
 
     @staticmethod
     def _service(film: dict[str, Any]) -> set[str]:

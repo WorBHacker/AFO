@@ -37,7 +37,9 @@ short prompt, `told_from` - '' while its full `prompt` is not written yet; `tell
 `effects_model` - its sound's (GET /v1/sound names them); '' - «Авто». `chosen` - what «Авто» took: {video | voice |
 music | effects: {model}}.
 (64.2) `chosen` says more: `why` - what the model was taken for, in the window's language; `better` - {model, why} a
-voice not on this computer that would read this film better. `picking` - the director is choosing the models now. A
+voice not on this computer that would read this film better. `picking` - the director is choosing the models now.
+(64.5) GET /<id>/wait - {shoot: [least, most], join}: the seconds «Снять всё» and «Собрать ролик» are going to take by
+this computer's own measures; null - not measured here yet. (64.2, more) A
 scene's `heard.made.by` - its sound was made by that model, not by the film's own.
 """
 
@@ -180,6 +182,14 @@ async def create(request: Request, body: New, client: Annotated[Client, Depends(
 @router.get("/{film_id}")
 async def one(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)]) -> dict:
     return {"film": await _film(request, film_id)}
+
+
+@router.get("/{film_id}/wait")
+async def wait(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)]) -> dict:
+    try:
+        return {"wait": await _director(request).wait(film_id)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
 
 
 @router.patch("/{film_id}")

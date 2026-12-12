@@ -681,6 +681,54 @@ def test_a_sound_that_came_a_hum_twice_is_not_made_by_that_model_again(stand, mo
         assert one["error"] == "" and made["out"] and made["takes"] == 2
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_how_long_a_film_is_going_to_take_is_told_by_this_computers_own_measures(stand, monkeypatch, tmp_path):
+    """64.5б (DirectorIssues, recommendation Т33): nothing was said before «Снять всё» and «Собрать ролик» of how long
+    they take. Now the hub measures as it works - a piece of sound by its model (a real process), what a shooting and a
+    joining take besides - and says it of the film as it stands: the scenes not filmed, by what its own video model
+    took here; once more each where the look may ask for it; the pieces not made yet. Not measured here - None, not a
+    guess."""
+    from hub import paces
+
+    with filmed(stand, monkeypatch, tmp_path, WIND, "voice", "effects", voice="serena") as f:
+        db = f.hub.app.state.db
+
+        def wait():
+            return f.client.film_wait(f.film)["wait"]
+
+        def measured(*kinds):
+            db.call(lambda conn: conn.execute("DELETE FROM paces"))
+            for what, seconds in kinds:
+                db.call(lambda conn, w=what, s=seconds: paces.note(conn, w, s))
+
+        assert db.call(lambda conn: paces.usual(conn, "shoot:")) > 0  # nobody looked: the shooting had no look in it
+        assert wait() == {"shoot": None, "join": None}  # all is filmed; no piece was ever made here
+        f.join()
+        for model in (audio_cpp.first_of("voice"), audio_cpp.first_of("effects")):
+            assert db.call(lambda conn, m=model: paces.usual(conn, f"sound:{m}")) > 0, model
+        assert wait()["join"] == pytest.approx(db.call(lambda conn: paces.usual(conn, "join")), abs=0.1)  # all made
+
+        # the same film with figures one can count: a scene took a minute and 10 s besides, a line 8 s, a sound 15 s
+        db.call(lambda conn: conn.execute("UPDATE visual_jobs SET seconds = 60"))
+        sounds = (("sound:" + audio_cpp.first_of("voice"), 8.0), ("sound:" + audio_cpp.first_of("effects"), 15.0))
+        measured(("shoot:", 10.0), *sounds, ("join", 5.0))
+        assert wait() == {"shoot": None, "join": 5.0}
+        f.client.update_scene(f.film, 2, {"say": "Чай уже готов."})  # its line is read anew, its clip stays
+        assert wait() == {"shoot": None, "join": 13.0}
+        f.client.update_scene(f.film, 1, {"sound_words": "a gust of wind"})
+        assert wait() == {"shoot": [70.0, 70.0], "join": 28.0}
+        f.client.update_film(f.film, {"checks": True})  # the director looks: two scenes more at most (`RETAKES`)
+        assert wait()["shoot"] == [60.0, 180.0]  # how long this model looks is not measured: left out
+        f.client.update_film(f.film, {"retakes": False})
+        assert wait()["shoot"] == [60.0, 60.0]
+        measured(*sounds)
+        assert wait()["join"] is None  # what a joining takes besides was not measured
+        for n in range(paces.LATEST + 5):  # the last of a kind are kept
+            db.call(lambda conn, s=n: paces.note(conn, "join", 100.0 + s))
+        kept = db.call(lambda conn: [r[0] for r in conn.execute("SELECT seconds FROM paces WHERE what = 'join'")])
+        assert len(kept) == paces.LATEST and min(kept) == 105.0
+
+
 def test_the_listener_is_not_removed_while_it_listens(stand, tmp_path, monkeypatch):
     """«Доделки» П9: the listener works without the engine's holder (`working`) - it needs no card -, and «Удалить»
     of a part was refused only while the engine was held or a piece waited for the part: while a film's join listened

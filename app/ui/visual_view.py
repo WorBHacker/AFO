@@ -1022,10 +1022,11 @@ class VisualView(QObject):
         """The time a video has taken so far, its model giving no step."""
         return self._clock.get(job_id)
 
-    def video_times(self, limit: int = 3) -> list[tuple[float, int]]:
-        """The latest videos filmed here, each (how long it took, its frames): what a frame costs on this computer."""
+    def video_times(self, model: str, limit: int = 3) -> list[tuple[float, int]]:
+        """The latest videos filmed here by this model, each (how long it took, its frames): what its frame costs on
+        this computer. (64.5) Another model's say nothing of it: one films ten times faster than another."""
         done = [j for j in self._recent if j.get("kind") == "video" and j["status"] == "done"
-                and j.get("seconds") and j.get("frames")]  # fmt: skip
+                and j.get("model_id") == model and j.get("seconds") and j.get("frames")]  # fmt: skip
         return [(float(j["seconds"]), int(j["frames"])) for j in done[:limit]]
 
     def _picture(self, blob: str) -> bytes:
