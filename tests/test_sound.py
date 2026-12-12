@@ -607,7 +607,8 @@ def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model
 
     bands = {"level": -20.0, "low": 0.1, "mid": 0.5, "top": 0.3, "air": 0.1}
     rain = [("Rain on surface", 0.6), ("Rain", 0.5), ("Water", 0.3)]
-    assert hearing.verdict(rain, bands, None) == {"heard": "дождь по поверхности, дождь", "bad": "", "mark": 3}
+    assert hearing.verdict(rain, bands, None) == {"heard": "дождь по поверхности, дождь", "bad": "", "mark": 3,
+                                                  "hum": False}  # fmt: skip
     assert hearing.verdict([("Groan", 0.5), ("Wail, moan", 0.4)], bands, None)["heard"] == "стон"  # one word, once
     assert hearing.verdict([("Speech", 0.9), ("Zzz of a kind", 0.4)], bands, None)["heard"] == "речь, Zzz of a kind"
     said = {"fits": True, "heard": "шум дождя по крыше", "why": ""}
@@ -620,7 +621,7 @@ def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model
     # not the card's - the listener's own names are, and why it does not fit is said in the usual words
     foreign = {"fits": False, "heard": "heartbeat, muffled throbbing", "why": "a heartbeat instead of rain"}
     assert hearing.verdict(rain, bands, foreign) == {"heard": "дождь по поверхности, дождь", "mark": 1,
-                                                     "bad": "слышно не то, что в описании"}  # fmt: skip
+                                                     "hum": False, "bad": "слышно не то, что в описании"}  # fmt: skip
     half = {"fits": False, "heard": "heartbeat", "why": "ждали дождь, слышен стук сердца"}
     assert hearing.verdict(rain, bands, half)["bad"] == "ждали дождь, слышен стук сердца"  # its Russian stays
     before = i18n.language()
@@ -630,6 +631,54 @@ def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model
         assert hearing.verdict(rain, bands, foreign)["heard"] == "heartbeat, muffled throbbing"
     finally:
         i18n.set_language(before)
+
+
+def test_waves_and_knocks_heard_surely_are_not_blamed_for_their_highs():
+    """64.3 (DirectorIssues, problem 272), the stand's own numbers: good waves and knocks, named by the listener surely,
+    were called «глухо» and «гул» for having no highs, and made thrice. The dull rain the measure is for stays a
+    fault, and so does music under 1 kHz, however surely it is named."""
+    from hub import hearing
+
+    def said(name, sure, mid, air, *more):
+        return hearing.fault([(name, sure), *more], {"level": -23.0, "low": 0.0, "mid": mid, "top": air, "air": air})
+
+    wind = ("Wind", 0.49)
+    assert said("Ocean", 0.90, 0.32, 0.011, ("Waves, surf", 0.86), wind) == ""
+    assert said("Knock", 0.83, 0.035, 0.0) == ""
+    assert "глухо" in said("Ocean", 0.40, 0.32, 0.011, wind)  # not sure: measured as any other
+    assert "глухо" in said("Rain on surface", 0.54, 0.457, 0.010, ("Rain", 0.35))
+    assert "гул" in said("Music", 0.86, 0.029, 0.0)
+    silent = hearing.verdict([("Silence", 0.9)], None, None)
+    assert silent["bad"] == "тишина" and silent["hum"]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_made_sound_is_judged_as_the_film_has_it_without_the_rumble_under_it(stand, monkeypatch, tmp_path):
+    """64.3 (DirectorIssues, problem 238): the model of sound lays a rumble under a quiet sound - most of its energy
+    below 100 Hz. The film never had it (`dub` cuts it away), but the listener was given the piece whole, named no rain
+    in it, and a good take was made three times and left out. Now it hears what the film has: one take."""
+    yes = {"fits": True, "heard": "шум ветра", "why": ""}
+    monkeypatch.setenv("FAKE_AUDIO_RUMBLE", "1")
+    with filmed(stand, monkeypatch, tmp_path, WIND, "effects", "listener", answers=(yes, yes, yes)) as f:
+        one = f.join()
+        made = one["scenes"][0]["heard"]["made"]
+        assert one["error"] == "" and (made["takes"], made["bad"]) == (1, ""), made  # the old code: 3, «тишина»
+        assert "Rain" in json.dumps(f.cloud.asked[-1])  # what the director is told the listener heard
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_sound_that_came_a_hum_twice_is_not_made_by_that_model_again(stand, monkeypatch, tmp_path):
+    """64.3в (DirectorIssues, problem 238): a scene's sound that came as a hum was made three times by one model - the
+    third as the two before, a quarter of a minute each. Two hums - and the scene goes without it, said on its card;
+    two wrong sounds that are no hums are made again as before (the test above this one's neighbours)."""
+    no = {"fits": False, "heard": "гул", "why": "просили ветер, а слышен гул"}
+    monkeypatch.setenv("FAKE_AUDIO_WRONG", "3")
+    monkeypatch.setenv("FAKE_AUDIO_DULL", "3")  # the tone alone, all of it below 1 kHz
+    with filmed(stand, monkeypatch, tmp_path, WIND, "effects", "listener", answers=(no, no, no)) as f:
+        one = f.join()
+        made = one["scenes"][0]["heard"]["made"]
+        assert [a["seed"] for a in f.asked("moss_soundeffect")] == ["7", "8"]  # the old code: three
+        assert one["error"] == "" and made["out"] and made["takes"] == 2
 
 
 def test_the_listener_is_not_removed_while_it_listens(stand, tmp_path, monkeypatch):

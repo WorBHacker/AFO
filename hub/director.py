@@ -168,6 +168,7 @@ SAY_OVER_S = 0.3  # (63.2г) a speaking scene's line this much longer than the s
 # (53.13) a scene's made sound that is not right is made again, by the next seed: so many takes at most. (64.2) With
 # «Авто» the last of them is another model's, when one is here
 FX_TAKES = 3
+HUMS = 2  # (64.3) so many hums of one model - and it is not asked for this sound again
 HEAR_USD = 0.2  # what the director's model's words on the sounds of one joining may cost
 HEAR_TIMEOUT_S = 60.0  # one answer of it
 SHAPES = ("wide", "tall", "square")
@@ -2446,13 +2447,8 @@ class Director:
                 await self._sound.effect(take, stop, words=words, seconds=long, take=n, model=makers[n])
                 amiss = False
                 if listens:
-                    try:
-                        labels = await self._sound.listen(take, stop)
-                        bands = await self._studio.ffmpeg_asks(lambda program, t=take: ffmpeg.bands(program, t))
-                        amiss = bool(hearing.fault(labels, bands))
-                    except SoundError, visual.VisualError:
-                        if stop.is_set():
-                            raise SoundError(tr("остановлено")) from None
+                    said = await self._measured(take, stop)
+                    amiss = said is not None and bool(hearing.fault(*said))
                 takes.append((amiss, n, take))
                 if not amiss:
                     break
@@ -2627,10 +2623,14 @@ class Director:
                                                      seconds=fx["seconds"], take=n, model=makers[n])  # fmt: skip
                 again = []
                 for fx in going:
-                    said = await self._verdict(found, fx["scene"], take(fx, n), hears, stop) if listens else None
+                    said = (await self._verdict(found, fx["scene"], take(fx, n), hears, stop, made=True)
+                            if listens else None)  # fmt: skip
                     fx["takes"].append((said, take(fx, n), makers[n]))
                     if said is not None and said["bad"]:
-                        again.append(fx)
+                        # (64.3) a hum twice by one model: the third take would be a hum too - unless another makes it
+                        hums = sum(bool(s and s["hum"]) for s, _path, by in fx["takes"] if by == makers[-1])
+                        if hums < HUMS:
+                            again.append(fx)
                 going = again
                 if not going:
                     break
@@ -2670,22 +2670,36 @@ class Director:
         await self._db.acall(write)
         await self._changed(film_id)
 
-    async def _verdict(self, found: dict[str, Any], scene: dict[str, Any], sound: Path, hears: dict[str, Any],
-                       stop: asyncio.Event, *, at: float | None = None,
-                       seconds: float | None = None) -> dict[str, Any] | None:  # fmt: skip
-        """What is heard in a sound of the scene and whether it is right (53.13; hub/hearing.py): {heard, bad,
-        mark}. The listener names what sounds, ffmpeg measures where its energy lies, the director's model says
-        whether that is what the scene asks for (`_fits`). None - the listener did not say: nothing is known of the
-        sound, and it stays as it is."""
+    async def _measured(self, sound: Path, stop: asyncio.Event, *,
+                        made: bool = True) -> tuple[hearing.Labels, dict[str, float] | None] | None:  # fmt: skip
+        """What the listener names in a sound and where its energy lies; None - it did not say. (64.3) A `made` sound is
+        heard as the film has it (`ffmpeg.as_mixed`) - without the rumble the film cuts away; the video model's own
+        sound goes into the film as it is."""
         try:
-            labels = await self._sound.listen(sound, stop)
-            bands = await self._studio.ffmpeg_asks(lambda program: ffmpeg.bands(program, sound, at=at, seconds=seconds))
+            with tempfile.TemporaryDirectory() as folder:
+                hears = sound
+                if made:
+                    hears = Path(folder) / "mixed.wav"
+                    await self._studio.with_ffmpeg(hears, lambda program: ffmpeg.as_mixed(program, sound, hears))
+                labels = await self._sound.listen(hears, stop)
+                bands = await self._studio.ffmpeg_asks(lambda program: ffmpeg.bands(program, hears))
+                lost = made and bands is not None and bands["level"] < ffmpeg.LOST_DB
+                return labels, None if lost else bands
         except (SoundError, visual.VisualError) as exc:
             if stop.is_set():
                 raise SoundError(tr("остановлено")) from None
-            log.warning("film %s, scene %s: the sound is not heard: %s", found["id"], scene["n"], exc)
+            log.warning("a sound is not heard: %s", exc)
             return None
-        return hearing.verdict(labels, bands, await self._fits(found, scene, labels, hears, stop))
+
+    async def _verdict(self, found: dict[str, Any], scene: dict[str, Any], sound: Path, hears: dict[str, Any],
+                       stop: asyncio.Event, *, made: bool = False) -> dict[str, Any] | None:  # fmt: skip
+        """What is heard in a sound of the scene and whether it is right (53.13; hub/hearing.py): {heard, bad,
+        mark}. The listener names what sounds, ffmpeg measures where its energy lies, the director's model says
+        whether that is what the scene asks for (`_fits`). `made` - by the engine of sound, not filmed. None - the
+        listener did not say: nothing is known of the sound, and it stays as it is."""
+        if (measured := await self._measured(sound, stop, made=made)) is None:
+            return None
+        return hearing.verdict(*measured, await self._fits(found, scene, measured[0], hears, stop))
 
     async def _fits(self, found: dict[str, Any], scene: dict[str, Any], labels: list[tuple[str, float]],
                     hears: dict[str, Any], stop: asyncio.Event) -> dict[str, Any] | None:  # fmt: skip
