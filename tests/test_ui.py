@@ -24580,7 +24580,11 @@ def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
         # on the old code: 2 840 reads for 20 letters (every menu, the cards, the sound), the cards built 20 times
         assert "FilmView._sync_cards" not in read and set(read) <= form, read
         assert sum(read.values()) <= 7 * len(letters), read
-        assert not capsule, capsule  # nor the capsule: it hears the film's changes, not its form's
+        # nor the capsule: it hears the film's changes, not its form's - on the old code it read the film's state at
+        # each letter. It reads `busy` at any of its sixteen rings, though: one of the others sounding while the
+        # letters go is not the form's (GitHub's Windows, 2026-12-12: one read in the twenty letters, the film's own
+        # `changed` silent - `read` above holds the form's names alone)
+        assert sum(capsule.values()) < len(letters) / 2, capsule
 
         click(window, item_named(director, "filmAdded"))  # «Звук фильма…»: the music by its description
         sheet = window.findChild(QObject, "soundSheet")

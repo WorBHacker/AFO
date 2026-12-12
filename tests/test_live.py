@@ -1876,8 +1876,9 @@ def test_the_empty_studio_lies_under_the_orb_s_particles_and_they_answer_the_mou
         spot = field.mapToScene(QPointF(field.width() * 0.3, field.height() * 0.25)).toPoint()
         QTest.mouseMove(window, spot + QPoint(6, 6))
         QTest.mouseMove(window, spot)
-        wait_until(lambda: more(picture)[0] >= 0)
-        assert abs(more(picture)[0] - 300) < 8 and abs(more(picture)[1] - 250) < 8
+        # the place is read at the clock's tick: one falling between the two moves reads the first of them, six
+        # points off - the bound's very edge (GitHub's Mac, 2026-12-12: 307, 258) -, the next one reads the spot
+        wait_until(lambda: abs(more(picture)[0] - 300) < 8 and abs(more(picture)[1] - 250) < 8)
         assert picture.property("fps") == app_live_fps(quick, "field-touched")
         QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
         wait_until(lambda: more(picture)[2] > 10)
