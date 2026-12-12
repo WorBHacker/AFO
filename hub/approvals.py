@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import difflib
+import functools
 import json
 import ntpath
 import re
@@ -74,9 +75,32 @@ GIT_OPTION = re.compile(
     re.IGNORECASE,
 )
 SPACE = re.compile(r"\s+")
+# One request asks several things of the same command, one after another: whether it wipes, hides, goes to the network,
+# reaches the hub's data (Т12). What its text says is worked out once and kept for the last few commands - the text
+# alone decides it: what depends on the tool, the project or the disk is never kept
+KEPT = 8
+# what a pattern that does not look at the case takes for i and s besides them (for k - the Kelvin sign, which is k in
+# lower case)
+CASES = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s"})
+HEAD = re.compile(r"\\b(?:\(\?:)?(?P<words>[\w-]+(?:\|[\w-]+)*)\)?(?:\(\?:\\\.exe\)\?)?\\b")
 
 
-def git_commands(text: str) -> list[int]:
+def folded(text: str) -> str:
+    """`text` in lower case as the patterns read it: every letter a pattern takes for an ASCII one is that one. Only to
+    see whether a word is in it at all."""
+    return (text if text.isascii() else text.translate(CASES)).lower()
+
+
+def head_words(head: str) -> tuple[str, ...]:
+    """The words of a head - `\\bcipher\\b`, `\\b(?:rm|del)\\b` -, in lower case: a text with none of them is not
+    searched for it. A head of another shape is a mistake of ours, said at the start, not a command let through."""
+    if (found := HEAD.fullmatch(head)) is None:
+        raise ValueError(f"a head is words and nothing else: {head!r}")
+    return tuple(word.lower() for word in found["words"].split("|"))
+
+
+@functools.lru_cache(KEPT)
+def git_commands(text: str) -> tuple[int, ...]:
     """Where git's commands begin in `text`, after git and its options. Read once, left to right (ВО81): as a part
     of every pattern, each `git` of `git -C git -C …` read the options to the line's end again - and, the options
     given back two ways each (`-C` is `-c` too, case aside), a line of 3000 held the hub for more than 20 s. A `git`
@@ -92,7 +116,7 @@ def git_commands(text: str) -> list[int]:
         read_to = at
         if space := SPACE.match(text, at):
             found.append(space.end())
-    return found
+    return tuple(found)
 
 
 class Reading:
@@ -101,7 +125,8 @@ class Reading:
     time that grows as the line does (the audit of internal errors, ВО81). As one regex it looked for a tail to the
     command's end from every head, and a line of 3000 `git reset` held the hub for a second - the regex runs in the
     event loop, and would hold the GIL in a thread as well. Here each command's first head is looked at, once: a
-    later head of the same command finds no tail the first did not. `search` answers as the regex did."""
+    later head of the same command finds no tail the first did not. A head whose words are not in the text is not
+    looked for, nor are git's commands one by one where none of them is (Т12). `search` answers as the regex did."""
 
     def __init__(self, plain: str, ahead: Sequence[tuple[str, Sequence[str], bool]] = (),
                  git: Sequence[tuple[str, Sequence[str]]] = (), flags: int = re.IGNORECASE) -> None:  # fmt: skip
@@ -109,14 +134,18 @@ class Reading:
             return [re.compile(("[^\n]*" if line else REST) + tail, flags) for tail in said]
 
         self._plain = re.compile(plain, flags)
-        self._ahead = [(re.compile(head, flags), tails(said, line), LINE_END if line else COMMAND_END)
-                       for head, said, line in ahead]  # fmt: skip
+        self._ahead = [(head_words(head), re.compile(head, flags), tails(said, line),
+                        LINE_END if line else COMMAND_END) for head, said, line in ahead]  # fmt: skip
         self._git = [(re.compile(word, flags), tails(said)) for word, said in git]
+        self._any_git = re.compile("|".join(f"(?:{word})" for word, _said in git), flags) if git else None
 
     def search(self, text: str) -> bool:
         if self._plain.search(text):
             return True
-        for head, tails, end in self._ahead:
+        words = folded(text) if self._ahead else ""
+        for said, head, tails, end in self._ahead:
+            if not any(word in words for word in said):
+                continue
             at = 0
             while found := head.search(text, at):
                 if all(tail.match(text, found.end()) for tail in tails):
@@ -125,7 +154,7 @@ class Reading:
                 if after is None:
                     break
                 at = after.end()
-        starts = git_commands(text) if self._git else []
+        starts = [at for at in git_commands(text) if self._any_git.match(text, at)] if self._any_git else []
         for word, tails in self._git:
             skip = -1
             for at in starts:
@@ -319,6 +348,7 @@ def sends(tool: str) -> bool:
     return tool in ("screen_send", "mail_send") or CLASSED.get(tool) == "send"
 
 
+@functools.lru_cache(KEPT)
 def spellings(command: str) -> tuple[str, str, str]:
     """A command line as written, and as the shell would read it (D46, step 13.11): without PowerShell's backticks and
     cmd's carets, joined strings joined, the variables the line set put in; and that without quotes and brackets, an
@@ -332,6 +362,11 @@ def spellings(command: str) -> tuple[str, str, str]:
     plain = USED.sub(lambda m: known.get((m.group(1) or m.group(2)).lower(), m.group(0)), plain)
     bare = HANDED.sub(" ", re.sub(r"@\(|[(),]", " ", re.sub(r"[\"']", "", plain)))
     return command, plain, bare
+
+
+def _texts(command: str) -> tuple[str, ...]:
+    """A command's spellings, each text once: where the line has no quotes, brackets or variables they are one."""
+    return tuple(dict.fromkeys(spellings(command)))
 
 
 def _unnamed(target: str) -> bool:
@@ -351,9 +386,12 @@ def _unnamed(target: str) -> bool:
 def opaque(tool: str, data: dict[str, Any]) -> bool:
     """A command that runs something its line does not name (D46, step 13.11): asked as a destructive one, every
     time; the card says why."""
-    if tool not in COMMAND_TOOLS:
-        return False
-    plain = spellings(str(data.get("command", "")))[1]
+    return tool in COMMAND_TOOLS and _hides(str(data.get("command", "")))
+
+
+@functools.lru_cache(KEPT)
+def _hides(command: str) -> bool:
+    plain = spellings(command)[1]
     if OPAQUE.search(plain) or decoded_run(plain):
         return True
     return any(_unnamed(m.group("target")) for m in CALL.finditer(plain))
@@ -372,9 +410,17 @@ def _wipes(tool: str, data: dict[str, Any]) -> bool:
     """Destructive by its class or by its command's own words - what its line does not name aside (opaque)."""
     if CLASSED.get(tool) == "destructive" or tool == "goal_rollback":  # a goal's files put back (11.6): the user's
         return True
-    if tool not in COMMAND_TOOLS:
-        return False
-    return any(DESTRUCTIVE.search(s) for s in spellings(str(data.get("command", ""))))
+    return tool in COMMAND_TOOLS and _deletes(str(data.get("command", "")))
+
+
+@functools.lru_cache(KEPT)
+def _deletes(command: str) -> bool:
+    return any(DESTRUCTIVE.search(text) for text in _texts(command))
+
+
+@functools.lru_cache(KEPT)
+def _goes_out(command: str) -> bool:
+    return any(NETWORK.search(text) for text in _texts(command))
 
 
 def flags(tool: str, data: dict[str, Any]) -> tuple[bool, bool]:
@@ -382,6 +428,14 @@ def flags(tool: str, data: dict[str, Any]) -> tuple[bool, bool]:
     with its row (ВО45) - the lists read the row, not the command again."""
     hidden = opaque(tool, data)
     return hidden or _wipes(tool, data), hidden
+
+
+@functools.lru_cache(KEPT)
+def _slashed(command: str) -> tuple[bool, tuple[str, ...]]:
+    """Whether a command names the hub's data by the names that lead to it, whatever the folder; its texts with one
+    kind of slash."""
+    texts = tuple(text.replace("\\", "/") for text in _texts(command))
+    return any(HUB_DATA_NAMES.search(text) for text in texts), texts
 
 
 def hub_data(tool: str, data: dict[str, Any], root: Path | None = None) -> bool:
@@ -392,17 +446,17 @@ def hub_data(tool: str, data: dict[str, Any], root: Path | None = None) -> bool:
     (a proving ground's copy, 20.5) may name its own path - not a way out of it with «..»."""
     if tool not in COMMAND_TOOLS:
         return False
+    named, texts = _slashed(str(data.get("command", "")))
+    if named:
+        return True
     folder = projects.HUB_DATA
     inside = projects.private_part(root) if root is not None else ""
     own = ""
     if folder is not None and root is not None and samepath.inside(root.resolve(), folder.resolve()):
         own = root.resolve().as_posix().casefold()
-    for text in spellings(str(data.get("command", ""))):
-        flat = text.replace("\\", "/")
-        if HUB_DATA_NAMES.search(flat):
-            return True
-        named = re.sub(re.escape(own) + r"(?!/+\.\.)", "", flat.casefold()) if own else flat.casefold()
-        if folder is not None and folder.as_posix().casefold() in named:
+    for flat in texts:
+        path = re.sub(re.escape(own) + r"(?!/+\.\.)", "", flat.casefold()) if own else flat.casefold()
+        if folder is not None and folder.as_posix().casefold() in path:
             return True
         if inside and re.search(rf"(?<![\w.-]){re.escape(inside)}", flat, re.IGNORECASE):
             return True
@@ -567,7 +621,7 @@ def _same(path: Path) -> str:
 def network(tool: str, data: dict[str, Any]) -> bool:
     if CLASSED.get(tool) in ("network", "send") or tool == "mail_send" or tool in SEARCHES:
         return True
-    return tool in COMMAND_TOOLS and any(NETWORK.search(s) for s in spellings(str(data.get("command", ""))))
+    return tool in COMMAND_TOOLS and _goes_out(str(data.get("command", "")))
 
 
 def grant_key(tool: str, data: dict[str, Any], root: Path | None = None, *, wipes: bool | None = None) -> str | None:
