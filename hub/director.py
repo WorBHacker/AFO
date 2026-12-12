@@ -2606,14 +2606,17 @@ class Director:
         """(63.2ж) The sound of the film's surroundings into `path`, as long as the film. Inside `Sound.working`.
         The model makes EFFECT_S at most at once: a longer film has the piece go round, cross-faded (`ffmpeg.looped`).
         With the listener here a take is measured as a scene's sound is - what it is named, where its energy lies
-        (`hearing.fault`) - and one that came out as a hum or as silence is made again, FX_TAKES at most, the first
-        without a fault kept; no model is asked: under a whole film any sound of the place fits. `makers` - the model
-        of each take (`_makers`)."""
+        (`hearing.fault`) - and one that came out as a hum or as silence is made again, FX_TAKES at most (64.3: not by
+        the model that made HUMS hums of it), the first without a fault kept; no model is asked: under a whole film any
+        sound of the place fits. `makers` - the model of each take (`_makers`)."""
         long = min(seconds, audio_cpp.EFFECT_S[1])
         listens = await self._sound.ready("listener")
         takes: list[tuple[bool, int, Path]] = []
+        hums: list[str] = []  # the models whose takes were hums
         try:
             for n in range(FX_TAKES if listens else 1):
+                if hums.count(makers[n]) >= HUMS:
+                    break
                 if stop.is_set():
                     raise SoundError(tr("остановлено"))
                 take = path.with_name(f"{path.stem}.take{n}{path.suffix}")
@@ -2622,6 +2625,7 @@ class Director:
                 if listens:
                     said = await self._measured(take, stop)
                     amiss = said is not None and bool(hearing.fault(*said))
+                    hums += [makers[n]] if said is not None and hearing.hums(*said) else []
                 takes.append((amiss, n, take))
                 if not amiss:
                     break

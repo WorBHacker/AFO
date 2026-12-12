@@ -1512,6 +1512,13 @@ def test_a_film_has_one_sound_of_its_surroundings_under_all_its_scenes(stand, mo
         assert [a["text"] for a in f.asked("moss_soundeffect")][2:] == ["wind in the pines, far away"]
         assert len(list(f.media.glob(f"*/film-{f.film}-bed-*.wav"))) == 1  # the one before is not the film's
 
+        # 64.3в: a hum twice (nothing of it above 1 kHz) - the model is not asked a third time; the old code: three
+        monkeypatch.setenv("FAKE_AUDIO_WRONG", "1000")
+        monkeypatch.setenv("FAKE_AUDIO_DULL", "1000")
+        f.client.update_film(f.film, {"bed_words": "a quiet cellar"})
+        f.join()
+        assert [a["seed"] for a in f.asked("moss_soundeffect")][3:] == ["7", "8"]
+
         f.client.update_film(f.film, {"bed_words": ""})
         bare = f.join()
         assert _band(f.program, f.media / bare["file"], 1760, 3.6, 1.4) < -60

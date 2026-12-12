@@ -188,6 +188,12 @@ def reader() -> Callable[[str], dict[str, Any] | None]:
     return read
 
 
+def hums(labels: Labels, bands: dict[str, float] | None) -> bool:
+    """(64.3) Whether a faulty sound is a hum, or silence, and nothing else: the model that made it makes the next take
+    no better, whatever the seed - two such takes are enough."""
+    return bool(fault(labels, bands)) and (bands is None or bands["mid"] < MID)
+
+
 def verdict(labels: Labels, bands: dict[str, float] | None, said: dict[str, Any] | None) -> dict[str, Any]:
     """A sound's verdict: {heard - what sounds in it, in words; bad - why it is not right, '' - it is; mark - the
     higher the better: a take that fits is over one that does not, and of two alike the one without a fault of
@@ -202,4 +208,4 @@ def verdict(labels: Labels, bands: dict[str, float] | None, said: dict[str, Any]
     bad = (told.get("why") or tr("слышно не то, что в описании")) if wrong else measured
     fits = 1 if said is None else 2 if said["fits"] else 0
     return {"heard": heard, "bad": bad, "mark": 2 * fits + (not measured),
-            "hum": bool(measured) and (bands is None or bands["mid"] < MID)}  # fmt: skip
+            "hum": hums(labels, bands)}  # fmt: skip
