@@ -49,8 +49,10 @@ def wait(check, timeout=10.0):
 
 
 @pytest.fixture
-def mac_window(tmp_path):
-    """The agent's own test window, a real Qt program of its own; listed by the Mac's side of the layer."""
+def mac_window(tmp_path, request):
+    """The agent's own test window, a real Qt program of its own; listed by the Mac's side of the layer. With the
+    parameter "keys" - a usual window that takes the front and the keys (real input's tests only); `front`: the
+    person's program before it."""
     from hub import computer_mac as mac
 
     if mac.screen_locked():  # a locked Mac lists no window of the session (M5.4): nothing to see
@@ -58,7 +60,8 @@ def mac_window(tmp_path):
     log = tmp_path / "window.log"
     title = f"Тестовое окно агента {os.getpid()}-{time.monotonic_ns() % 10**6}"
     env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}  # test_ui's offscreen: no real window
-    proc = subprocess.Popen([sys.executable, str(WINDOW), str(log), title], env=env)
+    front = front_program()
+    proc = subprocess.Popen([sys.executable, str(WINDOW), str(log), title, getattr(request, "param", "")], env=env)
     try:
         wait(lambda: log.exists() and "ready" in log.read_text("utf-8"), timeout=30)
         window = wait(lambda: next((w for w in pc.top_windows() if w["title"] == title), None))
@@ -71,7 +74,7 @@ def mac_window(tmp_path):
             return same
 
         wait(settled)
-        yield {"log": log, "title": title, "window": window, "pid": proc.pid}
+        yield {"log": log, "title": title, "window": window, "pid": proc.pid, "front": front}
     finally:
         proc.terminate()
         proc.wait(10)
@@ -450,6 +453,7 @@ def test_a_macs_real_input_goes_into_the_window_in_front(mac_window):
 
 
 @with_input
+@pytest.mark.parametrize("mac_window", ["keys"], indirect=True)
 def test_typed_text_is_added_to_a_text_of_many_lines_by_real_keys(tmp_path, mac_window):
     """M5.4и, by the user's word: Qt's text of many lines takes no insertion of its own (AXSelectedText is not
     settable there), so `type` goes in with the real keyboard - at the caret, a line break as a new line. What stood in
@@ -460,7 +464,7 @@ def test_typed_text_is_added_to_a_text_of_many_lines_by_real_keys(tmp_path, mac_
     db.call(migrate)
     computer = pc.Computer(db, EventBus(db), tmp_path / "computer", watch_person=False)
     run = db.call(lambda c: store.create_conversation(c, kind="agent_run", title="Тест"))
-    window, before = mac_window["window"]["id"], front_program()
+    window = mac_window["window"]["id"]
 
     def allow(conn):
         found, _new = programs.add_manual(conn, mac_window["window"]["exe"], "Python (тест)", "2026-12-13T00:00:00Z")
@@ -491,7 +495,7 @@ def test_typed_text_is_added_to_a_text_of_many_lines_by_real_keys(tmp_path, mac_
     finally:
         computer.close()
         db.close()
-        subprocess.run(["lsappinfo", "setfront", before.split()[0]], capture_output=True)
+        subprocess.run(["lsappinfo", "setfront", mac_window["front"].split()[0]], capture_output=True)
 
 
 def test_no_real_input_goes_into_a_locked_screen():
