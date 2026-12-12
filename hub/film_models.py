@@ -36,12 +36,18 @@ WHY_CHARS = 90
 
 # the letters a text is written in -> the languages it may be in; Latin letters tell nothing
 SCRIPTS: tuple[tuple[str, frozenset[str]], ...] = (
-    ("\u0400-\u04ff", frozenset({"ru"})), ("\u3040-\u30ff", frozenset({"ja"})),
-    ("\uac00-\ud7a3", frozenset({"ko"})), ("\u4e00-\u9fff", frozenset({"zh", "ja"})),
-    ("\u0600-\u06ff", frozenset({"ar"})), ("\u0590-\u05ff", frozenset({"he"})),
-    ("\u0370-\u03ff", frozenset({"el"})), ("\u0900-\u097f", frozenset({"hi"})),
-    ("\u0e00-\u0e7f", frozenset({"th"})), ("\u0e80-\u0eff", frozenset({"lo"})),
-    ("\u1780-\u17ff", frozenset({"km"})), ("\u1000-\u109f", frozenset({"my"})),
+    ("\u0400-\u04ff", frozenset({"ru"})),
+    ("\u3040-\u30ff", frozenset({"ja"})),
+    ("\uac00-\ud7a3", frozenset({"ko"})),
+    ("\u4e00-\u9fff", frozenset({"zh", "ja"})),
+    ("\u0600-\u06ff", frozenset({"ar"})),
+    ("\u0590-\u05ff", frozenset({"he"})),
+    ("\u0370-\u03ff", frozenset({"el"})),
+    ("\u0900-\u097f", frozenset({"hi"})),
+    ("\u0e00-\u0e7f", frozenset({"th"})),
+    ("\u0e80-\u0eff", frozenset({"lo"})),
+    ("\u1780-\u17ff", frozenset({"km"})),
+    ("\u1000-\u109f", frozenset({"my"})),
 )
 # a price, a clock time, a year in a text: most voices misread them (measured on the stand, 2026-12-13)
 FIGURES = re.compile(r"\d[\d.,:]*\d")

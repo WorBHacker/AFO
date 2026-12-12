@@ -128,7 +128,8 @@ def test_the_directors_answer_is_read_by_a_models_id_or_name():
     assert read('Sure: {"video": {"model": "Wan 2.2", "why": " снимает  по фото. "}, "voice": "b"}') == {
         "picks": {"video": {"model": "wan", "why": "снимает по фото"}, "voice": {"model": "b", "why": ""}}}  # fmt: skip
     assert read('{"video": {"model": "sora", "why": "лучшая"}, "voice": {"model": "a", "why": "good voice"}}') == {
-        "picks": {"voice": {"model": "a", "why": ""}}}  # no such model; words not in the window's language
+        "picks": {"voice": {"model": "a", "why": ""}}
+    }  # no such model; words not in the window's language
     assert read('{"video": {"model": "sora"}}') is None and read("the first one") is None and read("[1]") is None
 
 
