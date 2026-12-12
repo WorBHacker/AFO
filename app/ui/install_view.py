@@ -825,18 +825,19 @@ class InstallView(QObject):
     def partLoads(self) -> list:
         """The parts of «Улучшить…» and «Звук фильма» downloading now, beside the installs: seen after their sheet
         is closed («Стабилизация» 2026-11-27, «скачивание не видно в настройках»), with their speed and time left."""
-        views = ((self.app.enhance_view, tr("Улучшить ролик")), (self.app.film_view, tr("Звук фильма")))
+        groups = ((self.app.enhance_view._parts, tr("Улучшить ролик")),
+                  (self.app.film_view._part_models, tr("Звук фильма")))  # fmt: skip
         return [{"id": p["id"], "name": p["name"], "where": where, "note": p["note"], "percent": p["percent"]}
-                for view, where in views for p in view._parts if p["state"] == "loading"]  # fmt: skip
+                for parts, where in groups for p in parts if p["state"] == "loading"]  # fmt: skip
 
     @Property(list, notify=partsChanged)
     def partsHere(self) -> list:
         """(«Стабилизация», portion 5) The parts of «Улучшить…» and «Звук фильма» on the disk, each with «Удалить» -
-        in «Установки» beside the models, not only in their own sheet."""
-        views = (("enhance", self.app.enhance_view, tr("Улучшить ролик")), ("sound", self.app.film_view,
-                                                                           tr("Звук фильма")))  # fmt: skip
+        in «Установки» beside the models, not only in their own sheet; (64.1) of «Звук фильма» - every model here."""
+        groups = (("enhance", self.app.enhance_view._parts, tr("Улучшить ролик")),
+                  ("sound", self.app.film_view._part_models, tr("Звук фильма")))  # fmt: skip
         return [{"id": p["id"], "name": p["name"], "where": where, "note": p["note"], "kind": kind}
-                for kind, view, where in views for p in view._parts if p["state"] == "ready"]  # fmt: skip
+                for kind, parts, where in groups for p in parts if p["state"] == "ready"]  # fmt: skip
 
     @Slot(str, str)
     def removePart(self, kind: str, part: str) -> None:

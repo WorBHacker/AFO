@@ -79,13 +79,14 @@ def film_model(models: list[dict], photo: bool, named: str = "", kept: str = "")
     """The video model that films a film (64.1), of those on this computer - the hub films by it, the window names it:
     `named` - the person's choice, and no other: None - it is here no more; else `kept` - the one «Авто» took for this
     film - while it is here and films such a film; else the first that films as the film needs, by its photo or by
-    words (`modes`)."""
+    words (`modes`; a model that does not say - by words, as the Studio takes it)."""
     if named:
         return next((m for m in models if m["model_id"] == named), None)
-    if (same := next((m for m in models if m["model_id"] == kept), None)) and can_film(same["modes"], photo):
-        return same
+    films = {m["model_id"]: m.get("modes") or ["text"] for m in models}
+    if kept in films and can_film(films[kept], photo):
+        return next(m for m in models if m["model_id"] == kept)
     need = "picture" if photo else "text"
-    return next((m for m in models if need in m["modes"]), models[0] if models else None)
+    return next((m for m in models if need in films[m["model_id"]]), models[0] if models else None)
 
 
 def trial_size(clip: dict | None = None) -> tuple[int, int]:

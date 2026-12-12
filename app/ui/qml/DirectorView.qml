@@ -435,7 +435,7 @@ Item {
                                 visible: part.modelData.state === "missing"
                                 iconName: "download"
                                 text: part.modelData.getText
-                                onClicked: Films.getSound(part.modelData.id)
+                                onClicked: Films.getSound(part.modelData.model)
                             }
                             PlainButton {
                                 objectName: "soundStop_" + part.modelData.id
@@ -443,7 +443,7 @@ Item {
                                 kind: "danger"
                                 iconName: "stop"
                                 text: qsTr("Стоп")
-                                onClicked: Films.stopSound(part.modelData.id)
+                                onClicked: Films.stopSound(part.modelData.model)
                             }
                             IconButton {
                                 objectName: "soundRemove_" + part.modelData.id
@@ -451,7 +451,7 @@ Item {
                                 iconName: "trash"
                                 tip: qsTr("Удалить с диска")
                                 enabled: !Films.busy
-                                onClicked: Films.removeSound(part.modelData.id)
+                                onClicked: Films.removeSound(part.modelData.model)
                             }
                         }
                     }
@@ -469,6 +469,175 @@ Item {
                         kind: "primary"
                         text: qsTr("Готово")
                         onClicked: soundSheet.close()
+                    }
+                }
+            }
+        }
+    }
+
+    // 64.1: which model films the scenes, reads the narrator's lines, makes the music and the scenes' sounds. «Авто» or
+    // one of those there are: a model on this computer is chosen by a click at once, another has «Скачать» first
+    Popup {
+        id: modelsSheet
+        objectName: "filmModelsSheet"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(560, parent ? parent.width - 40 : 560)
+        height: Math.min(implicitHeight, parent ? parent.height - 40 : implicitHeight)
+        padding: 20
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        Overlay.modal: Rectangle { color: Theme.p.scrim }
+        background: Rectangle {
+            radius: Theme.radius.xl
+            color: Theme.p.popup
+            border.color: Theme.p.hairline_strong
+            SoftShadow {}
+        }
+        contentItem: Flickable {
+            implicitHeight: modelsBody.height
+            contentHeight: modelsBody.height
+            interactive: contentHeight > height
+            clip: interactive
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}
+
+            Column {
+                id: modelsBody
+                width: parent.width
+                spacing: Theme.gap.lg
+                Text {
+                    text: qsTr("Модели фильма")
+                    color: Theme.p.text
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.xl
+                    font.weight: Font.DemiBold
+                }
+                Segmented {
+                    objectName: "filmModelPart"
+                    width: modelsSheet.availableWidth
+                    options: Films.modelParts
+                    value: Films.modelPart
+                    onPicked: (id) => Films.showModels(id)
+                }
+                Note {
+                    width: modelsSheet.availableWidth
+                    text: Films.modelPartNote
+                    color: Theme.p.faint
+                }
+                Column {
+                    width: modelsSheet.availableWidth
+                    spacing: Theme.gap.xxs
+                    Repeater {
+                        model: Films.modelRows
+                        delegate: AbstractButton {
+                            id: choice
+                            required property var row
+                            readonly property string key: choice.row.id === "" ? "auto" : choice.row.id
+                            readonly property bool offers: choice.row.can && !Films.busy
+                            objectName: "filmModel_" + choice.key
+                            width: modelsSheet.availableWidth
+                            height: choiceWords.height + 2 * Theme.gap.md
+                            hoverEnabled: true
+                            onClicked: if (choice.offers) Films.pickModel(choice.row.id)
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.name: choice.row.name
+                            Accessible.checkable: true
+                            Accessible.checked: choice.row.chosen
+                            background: Rectangle {
+                                radius: Theme.radius.md
+                                color: choice.row.chosen ? Theme.p.item_selected
+                                     : choice.hovered && choice.offers ? Theme.p.item_hover : "transparent"
+                            }
+                            contentItem: Item {
+                                Icon {
+                                    objectName: "filmModelMark_" + choice.key
+                                    visible: choice.row.chosen
+                                    x: Theme.gap.md
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: "check"
+                                    size: 15
+                                }
+                                Column {
+                                    id: choiceWords
+                                    x: 34
+                                    width: parent.width - x - choiceDo.width - 2 * Theme.gap.md
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: Theme.gap.xxs
+                                    Text {
+                                        width: parent.width
+                                        elide: Text.ElideRight
+                                        text: choice.row.name
+                                        color: choice.row.can ? Theme.p.text : Theme.p.text_soft
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.md
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        wrapMode: Text.Wrap
+                                        text: choice.row.about
+                                        color: Theme.p.text_soft
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.sm
+                                    }
+                                    Text {
+                                        objectName: "filmModelNote_" + choice.key
+                                        width: parent.width
+                                        wrapMode: Text.Wrap
+                                        text: choice.row.note
+                                        color: choice.row.failed ? Theme.p.error : Theme.p.faint
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.xs
+                                    }
+                                }
+                                Row {
+                                    id: choiceDo
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: Theme.gap.md
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    PlainButton {
+                                        objectName: "filmModelGet_" + choice.key
+                                        visible: choice.row.state === "missing"
+                                        iconName: "download"
+                                        text: choice.row.getText
+                                        onClicked: Films.getSound(choice.row.id)
+                                    }
+                                    PlainButton {
+                                        objectName: "filmModelStop_" + choice.key
+                                        visible: choice.row.state === "loading"
+                                        kind: "danger"
+                                        iconName: "stop"
+                                        text: qsTr("Стоп")
+                                        onClicked: Films.stopSound(choice.row.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Note {
+                    width: modelsSheet.availableWidth
+                    visible: Films.modelPart !== "video" && !Films.soundEngine
+                    text: qsTr("С первой моделью звука скачается и сама программа звука audio.cpp — до 1 ГБ. Звук делается на этом компьютере, в облако ничего не уходит.")
+                    color: Theme.p.faint
+                }
+                Item {
+                    width: modelsSheet.availableWidth
+                    height: modelsDone.height
+                    PlainButton {
+                        objectName: "filmMoreModels"
+                        visible: Films.modelPart === "video"
+                        text: qsTr("Поставить другую…")
+                        onClicked: { modelsSheet.close(); Films.moreModels() }
+                    }
+                    PlainButton {
+                        id: modelsDone
+                        objectName: "filmModelsDone"
+                        anchors.right: parent.right
+                        kind: "primary"
+                        text: qsTr("Готово")
+                        onClicked: modelsSheet.close()
                     }
                 }
             }
@@ -932,6 +1101,16 @@ Item {
                         text: Films.directorName
                         enabled: !Films.busy
                         onClicked: { directorMenu.anchor = directorChip; directorMenu.open() }
+                    }
+                    PlainButton {  // 64.1: what films it, reads, makes the music and the sounds
+                        objectName: "filmModels"
+                        text: qsTr("Модели фильма…")
+                        onClicked: modelsSheet.open()
+                    }
+                    Note {
+                        objectName: "filmModelsText"
+                        text: Films.modelsText
+                        color: Theme.p.faint
                     }
                 }
                 PlainButton {
