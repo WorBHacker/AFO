@@ -605,7 +605,14 @@ Item {
                 id: scenePrompt
                 edit.objectName: "scenePrompt"
                 width: sceneSheet.availableWidth
-                height: 110
+                height: 150
+            }
+            Note {  // 64.0д: how long it is, how long the video model wants it
+                objectName: "scenePromptNote"
+                visible: text !== ""
+                width: sceneSheet.availableWidth
+                text: sceneSheet.opened ? Films.promptNote(sceneSheet.n, scenePrompt.text, sceneSheet.mode) : ""
+                color: Theme.p.faint
             }
             Note {  // 63.1б: the description is the person's own - what the look would film by is said, not done
                 id: sceneProposed
@@ -866,6 +873,34 @@ Item {
                         text: Films.idea
                         placeholder: qsTr("О чём ролик? Например: латунная лампа на рабочем столе, уютный вечер, тёплый свет")
                         edit.onTextChanged: if (idea.text !== Films.idea) Films.setIdea(idea.text)
+                    }
+                    Note {
+                        text: qsTr("Назовите, кто или что в кадре, где это, какой свет и настроение: остальное режиссёр придумает сам.")
+                        color: Theme.p.faint
+                    }
+                }
+                Named {  // 64.0д: what the director keeps the same in every scene; the person may change it
+                    visible: Films.hasAppearance
+                    Label { text: qsTr("Облик ролика (по-английски)") }
+                    Area {
+                        id: appearance
+                        edit.objectName: "filmAppearance"
+                        width: parent.width
+                        height: 96
+                        text: Films.appearance
+                        edit.readOnly: Films.busy
+                        edit.onTextChanged: if (appearance.text !== Films.appearance) Films.setAppearance(appearance.text)
+                    }
+                    Note {
+                        text: qsTr("Герой, место и свет — одни на все сцены. Новый облик войдёт в сцены, которые снимаются после этого.")
+                        color: Theme.p.faint
+                    }
+                    PlainButton {
+                        objectName: "filmAppearanceSave"
+                        visible: Films.appearanceTyped
+                        enabled: !Films.busy
+                        text: qsTr("Сохранить облик")
+                        onClicked: Films.saveAppearance()
                     }
                 }
                 Named {

@@ -68,6 +68,7 @@ FADE_S = 0.5  # «Плавно»: a cross-fade at each joint
 LINKED = {"photo": ("picture", N_("Скачиваю фото"), N_("Фото по ссылке не скачалось: {why}")),
           "music": ("music", N_("Скачиваю музыку"), N_("Музыка по ссылке не скачалась: {why}"))}  # fmt: skip
 BUSY = ("writing", "filming", "joining")
+APPEARANCE_CHARS = 800  # (64.0д) the hub's own limit of «Облик ролика» (hub/director.py, TEXT_CHARS)
 
 
 def length_text(seconds: float) -> str:
@@ -99,6 +100,7 @@ class FilmView(QObject):
     # «Режиссёр» (some 140 getters a letter, its scenes' cards built anew). Every `changed` rings it too: a film
     # opened brings its own idea, and `canWrite` reads the film's state and who writes the script
     formChanged = Signal()
+    appearanceChanged = Signal()  # (64.0д) «Облик ролика» as it is typed, alone - as the form's own fields (Д9.7)
     linkChanged = Signal()  # (63.5) «По ссылке…» alone: how far its file has come - not read at each letter typed
 
     def __init__(self, app: Controller):
@@ -115,6 +117,7 @@ class FilmView(QObject):
         self.changed.connect(self._sync_cards)
         self.changed.connect(self.progressChanged)
         self.changed.connect(self.formChanged)
+        self.changed.connect(self.appearanceChanged)
         # (step О5 б) the improved videos' rows change in place: a list handed to the view whole made every row anew
         # at each step of the Studio's queue
         self.improved_model = RowModel(self, ITEM_ROLES)
@@ -141,6 +144,7 @@ class FilmView(QObject):
         self._tempo = 1.0  # (63.2в) the narrator's pace of a film not begun yet
         self._subtitles = False  # (63.2з) the narrator's lines as subtitles, of a film not begun yet
         self._bed_words = ""  # (63.2ж) the sound of the surroundings under the whole film, the same way
+        self._appearance = ""  # (64.0д) «Облик ролика» as it is typed: the film's own, or a change not saved yet
         # (63.2б) the films' music made to be heard before the join: film -> (the words it is made by, its file)
         self._tunes: dict[str, tuple[str, str]] = {}
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts, as the hub has them (/v1/sound)
@@ -581,6 +585,65 @@ class FilmView(QObject):
         """(63.2з) «Субтитры»: the narrator's lines are drawn into the joined film's picture as they are said."""
         return bool(self._film.get("subtitles")) if self.hasFilm else self._subtitles
 
+    # ---- (64.0д) how the scenes are described ----
+
+    def _typed(self, film: dict[str, Any]) -> bool:
+        """«Облик ролика» on the screen is not the one `film` has: typed, not saved."""
+        return " ".join(self._appearance.split()) != (film.get("appearance") or "")
+
+    @Property(str, notify=appearanceChanged)
+    def appearance(self) -> str:
+        """«Облик ролика»: what is the same in every scene - the subject, the place, the light -, in English; the
+        director writes it with the storyboard, and each scene is described with it. "" - a film without one."""
+        return self._appearance
+
+    @Property(bool, notify=changed)
+    def hasAppearance(self) -> bool:
+        return bool(self._film.get("appearance"))
+
+    @Property(bool, notify=appearanceChanged)
+    def appearanceTyped(self) -> bool:
+        return self.hasAppearance and self._typed(self._film) and bool(self._appearance.strip())
+
+    @Slot(str)
+    def setAppearance(self, text: str) -> None:
+        if text != self._appearance:
+            self._appearance = text
+            self.appearanceChanged.emit()
+
+    @Slot()
+    def saveAppearance(self) -> None:
+        """The film's look as the person has changed it: the scenes filmed stay, those filmed from now on are
+        described with it."""
+        if not self.appearanceTyped or self.busy:
+            return
+        film_id, text = self._film["id"], " ".join(self._appearance.split())
+        if said := too_long(tr("Облик ролика"), text, APPEARANCE_CHARS):
+            self.app.flash(said, error=True, ms=6000)
+            return
+        self._request(lambda: self.app.client.update_film(film_id, {"appearance": text}),
+                      N_("Облик ролика не сохранить: {error}"))  # fmt: skip
+
+    @Slot(int, str, str, result=str)
+    def promptNote(self, n: int, prompt: str, mode: str) -> str:
+        """What a scene's sheet says under its description (DirectorIssues, problem 265): how many words it has and
+        how many its video model is best given - `prompt` and `mode` as the sheet has them. A scene whose first
+        frame is not filmed yet has the storyboard's short description: the full one is still to be written."""
+        scene = next((s for s in self._scenes() if s["n"] == n), None)
+        model = self._model()
+        count = len(prompt.split())
+        if scene is None or model is None or not count:
+            return ""
+        asks = (model.get("asks") or {}).get("told" if mode == "text" else "shown")
+        if not asks:
+            return tr("Слов: {count}.", count=count)
+        waits = scene.get("brief") and not scene.get("told_from") and not scene.get("edited")
+        if waits and " ".join(prompt.split()) == scene["prompt"] and scene["status"] != "done":
+            return tr("Слов: {count}. Это краткий набросок: подробно режиссёр опишет сцену перед съёмкой, когда увидит "
+                      "её первый кадр.", count=count)  # fmt: skip
+        return tr("Слов: {count}. {name} лучше снимает по подробному описанию: {low}–{high} слов.", count=count,
+                  name=model["name"], low=asks[0], high=asks[1])  # fmt: skip
+
     @Slot(int, str, str, bool, result=str)
     def sayNote(self, n: int, say: str, length: str, speaks: bool) -> str:
         """(63.2г; DirectorIssues: problems 21 and 37) What a scene's sheet says of a line too long for its scene,
@@ -671,6 +734,8 @@ class FilmView(QObject):
     def statusText(self) -> str:
         film, scenes = self._film, self._scenes()
         status = film.get("status", "")
+        if status in ("writing", "filming") and film.get("telling"):  # (64.0)
+            return tr("режиссёр описывает сцену {n} из {all}…", n=film["telling"], all=len(scenes))
         if status == "writing":
             if film.get("checking"):  # (63.1д) one scene written anew by the person's wish
                 return tr("режиссёр переписывает сцену {n}…", n=film["checking"])
@@ -796,7 +861,9 @@ class FilmView(QObject):
         verdict, reason, tries = scene.get("verdict", ""), scene.get("reason", ""), scene.get("tries", 0)
         rejected = status == "done" and verdict == "reject"
         lost = status == "done" and clip is None  # (step О6) filmed, its clip gone from the disk since
-        if self._film.get("checking") == scene["n"]:
+        if self._film.get("telling") == scene["n"]:  # (64.0)
+            words = tr("режиссёр описывает…")
+        elif self._film.get("checking") == scene["n"]:
             words = tr("режиссёр смотрит…")
         elif lost:
             words = tr("клипа нет на диске — переснимите")
@@ -988,6 +1055,7 @@ class FilmView(QObject):
         self._tempo = float(film.get("voice_tempo") or 1.0)
         self._subtitles = bool(film.get("subtitles"))
         self._bed_words = film.get("bed_words") or ""
+        self._appearance = film.get("appearance") or ""
         if not film.get("file"):  # not joined yet: its latest scene filmed plays
             filmed = [s["n"] for s in self._scenes() if s["status"] == "done" and self._clip(s) is not None]
             self._shown = filmed[-1] if filmed else 0
@@ -1010,6 +1078,8 @@ class FilmView(QObject):
             return
         before = {s["n"]: s["status"] for s in self._scenes()}
         was, self._film = self._film, film
+        if not self._typed(was):  # (64.0д) written by the director just now; what the person is typing stays
+            self._appearance = film.get("appearance") or ""
         for scene in film["scenes"]:  # a scene just filmed is shown; the film just joined - instead of any
             if scene["status"] == "done" and before.get(scene["n"], "done") != "done":
                 self._shown = scene["n"]

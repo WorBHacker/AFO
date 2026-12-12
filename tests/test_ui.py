@@ -898,7 +898,7 @@ class FakeClient:
                                                          "voice", "music", "music_words", "director",
                                                          "retakes", "after",
                                                          "music_db", "effects_db", "voice_tempo",
-                                                         "subtitles", "bed_words")}  # fmt: skip
+                                                         "subtitles", "bed_words", "appearance")}  # fmt: skip
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
@@ -19769,6 +19769,58 @@ FILM_SCENES = [
     {"n": 3, "mode": "frames", "words": "Камера возвращается", "prompt": "the camera pulls back", "frames": 73},
     {"n": 4, "mode": "continue", "words": "Финал", "prompt": "the lamp glows, static shot", "frames": 73},
 ]
+
+
+def test_the_window_says_how_a_scene_is_described_and_changes_the_films_look(qapp):
+    """64.0д (DirectorIssues, problem 265: «сейчас оно пишет очень краткое промт»): the scene's sheet says how many
+    words its description has and how many its video model is best given; of a scene that waits for its first frame -
+    that the full one is still to be written. «Облик ролика», which every scene is described with, is seen and
+    changed: «Сохранить облик» is there once it is changed, what is typed stays when the hub tells of the film, and
+    what the director writes anew comes in. While a scene is described, the film and the scene's card say so."""
+    from PySide6.QtCore import QObject
+
+    looks, full = "A brass lamp on an oak desk.", " ".join(["word"] * 160)
+    more = {"s1": {"prompt": full, "brief": "a lamp", "told_from": "picture|p|1"},
+            "s2": {"prompt": "the lamp lights up", "brief": "the lamp lights up", "told_from": ""}}  # fmt: skip
+    with sound_sheet(qapp, appearance=looks, scenes=film_scenes("done", "new", "new", "new", **more)) as s:
+        films, client, window = s.films, s.client, s.window
+        assert films.promptNote(1, full, "picture") == "Слов: 160."  # a model nobody wrote a rule for
+        client.visual_videos[0] |= {"name": "LTX-2.5", "asks": {"shown": [150, 220], "told": [150, 220]}}
+        s.app.visual_view.load()
+        wait_until(lambda: not s.app.bg.busy and "220" in films.promptNote(1, full, "picture"))
+
+        sheet, note = window.findChild(QObject, "sceneSheet"), window.findChild(QObject, "scenePromptNote")
+        for n, words in ((1, "Слов: 160. LTX-2.5 лучше снимает по подробному описанию: 150–220 слов."),
+                         (2, "Слов: 4. Это краткий набросок")):  # fmt: skip
+            click(window, item_named(s.director, f"filmEdit_{n}"))
+            wait_until(lambda: sheet.property("opened"))
+            window.grabWindow()
+            assert note.property("visible") and note.property("text").startswith(words), note.property("text")
+            if n == 2:  # the person's own words: no draft any more
+                window.findChild(QObject, "scenePrompt").setProperty("text", "my own words of it")
+                assert note.property("text").startswith("Слов: 5. LTX-2.5 лучше")
+            click(window, window.findChild(QObject, "sceneCancel"))
+            wait_until(lambda: not sheet.property("opened"))
+
+        field, save = item_named(s.director, "filmAppearance"), item_named(s.director, "filmAppearanceSave")
+        assert field.property("text") == looks and not save.property("visible")
+        field.setProperty("text", "A steel lamp.")
+        assert save.property("visible") and films.appearance == "A steel lamp."
+        films._take({**client.films_list[0], "fade": 0.25})  # the hub tells of the film meanwhile
+        films.changed.emit()
+        assert field.property("text") == "A steel lamp."
+        films.saveAppearance()
+        saved = ("update", "f1", {"appearance": "A steel lamp."})
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == saved)
+        assert not save.property("visible") and films.appearance == "A steel lamp."
+        films._take({**client.films_list[0], "appearance": "A copper lamp."})  # the storyboard written anew
+        films.changed.emit()
+        assert field.property("text") == "A copper lamp." and not save.property("visible")
+
+        films._take({**client.films_list[0], "status": "filming", "telling": 2})
+        films.changed.emit()
+        assert films.statusText == "режиссёр описывает сцену 2 из 4…"
+        assert films.scenes[1]["statusText"] == "режиссёр описывает…"
 
 
 def film_scenes(*statuses, **more):
