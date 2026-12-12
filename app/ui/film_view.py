@@ -5,7 +5,8 @@ the player - a scene's clip or the joined film -, «Снять всё», «Со�
 (53.6) «Звук фильма…»: the sound added when the film is joined - the narrator's voice, the music (by its description
 or the user's own file) - and the parts of the engine of sound, each fetched by a click; a scene's sheet has the
 narrator's line. (64.1) «Модели фильма…»: which model films the scenes, reads the narrator's lines, makes the music and
-the scenes' sounds - each «Авто» or one of those there are, fetched there too.
+the scenes' sounds - each «Авто» or one of those there are, fetched there too. (64.2) Of «Авто» it is said what was
+taken and why - the director's word or the hub's -, and which voice, not on this computer, would read this film better.
 
 The hub does it all (hub/director.py): this asks and shows. A film's changes come with `film.changed`. A scene's clip
 is a video of the Studio's: its step, its time and its MP4 for the player are the Studio view's
@@ -765,6 +766,28 @@ class FilmView(QObject):
         """What «Авто» took for a part of this film already; "" - nothing yet."""
         return str(((self._film.get("chosen") or {}).get(part) or {}).get("model") or "")
 
+    def _why(self, part: str) -> str:
+        """(64.2) What «Авто» took the part's model for, in the window's language; "" - it did not say."""
+        return str(((self._film.get("chosen") or {}).get(part) or {}).get("why") or "")
+
+    def _undecided(self, part: str) -> bool:
+        """(64.2) Whether the director is still to choose the part's model: «Авто», no storyboard yet, and more than
+        one on this computer may be taken."""
+        if self._chosen(part) or self._took(part) or self._scenes():
+            return False
+        if part == "video":
+            need = "picture" if self._pictured() else "text"
+            return sum(need in (m.get("modes") or ["text"]) for m in self.studio.video_models()) > 1
+        return sum(m["state"] == "ready" and not m.get("terms") for m in self._sound_models(part)) > 1
+
+    def _better(self) -> str:
+        """(64.2) The voice that would read this film better than the one «Авто» had to take, in a line; "" - none."""
+        if self._chosen("voice") or not self.voice:
+            return ""
+        said = ((self._film.get("chosen") or {}).get("voice") or {}).get("better") or {}
+        model = next((m for m in self._sound_models("voice") if m["id"] == said.get("model")), None)
+        return tr("голосу лучше подойдёт {name}: {why}", name=model["name"], why=said["why"]) if model else ""
+
     def _sound_models(self, part: str) -> list[dict[str, Any]]:
         return next((p["models"] for p in self._sounds.get("parts") or [] if p["id"] == part), [])
 
@@ -791,9 +814,16 @@ class FilmView(QObject):
                 said.append(tr(words, name=(model or {}).get("name") or self._chosen(part)))
         model = self._model()
         if not said:
-            return tr("Авто: снимает {name}", name=model["name"]) if model else tr("Авто")
-        if len(said) < len(MADE):
+            auto = tr("Авто: снимает {name}", name=model["name"]) if model else tr("Авто")
+            if self._undecided("video"):  # (64.2)
+                auto = tr("Авто: модели выберет режиссёр")
+            elif model and self._why("video"):
+                auto = tr("Авто — {name}: {why}", name=model["name"], why=self._why("video"))
+            said.append(auto)
+        elif len(said) < len(MADE):
             said.append(tr("остальное — авто"))
+        if better := self._better():
+            said.append(better)
         text = " · ".join(said)
         return text[:1].upper() + text[1:]
 
@@ -833,10 +863,16 @@ class FilmView(QObject):
         auto = (self._model("") if part == "video" else self._sound_model(part, "")) or {}
         here = bool(auto) and (part == "video" or auto["state"] == "ready")
         blank = {"state": "ready", "getText": "", "percent": 0, "failed": False}
-        rows = [{**blank, "id": "", "name": tr("Авто"), "chosen": not now, "can": True,
-                 "about": tr("первая из установленных; у начатого ролика — та, что его уже делала"),
-                 "note": tr("сейчас — {name}", name=auto["name"]) if here else
-                         tr("ничего не установлено")}]  # fmt: skip
+        note = tr("сейчас — {name}", name=auto["name"]) if here else tr("ничего не установлено")
+        if here and self._undecided(part):  # (64.2)
+            note = tr("выберет режиссёр")
+        elif here and self._why(part):
+            note = tr("сейчас — {name}: {why}", name=auto["name"], why=self._why(part))
+        if part == "voice" and (better := self._better()):
+            note = f"{note} · {better}"
+        rows = [{**blank, "id": "", "name": tr("Авто"), "chosen": not now, "can": True, "note": note,
+                 "about": tr("режиссёр выбирает из установленных и говорит почему; взятая делает ролик до нового "
+                             "сценария")}]  # fmt: skip
         if part == "video":
             for m in self.studio.video_models():
                 modes = m.get("modes") or ["text"]
@@ -919,6 +955,8 @@ class FilmView(QObject):
         if status == "writing":
             if film.get("checking"):  # (63.1д) one scene written anew by the person's wish
                 return tr("режиссёр переписывает сцену {n}…", n=film["checking"])
+            if film.get("picking"):  # (64.2)
+                return tr("режиссёр выбирает модели…")
             return tr("режиссёр пишет сценарий…")
         if status == "joining":
             if film.get("waits") == "chat":  # («доделки», after П11) its sound waits for a chat's answer to end
@@ -984,12 +1022,12 @@ class FilmView(QObject):
         path = self.app.paths.media / scene["clip"] if scene.get("clip") else None
         return path if path is not None and path.is_file() else None
 
-    @staticmethod
-    def _heard(scene: dict[str, Any]) -> tuple[str, str, bool]:
+    def _heard(self, scene: dict[str, Any]) -> tuple[str, str, bool]:
         """What sounds in a scene, for its card (53.15): (the line, the whole of it for a hint, whether it is not
         right). The hub's listener heard the sound the video model filmed (`own`) and the one the engine of sound
         made (`made`); the made one is in the film where there was no own sound, or in place of one that was not
-        right (`replaced`). ('', '', False) - nothing was heard: no listener, a scene not filmed."""
+        right (`replaced`). (64.2) A sound made by another model than the film's own says whose it is (`by`), the
+        hint - what that model's licence asks. ('', '', False) - nothing was heard: no listener, a scene not filmed."""
         heard = scene.get("heard") or {}
         own, made = heard.get("own") or {}, heard.get("made") or {}
         if not own and not made:
@@ -1012,12 +1050,15 @@ class FilmView(QObject):
         line = tr("Слышно: {heard}", heard=made["heard"])
         if made.get("bad"):
             line = tr("Слышно: {heard} — не то: {bad}", heard=made["heard"], bad=made["bad"])
+        terms = ""
+        if by := next((m for m in self._sound_models("effects") if m["id"] == made.get("by")), None):  # (64.2)
+            line, terms = tr("{line} · сделала {name}", line=line, name=by["name"]), str(by.get("terms") or "")
         hint = line
         if own:
             line = tr("{line} · звук заменён", line=line)
             hint = tr("{line}. Модель видео сняла: {heard} — {bad}. Звук сцены сделан заново.", line=hint,
                       heard=own["heard"], bad=own["bad"])  # fmt: skip
-        return line, hint, bool(made.get("bad"))
+        return line, f"{hint}. {terms}" if terms else hint, bool(made.get("bad"))
 
     @staticmethod
     def _takes(scene: dict[str, Any]) -> list[dict[str, Any]]:
