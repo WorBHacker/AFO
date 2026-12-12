@@ -211,7 +211,12 @@ def iscc() -> Path | None:
 
 
 def _run(command: list[str], **options: Any) -> None:
-    print("  $", " ".join(str(part) for part in command), flush=True)
+    # a console of another alphabet cannot write every letter of a command: GitHub's Windows writes in cp1252, and the
+    # window's check names «Параметры» in its own text - the build fell here, the installer unmade (found by the trial
+    # build of 0.1.19, 2026-12-12). Such a letter is said by its number; the command itself runs as it is
+    said = "  $ " + " ".join(str(part) for part in command)
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(said.encode(encoding, "backslashreplace").decode(encoding), flush=True)
     subprocess.run(command, check=True, **options)
 
 

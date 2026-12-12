@@ -641,6 +641,23 @@ def test_a_macs_app_is_checked_drawn_by_metal_with_the_live_glass(tmp_path, monk
     assert metal["colours"] > 5 and metal["warnings"] == [], metal
 
 
+def test_the_build_says_a_command_on_a_console_of_another_alphabet(tmp_path):
+    """Found by the trial build of 0.1.19 on GitHub (2026-12-12): the build says each command before it runs it, the
+    window's check (GRAPHICS_CHECK) names «Параметры» and Д7.2 in its own text, and GitHub's Windows writes in cp1252 -
+    the build fell with UnicodeEncodeError before the check ran, the installer unmade (a Mac's console is UTF-8: its
+    image was built; this computer's console knows the Russian letters). Here a real Python whose console is cp1252
+    runs a real command with such letters through the build's `_run`: the command runs, what that console can write
+    is said as it is, and what it cannot - by its number."""
+    ran = tmp_path / "ran"
+    command = "import sys; open(sys.argv[1], 'w').close()  # «Параметры», Д7.2"
+    through = "import sys\nfrom installer import build\nbuild._run([sys.executable, '-c', sys.argv[1], sys.argv[2]])\n"
+    done = subprocess.run([sys.executable, "-c", through, command, str(ran)], cwd=build.ROOT, capture_output=True,
+                          env=dict(os.environ, PYTHONIOENCODING="cp1252"), timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")[-3000:]
+    assert ran.is_file()  # the command itself ran
+    assert b"\xab\\u041f\\u0430" in done.stdout and b"\\u04147.2" in done.stdout, done.stdout
+
+
 def test_qts_licence_lies_beside_each_qt_library(tmp_path):
     """48.12, before the release: the READMEs say the libraries' licences lie beside them, and Qt's wheels carry only
     a commercial note - the program has the LGPL 3's text (AFO takes Qt under it) in the licences of PySide6-Essentials,
