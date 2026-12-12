@@ -2005,7 +2005,7 @@ def test_a_film_is_filmed_by_the_video_model_it_began_with_or_by_the_one_chosen_
     found = _until(hub, film_id, lambda f: f["status"] == "ready")
     assert [s["status"] for s in found["scenes"]] == ["done"] * 3, found["error"]
     used = state.db.call(lambda conn: [visual.job(conn, s["job_id"])["model_id"] for s in found["scenes"]])
-    assert used == ["ltx"] * 3  # the old code: the second and the third - by Wan
+    assert used == ["ltx"] * 3  # the old code: the second by Wan, the third - which ends on the photo - not at all
 
     same = call(state.director.change, film_id, {"model": "ltx"})
     assert same["model_id"] == "ltx" and [s["status"] for s in same["scenes"]] == ["done"] * 3
