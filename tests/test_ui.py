@@ -16405,6 +16405,17 @@ def test_the_sidebar_is_as_wide_as_dragged(qapp):
             app.setMode(chosen)
             app.setSidebarWidth(50)  # the narrowest
             QTest.qWait(2 * MOVES["normal"])  # the tab opens, the one before it shuts
+            # ... and on a busy computer the move takes longer than its time (the whole run of 2026-12-12 looked at the
+            # tabs halfway): until each tab is as wide as the row means it to be - what that is, the lines below judge
+
+            def at_rest(chosen=chosen):
+                return all(
+                    abs(item_named(tabs, "tab-" + mode).width() - tabs.property("open" if mode == chosen else "shut"))
+                    < 0.01
+                    for mode in names
+                )
+
+            wait_until(at_rest, 10.0, f"the tabs are still moving: {chosen}")
             quick.window.grabWindow()
             widths = {}
             for mode, name in names.items():
