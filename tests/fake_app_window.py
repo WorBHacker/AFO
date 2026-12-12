@@ -108,8 +108,10 @@ def sent() -> None:
 message.returnPressed.connect(sent)
 layout.addWidget(message)
 window.resize(360, 560)
-if sys.platform == "darwin":  # a Mac keeps a window on a screen: in a corner of it, not given the keys
-    corner = app.primaryScreen().availableGeometry()
+if sys.platform == "darwin":  # a Mac keeps a window on a screen: in a corner of it, not given the keys - of the
+    # second screen, where there is one: the person works on the main one (the user, 2026-12-11)
+    others = [screen for screen in app.screens() if screen != app.primaryScreen()]
+    corner = (others or [app.primaryScreen()])[0].availableGeometry()
     window.move(corner.right() - 400, corner.bottom() - 640)
     window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
     window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)  # above the person's windows: what a click there hits

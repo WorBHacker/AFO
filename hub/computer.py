@@ -96,8 +96,10 @@ TOOLS = [
     {
         "name": "screen_act",
         "description": "One action in a window. click / toggle / select / expand / collapse / scroll an element "
-        "[n] from your last screen_look; type: put `text` into an element (replaces its value), or without "
-        "`element` type it where the focus is; keys: a combination like 'ctrl+s', 'enter', 'tab', 'ctrl+shift+n'; "
+        "[n] from your last screen_look; type: put `text` into an element - a field of one line has its value "
+        "replaced, in a text of many lines it goes in at the caret and the rest stays (to replace it all, select all "
+        "with keys first) - or without `element` type it where the focus is; a line break in `text` is a new line, "
+        "never Enter; keys: a combination like 'ctrl+s', 'enter', 'tab', 'ctrl+shift+n'; "
         "click with `x`, `y` (inside the window, from its top left) when no element fits; focus: bring the window "
         "in front; wait: `seconds` (up to 30). Look again after actions that change the window. Password fields, "
         "payments and accepting terms are the user's to do.",
@@ -568,6 +570,11 @@ KEY_NAMES = {"return": "enter", "escape": "esc", "control": "ctrl", "del": "dele
              "windows": "win", "meta": "win", "super": "win", "cmd": "win"}  # fmt: skip
 MODIFIERS = {"ctrl", "shift", "alt"}
 SELECT_ALL = "ctrl+a"  # what selects a field's text before typing over it
+NEW_LINE = "shift+enter"  # a line break in typed text: Enter would send a chat's message, press a form's button
+AT_CARET = "typed at the caret of"  # what `act` says of text added to a text of many lines
+LINE_BREAK = re.compile(r"\r\n|[\r\n\u2028\u2029]")
+DOCUMENT = 50030  # UIA_DocumentControlTypeId: RichEdit, Windows 11's Notepad, a page
+GWL_STYLE, ES_MULTILINE = -16, 0x0004
 
 
 class _KeyInput(ctypes.Structure):
@@ -819,6 +826,27 @@ class Uia:
         text = not password and (role in ("edit", "document") or value is not None)
         return {"text": text, "role": role, "name": name, "value": value, "password": password}
 
+    def keeps(self, item: dict[str, Any]) -> bool:
+        """Whether a text stands in the element that `type` adds to at the caret, never writes over (M5.4и): a text of
+        many lines, not an empty one. UI Automation has no word for «many lines»: a document is one, Windows' own edit
+        field says it by its style (ES_MULTILINE), any field shows it once a line break stands in it. A field Qt or
+        WPF draws, with one line in it, is not told from a field of one line. A text that does not tell what stands in
+        it counts as one with something in it."""
+        U, element = self.U, item["element"]
+        found = element.GetCurrentPattern(U.UIA_ValuePatternId)
+        value = found.QueryInterface(U.IUIAutomationValuePattern).CurrentValue if found else None
+        many = element.CurrentControlType == DOCUMENT or bool(LINE_BREAK.search(str(value or "")))
+        hwnd = element.CurrentNativeWindowHandle  # 0: drawn by its program, no window of Windows' own
+        if not many and hwnd and ROLES.get(element.CurrentControlType) == "edit":
+            many = bool(user32.GetWindowLongW(wt.HWND(hwnd), GWL_STYLE) & ES_MULTILINE)
+        if not many or value:
+            return many
+        found = element.GetCurrentPattern(U.UIA_TextPatternId)  # a document's value may be empty, its text not
+        if not found:
+            return value is None
+        text = found.QueryInterface(U.IUIAutomationTextPattern).DocumentRange.GetText(1000)
+        return bool(str(text or "").strip("\r\n"))
+
     def act(self, item: dict[str, Any], action: str, text: str = "", direction: str = "", amount: int = 1) -> str:
         """An element's own pattern: no mouse and no keys. '' when it has none for this action."""
         U, element = self.U, item["element"]
@@ -844,6 +872,8 @@ class Uia:
         if action == "type":
             found = pattern(U.UIA_ValuePatternId, U.IUIAutomationValuePattern)
             if found is None or found.CurrentIsReadOnly:
+                return ""
+            if self.keeps(item):  # SetValue would wipe what stands there: the keyboard
                 return ""
             with contextlib.suppress(Exception):  # the focus there too: Enter after typing goes to this field
                 element.SetFocus()
@@ -1278,11 +1308,17 @@ class Computer:
                   pressed: dict | None = None) -> str:  # fmt: skip
         """The action itself. `pressed`: what a click at a point was judged to press (`_allow`)."""
         uia = self._uia_now()
+        adds = action == "type" and item is not None and await uia.run(uia.keeps, item)  # at its caret (M5.4и)
+        if adds and not args.get("text"):  # into a field of one line it empties it
+            raise ScreenError(f"not done: [{args['element']}] «{item['name']}» is a text of many lines - `type` adds "
+                              f"to it at the caret, and there is no text to add. To empty it: click it, keys "
+                              f"{SELECT_ALL}, keys delete")  # fmt: skip
+        stays = f"; the rest of its text stays (to replace it all: keys {SELECT_ALL} first)"
         if item is not None and action != "keys":
             done = await uia.run(uia.act, item, action, str(args.get("text") or ""), str(args.get("direction") or ""),
                                  int(args.get("amount") or 1))  # fmt: skip
             if done:
-                return f"{done} [{args['element']}] «{item['name']}»"
+                return f"{done} [{args['element']}] «{item['name']}»" + (stays if done == AT_CARET else "")
             if action not in ("click", "type", "scroll"):
                 raise ScreenError(f"{action}: element [{args['element']}] cannot do that")
         # real input: only into this window, in front
@@ -1304,12 +1340,15 @@ class Computer:
             if await self._focused_password():
                 raise ScreenError("not done: the focus is in a password field - the user's (D41)")
             if item is None:
-                await asyncio.to_thread(type_text, text)
+                await self._keyboard(text)
                 return "typed where the focus is"
+            if adds:  # a text of many lines: at its caret, what stands there is not touched (M5.4и)
+                await self._keyboard(text)
+                return f"{AT_CARET} [{args['element']}] «{item['name']}» with the keyboard{stays}"
             # the element did not take the text the quick way (Telegram's message field, 33.3): the keyboard, all of
             # the field selected first - the text replaces what is there, as `type` says
             await asyncio.to_thread(press, parse_keys(SELECT_ALL))
-            await asyncio.to_thread(type_text, text)
+            await self._keyboard(text)
             return f"typed into [{args['element']}] «{item['name']}» with the keyboard (the quick way kept nothing)"
         _wx, _wy, ww, wh = window["rect"]
         if item is not None:  # the middle of what is in sight of it: a long list reaches far beyond the window
@@ -1330,6 +1369,15 @@ class Computer:
             return f"scrolled {args.get('direction') or 'down'}"
         await asyncio.to_thread(click_at, sx, sy)
         return f"clicked at {x},{y}"
+
+    async def _keyboard(self, text: str) -> None:
+        """Text typed where the focus is. A line break goes as Shift+Enter: typed as a character, a chat takes it for
+        Enter - what stood before it was sent, and the person is asked of every sending (D41; Qt's field, M5.4и)."""
+        for n, line in enumerate(LINE_BREAK.split(text)):
+            if n:
+                await asyncio.to_thread(press, parse_keys(NEW_LINE))
+            if line:
+                await asyncio.to_thread(type_text, line)
 
     async def _journal(self, run_id: str, window: dict[str, Any], args: dict[str, Any], item: dict | None,
                        result: str) -> None:  # fmt: skip

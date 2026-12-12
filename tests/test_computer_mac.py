@@ -449,6 +449,51 @@ def test_a_macs_real_input_goes_into_the_window_in_front(mac_window):
         subprocess.run(["lsappinfo", "setfront", before.split()[0]], capture_output=True)
 
 
+@with_input
+def test_typed_text_is_added_to_a_text_of_many_lines_by_real_keys(tmp_path, mac_window):
+    """M5.4и, by the user's word: Qt's text of many lines takes no insertion of its own (AXSelectedText is not
+    settable there), so `type` goes in with the real keyboard - at the caret, a line break as a new line. What stood in
+    the field stays whole: the window itself writes down what it holds when «Сохранить» is pressed."""
+    from hub import programs
+
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    computer = pc.Computer(db, EventBus(db), tmp_path / "computer", watch_person=False)
+    run = db.call(lambda c: store.create_conversation(c, kind="agent_run", title="Тест"))
+    window, before = mac_window["window"]["id"], front_program()
+
+    def allow(conn):
+        found, _new = programs.add_manual(conn, mac_window["window"]["exe"], "Python (тест)", "2026-12-13T00:00:00Z")
+        programs.decide(conn, found["id"], "allow", "app", "2026-12-13T00:00:00Z")
+
+    async def ask(tool, shown, cover):
+        return None
+
+    def go(name, **args):
+        call = {"name": name, "input": {"window": window, **args}}
+        return asyncio.run(computer.handle(run, call, asyncio.Event(), ask))
+
+    def number(role, name):
+        items = computer._looks[(run, window)]
+        return next(n for n, i in enumerate(items, 1) if (i["role"], i["name"]) == (role, name))
+
+    db.call(allow)
+    try:
+        go("screen_look")
+        said, failed = go("screen_act", action="type", element=number("edit", "Заметка"), text="Привет из AFO.")
+        assert not failed and said.startswith("typed ["), said  # empty: its value set, no keys
+        said, failed = go("screen_act", action="type", element=number("edit", "Заметка"), text="раз\nдва")
+        assert not failed and said.startswith("typed at the caret of") and "with the keyboard" in said, said
+        time.sleep(0.5)
+        go("screen_act", action="click", element=number("button", "Сохранить"))
+        saved = wait(lambda: re.search(r"note='(.*)'", mac_window["log"].read_text("utf-8")))[1]
+        assert "раз\\nдва" in saved and saved.replace("раз\\nдва", "") == "Привет из AFO.", saved
+    finally:
+        computer.close()
+        db.close()
+        subprocess.run(["lsappinfo", "setfront", before.split()[0]], capture_output=True)
+
+
 def test_no_real_input_goes_into_a_locked_screen():
     """M5.2г: a locked Mac (the person away) gets no real input - the lock screen's password field would take the
     agent's text. Its lock is read from the Mac's own session (CGSessionCopyCurrentDictionary); locked - every kind of

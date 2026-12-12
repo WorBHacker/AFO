@@ -909,6 +909,7 @@ ROWS = frozenset({"AXRow", "AXOutlineRow", "AXTableRow"})
 CELLS = frozenset({"AXCell", "AXStaticText"})
 ASKED = ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXEnabled", "AXPosition", "AXSize",
          "AXChildren", "AXRoleDescription")  # fmt: skip
+INSERT_S = 1.0  # how long a field's text is waited for after it took an insertion
 MAX_CHILDREN = 2000  # a list of more is read only this far (a chat's whole history)
 ROLE_WORDS = Path("/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/Resources/"
                   "RoleDescriptions.loctable")  # fmt: skip
@@ -1211,6 +1212,37 @@ class Uia:
             return False
         return _password(_attributes(focused, ("AXRole", "AXSubrole", "AXRoleDescription")))
 
+    def keeps(self, item: dict[str, Any]) -> bool:
+        """Whether a text stands in the element that `type` adds to at the caret, never writes over (M5.4и): a text of
+        many lines - by its role, or by a line break in it -, not an empty one. A page written in (a letter in Mail)
+        does not tell its text: it counts as one with something in it, as any that does not tell."""
+        element: _Ref = item["element"]
+        role, value = _attribute(element, "AXRole"), _attribute(element, "AXValue")
+        if role == "AXWebArea":
+            return True
+        if role != "AXTextArea" and not (isinstance(value, str) and "\n" in value):
+            return False
+        return value != "" or bool(_attribute(element, "AXNumberOfCharacters"))
+
+    @staticmethod
+    def _insert(element: _Ref, text: str) -> bool:
+        """Text put in at the field's caret (over what is selected there) by its own way, AXSelectedText: the rest
+        of the text and its look stay. True only when the field's text did change: WebKit's fields answer «done» and
+        put nothing in - the keyboard's turn. A field may answer before it changes: it is given a moment, the keyboard
+        after it would put the text in twice. A field that does not tell its text is not asked - the same."""
+        before = _attribute(element, "AXValue")
+        if not isinstance(before, str) or not _settable(element, "AXSelectedText"):
+            return False
+        same = _attribute(element, "AXSelectedText") == text  # over the same words nothing changes
+        if not _set(element, "AXSelectedText", text):
+            return False
+        end = time.monotonic() + INSERT_S
+        while not same and _attribute(element, "AXValue") == before:
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.05)
+        return True
+
     def act(self, item: dict[str, Any], action: str, text: str = "", direction: str = "", amount: int = 1) -> str:
         """An element's own action, as UI Automation's patterns on Windows (`hub.computer.Uia.act`): no mouse and no
         keys, the program not brought in front. '' when it has none for this action."""
@@ -1233,6 +1265,10 @@ class Uia:
             if not _settable(element, "AXValue"):
                 return ""
             _set(element, "AXFocused", True)  # the focus there too: Enter after typing goes to this field
+            if self.keeps(item):  # its value set would wipe what stands there
+                from .computer import AT_CARET
+
+                return AT_CARET if self._insert(element, text) else ""
             if not _set(element, "AXValue", text):
                 return ""
             now = _attribute(element, "AXValue")  # a field may take the value and keep nothing: then real keys
