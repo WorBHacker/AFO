@@ -607,7 +607,8 @@ def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model
 
     bands = {"level": -20.0, "low": 0.1, "mid": 0.5, "top": 0.3, "air": 0.1}
     rain = [("Rain on surface", 0.6), ("Rain", 0.5), ("Water", 0.3)]
-    assert hearing.verdict(rain, bands, None) == {"heard": "дождь по поверхности, дождь", "bad": "", "mark": 3}
+    assert hearing.verdict(rain, bands, None) == {"heard": "дождь по поверхности, дождь", "bad": "", "mark": 3,
+                                                  "hum": False}  # fmt: skip
     assert hearing.verdict([("Groan", 0.5), ("Wail, moan", 0.4)], bands, None)["heard"] == "стон"  # one word, once
     assert hearing.verdict([("Speech", 0.9), ("Zzz of a kind", 0.4)], bands, None)["heard"] == "речь, Zzz of a kind"
     said = {"fits": True, "heard": "шум дождя по крыше", "why": ""}
@@ -620,7 +621,7 @@ def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model
     # not the card's - the listener's own names are, and why it does not fit is said in the usual words
     foreign = {"fits": False, "heard": "heartbeat, muffled throbbing", "why": "a heartbeat instead of rain"}
     assert hearing.verdict(rain, bands, foreign) == {"heard": "дождь по поверхности, дождь", "mark": 1,
-                                                     "bad": "слышно не то, что в описании"}  # fmt: skip
+                                                     "hum": False, "bad": "слышно не то, что в описании"}  # fmt: skip
     half = {"fits": False, "heard": "heartbeat", "why": "ждали дождь, слышен стук сердца"}
     assert hearing.verdict(rain, bands, half)["bad"] == "ждали дождь, слышен стук сердца"  # its Russian stays
     before = i18n.language()
@@ -630,6 +631,102 @@ def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model
         assert hearing.verdict(rain, bands, foreign)["heard"] == "heartbeat, muffled throbbing"
     finally:
         i18n.set_language(before)
+
+
+def test_waves_and_knocks_heard_surely_are_not_blamed_for_their_highs():
+    """64.3 (DirectorIssues, problem 272), the stand's own numbers: good waves and knocks, named by the listener surely,
+    were called «глухо» and «гул» for having no highs, and made thrice. The dull rain the measure is for stays a
+    fault, and so does music under 1 kHz, however surely it is named."""
+    from hub import hearing
+
+    def said(name, sure, mid, air, *more):
+        return hearing.fault([(name, sure), *more], {"level": -23.0, "low": 0.0, "mid": mid, "top": air, "air": air})
+
+    wind = ("Wind", 0.49)
+    assert said("Ocean", 0.90, 0.32, 0.011, ("Waves, surf", 0.86), wind) == ""
+    assert said("Knock", 0.83, 0.035, 0.0) == ""
+    assert "глухо" in said("Ocean", 0.40, 0.32, 0.011, wind)  # not sure: measured as any other
+    assert "глухо" in said("Rain on surface", 0.54, 0.457, 0.010, ("Rain", 0.35))
+    assert "гул" in said("Music", 0.86, 0.029, 0.0)
+    silent = hearing.verdict([("Silence", 0.9)], None, None)
+    assert silent["bad"] == "тишина" and silent["hum"]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_made_sound_is_judged_as_the_film_has_it_without_the_rumble_under_it(stand, monkeypatch, tmp_path):
+    """64.3 (DirectorIssues, problem 238): the model of sound lays a rumble under a quiet sound - most of its energy
+    below 100 Hz. The film never had it (`dub` cuts it away), but the listener was given the piece whole, named no rain
+    in it, and a good take was made three times and left out. Now it hears what the film has: one take."""
+    yes = {"fits": True, "heard": "шум ветра", "why": ""}
+    monkeypatch.setenv("FAKE_AUDIO_RUMBLE", "1")
+    with filmed(stand, monkeypatch, tmp_path, WIND, "effects", "listener", answers=(yes, yes, yes)) as f:
+        one = f.join()
+        made = one["scenes"][0]["heard"]["made"]
+        assert one["error"] == "" and (made["takes"], made["bad"]) == (1, ""), made  # the old code: 3, «тишина»
+        assert "Rain" in json.dumps(f.cloud.asked[-1])  # what the director is told the listener heard
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_sound_that_came_a_hum_twice_is_not_made_by_that_model_again(stand, monkeypatch, tmp_path):
+    """64.3в (DirectorIssues, problem 238): a scene's sound that came as a hum was made three times by one model - the
+    third as the two before, a quarter of a minute each. Two hums - and the scene goes without it, said on its card;
+    two wrong sounds that are no hums are made again as before (the test above this one's neighbours)."""
+    no = {"fits": False, "heard": "гул", "why": "просили ветер, а слышен гул"}
+    monkeypatch.setenv("FAKE_AUDIO_WRONG", "3")
+    monkeypatch.setenv("FAKE_AUDIO_DULL", "3")  # the tone alone, all of it below 1 kHz
+    with filmed(stand, monkeypatch, tmp_path, WIND, "effects", "listener", answers=(no, no, no)) as f:
+        one = f.join()
+        made = one["scenes"][0]["heard"]["made"]
+        assert [a["seed"] for a in f.asked("moss_soundeffect")] == ["7", "8"]  # the old code: three
+        assert one["error"] == "" and made["out"] and made["takes"] == 2
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_how_long_a_film_is_going_to_take_is_told_by_this_computers_own_measures(stand, monkeypatch, tmp_path):
+    """64.5б (DirectorIssues, recommendation Т33): nothing was said before «Снять всё» and «Собрать ролик» of how long
+    they take. Now the hub measures as it works - a piece of sound by its model (a real process), what a shooting and a
+    joining take besides - and says it of the film as it stands: the scenes not filmed, by what its own video model
+    took here; once more each where the look may ask for it; the pieces not made yet. Not measured here - None, not a
+    guess."""
+    from hub import paces
+
+    with filmed(stand, monkeypatch, tmp_path, WIND, "voice", "effects", voice="serena") as f:
+        db = f.hub.app.state.db
+
+        def wait():
+            return f.client.film_wait(f.film)["wait"]
+
+        def measured(*kinds):
+            db.call(lambda conn: conn.execute("DELETE FROM paces"))
+            for what, seconds in kinds:
+                db.call(lambda conn, w=what, s=seconds: paces.note(conn, w, s))
+
+        assert db.call(lambda conn: paces.usual(conn, "shoot:")) > 0  # nobody looked: the shooting had no look in it
+        assert wait() == {"shoot": None, "join": None}  # all is filmed; no piece was ever made here
+        f.join()
+        for model in (audio_cpp.first_of("voice"), audio_cpp.first_of("effects")):
+            assert db.call(lambda conn, m=model: paces.usual(conn, f"sound:{m}")) > 0, model
+        assert wait()["join"] == pytest.approx(db.call(lambda conn: paces.usual(conn, "join")), abs=0.1)  # all made
+
+        # the same film with figures one can count: a scene took a minute and 10 s besides, a line 8 s, a sound 15 s
+        db.call(lambda conn: conn.execute("UPDATE visual_jobs SET seconds = 60"))
+        sounds = (("sound:" + audio_cpp.first_of("voice"), 8.0), ("sound:" + audio_cpp.first_of("effects"), 15.0))
+        measured(("shoot:", 10.0), *sounds, ("join", 5.0))
+        assert wait() == {"shoot": None, "join": 5.0}
+        f.client.update_scene(f.film, 2, {"say": "Чай уже готов."})  # its line is read anew, its clip stays
+        assert wait() == {"shoot": None, "join": 13.0}
+        f.client.update_scene(f.film, 1, {"sound_words": "a gust of wind"})
+        assert wait() == {"shoot": [70.0, 70.0], "join": 28.0}
+        f.client.update_film(f.film, {"checks": True})  # the director looks: two scenes more at most (`RETAKES`)
+        assert wait()["shoot"] == [60.0, 180.0]  # how long this model looks is not measured: left out
+        f.client.update_film(f.film, {"retakes": False})
+        assert wait()["shoot"] == [60.0, 60.0]
+        measured(*sounds)
+        assert wait()["join"] is None  # what a joining takes besides was not measured
+        for n in range(paces.LATEST + 5):  # the last of a kind are kept
+            db.call(lambda conn, s=n: paces.note(conn, "join", 100.0 + s))
+        kept = db.call(lambda conn: [r[0] for r in conn.execute("SELECT seconds FROM paces WHERE what = 'join'")])
+        assert len(kept) == paces.LATEST and min(kept) == 105.0
 
 
 def test_the_listener_is_not_removed_while_it_listens(stand, tmp_path, monkeypatch):
@@ -818,6 +915,14 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
     system, _prompt, form = director.question("Дождевик", 9, "wide", ["text"], False, **asks)
     assert '"say": "..."' in form and '"music": "..."' in form and "narrator's line" in system
     assert "33 characters" in system and '"music": English' in system
+    # 64.7 (problem 216): a narrator asked to read slower gets shorter lines, a quick one longer; (275) the idea's
+    # figures stay figures for a voice that reads them right, and are written out whole for another
+    assert "whole - 21:45" in system and "in figures" not in system
+    slow, _prompt, _form = director.question("Дождевик", 9, "wide", ["text"], False, **asks, pace=0.8, figures=True)
+    assert "at most 8 characters" in slow and "24 characters" in slow
+    assert "in figures, exactly as the idea does" in slow and "whole - 21:45" not in slow
+    quick, _prompt, _form = director.question("Дождевик", 9, "wide", ["text"], False, **asks, pace=1.25)
+    assert "at most 13 characters" in quick
     system, _prompt, form = director.question("Дождевик", 9, "wide", ["text"], False)
     assert '"say"' not in form and '"music"' not in form and "narrator" not in system
     clip = {"fps": 24, "step": 8}
@@ -1406,6 +1511,13 @@ def test_a_film_has_one_sound_of_its_surroundings_under_all_its_scenes(stand, mo
         f.join()
         assert [a["text"] for a in f.asked("moss_soundeffect")][2:] == ["wind in the pines, far away"]
         assert len(list(f.media.glob(f"*/film-{f.film}-bed-*.wav"))) == 1  # the one before is not the film's
+
+        # 64.3в: a hum twice (nothing of it above 1 kHz) - the model is not asked a third time; the old code: three
+        monkeypatch.setenv("FAKE_AUDIO_WRONG", "1000")
+        monkeypatch.setenv("FAKE_AUDIO_DULL", "1000")
+        f.client.update_film(f.film, {"bed_words": "a quiet cellar"})
+        f.join()
+        assert [a["seed"] for a in f.asked("moss_soundeffect")][3:] == ["7", "8"]
 
         f.client.update_film(f.film, {"bed_words": ""})
         bare = f.join()

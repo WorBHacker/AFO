@@ -879,6 +879,9 @@ class FakeClient:
     def films(self):
         return {"films": list(self.films_list)}
 
+    def film_wait(self, film_id):  # (64.5) {shoot, join}; a hub that says nothing of it - {}
+        return {"wait": getattr(self, "film_waits", {})}
+
     def _film(self, film_id, **fields):
         at = next(i for i, f in enumerate(self.films_list) if f["id"] == film_id)
         self.films_list[at] = {**self.films_list[at], **fields}
@@ -20061,6 +20064,61 @@ def test_the_studios_audio_is_made_by_the_model_chosen_on_its_chip(qapp):
         quick.close()
 
 
+def test_how_long_a_film_is_going_to_take_is_said_before_it_is_begun(app):
+    """64.5б (DirectorIssues, recommendation Т33): the film's status line says how long «Снять всё» and «Собрать ролик»
+    are going to take, as the hub measured on this computer - or that nothing is measured here yet. Asked once for a
+    film as it is, not while it is at work. The time left of a shooting goes by the film's own video model alone."""
+    from app.ui.film_view import between_text
+
+    assert [between_text(*pair) for pair in ((20, 25), (170, 190), (360, 720), (50, 170), (3000, 6000))] == [
+        "≈ меньше минуты", "≈ 3 мин", "≈ 6–12 мин", "≈ 1–3 мин", "≈ от 50 мин до 1 ч 40 мин"]  # fmt: skip
+    calls = []
+
+    class Client(FakeClient):
+        def film_wait(self, film_id):
+            calls.append(film_id)
+            return super().film_wait(film_id)
+
+    client = Client()
+    client.film_waits = {"shoot": [360.0, 720.0], "join": 130.0}
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8, "cfg": 1.0,
+                             "modes": ["text", "picture"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    film = {"id": "f1", "idea": "Лампа", "seconds": 15, "shape": "wide", "photo": "", "director": "", "model_id": "",
+            "status": "ready", "error": "", "file": "", "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "checks": True,
+            "checking": 0, "updated_at": "2026-12-13T10:00:00.000Z"}  # fmt: skip
+    client.films_list = [{**film, "scenes": film_scenes("new", "new", "new", "new")}]
+    app.attach(client, start_events=False)
+    films = app.film_view
+    app.visual_view.load()  # the Studio knows its video models
+    films.load()
+    wait_until(lambda: not app.bg.busy and films.hasFilm)
+    assert films.statusText == "снято сцен: 0 из 4 · снять — ≈ 6–12 мин" and calls == ["f1"]
+
+    def came(second, **fields):
+        app.on_event({"type": "film.changed", "payload": {"film": {
+            **client.films_list[0], "updated_at": f"2026-12-13T10:00:{second:02d}.000Z", **fields}}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy)
+        return films.statusText
+
+    client.film_waits = {"shoot": None, "join": None}
+    assert came(0) == "снято сцен: 0 из 4 · снять — ≈ 6–12 мин" and len(calls) == 1  # the same film: not asked again
+    assert came(1) == "снято сцен: 0 из 4 · сколько снимать, станет видно после первой сцены"
+    came(2, status="filming")
+    assert len(calls) == 2  # at work: what is left is counted as it goes
+    done = film_scenes("done", "done", "done", "done")
+    assert came(3, scenes=done) == "все сцены сняты — соберите ролик · сколько это займёт, здесь ещё не замерено"
+    client.film_waits = {"shoot": None, "join": 130.0}
+    assert came(4, scenes=done) == "все сцены сняты — соберите ролик · ≈ 2 мин"
+    assert came(5, scenes=done, error="Нет места") == "Нет места"  # what went wrong comes first
+
+    job = {"kind": "video", "status": "done", "seconds": 600.0, "frames": 100}
+    app.visual_view._recent = [{**job, "model_id": "wan"}]
+    assert films._left() is None  # the old code: ten minutes a hundred frames, by another model's video
+    app.visual_view._recent = [{**job, "model_id": "wan"}, {**job, "model_id": "ltx", "seconds": 60.0}]
+    films._film = {**films._film, "scenes": film_scenes("new", "done", "done", "done")}
+    assert films._left() == pytest.approx(films._film["scenes"][0]["frames"] * 0.6)
+
+
 def film_scenes(*statuses, **more):
     """A film's scenes as the hub gives them: each with its status; `more` - a scene's own fields by its number."""
     blank = {"seed": None, "job_id": None, "error": "", "clip": "", "took": None}
@@ -20429,6 +20487,16 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("update", "f1", {"music": "made"}))
         window.grabWindow()
         assert words.property("visible")
+        # 64.7 (problem 215): the director puts these words into English by itself - English is asked for only with no
+        # model to do it
+        fields = [(words, "placeholderText"), (named("filmBedWords"), "placeholderText"),
+                  (window.findChild(QObject, "sceneSoundLabel"), "text")]  # fmt: skip
+        assert not [f.property(p) for f, p in fields if "по-английски" in f.property(p)]  # the old code: all three
+        writer, films._writer = films._writer, lambda: ""
+        films.changed.emit()
+        assert all("по-английски" in f.property(p) for f, p in fields)
+        films._writer = writer
+        films.changed.emit()
         words.setProperty("text", "calm warm piano")
         click(window, named("soundDone"))  # «Готово»: the description is kept
         wait_until(lambda: not sheet.property("opened") and not app.bg.busy)
@@ -22727,6 +22795,17 @@ def test_an_object_is_replaced_by_a_sample_picture_chosen_in_the_sheet(qapp, tmp
         wait_until(lambda: improve.sampleName == photo.name)
         window.grabWindow()
         assert not offered.property("visible") and named("improveSampleName").property("text").endswith(photo.name)
+
+        # 64.7 (problem 242): the film's subtitles are in its picture - what draws the picture anew says so
+        assert "субтитры" not in improve.note  # one thing is replaced: the rest stays as it is
+        film = {"id": "f1", "voice": "ryan", "subtitles": True}
+        app.film_view.open_film = lambda: film
+        for choice, drawn in (("Перерисовать всё", True), ("Заменить предмет", False), ("Заменить фон", True)):
+            click(window, item_saying(named("improveSubject"), choice))
+            wait_until(lambda: not app.bg.busy)
+            assert ("вшиты субтитры" in improve.note) is drawn, choice
+        film["subtitles"] = False
+        assert "субтитры" not in improve.note
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

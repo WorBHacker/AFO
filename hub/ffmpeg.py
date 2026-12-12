@@ -604,6 +604,7 @@ def loudness(program: Path, source: Path, cut: str = "", *, cancel: threading.Ev
 # (53.12) where a sound's energy lies: what is left of it above each of these frequencies, Hz
 BAND_CUTS = (100, 1000, 4000, 8000)
 SILENCE_DB = -70.0  # a sound quieter than this is none
+LOST_DB = -45.0  # (64.3) a made sound as quiet as this in the film, brought up by GAIN_DB already, is not heard there
 
 
 def bands(program: Path, source: Path, *, at: float | None = None, seconds: float | None = None,
@@ -668,6 +669,17 @@ def _level(now: float | None, wanted: float) -> str:
     if now is None or now < -80:
         return "volume=1"
     return f"volume={max(-GAIN_DB, min(GAIN_DB, wanted - now)):.1f}dB"
+
+
+def as_mixed(program: Path, source: Path, target: Path) -> None:
+    """(64.3; DirectorIssues, problem 238; blocking) A made sound of a scene as the film has it (`dub`): cut below
+    EFFECT_CUT, what is left of it brought to its level - a WAV for the listener. The model of sound lays a rumble under
+    a quiet sound, 80-99 % of its energy below 100 Hz (the stand, 2026-12-13): the film never had it, and the listener,
+    given the piece whole, heard a car or a heart where rain was to be heard - and a good take was thrown away."""
+    level = _level(loudness(program, source, EFFECT_CUT), EFFECT_DB)
+    _written(program, ["-i", str(source), "-vn", "-map", "0:a:0", "-af", f"{EFFECT_CUT},{level}", "-ac", "1",
+                       "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav"], target,
+             N_("ffmpeg не взял звук клипа: {said}"))  # fmt: skip
 
 
 def _stretches(spoken: list[tuple[float, float]], seconds: float) -> list[tuple[float, float]]:

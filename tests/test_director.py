@@ -1008,7 +1008,10 @@ def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkey
     takes lie beside it (`takes`), and the person may choose one: the scenes that go on from the scene are stale
     then, the joined film forgotten. A take is the scene's while what the video model was given stays: a prompt
     changed by hand forgets them. «Переснять» by hand adds a take; the scene keeps four at most. A take that is not
-    the scene's own may be deleted in the Studio, and leaves the list; the cleanup of old pictures leaves them."""
+    the scene's own may be deleted in the Studio, and leaves the list; the cleanup of old pictures leaves them.
+    64.7 (problem 241): the takes forgotten came out into the Studio's list as ordinary videos. Now a spare take no
+    scene has any use for goes for good: the oldest of five at once, those of a changed scene once it is filmed anew -
+    till then they are nowhere to be seen -, the rest with the film. The scene's own clips stay in the Studio."""
     from hub import ffmpeg
     from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
     from tests.test_visual import FakeDrawSwap, _install
@@ -1092,12 +1095,32 @@ def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkey
         assert [t["now"] for t in more["takes"]] == [False, False, False, True] and more["job_id"] == fresh[-1]
         assert more["takes"][-1]["score"] is None  # nobody looked at it
 
+        def studio():
+            return {j["id"] for j in hub.get("/v1/visual/jobs").json()["jobs"]}
+
+        def here(job_id):
+            return hub.get(f"/v1/visual/jobs/{job_id}").status_code == 200
+
+        assert not here(first) and first not in studio()  # the fifth take's place: the old code left it in the list
+
         # while the film is at work a take is not chosen; a prompt changed by hand forgets the takes
         hub.portal.call(lambda: state.director.shoot(film_id, only=1))
         assert hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": third}).status_code == 409
         _until(hub, film_id, lambda f: f["status"] == "ready")
+        own, spare = filmed[-1][0], [*fresh]
         edited = hub.put(f"/v1/films/{film_id}/scenes/1", json={"prompt": "another scene altogether"}).json()["film"]
         assert edited["scenes"][0]["takes"] == [] and edited["scenes"][0]["status"] == "stale"
+        assert own in studio() and not {*spare} & studio()  # the old code: all of them in the Studio's list
+        assert all(here(job) for job in (own, *spare)) and {own, *spare} <= state.db.call(director.kept)
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))  # the changed scene is filmed
+        anew = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]
+        assert [(t["job"], t["now"]) for t in anew["takes"]] == [(filmed[-1][0], True)]
+        assert not any(here(job) for job in spare) and here(own) and own in studio()
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        last, before = filmed[-1][0], filmed[-2][0]
+        assert hub.delete(f"/v1/films/{film_id}").status_code == 200
+        assert here(last) and last in studio() and not here(before)
     finally:
         cloud.close()
 
@@ -1503,6 +1526,53 @@ def test_a_director_on_this_computer_thinks_shorter_and_one_silent_look_stops_no
         assert off["tokens"] == 2 * 920  # the two answers not in the form asked were paid for
     finally:
         near.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_director_on_this_computer_looks_at_the_scenes_together(hub, monkeypatch):  # noqa: F811
+    """64.5в: a director on this computer and the video model take turns on one card, and after each scene the one was
+    unloaded for the other - 27 % of a film's shooting, measured. Now the scenes nothing goes on from are looked at
+    together once all are filmed, the rejected ones filmed anew together and looked at again; a scene the next one goes
+    on from is looked at before the next is filmed. A director in the cloud takes no card: it looks after each."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state, video, order = hub.app.state, hub.app.state.visual.video, []
+    scenes = [{"mode": "text", "words": f"Сцена {n}", "prompt": f"scene {n}", "frames": 25} for n in (1, 2, 3)]
+    scenes.append({"mode": "continue", "words": "Сцена 4", "prompt": "scene 4", "frames": 25})
+    yes, no = '{"ok": true, "score": 8}', json.dumps({**NO, "score": 3, "prompt": "scene 2 anew"}, ensure_ascii=False)
+
+    def shot(locality, answers):
+        director_, asked = SeeingCloud(answers), []
+        try:
+            use(hub, OpenAICompatProvider(f"studio-{locality}", director_.url, locality=locality, api_key="k"))
+            film_id = _film_of(hub, scenes, checks=True, director=f"studio-{locality}/eye")
+
+            async def watched(spec, client):
+                order.append((spec["prompt"], len(director_.asked)))  # what is filmed, after how many looks
+                return await video(spec, client)
+
+            monkeypatch.setattr(state.visual, "video", watched)
+            order.clear()
+            hub.portal.call(state.director.shoot, film_id)
+            found = _until(hub, film_id, lambda f: f["status"] == "ready")
+            asked.extend(director_.asked)
+        finally:
+            director_.close()
+        assert [(s["status"], s["verdict"], s["tries"]) for s in found["scenes"]] == [
+            ("done", "ok", 0), ("done", "ok", 1), ("done", "ok", 0), ("done", "ok", 0)], found["error"]  # fmt: skip
+        assert len(asked) == 5 and found["scenes"][1]["prompt"] == "scene 2 anew" and state.card.holder == ""
+        return list(order)
+
+    assert shot("local", [yes, yes, no, yes, yes]) == [
+        ("scene 1", 0), ("scene 2", 0), ("scene 3", 0), ("scene 4", 1), ("scene 2 anew", 4)]  # fmt: skip
+    assert shot("cloud", [yes, no, yes, yes, yes]) == [
+        ("scene 1", 0), ("scene 2", 1), ("scene 2 anew", 2), ("scene 3", 3), ("scene 4", 4)]  # fmt: skip
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")

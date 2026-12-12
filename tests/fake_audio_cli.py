@@ -16,7 +16,8 @@ another one silence.
 
 A scene's sound (53.13) is its tone in a broad noise - a rain with its top. $FAKE_AUDIO_WRONG - so many of the
 first makings of a scene's sound come as music, the music's tone; $FAKE_AUDIO_DULL - so many come without the
-noise, the tone alone: a rain as from an old loudspeaker."""
+noise, the tone alone: a rain as from an old loudspeaker. (64.3) $FAKE_AUDIO_RUMBLE - every scene's sound has a rumble
+of 40 Hz under it, most of its energy, as the real model's quiet sounds do."""
 
 import json
 import math
@@ -141,11 +142,14 @@ def main() -> int:
     sounds = int(frames * float(os.environ.get("FAKE_AUDIO_ENDS") or 1)) if tune else frames
     step = 2 * math.pi * tone / rate
     hiss = random.Random(7)
+    deep = 17000 if not tune and family not in VOICES and os.environ.get("FAKE_AUDIO_RUMBLE") else 0
+    low = 2 * math.pi * 40 / rate
     with wave.open(out, "wb") as sound:
         sound.setnchannels(channels)
         sound.setsampwidth(2)
         sound.setframerate(rate)
-        sound.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(step * n) + hiss.uniform(-noise, noise)))
+        sound.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(step * n) + hiss.uniform(-noise, noise)
+                                                         + deep * math.sin(low * n)))
                                    * channels for n in range(sounds)))  # fmt: skip
         sound.writeframes(bytes(2 * channels * (frames - sounds)))  # music that ended by itself: silence
     print("metrics.wall_ms=12.5")
