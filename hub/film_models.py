@@ -155,32 +155,39 @@ def videos(models: list[dict[str, Any]], found: dict[str, Any], known: dict[str,
                                          float("inf") if m["rate"] is None else m["rate"]))  # fmt: skip
 
 
-def sounds(part: str, here: Iterable[str], text: str) -> list[dict[str, Any]]:
+def sounds(part: str, here: Iterable[str], text: str, tone: str = "") -> list[dict[str, Any]]:
     """The models on this computer (`here`) that may make a part of the film's sound, the best first by the hub's
-    rule: {id, name, figures - it reads right the figures there are in the text, knows}. `text` - the film's
-    idea and its lines. Left out, while another is left: a model whose licence asks something of an advert made by it
-    (a sign in the film, a registration) - the person takes such a one by its name -, and a voice that does not know
-    the language. The rule: for a text with figures in it, the voices that read them right; then the parts' own order
+    rule: {id, name, figures - it reads right the figures there are in the text, tone - it reads in the tone asked for,
+    knows}. `text` - the film's idea and its lines, `tone` (64.7) - the one chosen for its narrator. Left out, while
+    another is left: a model whose licence asks something of an advert made by it (a sign in the film, a registration) -
+    the person takes such a one by its name -, a voice that does not know the language, one that does not read in the
+    tone. The rule: for a text with figures in it, the voices that read them right; then the parts' own order
     (audio_cpp.MODELS)."""
     able = _only([m for m in audio_cpp.models_of(part) if m in set(here)],
                  lambda m: not audio_cpp.MODELS[m].get("terms"))  # fmt: skip
     if part == "voice":
         able = _only(able, lambda m: speaks(m, text))
+        able = _only(able, lambda m: not tone or bool(audio_cpp.tone_of(m, tone)))
     figures = part == "voice" and bool(FIGURES.search(text))
     if figures:
         able = sorted(able, key=lambda m: not audio_cpp.MODELS[m].get("figures"))
     return [{"id": m, "name": audio_cpp.MODELS[m]["name"], "knows": audio_cpp.MODELS[m].get("knows") or "",
-             "figures": figures and bool(audio_cpp.MODELS[m].get("figures"))} for m in able]  # fmt: skip
+             "figures": figures and bool(audio_cpp.MODELS[m].get("figures")),
+             "tone": part == "voice" and bool(audio_cpp.tone_of(m, tone))} for m in able]  # fmt: skip
 
 
-def better(here: Iterable[str], text: str) -> dict[str, str]:
+def better(here: Iterable[str], text: str, tone: str = "") -> dict[str, str]:
     """A voice that is not on this computer and would read this film's text better than any that is: {model, why};
-    {} - those here do. Only what is known for certain: the language, figures read right."""
+    {} - those here do. Only what is known for certain: the language, (64.7) the tone asked for, figures read right."""
     here = [m for m in audio_cpp.models_of("voice") if m in set(here)]
     others = [m for m in audio_cpp.models_of("voice") if m not in here]
     if here and not any(speaks(m, text) for m in here):
         found = next((m for m in others if speaks(m, text)), "")
         return {"model": found, "why": tr("знает язык ролика")} if found else {}
+    if here and tone and not any(audio_cpp.tone_of(m, tone) for m in here):
+        found = next((m for m in others if audio_cpp.tone_of(m, tone) and speaks(m, text)), "")
+        if found:
+            return {"model": found, "why": tr("читает выбранным тоном")}
     if here and FIGURES.search(text) and not any(audio_cpp.MODELS[m].get("figures") for m in here):
         found = next((m for m in others if audio_cpp.MODELS[m].get("figures") and speaks(m, text)), "")
         return {"model": found, "why": tr("верно читает цифры")} if found else {}
@@ -200,6 +207,8 @@ def first(part: str, offers: list[dict[str, Any]], found: dict[str, Any]) -> dic
             why = tr("снимает со звуком")
         elif rest and best["rate"] and all(rates):
             why = tr("снимает здесь быстрее других")
+    elif part == "voice" and best["tone"]:  # (64.7) those that do not are left out of the list
+        why = tr("читает выбранным тоном")
     elif part == "voice" and best["figures"] and not all(m["figures"] for m in rest):
         why = tr("верно читает цифры")
     return {"model": best["id"], "why": why}

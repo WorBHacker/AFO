@@ -102,7 +102,8 @@ MODELS: dict[str, dict[str, Any]] = {
         "path": "CosyVoice3-GGUF/cosyvoice3-q8_0.gguf",
         "size": 2257658336, "sha256": "d13bd731ead92d6d514d5749d9b59ea1b3ae735569fa46978250caaf5c983133",
         "family": "cosyvoice3", "licence": "Apache-2.0",
-        "languages": NINE, "figures": True,
+        "languages": NINE, "figures": True, "tones": {
+            "soft": "Please say a sentence in a very soft voice.", "happy": "请非常开心地说一句话。"},
         "knows": "reads nine languages, Russian among them; reads prices, hours, years and phone numbers right; "
                  "hurries a line of two or three words",
     },
@@ -187,6 +188,14 @@ VOICES: dict[str, str] = {
     "serena": N_("Серена — женский"), "vivian": N_("Вивиан — женский"), "ono_anna": N_("Анна — женский"),
     "sohee": N_("Сохи — женский"),
 }  # fmt: skip
+# (64.7; DirectorIssues, problem 17) The tones a narrator may read in: {id: (name, how many times longer a line is)}.
+# What each is asked by is the model's own (`tones` in MODELS) - the words it was taught, and those alone are heard:
+# measured on two voices by four lines (the stand, 2026-12-13), CosyVoice3 asked so reads softly 1.35 times longer,
+# 7 dB quieter and 15 % lower, joyfully 2-4 dB louder and 15-20 % higher, the words right, the voice its clip's.
+# Asked by words of one's own («calm, warm, slow») it changed one line of two, and VoxCPM2's «(tone)line» came out as
+# another voice or with no tone at all. Left out of CosyVoice3's own: sad (nothing to be measured of it), loud (a
+# voice twice as high), slow and fast - the pace is ffmpeg's, exact
+TONES: dict[str, tuple[str, float]] = {"soft": (N_("Мягко"), 1.35), "happy": (N_("Радостно"), 1.06)}
 SPEECH_CPS = 12.0  # characters of Russian a second the voices read (53.1: 148 in 10.6-12.3 s)
 EFFECT_S = (0.1, 30.0)  # a sound effect's length, as the model takes it
 MUSIC_S = (5.0, 240.0)  # music asked for at once
@@ -363,6 +372,42 @@ def run(program: Path, args: list[str], target: Path, cancel: threading.Event, *
     return {name: float(value) for name, value in _METRIC.findall(text)}
 
 
+# (64.5а) the engine's names of what one piece is asked by, in its list of requests (`--request-sequence`)
+_ONE = {"--text": "text", "--voice-ref": "voice_ref", "--seed": "seed", "--max-tokens": "max_tokens",
+        "--language": "language"}  # fmt: skip
+
+
+def run_all(program: Path, asked: list[list[str]], folder: Path, cancel: threading.Event, *,
+            timeout: float = RUN_TIMEOUT_S) -> list[Path]:  # fmt: skip
+    """(64.5а) The pieces of one model made by one start of the program (blocking), into `folder`: `asked` - the
+    commands that would make them one by one (`speak_args`, `effect_args`), alike but for the piece itself. Half and
+    more of a short piece's time is the model being loaded: four lines of a narrator took 17 s by four starts and 4.4 s
+    by one, each the same to the last sample (the stand, 2026-12-13: three models of voice, one of sounds). Their files
+    in the order asked; one not made - none of them is. `cancel` set, or the time out - the program is killed."""
+    folder.mkdir(parents=True, exist_ok=True)
+    head: list[str] = []
+    requests: list[dict[str, Any]] = []
+    for k, args in enumerate(asked):
+        head, one, options = [], {"id": f"piece-{k}"}, {}
+        for name, value in zip(args[::2], args[1::2], strict=True):
+            if name == "--request-option":
+                options.update([value.split("=", 1)])
+            elif name in _ONE:
+                one[_ONE[name]] = int(value) if name in ("--seed", "--max-tokens") else value
+            else:
+                head += [name, value]
+        requests.append(one | ({"options": options} if options else {}))
+    listed = folder / "pieces.json"
+    listed.write_text(json.dumps({"requests": requests}, ensure_ascii=False), encoding="utf-8")
+    code, text = _started(program, [*head, "--request-sequence", str(listed), "--out-dir", str(folder)], cancel,
+                          timeout * len(asked))  # fmt: skip
+    made = [folder / f"{one['id']}.wav" for one in requests]
+    if code != 0 or any(not path.is_file() or path.stat().st_size < 64 for path in made):
+        last = " ".join(text.split())[-300:]
+        raise EngineError(tr("движок звука не сделал файл: {said}", said=last or code))
+    return made
+
+
 def hear(program: Path, args: list[str], cancel: threading.Event, *,
          timeout: float = HEAR_TIMEOUT_S) -> list[tuple[str, float]]:  # fmt: skip
     """What the listener hears in a sound (blocking): its labels, the surest first - [(AudioSet's name, how sure:
@@ -398,15 +443,24 @@ def say_seconds(text: str) -> float:
     return SAY_LONG[0] * len(text) / SPEECH_CPS + SAY_LONG[1]
 
 
-def speak_args(models: Path, backend: str, *, text: str, voice: str, take: int = 0,
-               model: str) -> list[str]:  # fmt: skip
+def tone_of(model: str, tone: str) -> str:
+    """(64.7) The tone this model reads in, asked for `tone`: that one, or '' - it was not taught it."""
+    return tone if tone in (MODELS.get(model, {}).get("tones") or {}) else ""
+
+
+def speak_args(models: Path, backend: str, *, text: str, voice: str, take: int = 0, model: str,
+               tone: str = "") -> list[str]:  # fmt: skip
     """A line read by a voice's clip - a WAV, mono. The clip gives the voice alone (its words are not the model's
     business: Qwen3-TTS's `x_vector_only_mode`; CosyVoice3's `cross_lingual`, the one template that asks for no
     transcript); `take` - which reading it is: another seed. VoxCPM2 and CosyVoice3 tell the language by the text,
-    and end a reading that does not end by the text's own length."""
+    and end a reading that does not end by the text's own length. `tone` (64.7) - one of TONES: a model not taught it
+    reads as ever."""
     read = ["--task", "tts", *_model(models, model, backend), "--text", text, "--voice-ref", str(voice_clip(voice))]
     if (family := MODELS[model]["family"]) != "qwen3_tts":
         way = ["--request-option", "template_name=cross_lingual"] if family == "cosyvoice3" else []
+        if tone_of(model, tone):
+            way = ["--request-option", "template_name=instruct",
+                   "--request-option", f"instruct={MODELS[model]['tones'][tone]}"]  # fmt: skip
         return [*read, *way, "--request-option", f"seed={SEED + take}"]
     named = language_of(text)
     return [*read, "--request-option", "x_vector_only_mode=true",

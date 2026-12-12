@@ -247,6 +247,25 @@ Item {
                     value: Films.tempo
                     onPicked: (id) => Films.setTempo(id)
                 }
+                // (64.7) and its tone: read so by a voice that was taught it
+                Label { text: qsTr("Тон диктора"); visible: toneSwitch.visible }
+                Segmented {
+                    id: toneSwitch
+                    objectName: "filmTone"
+                    visible: Films.voice !== "" && Films.tones.length > 0
+                    width: soundSheet.availableWidth
+                    enabled: !Films.busy
+                    options: Films.tones
+                    value: Films.tone
+                    onPicked: (id) => Films.setTone(id)
+                }
+                Note {
+                    objectName: "filmToneNote"
+                    visible: text !== ""
+                    width: soundSheet.availableWidth
+                    text: Films.toneNote
+                    color: Theme.p.faint
+                }
                 OnOff {  // (63.2з) the narrator's lines drawn into the picture, each phrase while it is said
                     objectName: "filmSubtitles"
                     visible: Films.voice !== ""
