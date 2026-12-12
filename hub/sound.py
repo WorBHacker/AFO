@@ -118,20 +118,24 @@ class Sound:
         return {"engine": {"tag": audio_cpp.TAG, "build": build, "ready": engine}, "parts": parts,
                 "voices": [{"id": k, "name": tr(v)} for k, v in audio_cpp.VOICES.items()]}  # fmt: skip
 
-    async def makes(self, part: str, named: str = "", kept: str = "") -> str:
-        """(64.1) The model that makes this part now; '' - none is here. `named` - the person's choice: that one and no
-        other; else `kept`, the one it was made by before, while it is here; else the part's first that is."""
+    async def here(self, part: str) -> list[str]:
+        """(64.2) The models of a part on this computer, in the part's order; [] - the engine is not here."""
         build = await self.build()
 
-        def here() -> list[str]:
+        def look() -> list[str]:
             if audio_cpp.find(self.tools, build) is None:
                 return []
             return [m for m in audio_cpp.models_of(part) if audio_cpp.has(self.models, m)]
 
-        found = await asyncio.to_thread(here)
+        return await asyncio.to_thread(look)
+
+    async def makes(self, part: str, named: str = "") -> str:
+        """(64.1) The model that makes this part now; '' - none is here. `named` - the person's choice: that one and no
+        other; else the part's first that is."""
+        found = await self.here(part)
         if named:
             return named if named in found else ""
-        return kept if kept in found else found[0] if found else ""
+        return found[0] if found else ""
 
     async def ready(self, part: str) -> bool:
         return bool(await self.makes(part))

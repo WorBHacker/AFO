@@ -71,38 +71,55 @@ PARTS: dict[str, str] = {
 # download (hf.NotForWork). Stability AI Community License, as the engine's docs/model_licenses.md tells it
 STABILITY = N_("Модель бесплатна, пока ваш доход меньше 1 млн долларов в год. Для рекламы и другой работы Stability AI "
                "просит зарегистрироваться у них и показать в ролике надпись «Powered by Stability AI».")  # fmt: skip
+# (64.2) the languages a voice reads, as its makers say
+TEN = ("ru", "en", "zh", "ja", "ko", "de", "fr", "pt", "es", "it")
+NINE = ("ru", "en", "zh", "ja", "ko", "de", "fr", "es", "it")
+THIRTY = (*TEN, "ar", "my", "da", "nl", "fi", "el", "he", "hi", "id", "km", "lo", "ms", "no", "pl", "sw", "sv", "tl",
+          "th", "tr", "vi")  # fmt: skip
 # (64.1) the models of each part, the first of a part's - the one it had alone: a film and a piece made by it are named
 # as they always were (hub/director.py: `_piece`). Their names are their authors', not translated
+# (64.2) For «Авто» (hub/film_models.py): `knows` - what is said of the model to the director that chooses, `figures` -
+# a voice that reads prices, hours, years and phone numbers right: measured on the stand, two voices a line
 MODELS: dict[str, dict[str, Any]] = {
     "qwen3-tts-1.7b": {
         "part": "voice", "name": "Qwen3-TTS 1.7B", "about": N_("читает голосом по образцу, девять голосов"),
         "path": "Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf",
         "size": 2695186240, "sha256": "92641a8022d521efd79a5db45e952589b3f2b781680f9abfcf26f075d37b86c6",
         "family": "qwen3_tts", "licence": "Apache-2.0",
+        "languages": TEN,
+        "knows": "reads ten languages, Russian among them; a live voice for plain words, slips in figures",
     },
     "voxcpm2": {
         "part": "voice", "name": "VoxCPM2", "about": N_("те же девять голосов, 30 языков, звук 48 кГц"),
         "path": "VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
         "size": 2955007488, "sha256": "8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72",
         "family": "voxcpm2", "licence": "Apache-2.0",
+        "languages": THIRTY,
+        "knows": "reads thirty languages; the clearest sound of them, 48 kHz; misreads years and units",
     },
     "cosyvoice3": {
         "part": "voice", "name": "CosyVoice3", "about": N_("те же девять голосов, девять языков, русский среди них"),
         "path": "CosyVoice3-GGUF/cosyvoice3-q8_0.gguf",
         "size": 2257658336, "sha256": "d13bd731ead92d6d514d5749d9b59ea1b3ae735569fa46978250caaf5c983133",
         "family": "cosyvoice3", "licence": "Apache-2.0",
+        "languages": NINE, "figures": True,
+        "knows": "reads nine languages, Russian among them; reads prices, hours, years and phone numbers right; "
+                 "hurries a line of two or three words",
     },
     "qwen3-tts-0.6b": {
         "part": "voice", "name": "Qwen3-TTS 0.6B", "about": N_("младшая из Qwen: легче и быстрее"),
         "path": "Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-q8_0.gguf",
         "size": 1991217728, "sha256": "c7d0e6c9485a25ae1f6a4c0796f0023230a0051c44cbd2bd05d73770f2cce637",
         "family": "qwen3_tts", "licence": "Apache-2.0",
+        "languages": TEN,
+        "knows": "the lightest of the voices, for a small graphics card; slips in words now and then, and in figures",
     },
     "ace-step-1.5-turbo": {
         "part": "music", "name": "ACE-Step 1.5 turbo", "about": N_("музыка без слов по описанию, быстро"),
         "path": "ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-q8_0.gguf",
         "size": 6185468096, "sha256": "1f0015f81c10a1182531e6207c7aeaa060b8cad3470a2f88daa3cb74ed636e63",
         "family": "ace_step", "licence": "MIT",
+        "knows": "music without words from a description, made in seconds",
     },
     "ace-step-1.5-base": {
         "part": "music", "name": "ACE-Step 1.5 base", "about": N_("тех же авторов, 50 шагов вместо 8: делает дольше"),
@@ -111,24 +128,28 @@ MODELS: dict[str, dict[str, Any]] = {
         "family": "ace_step", "licence": "MIT",
         # its makers' own steps and guidance (the engine's tests/ace_step, `base_*`): turbo has 8 steps and none
         "args": ("--num-inference-steps", "50", "--guidance-scale", "7.0", "--request-option", "shift=3.0"),
+        "knows": "the same makers' music, 50 steps instead of 8: several times longer to make",
     },
     "stable-audio-3-medium": {
         "part": "music", "name": "Stable Audio 3 Medium", "about": N_("музыка без слов по описанию, звучит иначе"),
         "path": "Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf",
         "size": 3582601408, "sha256": "d239eba564bd049b6fc0b103ee51cf179dc1a836ac7904c0d50088c6d45018a3",
         "family": "stable_audio", "licence": "Stability AI Community", "terms": STABILITY,
+        "knows": "music without words from a description, of another character",
     },
     "moss-soundeffect-v2": {
         "part": "effects", "name": "MOSS-SoundEffect v2", "about": N_("звук сцены по описанию — для видео без звука"),
         "path": "MOSS-SoundEffect-v2-GGUF/moss-soundeffect-v2-q8_0.gguf",
         "size": 4001175520, "sha256": "99feab80176e5fdd178aa005fa5e4079f8f6a8c45e576b8c4b48f26981ce63a1",
         "family": "moss_soundeffect", "licence": "Apache-2.0",
+        "knows": "a scene's sound from a description: weather, water, machines, steps",
     },
     "stable-audio-3-sfx": {
         "part": "effects", "name": "Stable Audio 3 Small SFX", "about": N_("короткие звуки по описанию, самая лёгкая"),
         "path": "Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-q8_0.gguf",
         "size": 1683576512, "sha256": "bfe435d2c5841868a7025433929ee250e51e491be369a279f341221539c71841",
         "family": "stable_audio", "licence": "Stability AI Community", "terms": STABILITY,
+        "knows": "short sounds from a description, the lightest of them",
     },
     "ced-small": {
         "part": "listener", "name": "CED small", "about": N_("узнаёт, что слышно в звуке сцены, — проверка звука"),

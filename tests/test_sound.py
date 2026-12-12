@@ -1160,6 +1160,44 @@ def test_a_made_sound_that_is_not_right_after_three_takes_is_left_out_of_the_fil
         assert _band(f.program, f.media / third["file"], 1760, 0.5, 2.0) > -45  # and it is in the film
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_last_take_of_a_sound_is_made_by_another_model_where_the_person_named_none(stand, monkeypatch, tmp_path):
+    """64.2в: two takes of a scene's sound came out wrong - the third was made by the same model once more. Now, with
+    «Авто», by another one on this computer: the scene says whose its sound is, and the next join neither makes nor
+    asks again. The person names the first model themselves - the sound is made anew, by it alone."""
+    no = {"fits": False, "heard": "музыка", "why": "просили ветер, а слышна музыка"}
+    yes = {"fits": True, "heard": "шум ветра", "why": ""}
+    monkeypatch.setenv("FAKE_AUDIO_WRONG", "2")
+    with filmed(stand, monkeypatch, tmp_path, WIND, "effects", "listener", answers=(no, no, yes)) as f:
+        assert f.hub.post("/v1/sound/parts/stable-audio-3-sfx", json={"licence_ok": True}).status_code == 200
+        deadline = time.monotonic() + 20.0
+        while f.hub.portal.call(f.hub.app.state.sound.here, "effects") != [EFFECTS, "stable-audio-3-sfx"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+
+        def made_by():
+            return [a["family"] for a in f.hub.asked() if a["family"] in ("moss_soundeffect", "stable_audio")]
+
+        first = f.join()
+        assert first["error"] == "" and first["file"], first["error"]
+        assert made_by() == ["moss_soundeffect", "moss_soundeffect", "stable_audio"]  # the old code: the first, thrice
+        made = first["scenes"][0]["heard"]["made"]
+        assert (made["by"], made["takes"], made["bad"]) == ("stable-audio-3-sfx", 3, "") and not made.get("out")
+        assert first["chosen"]["effects"]["model"] == EFFECTS  # the film's own stays the first
+
+        engine = len(f.hub.asked())
+        second = f.join(first["file"])
+        assert second["error"] == "" and len(f.hub.asked()) == engine
+        assert second["scenes"][0]["heard"]["made"] == made
+
+        named = f.client.update_film(f.film, {"effects_model": EFFECTS})["film"]
+        assert named["file"] == "" and [x["status"] for x in named["scenes"]] == ["done"] * 2
+        f.cloud.answers.append(json.dumps(yes, ensure_ascii=False))
+        third = f.join()
+        assert third["error"] == "" and made_by()[3:] == ["moss_soundeffect"]
+        assert "by" not in third["scenes"][0]["heard"]["made"]
+
+
 TALK = {"scenes": [{"mode": "text", "seconds": 3, "words": "Чай", "prompt": "tea is poured", "sound": "",
                     "say": "Горячий чай в любую погоду."},
                    {"mode": "text", "seconds": 3, "words": "Лес", "prompt": "a forest", "sound": "",

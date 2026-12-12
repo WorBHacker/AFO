@@ -19953,10 +19953,26 @@ def test_the_models_that_make_a_film_are_chosen_by_clicks(qapp, tmp_path):
         app.on_event({"type": "film.changed", "payload": {"film": copy.deepcopy(film)}})
         wait_until(lambda: films.state == "ready")
         assert films.modelsText == "Авто: снимает LTX-2.5"  # the old code: «A Wan 2.2» by its rates
+        # (64.2) what the director - or the hub - took it for; a voice not here that would read this film better
+        film |= {"voice": "ryan", "chosen": {
+            "video": {"model": "ltx", "why": "снимает со звуком"},
+            "voice": {"model": "voxcpm2", "better": {"model": "cosyvoice3", "why": "верно читает цифры"}}}}  # fmt: skip
+        film["scenes"][0]["heard"] = {"made": {"heard": "шум дождя", "bad": "", "by": "stable-audio-3-sfx"}}
+        app.on_event({"type": "film.changed", "payload": {"film": copy.deepcopy(film)}})
+        better = "олосу лучше подойдёт CosyVoice3: верно читает цифры"
+        wait_until(lambda: films.modelsText == f"Авто — LTX-2.5: снимает со звуком · г{better}")
+        assert films.scenes[0]["heard"] == "Слышно: шум дождя · сделала Stable Audio 3 Small SFX"
+        assert "Powered by Stability AI" in films.scenes[0]["heardHint"]
         click(window, named("filmModels"))
         wait_until(lambda: sheet.property("opened"))
         shown("Видео")
         assert rows() == [("Авто", True, True), ("A Wan 2.2", False, True), ("LTX-2.5", False, True)]
+        window.grabWindow()
+        assert named("filmModelNote_auto").property("text") == "сейчас — LTX-2.5: снимает со звуком"
+        shown("Голос")
+        assert named("filmModelNote_auto").property("text") == f"сейчас — VoxCPM2 · г{better}"
+        assert named("filmModelGet_cosyvoice3").property("visible")  # «Скачать» beside it
+        shown("Видео")
         click(window, named("filmModel_wan"))
         wait_until(lambda: app.question)
         assert app.question["title"] == "Снимать другой моделью?" and "A Wan 2.2" in app.question["text"]
@@ -19971,7 +19987,7 @@ def test_the_models_that_make_a_film_are_chosen_by_clicks(qapp, tmp_path):
         wait_until(lambda: app.question)
         app.answer(True)
         wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("update", film["id"], {"model": "wan"}))
-        wait_until(lambda: films.modelsText == "Видео: A Wan 2.2 · остальное — авто")
+        wait_until(lambda: films.modelsText == f"Видео: A Wan 2.2 · остальное — авто · г{better}")
 
         # the music heard before the join is of the model that made it
         media = app.paths.media / "2026-11"

@@ -386,6 +386,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.visual.enhance = app.state.enhance  # its jobs run in the Studio's queue (54.5)
         app.state.director = Director(db, bus, app.state.judge, app.state.visual,
                                       app.state.sound)  # the Studio's films (50)  # fmt: skip
+        app.state.director.space = app.state.installer.space  # what «Авто» may take here (64.2)
         app.state.visual.blobs = paths.blobs  # a chat's pictures: sources for «По картинке» (29.6б)
         app.state.fetched = Fetched(bus, paths.root / "fetched")  # a file by its link (63.5)
         app.state.visual.missing = app.state.installer.missing  # a model's file deleted by hand (48's review)

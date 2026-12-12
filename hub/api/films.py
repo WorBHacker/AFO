@@ -36,6 +36,9 @@ short prompt, `told_from` - '' while its full `prompt` is not written yet; `tell
 (64.1) What makes the film, at its beginning and in PATCH: `model` - the video model, `voice_model`, `music_model`,
 `effects_model` - its sound's (GET /v1/sound names them); '' - «Авто». `chosen` - what «Авто» took: {video | voice |
 music | effects: {model}}.
+(64.2) `chosen` says more: `why` - what the model was taken for, in the window's language; `better` - {model, why} a
+voice not on this computer that would read this film better. `picking` - the director is choosing the models now. A
+scene's `heard.made.by` - its sound was made by that model, not by the film's own.
 """
 
 from __future__ import annotations
