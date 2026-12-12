@@ -30,6 +30,9 @@ would film by is the scene's `proposed`; POST /<id>/shoot {scene, proposed: true
 long it took to film.
 (63.1д) POST /<id>/scenes/<n>/rewrite {wish} - the director writes the scene anew by the person's wish, said in
 their own language; the film is «writing» meanwhile, `checking` names the scene.
+(64.0) A video model that wants full descriptions: the film's `appearance` - how it looks as a whole, in English
+(PATCH changes it: the scenes described from then on are described with it); a scene's `brief` - the storyboard's
+short prompt, `told_from` - '' while its full `prompt` is not written yet; `telling` - the scene described now.
 """
 
 from __future__ import annotations
@@ -114,6 +117,7 @@ class Change(Photo):
     voice_tempo: float | None = Field(default=None, ge=d.TEMPO[0], le=d.TEMPO[1])  # (63.2в) the narrator's pace
     subtitles: bool | None = None  # (63.2з) the narrator's lines drawn into the joined film's picture
     bed_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # (63.2ж) the surroundings' sound; '' - none
+    appearance: str | None = Field(default=None, max_length=d.TEXT_CHARS["appearance"])  # (64.0) how the film looks
 
 
 class Scene(BaseModel):

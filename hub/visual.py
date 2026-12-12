@@ -84,7 +84,7 @@ from common.picture_sizes import (
     video_size,
 )
 
-from . import enhance, ffmpeg, hf, llama_config
+from . import enhance, ffmpeg, film_prompts, hf, llama_config
 from .db import utc_now
 from .engines import EngineError
 from .gpu_card import ASKER, MAC, STUDIO, GpuCard, rank
@@ -400,11 +400,15 @@ SOUND_WORDS = 600  # the longest «what is heard»
 PICK_SIDE = 960  # (56) a frame shown to click the object on: its longer side at most
 
 
-def engine_prompt(found: dict[str, Any]) -> str:
+def engine_prompt(found: dict[str, Any], model: dict[str, Any]) -> str:
     """What the engine is told to film (52.3): the job's description - and, filmed with sound, what is heard, a
-    sentence of its own after it: LTX takes the sound from the description."""
+    sentence of its own after it: LTX takes the sound from the description. (64.0) Of a film's scene the sentence is
+    in the words its video model was taught on (hub/film_prompts.py); of a video by hand - as it was."""
     words = (found.get("sound_words") or "").strip() if found.get("sound") else ""
-    return f"{found['prompt'].rstrip()} Sound: {words}" if words else found["prompt"]
+    if not words:
+        return found["prompt"]
+    prose = found.get("client") == "film" and film_prompts.recipe(model).prose
+    return film_prompts.with_sound(found["prompt"], words, prose=prose)
 
 
 def clip_type(path: Path) -> str | None:
@@ -655,7 +659,8 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
     it films with sound (52.3): its audio VAE is among its files, vae_cpu - its VAE on the processor (M3.4: a Mac's
     chip, `--backend vae=cpu`), made - the steps and the guidance it is made for (63.4в): those its install's flags
     say, and only those - `steps` and `cfg` are what the engine is asked when the flags say none, not the model's
-    own}."""
+    own, set - its family in the catalog, asks - (64.0) the words a film's scene is described to it in: {shown,
+    told} (`film_prompts.asks`)}."""
     out = []
     for row in conn.execute("SELECT model_id, name, plan, files FROM model_installs WHERE status = 'done' "
                             "ORDER BY name"):  # fmt: skip
@@ -665,7 +670,8 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
         flags = [str(f) for f in plan.get("flags") or []]
         steps, cfg = int(_flag(flags, "--steps", 4)), _flag(flags, "--cfg-scale", 1.0)
         made = ({"steps": steps} if "--steps" in flags else {}) | ({"cfg": cfg} if "--cfg-scale" in flags else {})
-        out.append({"model_id": row["model_id"], "name": row["name"], "tier": plan.get("tier", "main"),
+        named = {"model_id": row["model_id"], "name": row["name"], "set": plan.get("set") or ""}
+        out.append({**named, "asks": film_prompts.asks(named), "tier": plan.get("tier", "main"),
                     "size": int(plan.get("size") or 512), "steps": steps, "cfg": cfg, "made": made,
                     "cpu_id": plan.get("cpu") or "",
                     "sampler": _text_flag(flags, "--sampling-method", "default"),
@@ -1944,7 +1950,7 @@ class Visual:
         # `preview`: sd-server says a job's step only in its preview (48's review; async_jobs.cpp 249) - `proj`, the
         # latents put into colour, no VAE
         loud = bool(found.get("sound"))  # (52.3) with sound the engine's clip is a WebM: a WebP has none
-        body = {"prompt": engine_prompt(found), "negative_prompt": found["negative"], "width": found["width"],
+        body = {"prompt": engine_prompt(found, model), "negative_prompt": found["negative"], "width": found["width"],
                 "height": found["height"], "video_frames": found["frames"], "fps": found["fps"], "seed": found["seed"],
                 "output_format": "webm" if loud else "webp", "sample_params": params, "preview": "proj"}  # fmt: skip
         start, error, result = time.monotonic(), "", None
