@@ -648,6 +648,10 @@ def test_waves_and_knocks_heard_surely_are_not_blamed_for_their_highs():
     assert "глухо" in said("Ocean", 0.40, 0.32, 0.011, wind)  # not sure: measured as any other
     assert "глухо" in said("Rain on surface", 0.54, 0.457, 0.010, ("Rain", 0.35))
     assert "гул" in said("Music", 0.86, 0.029, 0.0)
+    # (64.9, the live film) a hum that was asked for is none by mistake; a bad dull rain stays bad whatever was asked
+    deep = [("Music", 0.86)], {"level": -23.0, "low": 0.9, "mid": 0.029, "top": 0.0, "air": 0.0}
+    assert hearing.fault(*deep, asked="a low, slow drone hum beneath a faint whoosh") == ""
+    assert not hearing.hums(*deep, asked="низкий гул") and hearing.hums(*deep, asked="a human steps on gravel")
     silent = hearing.verdict([("Silence", 0.9)], None, None)
     assert silent["bad"] == "тишина" and silent["hum"]
 
@@ -809,9 +813,11 @@ def test_how_long_a_film_is_going_to_take_is_told_by_this_computers_own_measures
         f.client.update_scene(f.film, 1, {"sound_words": "a gust of wind"})
         assert wait() == {"shoot": [70.0, 70.0], "join": 28.0}
         f.client.update_film(f.film, {"checks": True})  # the director looks: two scenes more at most (`RETAKES`)
-        assert wait()["shoot"] == [60.0, 180.0]  # how long this model looks is not measured: left out
+        assert wait()["shoot"] is None  # (64.9) how long this model looks is not measured: nothing is promised
+        measured(("shoot:studio-cloud/eye", 20.0), *sounds)
+        assert wait()["shoot"] == [80.0, 240.0]
         f.client.update_film(f.film, {"retakes": False})
-        assert wait()["shoot"] == [60.0, 60.0]
+        assert wait()["shoot"] == [80.0, 80.0]
         measured(*sounds)
         assert wait()["join"] is None  # what a joining takes besides was not measured
         for n in range(paces.LATEST + 5):  # the last of a kind are kept

@@ -1767,14 +1767,16 @@ class Director:
 
         def read(conn: sqlite3.Connection) -> tuple[float | None, float]:
             pace = film_models.history(conn).get(model["model_id"], {}).get("pace")
-            return pace, paces.usual(conn, f"shoot:{who}") or 0.0
+            return pace, paces.usual(conn, f"shoot:{who}")
 
         pace, beside = await self._db.acall(read)
-        if not scenes or pace is None:
+        # (64.9, the live film) a director that looks and was never timed at it here was left out of the sum: 265-530 s
+        # were promised, and the shooting took 835
+        if not scenes or pace is None or (who and beside is None):
             return None
         width, height = video_size(found["shape"], False, model["clip"])
         seconds = sum(s["frames"] - 1 for s in scenes) / int(model["clip"]["fps"])
-        least = seconds * width * height / 1e6 * pace + beside * len(scenes)
+        least = seconds * width * height / 1e6 * pace + (beside or 0.0) * len(scenes)
         again = max(RETAKES, len(scenes)) if who and found["retakes"] else 0  # as many as a shooting allows (`_shoot`)
         return [round(least, 1), round(least * (1 + again / len(scenes)), 1)]
 
@@ -2675,8 +2677,8 @@ class Director:
                 amiss = False
                 if listens:
                     said = await self._measured(take, stop)
-                    amiss = said is not None and bool(hearing.fault(*said))
-                    hums += [makers[n]] if said is not None and hearing.hums(*said) else []
+                    amiss = said is not None and bool(hearing.fault(*said, asked=words))
+                    hums += [makers[n]] if said is not None and hearing.hums(*said, asked=words) else []
                 takes.append((amiss, n, take))
                 if not amiss:
                     break
@@ -2930,7 +2932,8 @@ class Director:
         listener did not say: nothing is known of the sound, and it stays as it is."""
         if (measured := await self._measured(sound, stop, made=made)) is None:
             return None
-        return hearing.verdict(*measured, await self._fits(found, scene, measured[0], hears, stop))
+        return hearing.verdict(*measured, await self._fits(found, scene, measured[0], hears, stop),
+                               asked=scene.get("sound_words") or "")  # fmt: skip
 
     async def _fits(self, found: dict[str, Any], scene: dict[str, Any], labels: list[tuple[str, float]],
                     hears: dict[str, Any], stop: asyncio.Event) -> dict[str, Any] | None:  # fmt: skip
