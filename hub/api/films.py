@@ -13,7 +13,8 @@ the line read while it goes; `music` - '' | made | file, `music_words` - what mu
 the user's own file. They are made and mixed in when the film is joined; POST /<id>/stop stops their making.
 (57.4) A scene's `speaks` - the person in its frame says its line: the clip goes through «Губы под голос» then.
 (63.2) PATCH /<id>: `music_db`, `effects_db` - how loud the music and the scenes' sounds are in the joined film, dB
-from the usual; `voice_tempo` - the narrator's pace, (64.7) `voice_tone` - its tone (GET /v1/sound names them).
+from the usual; `voice_tempo` - the narrator's pace, (64.7) `voice_tone` - its tone, (64.11) `voice_language` - the
+language its lines are read in (GET /v1/sound names them).
 POST /<id>/scenes/<n>/say - «Озвучить заново»: the scene's line gets its next reading (`say_take`) when the film is
 joined. POST /<id>/music - «Сделать и послушать»: the film's
 music made before the join ({film, tune: its file}); event film.tune (id, file) - it is made.
@@ -128,6 +129,8 @@ class Change(Photo):
     effects_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
     voice_tempo: float | None = Field(default=None, ge=d.TEMPO[0], le=d.TEMPO[1])  # (63.2в) the narrator's pace
     voice_tone: str | None = Field(default=None, max_length=20)  # (64.7) and tone: audio_cpp.TONES; '' - none
+    # (64.11) and language: tongues.NAMES; '' - the idea's. Lines written already are put into it by the director first
+    voice_language: str | None = Field(default=None, max_length=10)
     subtitles: bool | None = None  # (63.2з) the narrator's lines drawn into the joined film's picture
     bed_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # (63.2ж) the surroundings' sound; '' - none
     appearance: str | None = Field(default=None, max_length=d.TEXT_CHARS["appearance"])  # (64.0) how the film looks

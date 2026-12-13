@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
-from common import spoken
+from common import figures, spoken, tongues
 from common.i18n import N_, decimal, tr
 from common.picture_sizes import can_film, clip_of, film_model, scene_modes, video_size
 from common.plain_errors import plain
@@ -162,6 +162,7 @@ class FilmView(QObject):
         self._music_db, self._effects_db = 0.0, 0.0  # (63.2а) the mix's levels of a film not begun yet
         self._tempo = 1.0  # (63.2в) the narrator's pace of a film not begun yet
         self._tone = ""  # (64.7) and its tone
+        self._language = ""  # (64.11) and the language it reads in; "" - the idea's
         self._wait: dict[str, Any] = {}  # (64.5) {shoot, join}: how long the film open is going to take, by the hub
         self._wait_of: tuple[Any, ...] = ()  # the film, as it was, that this is of
         self._subtitles = False  # (63.2з) the narrator's lines as subtitles, of a film not begun yet
@@ -633,20 +634,67 @@ class FilmView(QObject):
         return (self._film.get("voice_tone") or "") if self.hasFilm else self._tone
 
     def _toned(self) -> bool:
-        """Whether the voice that reads this film reads in the tone chosen: one not taught it reads as ever."""
-        return self.tone in (self._sound_model("voice").get("tones") or ())
+        """Whether the voice that reads this film reads in the tone chosen - in the film's language (64.11): one not
+        taught it reads as ever."""
+        return self._reads_toned(self._sound_model("voice"))
+
+    def _reads_toned(self, model: dict[str, Any]) -> bool:
+        """(64.11) ...a voice of the hub's list: a tone that spoils the words of a language is not asked of it there."""
+        scenes = [s.get("say") or "" for s in self._film.get("scenes") or []] if self.hasFilm else []
+        tongue = tongues.of_film(self._film.get("idea") or "" if self.hasFilm else self._idea, scenes,
+                                 self.narratorLanguage)  # fmt: skip
+        return self.tone in (model.get("tones") or ()) and tongue in ("", *(model.get("toned") or (tongue,)))
 
     @Property(str, notify=changed)
     def toneNote(self) -> str:
-        """Under «Тон диктора»: the voice that reads this film has no such tone - which one has; "" - it has."""
+        """Under «Тон диктора»: the voice that reads this film has no such tone - which one has, (64.11) or that none
+        has it in the film's language; "" - it has."""
         if not self.tone or not self.voice or self._toned():
             return ""
         now = self._sound_model("voice").get("name", "")
-        able = next((m["name"] for m in self._sound_models("voice") if self.tone in (m.get("tones") or ())), "")
+        able = next((m["name"] for m in self._sound_models("voice") if self._reads_toned(m)), "")
         if not now or not able:
-            return ""
+            return tr("На языке этого ролика диктор читает только обычным тоном.") if now else ""
         return tr("{now} читает только обычным тоном. Выбранным читает {able} — её можно поставить и выбрать в «Модели "
                   "фильма…».", now=now, able=able)  # fmt: skip
+
+    @Property(str, notify=changed)
+    def narratorLanguage(self) -> str:
+        """(64.11) «Язык диктора»: its code; "" - the language the idea is written in."""
+        return (self._film.get("voice_language") or "") if self.hasFilm else self._language
+
+    @Property(list, notify=changed)
+    def languageChoices(self) -> list:
+        """The idea's own, and the languages the hub's voices read in - a note by one that none of those on this
+        computer knows; [] - the hub did not say."""
+        told, now = self._sounds.get("tongues") or [], self.narratorLanguage
+        here = [m for m in self._sound_models("voice") if m["state"] == "ready"]
+        knows = {code for m in here for code in m.get("languages") or ()}
+        return [{"id": "", "name": tr("Как в идее"), "note": "", "selected": not now},
+                *({"id": t["id"], "name": t["name"], "selected": t["id"] == now,
+                   "note": tr("нужен другой голос") if knows and t["id"] not in knows else ""}
+                  for t in told)] if told else []  # fmt: skip
+
+    @Property(str, notify=changed)
+    def languageName(self) -> str:
+        now = self.narratorLanguage
+        return next((c["name"] for c in self.languageChoices if c["id"] == now), now)
+
+    @Property(str, notify=changed)
+    def languageNote(self) -> str:
+        """Under «Язык диктора»: the voice that reads this film does not know the language - which one does; or the hub
+        does not know its numbers (common/figures.py): a Polish line said 20:30 for 21:30, and nothing could tell."""
+        now, code = self._sound_model("voice"), self.narratorLanguage
+        if not code or not self.voice or not now:
+            return ""
+        if code not in (now.get("languages") or (code,)):
+            able = next((m["name"] for m in self._sound_models("voice") if code in (m.get("languages") or ())), "")
+            return tr("{now} не знает этого языка. Его знает {able} — её можно поставить и выбрать в «Модели фильма…».",
+                      now=now["name"], able=able) if able else ""  # fmt: skip
+        if code in ("ru", *figures.NUMBER):
+            return ""
+        return tr("Часы и цены на этом языке режиссёр пишет словами, и программа их не проверяет: сверьте их в "
+                  "репликах.")  # fmt: skip
 
     @Property(str, notify=formChanged)
     def bedWords(self) -> str:
@@ -1047,6 +1095,8 @@ class FilmView(QObject):
                 return tr("режиссёр переписывает сцену {n}…", n=film["checking"])
             if film.get("picking"):  # (64.2)
                 return tr("режиссёр выбирает модели…")
+            if film.get("putting"):  # (64.11)
+                return tr("режиссёр переводит слова диктора…")
             return tr("режиссёр пишет сценарий…")
         if status == "joining":
             if film.get("waits") == "chat":  # («доделки», after П11) its sound waits for a chat's answer to end
@@ -1361,6 +1411,7 @@ class FilmView(QObject):
         self._music_db, self._effects_db = float(film.get("music_db") or 0.0), float(film.get("effects_db") or 0.0)
         self._tempo = float(film.get("voice_tempo") or 1.0)
         self._tone = film.get("voice_tone") or ""
+        self._language = film.get("voice_language") or ""
         self._subtitles = bool(film.get("subtitles"))
         self._bed_words = film.get("bed_words") or ""
         self._appearance = film.get("appearance") or ""
@@ -1623,6 +1674,14 @@ class FilmView(QObject):
         self._added({"voice_tone": tone}, N_("Тон диктора не изменить: {error}"))
 
     @Slot(str)
+    def setNarratorLanguage(self, code: str) -> None:
+        """(64.11) «Язык диктора»: the director writes the lines in it, and puts those written already into it."""
+        if code == self.narratorLanguage or self.busy:
+            return
+        self._language = code
+        self._added({"voice_language": code}, N_("Язык диктора не изменить: {error}"))
+
+    @Slot(str)
     def setBedWords(self, words: str) -> None:
         """(63.2ж) «Фон»: the sound of the surroundings under the whole film, in words - kept when the sheet closes,
         made when the film is joined; "" - none."""
@@ -1785,6 +1844,8 @@ class FilmView(QObject):
             mixed["voice_tempo"] = self._tempo
         if self._tone:  # (64.7)
             mixed["voice_tone"] = self._tone
+        if self._language:  # (64.11)
+            mixed["voice_language"] = self._language
         if self._subtitles:  # (63.2з)
             mixed["subtitles"] = True
         if self._bed_words:  # (63.2ж)

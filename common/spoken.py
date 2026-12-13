@@ -6,6 +6,10 @@ from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
+from typing import Any
+
+from . import figures
 
 # letters of a number's words, about: Russian's, and English's are as long
 ONE, TEEN, TEN, HUNDRED, HUNDREDS, THOUSAND = 5, 12, 9, 3, 8, 6
@@ -33,10 +37,26 @@ def _number(found: re.Match[str]) -> str:
     return " ".join("x" * length for length in words)
 
 
+# (64.11) A sign of these languages is read as long as so many Russian letters: 4-5 Chinese, 6-7 Japanese, 6-9 Korean,
+# 9 Arabic ones a second against 10-16 of Russian's (the stand, 2026-12-13: three voices' models, the quiet around the
+# words taken off). Latin letters are as long as Russian's here, though they go a sixth quicker (RATE)
+LONGER = (("\u4e00-\u9fff", 2.4), ("\u3040-\u30ff", 1.6), ("\uac00-\ud7a3", 1.75), ("\u0600-\u06ff", 1.15))
+# ...and so many letters a second a language has, of Russian's
+RATE = {"zh": 0.42, "ja": 0.55, "ko": 0.57, "ar": 0.87, "en": 1.15, "de": 1.15, "es": 1.2, "fr": 1.2, "it": 1.1,
+        "pt": 1.2}  # fmt: skip
+
+
+def rate(language: str) -> float:
+    """(64.11) How many characters a second a line of this language is read at, of Russian's."""
+    return RATE.get(language, 1.0)
+
+
 def letters(text: str) -> int:
-    """How many characters of words a line is read as."""
+    """How many characters of words a line is read as - of Russian's: a sign of another script is as many as it is
+    read for (LONGER)."""
     words = re.sub(r"\d+", _number, re.sub(r"(?<=\d):00\b", "", text))  # «9:00» is read «nine»
-    return len(words) + sum((length - 1) * words.count(sign) for sign, length in SIGNS.items())
+    longer = sum((times - 1) * len(re.findall(f"[{signs}]", words)) for signs, times in LONGER)
+    return round(len(words) + longer + sum((length - 1) * words.count(sign) for sign, length in SIGNS.items()))
 
 
 # (64.10; DirectorIssues, problem 280) Figures written out as they are said in Russian. A voice asked for a tone reads
@@ -103,9 +123,13 @@ def _phone(found: re.Match[str]) -> str:
     return ", ".join(said)
 
 
+_SPAN = r"(\bс\s+)?(?<![\w:.,-])(\d{1,2}:\d\d)\s?[-–—]\s?(\d{1,2}:\d\d)(?![\w:])"  # «8:00-21:30»  # i18n: keep
+
+
 def said(text: str) -> str:
     """A Russian line with its figures written out as they are said: hours, prices, shares, phone numbers, dates. What
     is not one of these - a year, a fraction, figures grown into a word (3D) - stays as it is written."""
+    text = re.sub(_SPAN, r"с \2 до \3", text)  # (64.11)  # i18n: keep
     text = re.sub(r"(?<![\w.,])\+?\d(?:[\s()-]*\d){8,10}(?![\w-])", _phone, text)
 
     def asks(at: int, whole: str) -> str:
@@ -166,12 +190,66 @@ _WORTH = {word: n for names in (_ONES, _ONES_OF) for n, word in enumerate(names)
     "одна": 1, "одной": 1, "одному": 1, "две": 2, "двум": 2, "трём": 3, "четырём": 4,  # i18n: keep
     "тысяча": 1000, "тысячи": 1000, "тысяч": 1000}  # i18n: keep  # fmt: skip
 WRONG_FIGURE = 0.5  # the most a reading is like its line when a number in it was heard as another
+# (64.11) what a recogniser writes otherwise than it is said here: the numbers of Portugal for Brazil's; a Korean hour
+# by the numbers of minutes - «팔 시» for «여덟 시», read right by every voice
+OTHERWISE: dict[str, tuple[tuple[str, Any], ...]] = {
+    "pt": ((r"\bdezanove\b", "dezenove"), (r"\bdezasseis\b", "dezesseis"), (r"\bdezassete\b", "dezessete")),
+    "ko": ((r"(?<![가-힣])(십[일이]?|[일이삼사오육칠팔구])(?= ?시)",
+            lambda m: figures.HOURS_KO[figures.KO.index(m[1])]),),
+}  # fmt: skip
 
 
-def alike(text: str, heard: str) -> float:
+# ...and what is said in a number or not, as one likes: «one hundred (and) ninety», «(ein)hundertneunzig»
+UNSAID = {"en": (r"\band\b",), "de": (r"ein(?=hundert|tausend)",)}
+ENDS = {"zh": 1, "ja": 1, "ko": 2}  # letters of a line's end that are a word or a syllable: the others' - 3
+
+
+def in_words(text: str, language: str) -> str:
+    """(64.11) A line with its figures written out as they are said in its language; as it is, of another's."""
+    return said(text) if language == "ru" else figures.said(text, language)
+
+
+def _bare(words: str) -> str:
+    """The letters of words alone, as any recogniser writes them: no marks over them, no case, no stops, no spaces."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", words.casefold()) if ch.isalpha())
+
+
+def _alike(text: str, heard: str, language: str) -> float:
+    """`alike`, of a language other than Russian. One whose figures are not written out here: where either the line or
+    what was heard has a number in figures, they are compared by the rest of the words."""
+    numbers: list[str] = []
+    want, got = figures.said(text, language, numbers), figures.said(heard, language)
+    for theirs, ours in OTHERWISE.get(language, ()):
+        got = re.sub(theirs, ours, got, flags=re.I)
+    for said_or_not in UNSAID.get(language, ()):
+        want, got, *numbers = (re.sub(said_or_not, "", words) for words in (want, got, *numbers))
+    one, other = _bare(want), _bare(got)
+    if not one:
+        return 1.0
+    near = difflib.SequenceMatcher(None, one, other, autojunk=False)
+    if (here := bool(re.search(r"\d", want))) or re.search(r"\d", got):  # its number in words is more than was heard
+        return sum(block.size for block in near.get_matching_blocks()) / max(len(one if here else other), len(one) / 2)
+    # the reading broke off: a line of ten signs lost its last and was still nine tenths of it
+    alike = [block for block in near.get_matching_blocks() if block.size]
+    if alike and alike[-1].b + alike[-1].size == len(other) and (
+            len(one) - alike[-1].a - alike[-1].size >= ENDS.get(language, 3)):  # fmt: skip
+        return min(near.ratio(), WRONG_FIGURE)
+    # the last letter goes by what is counted in some of them: «veintiuno», «veintiuna», «veintiún»
+    ends = {"es": "oa", "pt": "oa", "fr": "e"}.get(language, "")
+    at = 0
+    for number in (_bare(number).rstrip(ends) for number in numbers):  # each in its turn: «9月5日» has no 5 of «15 %»
+        if (at := other.find(number, at)) < 0:
+            return min(near.ratio(), WRONG_FIGURE)
+        at += len(number)
+    return near.ratio()
+
+
+def alike(text: str, heard: str, language: str = "ru") -> float:
     """(64.10) How like a line is what a recogniser heard of its reading: 1 - letter for letter, 0 - nothing of it. The
     figures of both are put into words first: one writes «190 ₽» for what was said. A number heard as another one, or
-    not heard, is a wrong reading however long the rest is."""
+    not heard, is a wrong reading however long the rest is. (64.11) `language` - the line's, '' - not known."""
+    if language != "ru":
+        return _alike(text, heard, language)
     heard = re.sub(r"(?<![\d:])(\d{1,2}):0(?![\d:])", r"\1:00", heard)  # «восемь ноль» written as 8:0  # i18n: keep
     want, got = (re.findall("[a-zа-яё]+", said(t).lower()) for t in (text, heard))  # i18n: keep
     worth = [{_WORTH[w] for w in words if _WORTH.get(w)} for words in (want, got)]

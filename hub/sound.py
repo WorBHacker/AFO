@@ -1,6 +1,7 @@
 """The sound added to a film (stage 53): the narrator's voice, music, a scene's sounds - made by audio.cpp
-(hub/audio_cpp.py), a program the hub runs once for each piece. Two parts make nothing and take no card: the listener
-(53.11) says what is heard in a sound, and the check of the voice (64.10) - which words a line was read with.
+(hub/audio_cpp.py), a program the hub runs once for each piece. Three parts make nothing and take no card: the
+listener (53.11) says what is heard in a sound, and the checks of the voice (64.10; 64.11) - Russian's and the other
+languages' - which words a line was read with.
 
 Each part is made by one of its models (64.1: `audio_cpp.MODELS`), fetched when the user asks for it (`install`): the
 engine's build for this computer the first time - with any model - and the model, a GGUF file of some gigabytes into
@@ -31,7 +32,7 @@ from typing import Any
 
 import httpx
 
-from common import spoken
+from common import spoken, tongues
 from common.i18n import decimal, tr
 
 from . import audio_cpp, ffmpeg, hearing, hf
@@ -42,7 +43,7 @@ from .gpu_card import ASKER, SOUND, GpuCard, rank
 log = logging.getLogger(__name__)
 ROOM = 1 << 30  # left free on the disk after a download
 TICK_S = 0.5  # how often a download is told to the window
-HEARERS = ("listener", "words")  # the parts that make no sound: they hear one, on the processor
+HEARERS = ("listener", "words", "words_all")  # the parts that make no sound: they hear one, on the processor
 
 
 class SoundError(Exception):
@@ -110,6 +111,8 @@ class Sound:
         return {"id": model, "name": spec["name"], "about": tr(spec["about"]), "size": spec["size"],
                 "licence": spec["licence"], "terms": tr(spec["terms"]) if spec.get("terms") else "",
                 "tones": list(spec.get("tones") or ()),  # (64.7) a voice's: what it reads in, asked to
+                "toned": list(spec.get("toned") or ()),  # (64.11) ...in which languages, and those it knows
+                "languages": list(spec.get("languages") or ()),
                 "state": "loading" if going else "ready" if ready else "missing",
                 "got": load.get("got", 0) if going else 0, "total": load.get("total", spec["size"]),
                 "speed": round(load.get("speed", 0)) if going else 0,
@@ -132,7 +135,8 @@ class Sound:
         return {"engine": {"tag": audio_cpp.TAG, "build": build, "ready": engine}, "parts": parts,
                 "voices": [{"id": k, "name": tr(v)} for k, v in audio_cpp.VOICES.items()],
                 "tones": [{"id": k, "name": tr(name), "longer": longer}
-                          for k, (name, longer) in audio_cpp.TONES.items()]}  # fmt: skip
+                          for k, (name, longer) in audio_cpp.TONES.items()],
+                "tongues": [{"id": k, "name": tongues.name(k)} for k in tongues.NAMES]}  # fmt: skip
 
     async def here(self, part: str) -> list[str]:
         """(64.2) The models of a part on this computer, in the part's order; [] - the engine is not here."""
@@ -369,12 +373,13 @@ class Sound:
         except EngineError as exc:
             raise SoundError(str(exc), 502) from None
 
-    def line(self, *, text: str, voice: str, take: int = 0, model: str = "", tone: str = "") -> Ask:
+    def line(self, *, text: str, voice: str, take: int = 0, model: str = "", tone: str = "",
+             tongue: str = "") -> Ask:  # fmt: skip
         """(64.5а) What `speak` asks first for this line - for `ahead`."""
         model = model or audio_cpp.first_of("voice")
         return model, lambda b: audio_cpp.speak_args(self.models, b, text=text, voice=voice,
                                                      take=take * audio_cpp.SAY_TAKES, model=model,
-                                                     tone=tone)  # fmt: skip
+                                                     tone=tone, tongue=tongue)  # fmt: skip
 
     def noise(self, *, words: str, seconds: float, take: int = 0, model: str = "") -> Ask:
         """(64.5а) What `effect` asks for this sound - for `ahead`."""
@@ -456,16 +461,17 @@ class Sound:
         finally:
             self._listens -= 1
 
-    async def _words(self, path: Path, text: str, cancel: asyncio.Event) -> str | None:
+    async def _words(self, path: Path, text: str, cancel: asyncio.Event, tongue: str = "") -> str | None:
         """(64.10) The words heard in a reading of this line; None - not known: the recogniser is not here, it does not
         know the line's language, or did not answer - and the reading is taken as it is."""
-        if not audio_cpp.language_of(text) or not await self.ready("words"):
+        tongue = audio_cpp.language_of(text, tongue)
+        if not (part := audio_cpp.hears(tongue)) or not await self.ready(part):
             return None
-        args = audio_cpp.words_args(self.models, audio=path)
+        args = audio_cpp.words_args(self.models, audio=path, tongue=tongue)
         self._listens += 1
         try:
             work = lambda program, _backend, halt: audio_cpp.read_back(program, args, halt)  # noqa: E731
-            return await self._run(audio_cpp.first_of("words"), cancel, work)
+            return await self._run(audio_cpp.first_of(part), cancel, work)
         except SoundError as exc:
             if cancel.is_set():
                 raise
@@ -475,13 +481,15 @@ class Sound:
             self._listens -= 1
 
     async def speak(self, target: Path, cancel: asyncio.Event, *, text: str, voice: str, take: int = 0,
-                    model: str = "", tone: str = "", told: Callable[[str], None] | None = None) -> Path:  # fmt: skip
+                    model: str = "", tone: str = "", tongue: str = "",
+                    told: Callable[[str], None] | None = None) -> Path:  # fmt: skip
         """A line read by a voice into `target` (WAV). Inside `working`. `model` (64.1; in `music` and `effect` too) -
         which of the part's models makes it, '' - its first. (53.8) A reading that came in another
         voice than the clip's, or did not end by itself, is not the line: it is read again by the next seed,
         `SAY_TAKES` times at most - the nearest to the voice is kept. `take` - which reading of these words by this
         voice it is (the Studio's audit, Б7: «Прочитать» once more gave the same reading): its seeds are its own,
-        `SAY_TAKES` of them, shared with no other reading. `tone` (64.7) - audio_cpp.TONES.
+        `SAY_TAKES` of them, shared with no other reading. `tone` (64.7) - audio_cpp.TONES, `tongue`
+        (64.11) - the language chosen for the line, '' - as its letters tell.
         (64.10; DirectorIssues, problem 280) With the recogniser here each reading is read back: one with a word
         spoilt is not the line either. Asked for a tone and spoilt by every seed, it is read with none: a tone spoils
         short lines most. `told` - what was heard of the reading kept, when even that one is not clear; '' - it is."""
@@ -489,7 +497,8 @@ class Sound:
         model = model or audio_cpp.first_of("voice")
         seeds = take * audio_cpp.SAY_TAKES  # this reading's first: `take` below is a try's file
         reads = [(tone, seeds + n) for n in range(audio_cpp.SAY_TAKES)]
-        if audio_cpp.tone_of(model, tone):
+        tongue = audio_cpp.language_of(text, tongue)
+        if audio_cpp.tone_of(model, tone, tongue):
             reads += [("", seeds + n) for n in range(audio_cpp.SAY_TAKES)]
         try:
             for n, (how, seed) in enumerate(reads):
@@ -497,17 +506,18 @@ class Sound:
                     break  # with its tone the line is clear: only its pitch is off, and the nearest of them is kept
                 take = target.with_name(f"{target.stem}.take{n}{target.suffix}")
                 args = lambda b, s=seed, t=how: audio_cpp.speak_args(  # noqa: E731
-                    self.models, b, text=text, voice=voice, take=s, model=model, tone=t)  # fmt: skip
+                    self.models, b, text=text, voice=voice, take=s, model=model, tone=t, tongue=tongue)  # fmt: skip
                 await self._make(model, take, cancel, args)
                 far = await asyncio.to_thread(audio_cpp.amiss, take, text=text, voice=voice)
-                heard = await self._words(take, text, cancel)
-                like = 1.0 if heard is None else spoken.alike(text, heard)
+                heard = await self._words(take, text, cancel, tongue)
+                like = 1.0 if heard is None else spoken.alike(text, heard, tongue)
                 unclear = like < audio_cpp.CLEAR
                 # no voice at all is the worst, then a word spoilt, then a voice that is another's
                 takes.append(((far >= 1, unclear, -like if unclear else 0.0, far), take, heard or ""))
                 if far <= audio_cpp.PITCH_OFF and not unclear:
                     break
             (_none, unclear, *_), best, heard = min(takes, key=lambda t: t[0])
+            await asyncio.to_thread(audio_cpp.without_edges, best)
             await asyncio.to_thread(os.replace, best, target)
             if told is not None:
                 told((heard or "…") if unclear else "")

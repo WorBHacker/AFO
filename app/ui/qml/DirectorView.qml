@@ -117,6 +117,14 @@ Item {
         items: Films.voiceChoices
         onChosen: (id) => Films.setVoice(id)
     }
+    MenuPopup {  // 64.11: the languages the narrator may read in, the idea's own first
+        id: languageMenu
+        objectName: "languageMenu"
+        menuWidth: 300
+        below: true
+        items: Films.languageChoices
+        onChosen: (id) => Films.setNarratorLanguage(id)
+    }
 
     // (63.2а) a level of the film's mix: its name, the slider - whole dB around the usual level -, the level in
     // words. The hub is told once the slider rests, not at each step of its way
@@ -232,7 +240,24 @@ Item {
                 }
                 Note {
                     width: soundSheet.availableWidth
-                    text: qsTr("Текст диктора пишет режиссёр вместе со сценарием — по реплике на сцену, на языке идеи. У готового сценария впишите реплики сами («Изменить» у сцены) или перепишите сценарий.")
+                    text: qsTr("Текст диктора пишет режиссёр вместе со сценарием — по реплике на сцену. У готового сценария впишите реплики сами («Изменить» у сцены) или перепишите сценарий.")
+                    color: Theme.p.faint
+                }
+                // (64.11) the language it reads in, whatever the idea is written in: the film for another country
+                Label { text: qsTr("Язык диктора"); visible: languageChip.visible }
+                Chip {
+                    id: languageChip
+                    objectName: "filmLanguage"
+                    visible: Films.voice !== "" && Films.languageChoices.length > 0
+                    text: Films.languageName
+                    enabled: !Films.busy
+                    onClicked: { languageMenu.anchor = languageChip; languageMenu.open() }
+                }
+                Note {
+                    objectName: "filmLanguageNote"
+                    visible: languageChip.visible
+                    width: soundSheet.availableWidth
+                    text: Films.languageNote !== "" ? Films.languageNote : qsTr("Готовые реплики режиссёр сам переведёт на выбранный язык, прежние сохранятся: выберите прошлый язык — и они вернутся.")
                     color: Theme.p.faint
                 }
                 // (63.2в) the narrator's pace: its lines go slower or faster than the voice reads, its pitch the same

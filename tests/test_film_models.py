@@ -99,14 +99,17 @@ def test_a_voice_is_taken_by_the_language_and_the_figures_of_the_film():
 
     assert listed(ids, "Ролик о лампе") == ids and listed(ids, "A lamp on a desk") == ids
     assert listed(ids, "مصباح على مكتب") == ["voxcpm2"]
-    assert listed(ids, "ランプの物語") == ids and film_models.tongues("ランプの物語") == {"ja"}
-    assert listed(ids, "Ждём вас с 9:00 до 21:45")[0] == "cosyvoice3"
+    # (64.11) CosyVoice3 does not read Japanese, whatever its makers say
+    assert listed(ids, "ランプの物語") == ["qwen3-tts-1.7b", "voxcpm2", "qwen3-tts-0.6b"]
+    # (64.11) prices and hours are written in words for every voice: only what stays in figures is asked of one
+    assert listed(ids, "Ждём вас с 9:00 до 21:45") == ids == listed(ids, "Geöffnet von 9:00 bis 21:45 Uhr")
+    assert listed(ids, "С 2026 года рядом")[0] == "cosyvoice3"
     assert listed(ids, "Ролик из 3 сцен") == ids  # one figure is not a price
     here = ["qwen3-tts-1.7b", "qwen3-tts-0.6b"]
-    assert film_models.better(here, "Ролик о лампе") == {}
-    assert film_models.better(here, "Всего 1299 рублей") == {"model": "cosyvoice3", "why": "верно читает цифры"}
+    assert film_models.better(here, "Ролик о лампе") == {} == film_models.better(here, "Всего 1299 рублей")
+    assert film_models.better(here, "С 2026 года") == {"model": "cosyvoice3", "why": "верно читает цифры"}
     assert film_models.better(here, "مصباح") == {"model": "voxcpm2", "why": "знает язык ролика"}
-    assert film_models.better([*here, "cosyvoice3"], "Всего 1299 рублей") == {} == film_models.better([], "1299")
+    assert film_models.better([*here, "cosyvoice3"], "С 2026 года") == {} == film_models.better([], "С 2026 года")
     # (64.7) the tone chosen for the narrator: the voice that was taught it, figures or not - the old code: the first
     assert [m["id"] for m in film_models.sounds("voice", ids, "Ролик о лампе", "soft")] == ["cosyvoice3"]
     assert film_models.first("voice", film_models.sounds("voice", ids, "Ролик о лампе", "soft"), FILM) == {
@@ -114,6 +117,14 @@ def test_a_voice_is_taken_by_the_language_and_the_figures_of_the_film():
     assert [m["id"] for m in film_models.sounds("voice", here, "Ролик о лампе", "soft")] == here  # none here was
     assert film_models.better(here, "Ролик о лампе", "soft") == {"model": "cosyvoice3", "why": "читает выбранным тоном"}
     assert film_models.better([*here, "cosyvoice3"], "Ролик о лампе", "soft") == {}
+    # (64.11) ...and by the language chosen for the narrator, whatever the idea is written in; a tone that spoils the
+    # words of a language is not a reason to take a voice there
+    spoken_in = lambda tongue, tone="", here=ids: [  # noqa: E731
+        m["id"] for m in film_models.sounds("voice", here, "Ролик о лампе", tone, tongue)]  # fmt: skip
+    assert spoken_in("pl") == ["voxcpm2"] and spoken_in("en", "soft") == ["cosyvoice3"]
+    assert spoken_in("de", "soft") == ids
+    assert film_models.better(here, "Ролик о лампе", "", "tr") == {"model": "voxcpm2", "why": "знает язык диктора"}
+    assert film_models.better(here, "Ролик о лампе", "soft", "de") == {}
     effects = audio_cpp.models_of("effects")
     assert listed(effects, "", "effects") == ["moss-soundeffect-v2"]
     assert listed(["stable-audio-3-sfx"], "", "effects") == ["stable-audio-3-sfx"]  # it alone is here

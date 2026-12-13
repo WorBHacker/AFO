@@ -29,11 +29,13 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from common import tongues
 from common.i18n import N_, tr
 from common.paths import app_home
 
@@ -371,9 +373,50 @@ def paced(program: Path, source: Path, target: Path, tempo: float) -> None:
              target, N_("ffmpeg не изменил темп диктора: {said}"))  # fmt: skip
 
 
-CAPTION_CHARS = 28  # (63.2з) a subtitle at most: a row of a wide frame, two of a tall one
+CAPTION_CHARS = 28  # (63.2з) a subtitle at most: a row of a wide frame, two of a tall one; a wide sign is two (64.11)
 CAPTION_FONT = "Arial"  # in Windows and macOS; where there is none, libass takes the nearest it finds
 CAPTION_SIZE = (0.065, 8)  # its letters' height: this share of the frame's shorter side, and no smaller than this
+
+
+def _wide(words: str) -> int:
+    """(64.11) How many letters wide words are drawn: a Chinese, Japanese or Korean sign is as two Latin ones, a mark
+    over or under a letter is none."""
+    return sum(0 if unicodedata.category(ch)[0] == "M" else 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+               for ch in words)  # fmt: skip
+
+
+def _cut(word: str) -> list[str]:
+    """(64.11) A word as it goes into subtitles: whole - or, of a language written without spaces (Chinese, Japanese,
+    Thai), where the whole line is one word, in pieces of CAPTION_CHARS at most: after its stops and commas, what is
+    longer between two of them - evenly; no figure cut in two, no piece beginning with a stop or with a mark."""
+    if _wide(word) <= CAPTION_CHARS:
+        return [word]
+    signs: list[str] = []  # what is not cut: a run of figures or Latin letters, a letter with its marks and its stop
+    for ch in word:
+        goes_on = signs and ((ch.isascii() and signs[-1][-1].isascii()) or unicodedata.category(ch)[0] in "MP")
+        if goes_on and _wide(signs[-1] + ch) <= CAPTION_CHARS:
+            signs[-1] += ch
+        else:
+            signs.append(ch)
+    clauses: list[list[str]] = [[]]
+    for sign in signs:
+        clauses[-1].append(sign)
+        if unicodedata.category(sign[-1]) in ("Po", "Pe", "Pf"):
+            clauses.append([])
+    pieces = [""]
+    for clause in clauses:
+        wide = _wide("".join(clause))
+        if _wide(pieces[-1]) + wide <= CAPTION_CHARS:
+            pieces[-1] += "".join(clause)
+            continue
+        most = wide / math.ceil(wide / CAPTION_CHARS)  # of a clause that is longer by itself: as many even pieces
+        pieces.append("")
+        for sign in clause:
+            here = _wide(pieces[-1])
+            if here and (here + _wide(sign) / 2 > most or here + _wide(sign) > CAPTION_CHARS):
+                pieces.append("")
+            pieces[-1] += sign
+    return [piece for piece in pieces if piece]
 
 
 def captions(lines: list[tuple[float, float, str]], seconds: float) -> list[tuple[float, float, str]]:
@@ -386,13 +429,15 @@ def captions(lines: list[tuple[float, float, str]], seconds: float) -> list[tupl
     for begins, long, text in lines:
         rows: list[str] = []
         for word in text.split():
-            if rows and len(rows[-1]) + 1 + len(word) <= CAPTION_CHARS:
-                rows[-1] += " " + word
+            first, *rest = _cut(word)
+            if rows and _wide(rows[-1]) + 1 + _wide(first) <= CAPTION_CHARS:
+                rows[-1] += " " + first
             else:
-                rows.append(word)
-        letters, at = sum(len(row) for row in rows), begins
+                rows.append(first)
+            rows.extend(rest)
+        letters, at = sum(_wide(row) for row in rows) or 1, begins
         for row in rows:
-            ends = at + long * len(row) / letters
+            ends = at + long * _wide(row) / letters
             if at < seconds - 0.05:
                 found.append((round(at, 3), round(min(ends, seconds), 3), row))
             at = ends
@@ -410,12 +455,15 @@ def _ass(cues: list[tuple[float, float, str]], width: int, height: int) -> str:
     size by the frame's - a phrase longer than the frame is wide goes into two rows by itself."""
     size = max(CAPTION_SIZE[1], round(min(width, height) * CAPTION_SIZE[0]))
     edge = max(1.0, size / 13)
+    # (64.11) Arabic and Hebrew go from right to left: -1 - libass tells it by the letters, else their full stop stood
+    # at the line's beginning
+    way = -1 if tongues.of(" ".join(words for *_at, words in cues)) & {"ar", "he"} else 1
     head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\n"
             "ScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, "
             "SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, "
             "Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
             f"Style: Line,{CAPTION_FONT},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,"
-            f"{edge:.1f},{edge / 3:.1f},2,{round(width * 0.05)},{round(width * 0.05)},{round(height * 0.07)},1\n\n"
+            f"{edge:.1f},{edge / 3:.1f},2,{round(width * 0.05)},{round(width * 0.05)},{round(height * 0.07)},{way}\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")  # fmt: skip
     plain = str.maketrans({"{": "(", "}": ")", "\\": "/", "\n": " ", "\r": " "})  # what the file reads as its own
     rows = [f"Dialogue: 0,{_ass_time(begins)},{_ass_time(ends)},Line,,0,0,0,,{words.translate(plain)}"

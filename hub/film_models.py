@@ -22,6 +22,7 @@ import statistics
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from common import spoken, tongues
 from common.i18n import language, tr
 from common.picture_sizes import can_film, clip_of
 
@@ -44,31 +45,15 @@ MEASURED: tuple[tuple[str, float, str], ...] = (
 LATEST = 20  # the last videos a model's speed is told by
 WHY_CHARS = 90
 
-# the letters a text is written in -> the languages it may be in; Latin letters tell nothing
-SCRIPTS: tuple[tuple[str, frozenset[str]], ...] = (
-    ("\u0400-\u04ff", frozenset({"ru"})), ("\u3040-\u30ff", frozenset({"ja"})),
-    ("\uac00-\ud7a3", frozenset({"ko"})), ("\u4e00-\u9fff", frozenset({"zh", "ja"})),
-    ("\u0600-\u06ff", frozenset({"ar"})), ("\u0590-\u05ff", frozenset({"he"})),
-    ("\u0370-\u03ff", frozenset({"el"})), ("\u0900-\u097f", frozenset({"hi"})),
-    ("\u0e00-\u0e7f", frozenset({"th"})), ("\u0e80-\u0eff", frozenset({"lo"})),
-    ("\u1780-\u17ff", frozenset({"km"})), ("\u1000-\u109f", frozenset({"my"})),
-)
 # a price, a clock time, a year in a text: most voices misread them (measured on the stand, 2026-12-13)
 FIGURES = re.compile(r"\d[\d.,:]*\d")
 
 
-def tongues(text: str) -> frozenset[str]:
-    """The languages a text may be in, told by its letters; empty - they do not tell: Latin ones, or none."""
-    letters = sum(ch.isalpha() for ch in text)
-    for signs, named in SCRIPTS:  # Japanese has its own signs among the Chinese: its own come first
-        if letters and len(re.findall(f"[{signs}]", text)) > (0.1 if named == {"ja"} else 0.5) * letters:
-            return named
-    return frozenset()
-
-
-def speaks(model: str, text: str) -> bool:
-    """Whether a voice knows the language a text is in, as far as the letters tell."""
-    wanted = tongues(text)
+def speaks(model: str, text: str, tongue: str = "") -> bool:
+    """Whether a voice knows the language a text is in, as far as the letters tell; (64.11) `tongue` - the one chosen
+    for the narrator, whatever the film's idea is written in."""
+    known = tongues.one(text, tongue)
+    wanted = frozenset({known}) if known else tongues.of(text)
     return not wanted or bool(wanted & set(audio_cpp.MODELS[model].get("languages") or wanted))
 
 
@@ -175,41 +160,52 @@ def videos(models: list[dict[str, Any]], found: dict[str, Any], known: dict[str,
                                          float("inf") if m["rate"] is None else m["rate"]))  # fmt: skip
 
 
-def sounds(part: str, here: Iterable[str], text: str, tone: str = "") -> list[dict[str, Any]]:
+def sounds(part: str, here: Iterable[str], text: str, tone: str = "", tongue: str = "") -> list[dict[str, Any]]:
     """The models on this computer (`here`) that may make a part of the film's sound, the best first by the hub's
     rule: {id, name, figures - it reads right the figures there are in the text, tone - it reads in the tone asked for,
-    knows}. `text` - the film's idea and its lines, `tone` (64.7) - the one chosen for its narrator. Left out, while
-    another is left: a model whose licence asks something of an advert made by it (a sign in the film, a registration) -
-    the person takes such a one by its name -, a voice that does not know the language, one that does not read in the
-    tone. The rule: for a text with figures in it, the voices that read them right; then the parts' own order
-    (audio_cpp.MODELS)."""
+    knows}. `text` - the film's idea and its lines, `tone` (64.7), `tongue` (64.11) - those chosen for its
+    narrator. Left out, while another is left: a model whose licence asks something of an advert made by it (a sign in
+    the film, a registration) - the person takes such a one by its name -, a voice that does not know the language, one
+    that does not read in the tone. The rule: for a text with figures in it, the voices that read them right; then the
+    parts' own order (audio_cpp.MODELS)."""
     able = _only([m for m in audio_cpp.models_of(part) if m in set(here)],
                  lambda m: not audio_cpp.MODELS[m].get("terms"))  # fmt: skip
     if part == "voice":
-        able = _only(able, lambda m: speaks(m, text))
-        able = _only(able, lambda m: not tone or bool(audio_cpp.tone_of(m, tone)))
-    figures = part == "voice" and bool(FIGURES.search(text))
+        able = _only(able, lambda m: speaks(m, text, tongue))
+        tongue = tongues.one(text, tongue)
+        able = _only(able, lambda m: not tone or bool(audio_cpp.tone_of(m, tone, tongue)))
+    figures = part == "voice" and _unworded(text, tongue)
     if figures:
-        able = sorted(able, key=lambda m: not audio_cpp.MODELS[m].get("figures"))
+        able = sorted(able, key=lambda m: not _reads_figures(m, tongue))
     return [{"id": m, "name": audio_cpp.MODELS[m]["name"], "knows": audio_cpp.MODELS[m].get("knows") or "",
-             "figures": figures and bool(audio_cpp.MODELS[m].get("figures")),
-             "tone": part == "voice" and bool(audio_cpp.tone_of(m, tone))} for m in able]  # fmt: skip
+             "figures": figures and _reads_figures(m, tongue),
+             "tone": part == "voice" and bool(audio_cpp.tone_of(m, tone, tongue))} for m in able]  # fmt: skip
 
 
-def better(here: Iterable[str], text: str, tone: str = "") -> dict[str, str]:
+def _unworded(text: str, tongue: str) -> bool:
+    """(64.11) Whether a text has figures the voice is left to read by itself: most are written out in words for it
+    (`spoken.in_words`) - not a year in Russian, nor any in a language whose numbers are not known here."""
+    return bool(FIGURES.search(spoken.in_words(text, tongue)))
+
+
+def _reads_figures(model: str, tongue: str) -> bool:
+    return tongue in audio_cpp.MODELS[model].get("figures", ())
+
+
+def better(here: Iterable[str], text: str, tone: str = "", tongue: str = "") -> dict[str, str]:
     """A voice that is not on this computer and would read this film's text better than any that is: {model, why};
     {} - those here do. Only what is known for certain: the language, (64.7) the tone asked for, figures read right."""
-    here = [m for m in audio_cpp.models_of("voice") if m in set(here)]
+    here, tongue = [m for m in audio_cpp.models_of("voice") if m in set(here)], tongues.one(text, chosen := tongue)
     others = [m for m in audio_cpp.models_of("voice") if m not in here]
-    if here and not any(speaks(m, text) for m in here):
-        found = next((m for m in others if speaks(m, text)), "")
-        return {"model": found, "why": tr("знает язык ролика")} if found else {}
-    if here and tone and not any(audio_cpp.tone_of(m, tone) for m in here):
-        found = next((m for m in others if audio_cpp.tone_of(m, tone) and speaks(m, text)), "")
+    if here and not any(speaks(m, text, tongue) for m in here):
+        found = next((m for m in others if speaks(m, text, tongue)), "")
+        return {"model": found, "why": tr("знает язык диктора") if chosen else tr("знает язык ролика")} if found else {}
+    if here and tone and not any(audio_cpp.tone_of(m, tone, tongue) for m in here):
+        found = next((m for m in others if audio_cpp.tone_of(m, tone, tongue) and speaks(m, text, tongue)), "")
         if found:
             return {"model": found, "why": tr("читает выбранным тоном")}
-    if here and FIGURES.search(text) and not any(audio_cpp.MODELS[m].get("figures") for m in here):
-        found = next((m for m in others if audio_cpp.MODELS[m].get("figures") and speaks(m, text)), "")
+    if here and _unworded(text, tongue) and not any(_reads_figures(m, tongue) for m in here):
+        found = next((m for m in others if _reads_figures(m, tongue) and speaks(m, text, tongue)), "")
         return {"model": found, "why": tr("верно читает цифры")} if found else {}
     return {}
 
@@ -257,7 +253,9 @@ def question(found: dict[str, Any], offers: dict[str, list[dict[str, Any]]]) -> 
     candidates, the rule's first."""
     has = [f"{found['seconds']} seconds", "with the product's photo" if found["photo"] else "without a photo",
            "with the scenes' own sounds" if found["sound"] else "without the scenes' sounds",
-           "with a narrator" if found["voice"] else "without a narrator"]  # fmt: skip
+           "without a narrator" if not found["voice"] else
+           f"with a narrator who speaks {said}" if (said := tongues.called(found.get("voice_language") or "")) else
+           "with a narrator"]  # fmt: skip
     if found["music"] == "made":
         has.append("with music" + (f" ({found['music_words']})" if found["music_words"] else ""))
     parts = "\n".join(f"<{part}> - {NAMES[part]}\n" + "\n".join(f'- "{m["id"]}" ({m["name"]}): {m["knows"]}.'

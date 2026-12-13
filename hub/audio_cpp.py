@@ -46,7 +46,7 @@ from typing import Any
 
 import httpx
 
-from common import spoken
+from common import spoken, tongues
 from common.i18n import N_, tr
 
 from . import engines, hf, winjob
@@ -68,7 +68,8 @@ MODELS_REPO = "audio-cpp/audio.cpp-gguf"  # the repository on Hugging Face
 REVISION = "32c1ce1fea57a513eb9386aa62408d47b1cf7ab2"  # as it was on 2026-11-19: the files measured in 53.1
 PARTS: dict[str, str] = {
     "voice": N_("Голос диктора"), "music": N_("Музыка"), "effects": N_("Звуки сцен"), "listener": N_("Слушатель"),
-    "words": N_("Проверка голоса"),
+    "words": N_("Проверка голоса: русский"),
+    "words_all": N_("Проверка голоса: другие языки"),
 }  # fmt: skip
 # (64.1) what a licence asks of the person, when it is neither free for any work nor closed to it: said before the
 # download (hf.NotForWork). Stability AI Community License, as the engine's docs/model_licenses.md tells it
@@ -76,7 +77,12 @@ STABILITY = N_("Модель бесплатна, пока ваш доход ме
                "просит зарегистрироваться у них и показать в ролике надпись «Powered by Stability AI».")  # fmt: skip
 # (64.2) the languages a voice reads, as its makers say
 TEN = ("ru", "en", "zh", "ja", "ko", "de", "fr", "pt", "es", "it")
-NINE = ("ru", "en", "zh", "ja", "ko", "de", "fr", "es", "it")
+# (64.11) CosyVoice3's makers name nine; its Japanese is another text altogether (none of six lines by two voices was
+# heard right) and its French loses words (one of six without figures): the stand, 2026-12-13, Qwen3-ASR
+SEVEN = ("ru", "en", "zh", "ko", "de", "es", "it")
+# ...and the languages its tones leave the words clear in: English 28 lines of 28, Chinese 23 of 24; in the others they
+# spoiled every second number and more. In Russian they spoil a third, and such a line is read again (64.10)
+TONED = ("ru", "en", "zh")
 THIRTY = (*TEN, "ar", "my", "da", "nl", "fi", "el", "he", "hi", "id", "km", "lo", "ms", "no", "pl", "sw", "sv", "tl",
           "th", "tr", "vi")  # fmt: skip
 # (64.1) the models of each part, the first of a part's - the one it had alone: a film and a piece made by it are named
@@ -101,14 +107,14 @@ MODELS: dict[str, dict[str, Any]] = {
         "knows": "reads thirty languages; the clearest sound of them, 48 kHz; misreads years and units",
     },
     "cosyvoice3": {
-        "part": "voice", "name": "CosyVoice3", "about": N_("те же девять голосов, девять языков, русский среди них"),
+        "part": "voice", "name": "CosyVoice3", "about": N_("те же девять голосов, семь языков, русский среди них"),
         "path": "CosyVoice3-GGUF/cosyvoice3-q8_0.gguf",
         "size": 2257658336, "sha256": "d13bd731ead92d6d514d5749d9b59ea1b3ae735569fa46978250caaf5c983133",
         "family": "cosyvoice3", "licence": "Apache-2.0",
-        "languages": NINE, "figures": True, "tones": {
+        "languages": SEVEN, "figures": ("ru",), "toned": TONED, "tones": {
             "soft": "Please say a sentence in a very soft voice.", "happy": "请非常开心地说一句话。"},
-        "knows": "reads nine languages, Russian among them; reads prices, hours, years and phone numbers right; "
-                 "hurries a line of two or three words",
+        "knows": "reads seven languages, Russian among them; reads softly or joyfully in Russian, English, Chinese; "
+                 "hurries a line of two or three words and is less clear than the others in Russian",
     },
     "qwen3-tts-0.6b": {
         "part": "voice", "name": "Qwen3-TTS 0.6B", "about": N_("младшая из Qwen: легче и быстрее"),
@@ -168,6 +174,17 @@ MODELS: dict[str, dict[str, Any]] = {
         "size": 442520704, "sha256": "3e7d33020a5c09bf30d6fb58570cd72e82b93ee2a66cbe10c838d9559d3206a6",
         "family": "gigaam_asr", "licence": "MIT", "languages": ("ru",),
     },
+    # (64.11) ...and of the other languages the voices read. Measured against NVIDIA's Nemotron 3.5 (40 languages): that
+    # one lost the beginnings and the ends of short lines
+    "qwen3-asr-0.6b": {
+        "part": "words_all", "name": "Qwen3-ASR 0.6B", "about":
+            N_("то же для 23 других языков: английского, испанского, китайского…"),
+        "path": "Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf",
+        "size": 1151279968, "sha256": "5c53bbb9a6b2ade85c16c290c560658ca18b78a23c323378528f1f945683fcbe",
+        "family": "qwen3_asr", "licence": "Apache-2.0",
+        "languages": ("en", "zh", "es", "de", "fr", "pt", "it", "ja", "ko", "ar", "da", "el", "fi", "hi", "id", "ms",
+                      "nl", "pl", "sv", "th", "tl", "tr", "vi"),
+    },
 }  # fmt: skip
 
 
@@ -221,6 +238,7 @@ MUSIC_OVER = (1.6, 2.4)
 MUSIC_END_S = 0.8  # a piece cut to its length goes out in this long: a cut clicks
 QUIET_DB = -45.0  # below this, of the full scale, a piece sounds no more
 QUIET_STEP_S = 0.05  # the end of a piece's sound is found to this
+SAY_EDGES = (0.05, 0.15)  # (64.11) seconds of quiet left before a reading's first word and after its last
 SEED = 7  # the same words give the same sound: a piece made is kept and not made twice
 SAY_TAKES = 3  # a line that came in another voice, or far too long, is read again - by the next seed
 PITCH_OFF = 0.25  # how far a line's pitch may be from its voice's clip
@@ -500,9 +518,10 @@ def _model(models: Path, model: str, backend: str) -> list[str]:
     return ["--family", MODELS[model]["family"], "--model", str(model_file(models, model)), "--backend", backend]
 
 
-def language_of(text: str) -> str:
-    """The language named to the voice: Russian for Cyrillic letters, else its own guess."""
-    return "Russian" if re.search("[а-яё]", text.lower()) else ""  # i18n: keep
+def language_of(text: str, tongue: str = "") -> str:
+    """The language a line is in (a code of tongues.NAMES): the one chosen for the narrator (64.11), else the one its
+    letters tell; '' - not known, the voice guesses."""
+    return tongues.one(text, tongue)
 
 
 def voice_clip(voice: str) -> Path:
@@ -516,29 +535,31 @@ def say_seconds(text: str) -> float:
     return SAY_LONG[0] * spoken.letters(text) / SPEECH_CPS + SAY_LONG[1]
 
 
-def tone_of(model: str, tone: str) -> str:
-    """(64.7) The tone this model reads in, asked for `tone`: that one, or '' - it was not taught it."""
-    return tone if tone in (MODELS.get(model, {}).get("tones") or {}) else ""
+def tone_of(model: str, tone: str, tongue: str) -> str:
+    """(64.7) The tone this model reads in, asked for `tone`: that one, or '' - it was not taught it, or (64.11) it
+    spoils the words in the line's language (`toned`; '' - not known which)."""
+    spec = MODELS.get(model, {})
+    return tone if tone in (spec.get("tones") or {}) and tongue in ("", *spec["toned"]) else ""
 
 
 def speak_args(models: Path, backend: str, *, text: str, voice: str, take: int = 0, model: str,
-               tone: str = "") -> list[str]:  # fmt: skip
+               tone: str = "", tongue: str = "") -> list[str]:  # fmt: skip
     """A line read by a voice's clip - a WAV, mono. The clip gives the voice alone (its words are not the model's
     business: Qwen3-TTS's `x_vector_only_mode`; CosyVoice3's `cross_lingual`, the one template that asks for no
     transcript); `take` - which reading it is: another seed. VoxCPM2 and CosyVoice3 tell the language by the text,
     and end a reading that does not end by the text's own length. `tone` (64.7) - one of TONES: a model not taught it
-    reads as ever. (64.10) The figures of a Russian line are written out in words for a voice that reads them wrong -
-    and for any that reads in a tone: `spoken.said`."""
-    if language_of(text) and (tone_of(model, tone) or not MODELS[model].get("figures")):
-        text = spoken.said(text)
+    reads as ever. (64.10) The figures of a line are written out in words: `spoken.in_words`. (64.11) `tongue` - the
+    language chosen for the line."""
+    named = language_of(text, tongue)
+    text = spoken.in_words(text, named)
     read = ["--task", "tts", *_model(models, model, backend), "--text", text, "--voice-ref", str(voice_clip(voice))]
     if (family := MODELS[model]["family"]) != "qwen3_tts":
         way = ["--request-option", "template_name=cross_lingual"] if family == "cosyvoice3" else []
-        if tone_of(model, tone):
+        if tone_of(model, tone, named):
             way = ["--request-option", "template_name=instruct",
                    "--request-option", f"instruct={MODELS[model]['tones'][tone]}"]  # fmt: skip
         return [*read, *way, "--request-option", f"seed={SEED + take}"]
-    named = language_of(text)
+    named = tongues.called(named) if named in MODELS[model]["languages"] else ""
     return [*read, "--request-option", "x_vector_only_mode=true",
             *(["--language", named] if named else []), "--seed", str(SEED + take), "--max-tokens",
             str(math.ceil(CODEC_HZ * say_seconds(text)))]  # fmt: skip
@@ -628,6 +649,33 @@ def sounds_until(path: Path) -> float | None:
     return 0.0
 
 
+def without_edges(path: Path) -> None:
+    """(64.11; DirectorIssues, problem 284) A reading with no more than SAY_EDGES of quiet before and after its words
+    (blocking). Qwen3-TTS begins after 0.4 s and goes on silent for 0.2-2 s after the last word, the more the farther
+    the language is from English: three lines of a film of nine seconds took the time of four."""
+    until = sounds_until(path)
+    if not until:  # silence all through, or not 16 bits: left to whoever reads it
+        return
+    with contextlib.closing(wave.open(str(path), "rb")) as sound:
+        how, rate, channels = sound.getparams(), sound.getframerate(), sound.getnchannels()
+        samples = _samples(sound.readframes(how.nframes))
+    quiet, step = 32768 * 10 ** (QUIET_DB / 20), max(1, int(rate * QUIET_STEP_S)) * channels
+    begins = next(at for at in range(0, len(samples), step)
+                  if max(samples[at : at + step]) > quiet or -min(samples[at : at + step]) > quiet)  # fmt: skip
+    first = max(0, begins - int(SAY_EDGES[0] * rate) * channels)
+    last = min(len(samples), int((until + SAY_EDGES[1]) * rate) * channels)
+    if len(samples) - (last - first) < step:
+        return
+    kept = samples[first:last]
+    if sys.byteorder == "big":
+        kept.byteswap()
+    beside = path.with_name(path.name + ".bare")
+    with contextlib.closing(wave.open(str(beside), "wb")) as sound:
+        sound.setparams((channels, 2, rate, 0, "NONE", ""))
+        sound.writeframes(kept.tobytes())
+    os.replace(beside, path)
+
+
 def cut_to(path: Path, seconds: float, fade: float) -> None:
     """A WAV cut to `seconds` and going out over its last `fade` of them (blocking), in its place; one no
     longer than that only goes out. A sound of 16 bits; another is cut and not faded."""
@@ -686,9 +734,20 @@ def listen_args(models: Path, *, audio: Path) -> list[str]:
             str(min(8, os.cpu_count() or 4)), "--request-option", f"top_k={HEARD}"]  # fmt: skip
 
 
-def words_args(models: Path, *, audio: Path) -> list[str]:
-    """(64.10) What words are heard in a line read (a WAV) - on the processor, as the listener (`listen_args`)."""
-    return ["--task", "asr", *_model(models, first_of("words"), "cpu"), "--audio", str(audio), "--threads",
+def hears(tongue: str) -> str:
+    """(64.11) The part that hears the words of this language; '' - none does. Of a language not known ('' too) - the
+    one of many: it tells the language itself."""
+    if tongue == "ru":
+        return "words"
+    return "words_all" if tongue in ("", *MODELS[first_of("words_all")]["languages"]) else ""
+
+
+def words_args(models: Path, *, audio: Path, tongue: str = "ru") -> list[str]:
+    """(64.10) What words are heard in a line read (a WAV) - on the processor, as the listener (`listen_args`). (64.11)
+    `tongue` - its language: the recogniser of many is told it."""
+    part = hears(tongue) or "words_all"
+    named = ["--request-option", f"language={tongues.called(tongue)}"] if part == "words_all" and tongue else []
+    return ["--task", "asr", *_model(models, first_of(part), "cpu"), "--audio", str(audio), *named, "--threads",
             str(min(8, os.cpu_count() or 4))]  # fmt: skip
 
 

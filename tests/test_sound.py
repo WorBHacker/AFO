@@ -216,15 +216,22 @@ def test_each_sound_model_is_asked_in_its_own_way_and_the_first_of_a_part_as_it_
     # each part's models are whole, and the first ones are those that were there alone
     assert {m: s["part"] for m, s in a.MODELS.items() if a.first_of(s["part"]) == m} == {
         "qwen3-tts-1.7b": "voice", "ace-step-1.5-turbo": "music", "moss-soundeffect-v2": "effects",
-        "ced-small": "listener", "gigaam-v3": "words"}  # fmt: skip
+        "ced-small": "listener", "gigaam-v3": "words", "qwen3-asr-0.6b": "words_all"}  # fmt: skip
     assert len({s["path"].rsplit("/", 1)[1] for s in a.MODELS.values()}) == len(a.MODELS)  # no file of two models
 
-    # (64.10) figures: as they are written for the voice that reads them right - in words for the others, and in a tone
+    # (64.10) figures - in words for every voice, (64.11) in the line's own language
     read = lambda model, **how: (lambda said: said[said.index("--text") + 1])(a.speak_args(  # noqa: E731
         tmp_path, "cuda", text="Чашка — 190 ₽", voice="ryan", model=model, **how))  # fmt: skip
     words = "Чашка — сто девяносто рублей"
-    assert read("cosyvoice3") == "Чашка — 190 ₽" and read("cosyvoice3", tone="soft") == words
+    assert read("cosyvoice3") == read("cosyvoice3", tone="soft") == words
     assert read(VOICE) == read("voxcpm2") == read("qwen3-tts-0.6b", tone="soft") == words
+    # (64.11) the recogniser of many languages is told which one; the Russian one knows no other
+    heard = lambda tongue: a.words_args(tmp_path, audio=Path("a.wav"), tongue=tongue)  # noqa: E731
+    assert "language=Japanese" in heard("ja") and "--request-option" not in [*heard("ru"), *heard("")]
+    assert "gigaam_asr" in heard("ru") and "qwen3_asr" in heard("") and "cpu" in heard("ja")
+    # ...and a tone is asked of a voice only in a language whose words it leaves clear
+    assert [a.tone_of("cosyvoice3", "happy", t) for t in ("ru", "en", "de", "")] == ["happy", "happy", "", "happy"]
+    assert a.tone_of(VOICE, "soft", "ru") == "" == a.tone_of("cosyvoice3", "", "ru")
 
 
 def test_the_models_of_a_part_are_fetched_chosen_and_removed_one_by_one(stand):
@@ -283,7 +290,7 @@ def test_a_sound_part_comes_with_the_engine_and_a_piece_is_made_holding_the_card
     assert was["engine"] == {"tag": audio_cpp.TAG, "build": BUILD, "ready": False}
     assert [(p["id"], p["state"], p["size"]) for p in was["parts"]] == [
         (name, "missing", len(MODELS[audio_cpp.first_of(name)]))
-        for name in ("voice", "music", "effects", "listener", "words")]  # fmt: skip
+        for name in ("voice", "music", "effects", "listener", "words", "words_all")]  # fmt: skip
     assert [v["id"] for v in was["voices"]][:2] == ["ryan", "aiden"] and len(was["voices"]) == 9
     assert hub.post("/v1/sound/parts/drums").status_code == 404
 
@@ -787,6 +794,86 @@ def test_a_line_its_tone_spoils_is_read_without_the_tone(stand, monkeypatch, tmp
         assert read == [(True, "7"), (True, "8"), (True, "9"), (False, "7")] and done["error"] == ""
 
 
+PRICE = {"scenes": [{"mode": "text", "seconds": 4, "words": "Кофе", "prompt": "coffee is poured", "sound": "",
+                     "say": "Чашка — 190 рублей."},
+                    {"mode": "text", "seconds": 3, "words": "Зал", "prompt": "a hall", "sound": "",
+                     "say": "Ждём вас."},
+                    {"mode": "text", "seconds": 3, "words": "Улица", "prompt": "a street", "sound": "",
+                     "say": ""}]}  # fmt: skip
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_narrator_reads_in_the_language_chosen_and_is_heard_in_it(stand, monkeypatch, tmp_path):
+    """64.11 (DirectorIssues, problem 283; the user: «наша аудитория не только русские»): the narrator read in the
+    language of the idea alone, and its words were checked in Russian alone. Now the film has the narrator's language:
+    the lines written are put into it by the director's model - asked once for each language -, the voice is told the
+    language and has the figures in words, and what was read is heard by the recogniser of many languages, told the
+    language too. The lines before come back with their language; an answer that is no such lines leaves the film as
+    it was and says so."""
+    from tests.test_director import _until
+
+    german = {"lines": ["Eine Tasse kostet 190 Rubel.", "Wir warten auf Sie."]}
+    with filmed(stand, monkeypatch, tmp_path, PRICE, "voice", "words", "words_all", voice="serena",
+                answers=(german,)) as f:  # fmt: skip
+        read = lambda since=0: [(a["text"], a["language"]) for a in f.asked("qwen3_tts", since)]  # noqa: E731
+        first = f.join()
+        assert read() == [("Чашка — сто девяносто рублей.", "Russian"), ("Ждём вас.", "Russian")]
+        assert first["error"] == "" and len(f.asked("gigaam_asr")) == 2 and not f.asked("qwen3_asr")
+
+        since, says = len(f.hub.asked()), lambda film: [s["say"] for s in film["scenes"]]
+        film = f.client.update_film(f.film, {"voice_language": "ru"})["film"]  # what it reads in already
+        assert film["status"] == "ready" and film["voice_language"] == "ru" and len(f.cloud.asked) == 1
+        film = f.client.update_film(f.film, {"voice_language": "de"})["film"]
+        assert film["status"] == "writing" and film["putting"] and film["voice_language"] == "ru"  # with its lines
+        film = _until(f.hub, f.film, lambda found: found["status"] == "ready")
+        assert film["voice_language"] == "de" and says(film) == [*german["lines"], ""] and film["file"] == ""
+        asked = json.dumps(f.cloud.asked[-1]["messages"], ensure_ascii=False)
+        assert "Write the 2 lines in German" in asked and "Чашка — 190 рублей." in asked
+        done = f.join()
+        assert done["error"] == "" and read(since) == [("Eine Tasse kostet einhundertneunzig Rubel.", "German"),
+                                                       ("Wir warten auf Sie.", "German")]  # fmt: skip
+        heard = f.asked("qwen3_asr")
+        assert len(heard) == 2 and all("language=German" in a["args"] and a["backend"] == "cpu" for a in heard)
+
+        since = len(f.hub.asked())
+        film = f.client.update_film(f.film, {"voice_language": ""})["film"]  # as the idea is: its lines are kept
+        assert film["status"] == "ready" and says(film) == [s["say"] for s in PRICE["scenes"]]
+        film = f.client.update_film(f.film, {"voice_language": "de"})["film"]
+        assert film["scenes"][0]["say"] == german["lines"][0]
+        assert len(f.cloud.asked) == 2 and len(f.hub.asked()) == since
+
+        wrong = json.dumps({"lines": ["Una taza a 19.", "Te esperamos."]})  # another price
+        f.cloud.answers.extend(["Вот строки: чашка стоит 190.", wrong])
+        f.client.update_film(f.film, {"voice_language": "es"})
+        film = _until(f.hub, f.film, lambda found: found["status"] == "ready" and found["error"])
+        assert film["error"].startswith("реплики не переведены") and film["voice_language"] == "de"
+        assert says(film) == [*german["lines"], ""]
+        # a line changed by hand is that line alone: the others were of the one before
+        film = f.client.update_scene(f.film, 1, {"say": "Ein Kaffee: 4 €."})["film"]
+        assert film["scenes"][0]["say"] == "Ein Kaffee: 4 €."
+        assert f.client.update_film(f.film, {"voice_language": "xx"})["film"]["voice_language"] == "de"  # no such one
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_line_spoilt_in_another_language_is_read_again_and_one_nobody_hears_is_taken(stand, monkeypatch, tmp_path):
+    """64.11: the check of the words works in the line's own language - told by all the film's lines together, none
+    chosen - and a language the recogniser does not know (Hebrew) is taken as it was read, with nothing said."""
+    board = {"scenes": [{"mode": "text", "seconds": 3, "words": "Кофе", "prompt": "coffee", "sound": "", "say": line}
+                        for line in ("Schau genauer hin.", "Wir warten auf Sie.")]}  # fmt: skip
+    monkeypatch.setenv("FAKE_AUDIO_SPOILT", "1")
+    with filmed(stand, monkeypatch, tmp_path, board, "voice", "words_all", voice="serena") as f:
+        assert f.join()["error"] == ""
+        assert sorted(a["seed"] for a in f.asked("qwen3_tts")) == ["7", "7", "8"] and len(f.asked("qwen3_asr")) == 3
+        assert {a["language"] for a in f.asked("qwen3_tts")} == {"German"}
+    for tongue, heard in (("he", 0), ("de", 1)):
+        since = len(stand.asked())
+        piece = tmp_path / f"{tongue}.wav"
+        text = {"he": "קפה חם", "de": "Guten Morgen"}[tongue]
+        asyncio.run(stand.app.state.sound.speak(piece, asyncio.Event(), text=text, voice="ryan", tongue=tongue))
+        asked = [a["family"] for a in stand.asked()[since:]]
+        assert piece.is_file() and asked.count("qwen3_asr") == heard
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_made_sound_that_crackles_is_smoothed_and_a_fire_is_not(stand, monkeypatch, tmp_path):
     """64.10 (DirectorIssues, problem 281): the engine's poured coffee was a crackle thirty times a second - the
@@ -1236,6 +1323,20 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
         late = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"])
         assert [(a["family"], a["text"]) for a in hub.asked()[len(made) :]] == [("qwen3_tts", long)]
         assert "диктор не уместился" in late["error"]  # 6 s of speech in a scene of 3, the film's last
+        # (64.11) a line the film would cut by a word is read a little faster, all the lines at one pace; what was
+        # read is kept: joined again, nothing is read anew
+        readings = lambda: sorted(media.glob(f"*/film-{film_id}-say-*.wav"))  # noqa: E731
+        client.update_scene(film_id, 3, {"say": "Наш дождевик не промокает даже и в самую сильную из гроз."})
+        for _again in range(2):
+            client.join_film(film_id)
+            was = ("", None, late["file"])
+            fits = _until(hub, film_id, lambda f, was=was: f["status"] == "ready" and f["file"] not in was)
+            assert "не уместился" not in fits["error"] and len(hub.asked()) == len(made) + 2
+            lasts = sorted(sound.seconds_of(path) for path in readings())
+            assert len(lasts) == 4 and lasts[3] == pytest.approx(57 / 12, abs=0.02)
+            hurry = lasts[3] / lasts[2]
+            assert hurry == pytest.approx(lasts[1] / lasts[0], abs=0.02) and 1.02 < hurry < 1.13
+            late = fits
         # (64.9, the live film) three lines of 2.3, 3.7 and 2.4 s in scenes of 4, 3 and 2: the last was cut by 1.4 s,
         # while there was silence before it - the lines are said earlier now; a mouth in the frame keeps its line
         starts, longs = [0.0, 4.0, 7.0], [2.32, 3.68, 2.36]
@@ -1246,7 +1347,7 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
         begins, over = director.laid([0.0, 3.0], [2.0, 9.0], 6.0)  # no room for it anyhow: as early as it may be
         assert begins == pytest.approx([0.15, 2.4], abs=0.01) and over == pytest.approx(5.4, abs=0.01)
         assert director.laid([], [], 5.0) == ([], 0.0)
-        assert len(list(media.glob(f"*/film-{film_id}-say-*.wav"))) == 2  # the line before is gone
+        assert len(readings()) == 4  # two lines, each as it was read and faster: the lines before are gone
 
         own = _tone(program, tmp_path / "own.wav", 330, 4.0)
         with pytest.raises(HubError):
