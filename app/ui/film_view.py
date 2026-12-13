@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, decimal, tr
-from common.picture_sizes import can_film, clip_of, film_model, scene_modes
+from common.picture_sizes import can_film, clip_of, film_model, scene_modes, video_size
 from common.plain_errors import plain
 
 from ..hub_client import HubError
@@ -236,6 +236,13 @@ class FilmView(QObject):
             return self._photo["shown"]
         path = self._photo_file()
         return QUrl.fromLocalFile(str(path)).toString() if path is not None else ""
+
+    @Property(float, notify=changed)
+    def photoFrame(self) -> float:
+        """(DirectorIssues: problem 268, recommendation Т50) The film's frame, its width to its height, as its video
+        model films the shape chosen: the engine crops the photo to it, and the form shows what is left of it."""
+        width, height = video_size(self.shape, False, clip_of((self._model() or {}).get("clip")))
+        return width / height
 
     @Property(bool, notify=changed)
     def hasFilm(self) -> bool:

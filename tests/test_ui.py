@@ -20907,6 +20907,32 @@ def test_a_scenes_line_is_read_anew_by_a_click_and_the_narrator_has_a_pace(qapp)
         click(window, s.named("soundDone"))
 
 
+def test_the_form_shows_what_of_the_photo_the_films_frame_has_no_room_for(qapp, tmp_path):
+    """DirectorIssues: problem 268, recommendation Т50: the engine crops the photo to the film's frame, and a fox whose
+    head was in the photo had only its nose in the film - the form showed a square of it and said nothing. Now the
+    whole photo is shown, what will not go is dimmed and said; a shape that takes all of it - nothing is. Real QML."""
+    from PySide6.QtGui import QColor, QImage
+
+    tall = QImage(300, 600, QImage.Format.Format_RGB32)
+    tall.fill(QColor("#c08040"))
+    assert tall.save(str(tmp_path / "tall.png"))
+    with sound_sheet(qapp) as s:
+        films, window = s.films, s.window
+        films.pick("")  # a film not begun
+        films.choosePhoto(QUrl.fromLocalFile(str(tmp_path / "tall.png")).toString())
+        wait_until(lambda: not s.app.bg.busy and films.hasPhoto)
+        films.setShape("wide")
+        window.grabWindow()
+        picture, note = s.named("filmPhotoPicture"), s.named("filmPhotoCut")
+        wait_until(lambda: picture.property("paintedHeight") > 0)
+        assert picture.property("paintedWidth") == pytest.approx(45, abs=1)  # the whole of it: 90 high, not a square
+        assert films.photoFrame > 1.3 and picture.property("lost") > 0.6 and note.property("visible")
+        assert "Затемнённое в ролик не войдёт" in note.property("text")
+        films.setShape("tall")
+        window.grabWindow()
+        assert films.photoFrame < 0.8 and picture.property("lost") < 0.2
+
+
 def test_the_narrators_tone_is_chosen_in_the_sound_sheet(qapp):
     """64.7 (DirectorIssues, problem 17): «Тон диктора» in «Звук фильма…» - sent at once; a voice that was not taught
     it says so beside, and which one reads so; a soft line takes longer, and the note of a line too long for its scene

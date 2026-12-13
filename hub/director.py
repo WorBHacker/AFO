@@ -108,9 +108,10 @@ briefly. Describe the product as the photo shows it; invent no text, logos or la
 give each a scene of its own: a video model asked for two in one take does neither well.
 - Name the parts that must keep their number, shape and place ("the three marks, evenly spaced around the \
 centre") and say that they keep them - a video model left to itself adds, drops and bends them.
-- Small intricate things - a pattern of marks, gears, lettering, fingers at work - break first. When the idea is not \
-about their own motion, let them rest where they are and move the camera or the light. When it is, give that motion a \
-scene of its own: slow, one way, everything else holding its place.
+- Small intricate things - a pattern of marks, gears, lettering - break first. When the idea is not about their own \
+motion, let them rest where they are and move the camera or the light. When it is, give that motion a scene of its \
+own: slow, one way, everything else holding its place. Hands in the middle of something go on with it: asked to hold \
+still, a video model puts the thing down.
 - A scene that begins with a picture ("picture", "continue", "frames"): the video model sees that frame already - \
 do not spend the prompt retelling what it shows, say what happens next. A crisp picture described by its looks \
 alone stays a still picture.
