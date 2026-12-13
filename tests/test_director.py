@@ -840,6 +840,10 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert room == (2.0, 6.0, 5.0) and director.cfg_room({"cfg": 2.5}, scene) == (1.5, 4.5, 2.5)
     guided = director.look_question(scene, photo=True, cfg=room)
     assert '"cfg": <number>' in guided[2] and "2 to 6 (it was 5)" in guided[0]
+    # (64.4б, the live film) a prompt written anew with «no dot appears, vanishes», «no zoom» was filmed so: six marks
+    # for three, and a zoom; and a good take was rejected because its own push-in took the marks out of the frame
+    assert "never what is not" in system and "takes out of the frame is no fault" in system
+    assert "never what is not" in director.SYSTEM and "never what is not" in director.film_prompts.SYSTEM
     # (64.4б) a scene rejected before: what for, and that the prompt is to ask for less, not to say more; a scene the
     # next one goes on from: its subject is to be in the last frame. The old code said neither
     assert "ask for less" not in system and "the next scene goes on" not in system

@@ -110,13 +110,15 @@ give each a scene of its own: a video model asked for two in one take does neith
 centre") and say that they keep them - a video model left to itself adds, drops and bends them.
 - Small intricate things - a pattern of marks, gears, lettering - break first. When the idea is not about their own \
 motion, let them rest where they are and move the camera or the light. When it is, give that motion a scene of its \
-own: slow, one way, everything else holding its place. Hands in the middle of something go on with it: asked to hold \
-still, a video model puts the thing down.
+own: slow, one way, the camera holding on it, everything else in its place. Hands in the middle of something go on \
+with it: asked to hold still, a video model puts the thing down.
 - A scene that begins with a picture ("picture", "continue", "frames"): the video model sees that frame already - \
 do not spend the prompt retelling what it shows, say what happens next. A crisp picture described by its looks \
 alone stays a still picture.
 - Something must visibly move in every scene. Do not write "static" or "still" in a scene whose subject moves: \
 the camera follows, tracks or holds on the subject.
+- Write only what is seen, never what is not: a video model films the words "no zoom" as a zoom, and "no mark \
+appears" as marks appearing.
 - "words": one short sentence saying what happens in the scene, in the language of the idea - the user reads it.
 {sound}{say}- Keep the product the same from scene to scene: the same thing, the same colours, the same place \
 unless the idea moves it.
@@ -646,7 +648,8 @@ Reject the take for a fault a viewer sees at once:
 is not what the scene asks for, or it goes the other way.
 - "geometry": the subject does not keep its build - a part appears, vanishes, doubles or changes its number; parts \
 drift from their places, lose their even spacing or their shape; the subject's outline or proportions change where \
-the scene asks for no such change.
+the scene asks for no such change. What the camera's own move, the one the scene asks for, takes out of the frame is \
+no fault.
 - "artifacts": broken shapes - melted or smeared things, extra limbs or fingers, a garbled face; a frame that is \
 blank or noise.
 - "colours": the colours or the light drift from where the take began - it greys, darkens or burns out.
@@ -661,7 +664,9 @@ by how near it is to a good one.
 
 When you reject, write the prompt anew so that the fault does not come back: {anew} If the prompt asked for two \
 actions, keep the one the scene is about. Name the parts that must keep their number, shape and place, and say that \
-they keep them. {retell}Do not write "static" or "still" in a scene whose subject moves.{again}{cfg}
+they keep them - once, in a few words. Write only what is to be seen, never what is not: "no zoom" is filmed as a \
+zoom, "no mark appears" as marks appearing. {retell}Do not write "static" or "still" in a scene whose subject \
+moves.{again}{cfg}
 
 Answer with the JSON object only: {form}"""  # i18n: keep
 LOOK_ANEW = ("English, one paragraph, the same scene. Begin with the motion - who or what moves and how. One action "
