@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
@@ -215,8 +216,15 @@ def test_each_sound_model_is_asked_in_its_own_way_and_the_first_of_a_part_as_it_
     # each part's models are whole, and the first ones are those that were there alone
     assert {m: s["part"] for m, s in a.MODELS.items() if a.first_of(s["part"]) == m} == {
         "qwen3-tts-1.7b": "voice", "ace-step-1.5-turbo": "music", "moss-soundeffect-v2": "effects",
-        "ced-small": "listener"}  # fmt: skip
+        "ced-small": "listener", "gigaam-v3": "words"}  # fmt: skip
     assert len({s["path"].rsplit("/", 1)[1] for s in a.MODELS.values()}) == len(a.MODELS)  # no file of two models
+
+    # (64.10) figures: as they are written for the voice that reads them right - in words for the others, and in a tone
+    read = lambda model, **how: (lambda said: said[said.index("--text") + 1])(a.speak_args(  # noqa: E731
+        tmp_path, "cuda", text="Чашка — 190 ₽", voice="ryan", model=model, **how))  # fmt: skip
+    words = "Чашка — сто девяносто рублей"
+    assert read("cosyvoice3") == "Чашка — 190 ₽" and read("cosyvoice3", tone="soft") == words
+    assert read(VOICE) == read("voxcpm2") == read("qwen3-tts-0.6b", tone="soft") == words
 
 
 def test_the_models_of_a_part_are_fetched_chosen_and_removed_one_by_one(stand):
@@ -275,7 +283,7 @@ def test_a_sound_part_comes_with_the_engine_and_a_piece_is_made_holding_the_card
     assert was["engine"] == {"tag": audio_cpp.TAG, "build": BUILD, "ready": False}
     assert [(p["id"], p["state"], p["size"]) for p in was["parts"]] == [
         (name, "missing", len(MODELS[audio_cpp.first_of(name)]))
-        for name in ("voice", "music", "effects", "listener")]  # fmt: skip
+        for name in ("voice", "music", "effects", "listener", "words")]  # fmt: skip
     assert [v["id"] for v in was["voices"]][:2] == ["ryan", "aiden"] and len(was["voices"]) == 9
     assert hub.post("/v1/sound/parts/drums").status_code == 404
 
@@ -608,7 +616,7 @@ def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model
     bands = {"level": -20.0, "low": 0.1, "mid": 0.5, "top": 0.3, "air": 0.1}
     rain = [("Rain on surface", 0.6), ("Rain", 0.5), ("Water", 0.3)]
     assert hearing.verdict(rain, bands, None) == {"heard": "дождь по поверхности, дождь", "bad": "", "mark": 3,
-                                                  "hum": False}  # fmt: skip
+                                                  "hum": False, "crackle": False}  # fmt: skip
     assert hearing.verdict([("Groan", 0.5), ("Wail, moan", 0.4)], bands, None)["heard"] == "стон"  # one word, once
     assert hearing.verdict([("Speech", 0.9), ("Zzz of a kind", 0.4)], bands, None)["heard"] == "речь, Zzz of a kind"
     said = {"fits": True, "heard": "шум дождя по крыше", "why": ""}
@@ -621,7 +629,8 @@ def test_what_the_listener_heard_is_said_in_the_windows_language_without_a_model
     # not the card's - the listener's own names are, and why it does not fit is said in the usual words
     foreign = {"fits": False, "heard": "heartbeat, muffled throbbing", "why": "a heartbeat instead of rain"}
     assert hearing.verdict(rain, bands, foreign) == {"heard": "дождь по поверхности, дождь", "mark": 1,
-                                                     "hum": False, "bad": "слышно не то, что в описании"}  # fmt: skip
+                                                     "hum": False, "crackle": False,
+                                                     "bad": "слышно не то, что в описании"}  # fmt: skip
     half = {"fits": False, "heard": "heartbeat", "why": "ждали дождь, слышен стук сердца"}
     assert hearing.verdict(rain, bands, half)["bad"] == "ждали дождь, слышен стук сердца"  # its Russian stays
     before = i18n.language()
@@ -724,6 +733,125 @@ def test_a_narrator_reads_in_the_tone_chosen_by_a_voice_that_was_taught_it(stand
 
     sound_of = {t["id"]: t["name"] for t in stand.get("/v1/sound").json()["tones"]}
     assert sound_of == {"soft": "Мягко", "happy": "Радостно"}
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_line_read_with_a_word_spoilt_is_read_again_and_one_never_clear_is_told(stand, monkeypatch, tmp_path):
+    """64.10 (DirectorIssues, problem 280; the user's ear: the sound is distorted «от голоса до звука»): «Гляди ближе»
+    was read «К лети ближе» and went into the film - a reading was checked by its pitch and its length alone. Now its
+    words are heard too: a spoilt one is read by the next seed; a line whose every reading is spoilt goes in by the
+    best of them, and the film says which line to listen to - at the next join too, and not once it is read right."""
+    line = TALK["scenes"][0]["say"]
+    monkeypatch.setenv("FAKE_AUDIO_SPOILT", "1")
+    with filmed(stand, monkeypatch, tmp_path, TALK, "voice", "words", voice="serena") as f:
+        seeds = lambda since=0: [a["seed"] for a in f.asked("qwen3_tts", since)]  # noqa: E731
+        first = f.join()
+        assert seeds() == ["7", "8"] and first["error"] == "" and "said" not in first["scenes"][0]["heard"]
+        assert [a["backend"] for a in f.asked("gigaam_asr")] == ["cpu", "cpu"]
+        assert not list(f.media.glob("*/*.take*"))
+
+        since = len(f.hub.asked())
+        monkeypatch.setenv("FAKE_AUDIO_SPOILT", "99")
+        f.client.say_again(f.film, 1)
+        told = f.join(first["file"])
+        assert seeds(since) == ["10", "11", "12"]  # another reading's seeds: each of them tried
+        assert f"«{line}»" in told["error"] and "«Клети плише»" in told["error"] and told["file"]
+        said = told["scenes"][0]["heard"]["said"]
+        assert said["heard"] == "Клети плише" and list(f.media.glob(f"*/{said['file']}"))
+
+        since = len(f.hub.asked())
+        again = f.join(told["file"])  # nothing is read anew, and it is said still
+        assert len(f.hub.asked()) == since and again["error"] == told["error"]
+
+        monkeypatch.setenv("FAKE_AUDIO_SPOILT", "0")
+        f.client.say_again(f.film, 1)
+        right = f.join(again["file"])
+        assert right["error"] == "" and seeds(since) == ["13"]
+
+        monkeypatch.setenv("FAKE_AUDIO_FAIL", "gigaam_asr")  # the recogniser fails: the line is taken as it was read
+        since = len(f.hub.asked())
+        f.client.say_again(f.film, 1)
+        assert f.join(right["file"])["error"] == "" and seeds(since) == ["16"]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_line_its_tone_spoils_is_read_without_the_tone(stand, monkeypatch, tmp_path):
+    """64.10 (DirectorIssues, problem 280): asked for a tone, the voice spoils short lines whatever the seed - «Гляди
+    ближе» read softly came as «Клети плише» five times of six. Such a line is read in the voice's usual tone."""
+    monkeypatch.setenv("FAKE_AUDIO_SPOILT", "tone")
+    with filmed(stand, monkeypatch, tmp_path, TALK, "voice", "words", voice="serena") as f:
+        install_one(f.hub, "cosyvoice3")
+        f.client.update_film(f.film, {"voice_tone": "soft"})
+        done = f.join()
+        read = [("template_name=instruct" in a["args"], a["seed"]) for a in f.asked("cosyvoice3")]
+        assert read == [(True, "7"), (True, "8"), (True, "9"), (False, "7")] and done["error"] == ""
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_made_sound_that_crackles_is_smoothed_and_a_fire_is_not(stand, monkeypatch, tmp_path):
+    """64.10 (DirectorIssues, problem 281): the engine's poured coffee was a crackle thirty times a second - the
+    listener named it «Water», its highs were in place, and the film was joined with it. Now a crackle is measured:
+    taken off where what was asked for has none, left where it is the sound itself; one that stays is a fault of the
+    take."""
+    from hub import ffmpeg, hearing
+
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    monkeypatch.setenv("FAKE_AUDIO_CRACKLE", "9")
+    install(stand, "effects")
+    service = stand.app.state.sound
+
+    async def made(words, name):
+        async with service.working(asyncio.Event()):
+            return await service.effect(tmp_path / name, asyncio.Event(), words=words, seconds=2.0)
+
+    fire = stand.portal.call(made, "a campfire crackling", "fire.wav")
+    pour = stand.portal.call(made, "coffee poured into a cup", "pour.wav")
+    assert ffmpeg.crackle(program, fire) > hearing.CRACKLE > 2 * ffmpeg.crackle(program, pour)
+    assert ffmpeg.loudness(program, pour) == pytest.approx(ffmpeg.EFFECT_DB, abs=1.0)
+    assert not list(tmp_path.glob("*.flat.wav"))
+
+    bands = {"level": -23.0, "low": 0.0, "mid": 0.6, "top": 0.2, "air": 0.1, "crackle": 0.8}
+    water, good = [("Water", 0.5), ("Pour", 0.3)], {"fits": True, "heard": "льётся вода", "why": ""}
+    wrong = hearing.verdict(water, bands, good, "coffee poured into a cup")
+    assert (wrong["bad"], wrong["crackle"], wrong["hum"]) == ("треск", True, False)
+    assert hearing.verdict(water, bands | {"crackle": 0.2}, good, "coffee poured")["bad"] == ""
+    assert hearing.verdict([("Fire", 0.5)], bands, good, "костёр потрескивает")["bad"] == ""
+
+
+def test_a_piece_louder_than_the_full_scale_is_brought_down_whole(stand, tmp_path, monkeypatch):
+    """64.10 (DirectorIssues, problem 282): asked for a WAV of 16 bits, the engine cut off the peaks of loud music -
+    three pieces of eight went past the full scale. It is asked for floating numbers now, and the piece is brought
+    down."""
+    install(stand, "music")
+    service = stand.app.state.sound
+
+    def sound_of(loud):
+        monkeypatch.setenv("FAKE_AUDIO_FLOAT", str(loud))
+
+        async def music():
+            async with service.working(asyncio.Event()):
+                return await service.music(tmp_path / "tune.wav", asyncio.Event(), words="drums", seconds=5.0)
+
+        with wave.open(str(stand.portal.call(music)), "rb") as piece:
+            assert (piece.getsampwidth(), piece.getnchannels(), piece.getframerate()) == (2, 2, 48000)
+            return struct.unpack(f"<{2 * 48000}h", piece.readframes(48000))[::2]
+
+    for loud, peak in ((1.4, audio_cpp.FULL), (0.5, 0.5)):
+        samples = sound_of(loud)
+        assert max(samples) / 32767 == pytest.approx(peak, abs=0.01)
+        flat = sum(a == b == max(samples) for a, b in itertools.pairwise(samples))
+        assert flat < 5, loud  # its tops are round: cut off, each would be a flat of many samples
+    asked = [a["args"] for a in stand.asked() if a["family"] == "ace_step"]
+    assert all(args[args.index("--out-format") + 1] == "float32" for args in asked)
+    not_one = tmp_path / "not.wav"
+    not_one.write_bytes(b"no sound at all")
+    audio_cpp.settle(not_one)  # whoever reads it says so: `Sound._make`
+    assert not_one.read_bytes() == b"no sound at all"
+    head = b"RIFF" + struct.pack("<I", 44) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 3, 1, 48000, 192000, 4, 32)
+    not_one.write_bytes(head + b"data" + struct.pack("<I8f", 32, 0.1, 0.2, math.nan, 0.1, 0.1, 0.1, 0.1, 0.1))
+    with pytest.raises(engines.EngineError):  # a piece with no numbers in it is told, not a fall of the hub
+        audio_cpp.settle(not_one)
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")

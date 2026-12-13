@@ -17,11 +17,13 @@ shot begins - the frames between are not made across it - and puts the frames ba
 from __future__ import annotations
 
 import contextlib
+import itertools
 import math
 import os
 import re
 import shutil
 import stat
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -605,6 +607,16 @@ def loudness(program: Path, source: Path, cut: str = "", *, cancel: threading.Ev
 BAND_CUTS = (100, 1000, 4000, 8000)
 SILENCE_DB = -70.0  # a sound quieter than this is none
 LOST_DB = -45.0  # (64.3) a made sound as quiet as this in the film, brought up by GAIN_DB already, is not heard there
+# (64.10; DirectorIssues, problem 281) the crackle of a made sound: short bursts over every frequency at once, many a
+# second, where the thing itself has none - poured water is made so by both models of sounds. Looked for above
+# BURST_HZ by pieces of BURST_MS: a burst is so many times louder than what is around it (BURST_AROUND pieces), and no
+# less than such a share of the sound's mean. Bursts fewer than BURSTS_S a second, or not in half of its tenths of a
+# second, are its own - steps, a knock, a clink
+BURST_HZ, BURST_MS, BURST_AROUND, BURST_TIMES, BURST_SHARE = 5000, 1, 41, 12.0, 0.15
+BURSTS_S, BURSTS_SPREAD = 12.0, 0.5
+# ...and how it is taken off (`smoothed`): above HELD_HZ[0] the sound's bands are held to HELD times their mean, then
+# brought back to that mean, BACK_DB up at most: the bursts were most of a band, and with them went the sound's top
+HELD_HZ, HELD, BACK_DB = (1500, 4000, 9000), 2.0, 12.0
 
 
 def bands(program: Path, source: Path, *, at: float | None = None, seconds: float | None = None,
@@ -635,6 +647,68 @@ def bands(program: Path, source: Path, *, at: float | None = None, seconds: floa
     whole, heard, *above = (10 ** (db / 10) for _n, db in found)
     mid, top, air = (min(1.0, part / heard) if heard else 0.0 for part in above)
     return {"level": found[0][1], "low": max(0.0, 1 - heard / whole), "mid": mid, "top": top, "air": air}
+
+
+def crackle(program: Path, source: Path, *, at: float | None = None, seconds: float | None = None) -> float:
+    """(64.10, blocking) How much of a sound's top is crackle: the share of its energy above BURST_HZ that is short
+    bursts, 0..1; 0.0 - they are few, or it cannot be read. `at`, `seconds` - of that piece of it alone. The stand
+    (2026-12-13, 120 made sounds): poured water 0.44-0.90, a fire 0.54; rain, sea, steps, knocks, glass - 0."""
+    piece = [] if at is None else ["-ss", f"{at:.3f}", "-t", f"{seconds or 0:.3f}"]
+    top = f"highpass=f={BURST_HZ}"
+    told = (f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,{top},{top},"
+            f"asetnsamples=n={48 * BURST_MS}:p=0,astats=metadata=1:reset=1:measure_perchannel=none:"
+            "measure_overall=RMS_level,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-")  # fmt: skip
+    try:
+        done = _did([str(program), "-hide_banner", "-loglevel", "error", *piece, "-i", str(source), "-vn", "-map",
+                     "0:a:0", "-af", told, "-f", "null", "-"], timeout=CONVERT_TIMEOUT_S)  # fmt: skip
+    except OSError, subprocess.TimeoutExpired:
+        return 0.0
+    levels = re.findall(r"RMS_level=(-?[\d.]+|-?inf|nan)", (done.stdout or b"").decode("utf-8", "replace"))
+    power = [10 ** (float(db) / 10) if db[-1].isdigit() else 0.0 for db in levels]
+    whole, half = sum(power), BURST_AROUND // 2
+    if not whole or len(power) < 100:
+        return 0.0
+    least = BURST_SHARE * whole / len(power)
+    loud = [p > least and p > BURST_TIMES * statistics.median(power[max(0, k - half) : k + half + 1])
+            for k, p in enumerate(power)]  # fmt: skip
+    begins = [k for k, hot in enumerate(loud) if hot and not (k and loud[k - 1])]
+    long, tenth = len(power) * BURST_MS / 1000, 100 // BURST_MS
+    if len(begins) < BURSTS_S * long or len({k // tenth for k in begins}) < BURSTS_SPREAD * len(power) / tenth:
+        return 0.0
+    return sum(p for p, hot in zip(power, loud, strict=True) if hot) / whole
+
+
+def smoothed(program: Path, source: Path, target: Path) -> None:
+    """(64.10, blocking) A made sound without its crackle: cut below EFFECT_CUT, split into bands, and each band above
+    HELD_HZ[0] held to HELD times its own mean - a burst goes down to what is around it, the rest stays - and brought
+    back as loud as it was; the whole - to EFFECT_DB. A WAV of 48 kHz mono. The stand (2026-12-13): of poured water's
+    crackle of 0.76-0.90 there is left 0.10-0.30, its highs where they were, and the listener names it «Pour» more
+    surely. ffmpeg's own `adeclick` took off half."""
+    edges = [0, *HELD_HZ, 0]
+    cuts = [",".join([*([f"highpass=f={low}"] if low else []), *([f"lowpass=f={high}"] if high else [])])
+            for low, high in itertools.pairwise(edges)]  # fmt: skip
+    ready = f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,{EFFECT_CUT}"
+    split = "".join(f"[i{k}]" for k in range(len(cuts)))
+    graph = [f"[0:a:0]{ready},asplit={len(cuts)}{split}"]
+    for k, cut in enumerate(cuts):
+        mean = loudness(program, source, f"{ready},{cut}") if k else None
+        if mean is not None and mean > -85:
+            # the limiter takes a limit of 0.06 to 1: the band is brought up to its limit first, and down again after it
+            up = 0.5 / (HELD * 10 ** (mean / 20))
+            cut += f",volume={up:.4f},alimiter=limit=0.5:attack=0.5:release=8:level=0:latency=1,volume={1 / up:.8f}"
+            left = loudness(program, source, f"{ready},{cut}")
+            cut += f",volume={min(BACK_DB, max(0.0, mean - left)) if left is not None else 0:.1f}dB"
+        graph.append(f"[i{k}]{cut}[o{k}]")
+    joined = "".join(f"[o{k}]" for k in range(len(cuts)))
+    graph.append(f"{joined}amix=inputs={len(cuts)}:normalize=0[out]")
+    flat = target.with_name(target.stem + ".flat.wav")  # of floating numbers: a quiet sound loses nothing
+    try:
+        _written(program, ["-i", str(source), "-filter_complex", ";".join(graph), "-map", "[out]", "-c:a", "pcm_f32le",
+                           "-f", "wav"], flat, N_("ffmpeg не взял звук клипа: {said}"))  # fmt: skip
+        _written(program, ["-i", str(flat), "-af", _level(loudness(program, flat), EFFECT_DB), "-c:a", "pcm_s16le",
+                           "-f", "wav"], target, N_("ffmpeg не взял звук клипа: {said}"))  # fmt: skip
+    finally:
+        flat.unlink(missing_ok=True)
 
 
 def sound_of(program: Path, source: Path, target: Path) -> None:

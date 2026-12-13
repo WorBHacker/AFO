@@ -12,7 +12,8 @@ A part (`PARTS`) is made by one of its models (`MODELS`, 64.1): single GGUF file
 Hugging Face, pinned by size and sha256. The first of a part's is the one it had alone till then: the voice
 (Qwen3-TTS 1.7B Base: it reads by a clip of a voice - nine clips lie beside this module, `VOICE_CLIPS`; Russian among
 its ten languages), music (ACE-Step 1.5 turbo), sound effects (MOSS-SoundEffect v2), and the listener (CED small: it
-says what is heard in a sound - AudioSet's 527 names; 0.2 s on the processor, the card not needed). Measured on an RTX
+says what is heard in a sound - AudioSet's 527 names; 0.2 s on the processor, the card not needed). (64.10) The last
+part reads the narrator's lines back - which words are heard (GigaAM v3, Russian; about 1 s on the processor). On an RTX
 5080: 12 s of speech in 3-5 s and 2.3-3.5 GB of the card (15 s on the processor alone), 20 s of music in 8 s and
 9.8 GB, 10 s of a sound effect in 15 s and 5.4 GB - none of them fits beside a video model, so the hub unloads the
 models first (hub/sound.py). The models of 64.1, measured there on 2026-12-13: a line of 5-6 s in 3-4 s and 2-4 GB by
@@ -67,6 +68,7 @@ MODELS_REPO = "audio-cpp/audio.cpp-gguf"  # the repository on Hugging Face
 REVISION = "32c1ce1fea57a513eb9386aa62408d47b1cf7ab2"  # as it was on 2026-11-19: the files measured in 53.1
 PARTS: dict[str, str] = {
     "voice": N_("Голос диктора"), "music": N_("Музыка"), "effects": N_("Звуки сцен"), "listener": N_("Слушатель"),
+    "words": N_("Проверка голоса"),
 }  # fmt: skip
 # (64.1) what a licence asks of the person, when it is neither free for any work nor closed to it: said before the
 # download (hf.NotForWork). Stability AI Community License, as the engine's docs/model_licenses.md tells it
@@ -159,6 +161,13 @@ MODELS: dict[str, dict[str, Any]] = {
         "size": 86607904, "sha256": "82c3c1535552717a76d9a9ea934c7dd9f2f0f801bba7cbf24631b06db53f8e12",
         "family": "ced", "licence": "Apache-2.0",
     },
+    # (64.10; DirectorIssues, problem 280) says what words a line was read with: a reading with a spoilt word is no line
+    "gigaam-v3": {
+        "part": "words", "name": "GigaAM v3", "about": N_("слышит, те ли слова прочитал диктор, — для русского"),
+        "path": "GigaAM-ASR-GGUF/gigaam-v3-e2e-ctc-f16.gguf",
+        "size": 442520704, "sha256": "3e7d33020a5c09bf30d6fb58570cd72e82b93ee2a66cbe10c838d9559d3206a6",
+        "family": "gigaam_asr", "licence": "MIT", "languages": ("ru",),
+    },
 }  # fmt: skip
 
 
@@ -192,7 +201,10 @@ VOICES: dict[str, str] = {
 # (64.7; DirectorIssues, problem 17) The tones a narrator may read in: {id: (name, how many times longer a line is)}.
 # What each is asked by is the model's own (`tones` in MODELS) - the words it was taught, and those alone are heard:
 # measured on two voices by four lines (the stand, 2026-12-13), CosyVoice3 asked so reads softly 1.35 times longer,
-# 7 dB quieter and 15 % lower, joyfully 2-4 dB louder and 15-20 % higher, the words right, the voice its clip's.
+# 7 dB quieter and 15 % lower, joyfully 2-4 dB louder and 15-20 % higher, the voice its clip's. (64.10; problem 280)
+# Its words are not always right, as was said here by those four lines: of twelve others, four voices each, 33 of 48
+# came right softly, 36 joyfully and 46 with no tone - figures and short lines are spoilt. So the figures are written
+# in words for it (`speak_args`), and a line is read back (hub/sound.py, `speak`).
 # Asked by words of one's own («calm, warm, slow») it changed one line of two, and VoxCPM2's «(tone)line» came out as
 # another voice or with no tone at all. Left out of CosyVoice3's own: sad (nothing to be measured of it), loud (a
 # voice twice as high), slow and fast - the pace is ffmpeg's, exact
@@ -212,12 +224,19 @@ QUIET_STEP_S = 0.05  # the end of a piece's sound is found to this
 SEED = 7  # the same words give the same sound: a piece made is kept and not made twice
 SAY_TAKES = 3  # a line that came in another voice, or far too long, is read again - by the next seed
 PITCH_OFF = 0.25  # how far a line's pitch may be from its voice's clip
+# (64.10) a reading is clear when what the recogniser heard of it is this like the line (spoken.alike). The stand, 204
+# lines of three voices' models: right ones come at 0.9 and more, «Гляди ближе» read «К лети ближе» at 0.7
+CLEAR = 0.85
+FULL = 0.97  # (64.10) the loudest a piece may be, of the full scale: one that is louder is brought down whole
 SAY_LONG = (3.0, 1.5)  # a line is too long past this many times its text's time, and these seconds more
 CODEC_HZ = 12.5  # the voice model's speech tokens a second
 RUN_TIMEOUT_S = 900.0
 HEARD = 8  # the listener's labels of a sound, the surest first
 HEAR_TIMEOUT_S = 120.0
 _HEARD = "custom_schema_output="  # the line the listener's answer is on
+_READ = "text_output="  # ...and the recogniser's
+# (64.10) a piece is asked for in floating numbers (`settle`)
+WAVE = ("--out-format", "float32")
 _METRIC = re.compile(r"^metrics\.([a-z_.]+)=([-0-9.eE]+)\s*$", re.M)
 
 
@@ -362,10 +381,11 @@ def run(program: Path, args: list[str], target: Path, cancel: threading.Event, *
     part = target.with_name(f"{target.stem}.part{target.suffix}")
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        code, text = _started(program, [*args, "--metrics", "--out", str(part)], cancel, timeout)
+        code, text = _started(program, [*args, *WAVE, "--metrics", "--out", str(part)], cancel, timeout)
         if code != 0 or not part.is_file() or part.stat().st_size < 64:
             last = " ".join(text.split())[-300:]
             raise EngineError(tr("движок звука не сделал файл: {said}", said=last or code))
+        settle(part)
         part.replace(target)
     finally:
         with contextlib.suppress(OSError):
@@ -400,13 +420,55 @@ def run_all(program: Path, asked: list[list[str]], folder: Path, cancel: threadi
         requests.append(one | ({"options": options} if options else {}))
     listed = folder / "pieces.json"
     listed.write_text(json.dumps({"requests": requests}, ensure_ascii=False), encoding="utf-8")
-    code, text = _started(program, [*head, "--request-sequence", str(listed), "--out-dir", str(folder)], cancel,
+    code, text = _started(program, [*head, *WAVE, "--request-sequence", str(listed), "--out-dir", str(folder)], cancel,
                           timeout * len(asked))  # fmt: skip
     made = [folder / f"{one['id']}.wav" for one in requests]
     if code != 0 or any(not path.is_file() or path.stat().st_size < 64 for path in made):
         last = " ".join(text.split())[-300:]
         raise EngineError(tr("движок звука не сделал файл: {said}", said=last or code))
+    for path in made:
+        settle(path)
     return made
+
+
+def settle(path: Path) -> None:
+    """(64.10; DirectorIssues, problem 282) The engine's WAV of floating numbers as one of 16 bits, in its place
+    (blocking). A piece whose peaks go past the full scale - loud music does: three pieces of eight on the stand, to
+    1.4 of it - is brought down whole; asked for 16 bits, the engine cut those peaks off, and the music crackled. A WAV
+    of 16 bits, or what is no WAV at all, is left to whoever reads it."""
+    raw = path.read_bytes()
+    if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        return
+    at, kind, channels, rate, data = 12, 0, 0, 0, b""
+    while at + 8 <= len(raw):
+        name, size = raw[at : at + 4], int.from_bytes(raw[at + 4 : at + 8], "little")
+        if name == b"fmt " and size >= 16:
+            kind, channels, rate, _bytes, _frame, bits = struct.unpack_from("<HHIIHH", raw, at + 8)
+            if kind == 0xFFFE and size >= 26:  # the long form: what it is stands further on
+                kind = int.from_bytes(raw[at + 32 : at + 34], "little")
+            if kind != 3 or bits != 32:
+                return
+        elif name == b"data":
+            data = raw[at + 8 : at + 8 + size]
+        at += 8 + size + size % 2
+    if not channels or not data:
+        return
+    samples = array.array("f")
+    samples.frombytes(data[: len(data) // (4 * channels) * 4 * channels])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    loudest = max(max(samples), -min(samples)) if samples else 0.0
+    if not math.isfinite(sum(samples)):  # not by its loudest: what is no number is passed over by `max`
+        raise EngineError(tr("движок звука не сделал файл: {said}", said=tr("в нём не звук")))
+    scale = 32767 * (FULL / loudest if loudest > FULL else 1.0)
+    whole = array.array("h", [int(v * scale) for v in samples])
+    if sys.byteorder == "big":
+        whole.byteswap()
+    beside = path.with_name(path.name + ".whole")
+    with contextlib.closing(wave.open(str(beside), "wb")) as sound:
+        sound.setparams((channels, 2, rate, 0, "NONE", ""))
+        sound.writeframes(whole.tobytes())
+    os.replace(beside, path)
 
 
 def hear(program: Path, args: list[str], cancel: threading.Event, *,
@@ -421,6 +483,16 @@ def hear(program: Path, args: list[str], cancel: threading.Event, *,
                 return [(str(score["label"]), float(score["score"])) for score in scores]
             except ValueError, KeyError, TypeError:
                 break
+    raise EngineError(tr("движок звука не сказал, что слышно: {said}", said=" ".join(text.split())[-300:] or code))
+
+
+def read_back(program: Path, args: list[str], cancel: threading.Event, *, timeout: float = HEAR_TIMEOUT_S) -> str:
+    """(64.10) The words the recogniser hears in a line read (blocking); '' - it heard none. `cancel` set, or the time
+    out - the program is killed."""
+    code, text = _started(program, args, cancel, timeout)
+    for line in text.splitlines() if code == 0 else []:
+        if line.startswith(_READ):
+            return line[len(_READ) :].strip()
     raise EngineError(tr("движок звука не сказал, что слышно: {said}", said=" ".join(text.split())[-300:] or code))
 
 
@@ -455,7 +527,10 @@ def speak_args(models: Path, backend: str, *, text: str, voice: str, take: int =
     business: Qwen3-TTS's `x_vector_only_mode`; CosyVoice3's `cross_lingual`, the one template that asks for no
     transcript); `take` - which reading it is: another seed. VoxCPM2 and CosyVoice3 tell the language by the text,
     and end a reading that does not end by the text's own length. `tone` (64.7) - one of TONES: a model not taught it
-    reads as ever."""
+    reads as ever. (64.10) The figures of a Russian line are written out in words for a voice that reads them wrong -
+    and for any that reads in a tone: `spoken.said`."""
+    if language_of(text) and (tone_of(model, tone) or not MODELS[model].get("figures")):
+        text = spoken.said(text)
     read = ["--task", "tts", *_model(models, model, backend), "--text", text, "--voice-ref", str(voice_clip(voice))]
     if (family := MODELS[model]["family"]) != "qwen3_tts":
         way = ["--request-option", "template_name=cross_lingual"] if family == "cosyvoice3" else []
@@ -609,6 +684,12 @@ def listen_args(models: Path, *, audio: Path) -> list[str]:
     there (53.10), and the card is someone else's meanwhile."""
     return ["--task", "cls", *_model(models, "ced-small", "cpu"), "--audio", str(audio), "--threads",
             str(min(8, os.cpu_count() or 4)), "--request-option", f"top_k={HEARD}"]  # fmt: skip
+
+
+def words_args(models: Path, *, audio: Path) -> list[str]:
+    """(64.10) What words are heard in a line read (a WAV) - on the processor, as the listener (`listen_args`)."""
+    return ["--task", "asr", *_model(models, first_of("words"), "cpu"), "--audio", str(audio), "--threads",
+            str(min(8, os.cpu_count() or 4))]  # fmt: skip
 
 
 def remove(path: Path) -> None:

@@ -49,6 +49,12 @@ SURELY = 0.6
 # three times for having no highs
 DEEP = re.compile(r"\b(deep|hum(s|ming)?|drones?|rumbl\w*|(sub-?)?bass|thunder\w*|heart ?beats?|engines?|"
                   r"гул\w*|рокот\w*|бас(а|ы|ов\w*)?|гром(а|ом)?|сердцебиени\w*)\b", re.I)  # i18n: keep  # fmt: skip
+# (64.10; DirectorIssues, problem 281) what crackles by its nature: asked for, its crackle is no fault
+CRACKLY = re.compile(r"\b(fires?|flames?|campfire|bonfire|candles?|crackl\w*|sizzl\w*|fr(y|ies|ied|ying)|sparks?|"
+                     r"static|applause|clap\w*|typing|keyboards?|gravel|fireworks?|popcorn|crunch\w*|vinyl|hail\w*|"
+                     r"кост[её]?р\w*|огон\w*|огн\w*|плам\w*|треск\w*|потреск\w*|клавиатур\w*|аплодисмент\w*|"
+                     r"салют\w*|гравии?\w*|град(а|ом)?)\b", re.I)  # i18n: keep  # fmt: skip
+CRACKLE = 0.4  # a sound with more of its top in short bursts (ffmpeg.crackle) crackles
 SURE = 0.2  # a label the listener is at least this sure of is heard
 AIR = 0.03  # a broad noise with less of its energy above 8 kHz sounds as from an old loudspeaker
 MID = 0.05  # a sound with less above 1 kHz is a hum
@@ -113,11 +119,18 @@ def in_tongue(words: str) -> bool:
     return language() != "ru" or bool(re.search("[а-яё]", words.lower()))  # i18n: keep
 
 
+def crackles(bands: dict[str, float] | None, asked: str = "") -> bool:
+    """(64.10) Whether a sound crackles where what was asked for does not."""
+    return bool(bands) and bands.get("crackle", 0.0) >= CRACKLE and not CRACKLY.search(asked)
+
+
 def fault(labels: Labels, bands: dict[str, float] | None, asked: str = "") -> str:
     """Why a sound is not right by its measure alone, in the user's words; '' - nothing is found. `asked` - the words
     it was made by: one asked for as a low sound (DEEP) is no hum by mistake."""
     if bands is None or (labels and labels[0][0] == "Silence"):
         return tr("тишина")
+    if crackles(bands, asked):
+        return tr("треск")
     first = labels[0][0] if labels else ""
     if first in MUFFLED and labels[0][1] >= SURELY:
         return ""
@@ -206,7 +219,8 @@ def verdict(labels: Labels, bands: dict[str, float] | None, said: dict[str, Any]
             asked: str = "") -> dict[str, Any]:  # fmt: skip
     """A sound's verdict: {heard - what sounds in it, in words; bad - why it is not right, '' - it is; mark - the
     higher the better: a take that fits is over one that does not, and of two alike the one without a fault of
-    its measure; (64.3) hum - it is a hum, or silence, and nothing else: the same model makes the next take no better}.
+    its measure; (64.3) hum - it is a hum, or silence, and nothing else: the same model makes the next take no better;
+    (64.10) crackle - it crackles, and is not to be heard whatever it is}.
     `said` - the director's model's answer; None - it was not asked or did not answer: the listener's
     own labels are the words, and only the measure can find a fault."""
     measured = fault(labels, bands, asked)
@@ -217,4 +231,4 @@ def verdict(labels: Labels, bands: dict[str, float] | None, said: dict[str, Any]
     bad = (told.get("why") or tr("слышно не то, что в описании")) if wrong else measured
     fits = 1 if said is None else 2 if said["fits"] else 0
     return {"heard": heard, "bad": bad, "mark": 2 * fits + (not measured),
-            "hum": hums(labels, bands, asked)}  # fmt: skip
+            "hum": hums(labels, bands, asked), "crackle": crackles(bands, asked)}  # fmt: skip

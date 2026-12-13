@@ -231,7 +231,8 @@ MARKS = (0.0, 10.0)  # the look's mark of a take
 
 
 def heard_of(kept: str | None) -> dict[str, Any]:
-    """What was heard in a scene's sounds (53.13; film_scenes.heard, JSON): {own: {job, heard, bad, mark, replaced -
+    """What was heard in a scene's sounds (53.13; film_scenes.heard, JSON): {said: {file, heard - (64.10) of the
+    narrator's line, when even its best reading is not clear}, own: {job, heard, bad, mark, replaced -
     the made one is in the film in its place} - the sound the video model filmed, made: {file, heard, bad, mark,
     takes} - the one the engine of sound made}; {} - nothing yet."""
     try:
@@ -2718,6 +2719,7 @@ class Director:
             return path
 
         tempo, tone = float(plan.get("tempo") or 1.0), plan.get("tone") or ""
+        unclear: dict[Path, str] = {}  # (64.10) the lines read now: what was heard of one not clear, '' of a clear one
 
         def read(text: str, take: int) -> Callable[[Path], Awaitable[Path]]:
             """What reads a line into its file. (63.2в) `take` - which reading of it this is; a narrator of another
@@ -2725,13 +2727,14 @@ class Director:
             pitch stays, its length changes: everything after goes by the file's own length."""
 
             async def make(path: Path) -> Path:
+                told = lambda heard: unclear.__setitem__(path, heard)  # noqa: E731
                 if tempo == 1.0:
                     return await self._sound.speak(path, stop, text=text, voice=plan["voice"], take=take,
-                                                   model=models["voice"], tone=tone)  # fmt: skip
+                                                   model=models["voice"], tone=tone, told=told)  # fmt: skip
                 own = path.with_name(f"{path.stem}.read{path.suffix}")
                 try:
                     await self._sound.speak(own, stop, text=text, voice=plan["voice"], take=take,
-                                            model=models["voice"], tone=tone)  # fmt: skip
+                                            model=models["voice"], tone=tone, told=told)  # fmt: skip
                     await self._studio.with_ffmpeg(path, lambda program: ffmpeg.paced(program, own, path, tempo))
                 finally:
                     with contextlib.suppress(OSError):
@@ -2786,6 +2789,19 @@ class Director:
         spoken = [(at, long, text) for at, long, (_at, text, _take) in zip(begins, longs, plan["lines"], strict=True)]
         if over > 0.05:
             note = tr("диктор не уместился в фильм на {over} с — сократите его текст", over=f"{over:.1f}")
+        # (64.10) a line whose every reading had a word spoilt: the person is to hear it. Kept with its scene, by its
+        # file: the next joining makes it no more, and says so still
+        doubtful = []
+        for (path, _at), scene in zip(said, saying, strict=True):
+            was = scene["heard"].get("said") or {}
+            if path in unclear and (now := {"file": path.name, "heard": unclear[path]} if unclear[path] else {}) != was:
+                await self._keep_heard(film_id, scene["n"], said=now)
+                was = now
+            if was.get("file") == path.name:
+                doubtful.append(tr("проверьте на слух реплику «{line}»: программе послышалось «{heard}» — «Озвучить "
+                                   "заново» у сцены или напишите её другими словами", line=scene["say"],
+                                   heard=was["heard"]))  # fmt: skip
+        note = "; ".join(filter(None, [note, *doubtful]))
         # (63.2д) a made sound the director's model called wrong take after take is not the film's (`_takes`: `out`);
         # its file is kept all the same (`kept`)
         mixed = [fx for fx in sounds if not fx["out"]]
@@ -3025,7 +3041,8 @@ class Director:
                     # (63.2д; DirectorIssues: problem 24, recommendation Щ) the best take is one the director's
                     # model called wrong - so were they all: no made sound is better than music where wind was
                     # asked for. The take stays on the disk, heard: the next join neither makes nor asks again
-                    if said["mark"] < hearing.FITS and not fx.get("own"):
+                    # (64.10) ...and a crackle, whatever crackles, is worse than no sound
+                    if (said["mark"] < hearing.FITS or said["crackle"]) and not fx.get("own"):
                         made["out"] = fx["out"] = True
                     await self._keep_heard(film_id, fx["scene"]["n"], made=made)
         finally:
@@ -3061,6 +3078,8 @@ class Director:
                     await self._studio.with_ffmpeg(hears, lambda program: ffmpeg.as_mixed(program, sound, hears))
                 labels = await self._sound.listen(hears, stop)
                 bands = await self._studio.ffmpeg_asks(lambda program: ffmpeg.bands(program, hears))
+                if bands is not None:  # (64.10)
+                    bands["crackle"] = await self._studio.ffmpeg_asks(lambda program: ffmpeg.crackle(program, hears))
                 lost = made and bands is not None and bands["level"] < ffmpeg.LOST_DB
                 return labels, None if lost else bands
         except (SoundError, visual.VisualError) as exc:
