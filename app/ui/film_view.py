@@ -990,6 +990,11 @@ class FilmView(QObject):
         self.app.install_view.offer("video")
 
     def _video_times(self) -> list[tuple[float, int]]:
+        """What the film's video model took here for its latest videos. While it films, the film names the model itself:
+        asked at each step of a scene, `_model` would choose it anew of all there are, six times a step (Д9.1)."""
+        films = str(self._film.get("model_id") or "") or self._took("video")
+        if self._film.get("status") == "filming" and films:
+            return self.studio.video_times(films)
         model = self._model()
         return self.studio.video_times(model["model_id"]) if model is not None else []
 
