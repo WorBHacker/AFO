@@ -106,6 +106,7 @@ meanings, no praise.
 - Name the parts that must keep their number, shape and place, and say that they keep them. Invent no text, logos \
 or labels on the product.
 - The subject, the place and the light are those of the whole film: call them by the same words{shown}.{end}
+- Write only what is seen, never what is not: a video model films the words "no zoom" as a zoom.
 - No headings, labels, lists, timings or cuts. Do not write "static" or "still" of a subject that moves.{sound}
 
 Answer with the JSON object only: {form}"""  # i18n: keep

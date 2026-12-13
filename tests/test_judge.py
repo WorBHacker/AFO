@@ -211,10 +211,12 @@ def test_a_file_with_cyrillic_in_its_name_is_seen_as_it_is(repo):
 class SeeingCloud:
     """A cloud model's server (the OpenAI chat API) that sees pictures: keeps what it was sent; `answers` - its
     answers in turn; with none left - or None in its turn (М4: silent over one question, answers the next) - it
-    sends nothing and holds the connection, as a model that hung does."""
+    sends nothing and holds the connection, as a model that hung does. (64.9) The count of a take's parts, asked
+    before each look at it, it answers by `count` - a text as it is - and keeps in `counts`, out of the turn."""
 
     def __init__(self, answers):
         self.asked, self.answers = [], list(answers)
+        self.counts, self.count = [], {"first": "lamp: 1", "last": "lamp: 1", "changed": ""}
         cloud = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -232,11 +234,20 @@ class SeeingCloud:
                 self.wfile.write(data)
 
             def do_POST(self) -> None:
-                cloud.asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                counts = asked["messages"][0]["content"].startswith("You look at pictures closely")
+                (cloud.counts if counts else cloud.asked).append(asked)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 self.wfile.flush()
+                if counts:
+                    said = {"choices": [{"delta": {"content": cloud.count if isinstance(cloud.count, str)
+                                                   else json.dumps(cloud.count)}}]}  # fmt: skip
+                    used = {"choices": [], "usage": {"prompt_tokens": 300, "completion_tokens": 20}}
+                    self.wfile.write(
+                        f"data: {json.dumps(said)}\n\ndata: {json.dumps(used)}\n\ndata: [DONE]\n\n".encode())
+                    return
                 if not cloud.answers or cloud.answers[0] is None:
                     if cloud.answers:
                         cloud.answers.pop(0)

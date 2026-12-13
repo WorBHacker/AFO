@@ -840,6 +840,12 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert room == (2.0, 6.0, 5.0) and director.cfg_room({"cfg": 2.5}, scene) == (1.5, 4.5, 2.5)
     guided = director.look_question(scene, photo=True, cfg=room)
     assert '"cfg": <number>' in guided[2] and "2 to 6 (it was 5)" in guided[0]
+    # (64.4б, the live film) a prompt written anew with «no dot appears, vanishes», «no zoom» was filmed so: six marks
+    # for three, and a zoom; and a good take was rejected because its own push-in took the marks out of the frame
+    assert "never what is not" in system and "takes out of the frame is no fault" in system
+    # a clean take was rejected: the prompt called round the marks that have tails in the first frame
+    assert "What they look like is what that frame shows" in system and "goes under a highlight" in system
+    assert "never what is not" in director.SYSTEM and "never what is not" in director.film_prompts.SYSTEM
     # (64.4б) a scene rejected before: what for, and that the prompt is to ask for less, not to say more; a scene the
     # next one goes on from: its subject is to be in the last frame. The old code said neither
     assert "ask for less" not in system and "the next scene goes on" not in system
@@ -849,6 +855,13 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert "ask for less" not in director.look_question({**broken, "tries": 0}, photo=True, cfg=None)[0]
     assert "has left the frame by the last picture" in director.look_question(
         scene, photo=True, cfg=None, goes_on=True)[0]  # fmt: skip
+
+    # (64.9) the count before the look: what is missing or added; «none» in words is none, what is no count - nothing
+    counted = director.count_reader('{"first": "marks: 3", "last": "marks: 2", "changed": " one mark  is missing"}')
+    assert counted == {"first": "marks: 3", "last": "marks: 2", "changed": "one mark is missing"}
+    assert director.count_reader('{"first": "a", "last": "a", "changed": "None."}')["changed"] == ""
+    assert director.count_reader("three marks") is None and director.count_reader('{"first": "a"}') is None
+    assert "one mark is missing" in director.look_question(scene, photo=True, cfg=None, counted=counted)[1]
 
     read = director.look_reader(None)
     assert read('Fine.\n{"ok": true}') == {"ok": True, "why": "", "reason": "", "prompt": "", "cfg": None,
@@ -862,6 +875,9 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert [read(json.dumps({"ok": ok, "score": given}))["score"] for ok, given in (
         (True, 9), (False, 6.26), (False, 14), (False, -2), (False, "7"), (False, "good"), (False, None),
         (False, True), (False, float("nan")))] == [9.0, 6.3, 10.0, 0.0, 7.0, None, None, None, None]  # fmt: skip
+    # (64.9) a model on this computer broke into Chinese in the middle of a Russian reason: the fault's own words then
+    assert read('{"ok": false, "why": "motion", "reason": "В сцене明确要求 пар, а его нет"}')["reason"] == (
+        director.REASONS["motion"])  # fmt: skip
     worded = read('{"ok": false, "why": "blurry"}')  # no words of its own, a fault not in the list
     assert (worded["why"], worded["prompt"]) == ("scene", "") and "описании" in worded["reason"]
     assert "движение" in read('{"ok": false, "why": "motion"}')["reason"]
@@ -925,7 +941,7 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
         found = _until(hub, film_id, lambda f: f["status"] == "ready")
         assert [(s["status"], s["tries"], s["verdict"], s["reason"]) for s in found["scenes"]] == [
             ("done", 1, "ok", ""), ("done", 0, "ok", "")]  # fmt: skip
-        assert found["error"] == "" and found["checking"] == 0 and found["tokens"] == 4 * 920
+        assert found["error"] == "" and found["checking"] == 0 and found["tokens"] == 4 * 920 + 3 * 320
         assert found["scenes"][0]["prompt"] == NO["prompt"]  # the look's, from now on
         _first, anew, second = FakeDrawSwap.video
         assert [v["prompt"] for v in FakeDrawSwap.video] == [PAIR[0]["prompt"], NO["prompt"], PAIR[1]["prompt"]]
@@ -942,7 +958,11 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
         systems = [a["messages"][0]["content"] for a in cloud.asked]
         assert "the next scene goes on from that very frame" in systems[0] and "ask for less" not in systems[0]
         assert f"that take was rejected: {NO['reason']}" in systems[2] and "ask for less" not in systems[3]
-        assert held == ["studio"] * 3  # a cloud's answer: the card stays the film's
+        assert held == ["studio"] * 6  # a cloud's answer: the card stays the film's
+        # (64.9) before each look the parts are counted in the take's first and last frames, the scene not named
+        assert len(cloud.counts) == 3 and all("Лампа" not in json.dumps(a, ensure_ascii=False) for a in cloud.counts)
+        assert [len(a["messages"][1]["content"]) for a in cloud.counts] == [3] * 3  # the words and two pictures
+        assert "counted the parts" not in asked[1]["content"][0]["text"]  # they are as many: nothing is said of it
         # (М4) a cloud director is asked as before: the hub's depth, no cap on its answer's length
         assert [(a["reasoning_effort"], a.get("max_tokens")) for a in cloud.asked] == [("medium", None)] * 4
         looked = [p["film"]["checking"] for kind, p in hub.seen if kind == "film.changed"]
@@ -951,14 +971,19 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
             "SELECT meta FROM usage WHERE model_id = 'studio-cloud/eye'")])  # fmt: skip
         assert metas[-1] == {"purpose": "director", "film_id": film_id, "scene": 2}
 
-        # never good: filmed anew twice, the last take stays - and says why
+        # never good: filmed anew twice, the last take stays - and says why. (64.9) The parts did not add up: each look
+        # is told of it - it said «three» of a last frame with two marks, as the scene's words had it
         cloud.answers[:] = [no, no, json.dumps({"ok": False, "why": "product"})]
+        cloud.count = {"first": "marks: 3", "last": "marks: 2, left and right", "changed": "one mark is missing"}
         FakeDrawSwap.video.clear()
         hub.portal.call(lambda: state.director.shoot(film_id, only=1))
         bad = _until(hub, film_id, lambda f: f["status"] == "ready")
         one = bad["scenes"][0]
         assert (one["status"], one["tries"], one["verdict"]) == ("done", 2, "reject") and "товар" in one["reason"]
         assert len(FakeDrawSwap.video) == 3 and bad["error"] == "" and bad["scenes"][1]["status"] == "stale"
+        told = cloud.asked[-1]["messages"][1]["content"][0]["text"]
+        assert "first - marks: 3; last - marks: 2, left and right; changed - one mark is missing" in told
+        cloud.count = "I see a lamp."  # no count, twice: the looks after this go on without it
 
         # the switch off: nobody is asked, what the look said before is forgotten
         state.db.call(lambda conn: director.update_film(conn, film_id, checks=0))
@@ -1006,7 +1031,7 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
             hub.portal.call(state.director.shoot, film_id)  # the stale second one
             local = _until(hub, film_id, lambda f: f["status"] == "ready")
             assert [(s["status"], s["verdict"]) for s in local["scenes"]] == [("done", "ok"), ("done", "ok")]
-            assert held == ["", ""] and len(near.asked) == 2 and state.card.holder == ""
+            assert held == [""] * 4 and len(near.asked) == len(near.counts) == 2 and state.card.holder == ""
         finally:
             near.close()
     finally:
@@ -1232,7 +1257,7 @@ def test_a_filmed_scene_is_looked_at_without_being_filmed_anew(hub, monkeypatch)
         assert (one["status"], one["verdict"], one["reason"], one["tries"]) == ("done", "reject", NO["reason"], 0)
         assert (one["prompt"], one["proposed"]) == (PAIR[0]["prompt"], NO["prompt"])  # proposed, not filmed by
         assert [t["score"] for t in one["takes"]] == [4] and one["job_id"] == filmed["scenes"][0]["job_id"]
-        assert len(FakeDrawSwap.video) == 2 and looked["tokens"] == 920 and looked["error"] == ""
+        assert len(FakeDrawSwap.video) == 2 and looked["tokens"] == 920 + 320 and looked["error"] == ""
         assert (looked["checking"], looked["scenes"][1]["status"]) == (0, "done")  # nothing else has changed
         assert state.card.holder == ""
         shown = [part["image_url"]["url"] for part in cloud.asked[0]["messages"][1]["content"][1:]]
@@ -1296,7 +1321,7 @@ def test_a_films_look_may_only_mark_the_scenes_and_a_take_says_how_long_it_took(
         assert (one["status"], one["tries"], one["verdict"], one["reason"]) == ("done", 0, "reject", NO["reason"])
         assert (one["prompt"], one["proposed"]) == (PAIR[0]["prompt"], NO["prompt"]) and found["error"] == ""
         assert found["retakes"] is False and found["scenes"][1]["verdict"] == "ok"
-        assert held == ["studio", "studio"]  # a cloud's answer: the card stays the film's, as with retakes
+        assert held == ["studio"] * 4  # a cloud's answer: the card stays the film's, as with retakes
         assert all(t["took"] > 0 for s in found["scenes"] for t in s["takes"])
 
         # the choice put back: a bad take is filmed anew, and both takes say how long they took
@@ -1526,7 +1551,7 @@ def test_a_director_on_this_computer_thinks_shorter_and_one_silent_look_stops_no
         assert len(near.asked) == 3 and found["checking"] == 0
         assert found["error"] == "сцена 2 не проверена: модель «Eye» не ответила за 2 с", found["error"]
         assert [(a["reasoning_effort"], a["max_tokens"]) for a in near.asked] == [("low", director.LOOK_TOKENS)] * 3
-        assert found["tokens"] == 2 * 920
+        assert found["tokens"] == 2 * 920 + len(near.counts) * 320
 
         # an answer cut by the length (no JSON, asked once more - no JSON again), then a silence: two in a row
         near.answers[:] = ["Сначала посмотрю на кадры…", "Кадр первый: лампа…", None, '{"ok": true}']
@@ -1536,7 +1561,8 @@ def test_a_director_on_this_computer_thinks_shorter_and_one_silent_look_stops_no
         assert [(s["status"], s["verdict"]) for s in off["scenes"]] == [("done", "")] * 3
         assert len(near.asked) == 3 + 3 and near.answers == ['{"ok": true}']  # the third scene: not asked
         assert off["error"] == "сцены не проверены: модель «Eye» не ответила за 2 с", off["error"]
-        assert off["tokens"] == 2 * 920  # the two answers not in the form asked were paid for
+        # the two answers not in the form asked were paid for, and the counts before them
+        assert off["tokens"] == 2 * 920 + 2 * 320
     finally:
         near.close()
 

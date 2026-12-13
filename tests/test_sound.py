@@ -648,6 +648,11 @@ def test_waves_and_knocks_heard_surely_are_not_blamed_for_their_highs():
     assert "глухо" in said("Ocean", 0.40, 0.32, 0.011, wind)  # not sure: measured as any other
     assert "глухо" in said("Rain on surface", 0.54, 0.457, 0.010, ("Rain", 0.35))
     assert "гул" in said("Music", 0.86, 0.029, 0.0)
+    # (64.9, the live film) a hum that was asked for is none by mistake; a bad dull rain stays bad whatever was asked
+    deep = [("Music", 0.86)], {"level": -23.0, "low": 0.9, "mid": 0.029, "top": 0.0, "air": 0.0}
+    assert hearing.fault(*deep, asked="a low, slow drone hum beneath a faint whoosh") == ""
+    assert hearing.fault(*deep, asked="a single deep low pulse") == ""
+    assert not hearing.hums(*deep, asked="низкий гул") and hearing.hums(*deep, asked="a human steps on gravel")
     silent = hearing.verdict([("Silence", 0.9)], None, None)
     assert silent["bad"] == "тишина" and silent["hum"]
 
@@ -797,21 +802,30 @@ def test_how_long_a_film_is_going_to_take_is_told_by_this_computers_own_measures
         f.join()
         for model in (audio_cpp.first_of("voice"), audio_cpp.first_of("effects")):
             assert db.call(lambda conn, m=model: paces.usual(conn, f"sound:{m}")) > 0, model
-        assert wait()["join"] == pytest.approx(db.call(lambda conn: paces.usual(conn, "join")), abs=0.1)  # all made
+        usual = db.call(lambda conn: paces.usual(conn, "join"))
+        assert wait()["join"] == pytest.approx([usual, usual], abs=0.1)  # all made
 
         # the same film with figures one can count: a scene took a minute and 10 s besides, a line 8 s, a sound 15 s
         db.call(lambda conn: conn.execute("UPDATE visual_jobs SET seconds = 60"))
         sounds = (("sound:" + audio_cpp.first_of("voice"), 8.0), ("sound:" + audio_cpp.first_of("effects"), 15.0))
         measured(("shoot:", 10.0), *sounds, ("join", 5.0))
-        assert wait() == {"shoot": None, "join": 5.0}
+        assert wait() == {"shoot": None, "join": [5.0, 5.0]}
         f.client.update_scene(f.film, 2, {"say": "Чай уже готов."})  # its line is read anew, its clip stays
-        assert wait() == {"shoot": None, "join": 13.0}
+        assert wait() == {"shoot": None, "join": [13.0, 13.0]}
         f.client.update_scene(f.film, 1, {"sound_words": "a gust of wind"})
-        assert wait() == {"shoot": [70.0, 70.0], "join": 28.0}
+        assert wait() == {"shoot": [70.0, 70.0], "join": [28.0, 28.0]}
+        # (64.9, the live film: 147 s promised, 222 taken) the listener is here: the sound may be made three times, and
+        # a joining that hears takes longer - measured apart from one that does not
+        install(f.hub, "listener")
+        assert wait()["join"] is None
+        db.call(lambda conn: paces.note(conn, "join+heard", 40.0))
+        assert wait()["join"] == [40.0 + 8 + 15, 40.0 + 8 + 15 * 3]
         f.client.update_film(f.film, {"checks": True})  # the director looks: two scenes more at most (`RETAKES`)
-        assert wait()["shoot"] == [60.0, 180.0]  # how long this model looks is not measured: left out
+        assert wait()["shoot"] is None  # (64.9) how long this model looks is not measured: nothing is promised
+        measured(("shoot:studio-cloud/eye", 20.0), *sounds)
+        assert wait()["shoot"] == [80.0, 240.0]
         f.client.update_film(f.film, {"retakes": False})
-        assert wait()["shoot"] == [60.0, 60.0]
+        assert wait()["shoot"] == [80.0, 80.0]
         measured(*sounds)
         assert wait()["join"] is None  # what a joining takes besides was not measured
         for n in range(paces.LATEST + 5):  # the last of a kind are kept
@@ -1094,6 +1108,16 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
         late = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"])
         assert [(a["family"], a["text"]) for a in hub.asked()[len(made) :]] == [("qwen3_tts", long)]
         assert "диктор не уместился" in late["error"]  # 6 s of speech in a scene of 3, the film's last
+        # (64.9, the live film) three lines of 2.3, 3.7 and 2.4 s in scenes of 4, 3 and 2: the last was cut by 1.4 s,
+        # while there was silence before it - the lines are said earlier now; a mouth in the frame keeps its line
+        starts, longs = [0.0, 4.0, 7.0], [2.32, 3.68, 2.36]
+        begins, over = director.laid(starts, longs, 9.0)
+        assert over < 0.05 and begins == pytest.approx([0.15, 2.72, 6.65], abs=0.02)
+        assert director.laid(starts, longs, 9.0, {2})[1] == pytest.approx(1.44, abs=0.01)
+        assert director.laid(starts, longs, 20.0) == (pytest.approx([0.15, 4.15, 8.08]), 0.0)
+        begins, over = director.laid([0.0, 3.0], [2.0, 9.0], 6.0)  # no room for it anyhow: as early as it may be
+        assert begins == pytest.approx([0.15, 2.4], abs=0.01) and over == pytest.approx(5.4, abs=0.01)
+        assert director.laid([], [], 5.0) == ([], 0.0)
         assert len(list(media.glob(f"*/film-{film_id}-say-*.wav"))) == 2  # the line before is gone
 
         own = _tone(program, tmp_path / "own.wav", 330, 4.0)

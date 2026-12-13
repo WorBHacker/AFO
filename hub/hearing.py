@@ -45,6 +45,10 @@ MUFFLED = frozenset({
     "Chopping (food)", "Bouncing", "Basketball bounce", "Cupboard open or close", "Drawer open or close",
 })  # fmt: skip
 SURELY = 0.6
+# (64.9, the live film) ...and what was asked for as a low sound: «a slow drone hum» came out as one, and was made anew
+# three times for having no highs
+DEEP = re.compile(r"\b(deep|hum(s|ming)?|drones?|rumbl\w*|(sub-?)?bass|thunder\w*|heart ?beats?|engines?|"
+                  r"гул\w*|рокот\w*|бас(а|ы|ов\w*)?|гром(а|ом)?|сердцебиени\w*)\b", re.I)  # i18n: keep  # fmt: skip
 SURE = 0.2  # a label the listener is at least this sure of is heard
 AIR = 0.03  # a broad noise with less of its energy above 8 kHz sounds as from an old loudspeaker
 MID = 0.05  # a sound with less above 1 kHz is a hum
@@ -102,12 +106,16 @@ def heard_words(labels: Labels) -> str:
 def in_tongue(words: str) -> bool:
     """(63.8, the live film) Whether the model's words are in the window's language: a model on this computer
     named one sound of four in English though told the language. Russian is known by its letters; of another
-    language nothing is asked."""
+    language nothing is asked. (64.9) One broke into Chinese in the middle of a Russian sentence: neither language of
+    the window has a hieroglyph."""
+    if language() in TONGUES and re.search("[\u3040-\u9fff\uac00-\ud7af]", words):
+        return False
     return language() != "ru" or bool(re.search("[а-яё]", words.lower()))  # i18n: keep
 
 
-def fault(labels: Labels, bands: dict[str, float] | None) -> str:
-    """Why a sound is not right by its measure alone, in the user's words; '' - nothing is found."""
+def fault(labels: Labels, bands: dict[str, float] | None, asked: str = "") -> str:
+    """Why a sound is not right by its measure alone, in the user's words; '' - nothing is found. `asked` - the words
+    it was made by: one asked for as a low sound (DEEP) is no hum by mistake."""
     if bands is None or (labels and labels[0][0] == "Silence"):
         return tr("тишина")
     first = labels[0][0] if labels else ""
@@ -115,7 +123,7 @@ def fault(labels: Labels, bands: dict[str, float] | None) -> str:
         return ""
     if any(name in BROAD and sure >= SURE for name, sure in labels) and bands["air"] < AIR:
         return tr("глухо, как из старого динамика: нет верхних частот")
-    if bands["mid"] < MID and first not in LOW:
+    if bands["mid"] < MID and first not in LOW and not DEEP.search(asked):
         return tr("глухой гул: выше 1 кГц ничего нет")
     return ""
 
@@ -188,19 +196,20 @@ def reader() -> Callable[[str], dict[str, Any] | None]:
     return read
 
 
-def hums(labels: Labels, bands: dict[str, float] | None) -> bool:
+def hums(labels: Labels, bands: dict[str, float] | None, asked: str = "") -> bool:
     """(64.3) Whether a faulty sound is a hum, or silence, and nothing else: the model that made it makes the next take
     no better, whatever the seed - two such takes are enough."""
-    return bool(fault(labels, bands)) and (bands is None or bands["mid"] < MID)
+    return bool(fault(labels, bands, asked)) and (bands is None or bands["mid"] < MID)
 
 
-def verdict(labels: Labels, bands: dict[str, float] | None, said: dict[str, Any] | None) -> dict[str, Any]:
+def verdict(labels: Labels, bands: dict[str, float] | None, said: dict[str, Any] | None,
+            asked: str = "") -> dict[str, Any]:  # fmt: skip
     """A sound's verdict: {heard - what sounds in it, in words; bad - why it is not right, '' - it is; mark - the
     higher the better: a take that fits is over one that does not, and of two alike the one without a fault of
     its measure; (64.3) hum - it is a hum, or silence, and nothing else: the same model makes the next take no better}.
     `said` - the director's model's answer; None - it was not asked or did not answer: the listener's
     own labels are the words, and only the measure can find a fault."""
-    measured = fault(labels, bands)
+    measured = fault(labels, bands, asked)
     # words of the model's that are not in the window's language are not shown: the listener's own names are
     told = {k: v for k, v in (said or {}).items() if k in ("heard", "why") and v and in_tongue(v)}
     heard = told.get("heard") or heard_words(labels) or tr("тишина")
@@ -208,4 +217,4 @@ def verdict(labels: Labels, bands: dict[str, float] | None, said: dict[str, Any]
     bad = (told.get("why") or tr("слышно не то, что в описании")) if wrong else measured
     fits = 1 if said is None else 2 if said["fits"] else 0
     return {"heard": heard, "bad": bad, "mark": 2 * fits + (not measured),
-            "hum": hums(labels, bands)}  # fmt: skip
+            "hum": hums(labels, bands, asked)}  # fmt: skip

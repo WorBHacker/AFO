@@ -20083,7 +20083,7 @@ def test_how_long_a_film_is_going_to_take_is_said_before_it_is_begun(app):
             return super().film_wait(film_id)
 
     client = Client()
-    client.film_waits = {"shoot": [360.0, 720.0], "join": 130.0}
+    client.film_waits = {"shoot": [360.0, 720.0], "join": [130.0, 130.0]}
     client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8, "cfg": 1.0,
                              "modes": ["text", "picture"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
     film = {"id": "f1", "idea": "Лампа", "seconds": 15, "shape": "wide", "photo": "", "director": "", "model_id": "",
@@ -20110,9 +20110,11 @@ def test_how_long_a_film_is_going_to_take_is_said_before_it_is_begun(app):
     assert len(calls) == 2  # at work: what is left is counted as it goes
     done = film_scenes("done", "done", "done", "done")
     assert came(3, scenes=done) == "все сцены сняты — соберите ролик · сколько это займёт, здесь ещё не замерено"
-    client.film_waits = {"shoot": None, "join": 130.0}
+    client.film_waits = {"shoot": None, "join": [130.0, 130.0]}
     assert came(4, scenes=done) == "все сцены сняты — соберите ролик · ≈ 2 мин"
-    assert came(5, scenes=done, error="Нет места") == "Нет места"  # what went wrong comes first
+    client.film_waits = {"shoot": None, "join": [130.0, 230.0]}  # (64.9) its sounds may be made again
+    assert came(6, scenes=done) == "все сцены сняты — соберите ролик · ≈ 2–4 мин"
+    assert came(7, scenes=done, error="Нет места") == "Нет места"  # what went wrong comes first
 
     job = {"kind": "video", "status": "done", "seconds": 600.0, "frames": 100}
     app.visual_view._recent = [{**job, "model_id": "wan"}]
@@ -20782,7 +20784,7 @@ def test_a_scenes_sheet_says_that_its_line_is_longer_than_the_scene(qapp):
         line, note = opened(4)  # the film's last scene, 3 s
         line.setProperty("text", "Лампа, которая остаётся с вами на долгие годы и ещё дольше")
         window.grabWindow()
-        assert note.property("visible") and "сцена последняя — ролик кончится раньше" in note.property("text")
+        assert note.property("visible") and "сцена последняя — реплика начнётся раньше неё" in note.property("text")
         closed()
         assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) != ""
         films.setVoice("")  # no narrator: nobody reads the line

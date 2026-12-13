@@ -110,13 +110,15 @@ give each a scene of its own: a video model asked for two in one take does neith
 centre") and say that they keep them - a video model left to itself adds, drops and bends them.
 - Small intricate things - a pattern of marks, gears, lettering - break first. When the idea is not about their own \
 motion, let them rest where they are and move the camera or the light. When it is, give that motion a scene of its \
-own: slow, one way, everything else holding its place. Hands in the middle of something go on with it: asked to hold \
-still, a video model puts the thing down.
+own: slow, one way, the camera holding on it, everything else in its place. Hands in the middle of something go on \
+with it: asked to hold still, a video model puts the thing down.
 - A scene that begins with a picture ("picture", "continue", "frames"): the video model sees that frame already - \
 do not spend the prompt retelling what it shows, say what happens next. A crisp picture described by its looks \
 alone stays a still picture.
 - Something must visibly move in every scene. Do not write "static" or "still" in a scene whose subject moves: \
 the camera follows, tracks or holds on the subject.
+- Write only what is seen, never what is not: a video model films the words "no zoom" as a zoom, and "no mark \
+appears" as marks appearing.
 - "words": one short sentence saying what happens in the scene, in the language of the idea - the user reads it.
 {sound}{say}- Keep the product the same from scene to scene: the same thing, the same colours, the same place \
 unless the idea moves it.
@@ -155,7 +157,10 @@ SAY_RULE = ('- "say": the narrator\'s line read while the scene goes, in the lan
             "idea's own, none changed or left unsaid in part: {figures}\n")  # fmt: skip
 # (64.7; DirectorIssues, problem 275) a director on this computer turned «9:00 - 21:45» into «from nine to nine
 # forty-five»: a voice that reads figures right (audio_cpp.MODELS, `figures`) gets them as the idea has them
-FIGURES = {True: "write them in figures, exactly as the idea does.",
+# (64.9, the live film; problem 276) ...and counts them as long as their figures are: «Чашка - 190 рублей» went to a
+# scene of two seconds and was cut with the film
+FIGURES = {True: "write them in figures, exactly as the idea does - but count them as long as they are said: 190 is 13 "
+                 "characters, 21:30 is 25.",
            False: "write them out in words, each number whole - 21:45 is said \"twenty-one forty-five\" in the "
                   "language of the idea, never \"nine forty-five\"."}  # fmt: skip
 # (53.4) asked of a film whose music is made
@@ -180,6 +185,7 @@ MUSIC = ("", "made", "file")  # films.music: none, made by its description, the 
 MUSIC_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")
 MUSIC_BYTES = 200 << 20
 SAY_GAP_S = (0.15, 0.25)  # a line begins this long after its scene does, and this long after the line before ends
+SAY_EARLY_S = 1.5  # (64.9) a line the film would cut begins before its scene - this long at most
 SAY_OVER_S = 0.3  # (63.2г) a speaking scene's line this much longer than the scene is said: the lips stop before it
 # (53.13) a scene's made sound that is not right is made again, by the next seed: so many takes at most. (64.2) With
 # «Авто» the last of them is another model's, when one is here
@@ -636,9 +642,10 @@ prompt; you check the take. You get the scene - what happens in it, how it begin
 and pictures: {frames} frames of the take in order, evenly spread from its first to its last{photo}.
 
 Look at the frames one after another, as a viewer sees them. First find the parts of the subject that must stay \
-what they are - name them and count them in the first frame. Then go frame by frame: are they all there, as many, \
-of the same shape, in their places relative to each other? Does what moves go the way the scene asks? Does what \
-the scene does not move stay as it began?
+what they are - name them and count them in the first frame. What they look like is what that frame shows, not what \
+the prompt calls them: a mark the prompt calls a dot and that frame shows with a tail is right with its tail. Then go \
+frame by frame: are they all there, as many, of the same shape, in their places relative to each other? Does what \
+moves go the way the scene asks? Does what the scene does not move stay as it began?
 
 Reject the take for a fault a viewer sees at once:
 - "product": {product}; text or a logo made up on it.
@@ -646,7 +653,8 @@ Reject the take for a fault a viewer sees at once:
 is not what the scene asks for, or it goes the other way.
 - "geometry": the subject does not keep its build - a part appears, vanishes, doubles or changes its number; parts \
 drift from their places, lose their even spacing or their shape; the subject's outline or proportions change where \
-the scene asks for no such change.
+the scene asks for no such change. What the camera's own move, the one the scene asks for, takes out of the frame is \
+no fault; nor is a part that goes under a highlight, a lid or a hand and comes out again.
 - "artifacts": broken shapes - melted or smeared things, extra limbs or fingers, a garbled face; a frame that is \
 blank or noise.
 - "colours": the colours or the light drift from where the take began - it greys, darkens or burns out.
@@ -661,7 +669,9 @@ by how near it is to a good one.
 
 When you reject, write the prompt anew so that the fault does not come back: {anew} If the prompt asked for two \
 actions, keep the one the scene is about. Name the parts that must keep their number, shape and place, and say that \
-they keep them. {retell}Do not write "static" or "still" in a scene whose subject moves.{again}{cfg}
+they keep them - once, in a few words. Write only what is to be seen, never what is not: "no zoom" is filmed as a \
+zoom, "no mark appears" as marks appearing. {retell}Do not write "static" or "still" in a scene whose subject \
+moves.{again}{cfg}
 
 Answer with the JSON object only: {form}"""  # i18n: keep
 LOOK_ANEW = ("English, one paragraph, the same scene. Begin with the motion - who or what moves and how. One action "
@@ -683,6 +693,25 @@ LOOK_FORM = ('{{"seen": "<what changes from frame to frame: the parts, their num
              'most>", "ok": true, "score": <0 to 10>}} - or {{"seen": "...", "ok": false, "score": <0 to 10>, '
              '"why": {whys}, "reason": "<one short sentence, in {tongue}>", '
              '"prompt": "<the prompt written anew{length}>"{cfg}}}')  # fmt: skip
+# (64.9, the live film) the look was told by the scene's own words that the marks are three, and said «three» of a last
+# frame with two of them: it named the loss in one look of twelve. Shown the first and the last frame alone, and not
+# told of the scene, the same model found the loss every time, and none in the good takes: it counts first, and the
+# look is told of it
+COUNT_SYSTEM = """You look at pictures closely and say exactly what is drawn in them, not what you would expect.
+
+The first picture is how a video take begins, the second is how it ends. Things may have moved, turned or come nearer \
+between them. Find the small parts that belong to the build of the main thing there - marks, spots, buttons, wheels, \
+fingers, petals, letters - and count each kind in the first picture, then in the second one anew. A part hidden behind \
+something, or outside the second picture because it shows the thing from nearer, is not missing. Steam, smoke, liquid, \
+light and shadow are no parts.
+
+Answer with the JSON object only: {form}"""  # i18n: keep
+COUNT_FORM = ('{"first": "<the parts and how many of each>", "last": "<the same parts: how many, and where>", '
+              '"changed": "<which part is missing or added in the second picture; empty - none>"}')  # fmt: skip
+COUNT_CHARS = 300
+LOOK_COUNTED = ("Somebody who was shown only the take's first and last frames, and not told of the scene, counted the "
+                "parts: first - {first}; last - {last}; changed - {changed}. Look at the last frame again: a part that "
+                'is gone or added there, with nothing in the scene that explains it, is a "geometry" fault.\n')
 BEGINS = {"picture": "with the product's photo as its first frame",
           "continue": "with the last frame of the scene before - one unbroken shot",
           "frames": "with the last frame of the scene before, and ends on the product's photo",
@@ -699,11 +728,12 @@ def cfg_room(model: dict[str, Any], scene: dict[str, Any]) -> tuple[float, float
 
 
 def look_question(scene: dict[str, Any], *, photo: bool, cfg: tuple[float, float, float] | None,
-                  frames: int = LOOK_FRAMES, room: film_prompts.Words | None = None,
-                  goes_on: bool = False) -> tuple[str, str, str]:  # fmt: skip
+                  frames: int = LOOK_FRAMES, room: film_prompts.Words | None = None, goes_on: bool = False,
+                  counted: dict[str, str] | None = None) -> tuple[str, str, str]:  # fmt: skip
     """What the look at a filmed scene asks (51.2): (system, prompt, form). `cfg` - `cfg_room`'s; `room` (64.0) - the
     words of a full prompt, when the video model wants one: the prompt written anew is as full. (64.4б) `goes_on` - the
-    next scene begins with this take's last frame. A scene rejected before says for what."""
+    next scene begins with this take's last frame. A scene rejected before says for what. `counted` (64.9) - what
+    `count_reader` read, when the parts did not add up."""
     # (63.8, the live film) told «in the language of what happens in the scene», a model on this computer gave
     # the reason of three rejected takes of four in English: the window's language is named to it, as the
     # listener's is (hearing.TONGUES, 53.16)
@@ -719,9 +749,32 @@ def look_question(scene: dict[str, Any], *, photo: bool, cfg: tuple[float, float
                                 again=LOOK_AGAIN.format(reason=before) if before else "")  # fmt: skip
     prompt = (f"<scene>\nWhat happens: {scene['words']}\nIt begins {BEGINS[scene['mode']]}.\n"
               f"The prompt it was filmed from: {scene['prompt']}\n</scene>\n"
-              f"The pictures: the take's {frames} frames in order" + (", then the product's photo" if photo else "")
+              + (LOOK_COUNTED.format(**counted) if counted else "")
+              + f"The pictures: the take's {frames} frames in order" + (", then the product's photo" if photo else "")
               + ". Does the take stay? Answer with the JSON only.")  # fmt: skip
     return system, prompt, form
+
+
+def count_question() -> tuple[str, str, str]:
+    """(64.9) What is asked of a take's first and last frames before the look at it: (system, prompt, form)."""
+    return (COUNT_SYSTEM.format(form=COUNT_FORM),
+            "The take's first frame, then its last. Count, and answer with the JSON only.", COUNT_FORM)  # fmt: skip
+
+
+def count_reader(answer: str) -> dict[str, str] | None:
+    """What reads the count: {first, last, changed} - `changed` '': the parts are as many; None - no count, asked
+    again."""
+    start, end = answer.find("{"), answer.rfind("}")
+    try:
+        data = json.loads(answer[start : end + 1]) if 0 <= start < end else None
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in ("first", "last", "changed")):
+        return None
+    said = {key: " ".join(data[key].split())[:COUNT_CHARS] for key in ("first", "last", "changed")}
+    if said["changed"].strip(" .").lower() in ("none", "empty", "nothing", "no"):
+        said["changed"] = ""
+    return said
 
 
 def look_reader(cfg: tuple[float, float, float] | None) -> Callable[[str], dict[str, Any] | None]:
@@ -748,7 +801,9 @@ def look_reader(cfg: tuple[float, float, float] | None) -> Callable[[str], dict[
         if data["ok"]:
             return {"ok": True, "why": "", "reason": "", "prompt": "", "cfg": None, "score": score}
         why = data.get("why") if data.get("why") in REASONS else "scene"
-        reason = " ".join(str(data.get("reason") or "").split())[: TEXT_CHARS["words"]] or tr(REASONS[why])
+        reason = " ".join(str(data.get("reason") or "").split())[: TEXT_CHARS["words"]]
+        if not reason or not hearing.in_tongue(reason):
+            reason = tr(REASONS[why])
         prompt = " ".join(str(data.get("prompt") or "").split())[: TEXT_CHARS["prompt"]]
         asked = None
         if cfg is not None:
@@ -782,6 +837,28 @@ def undescribed(tells: dict[str, Any]) -> str:
         return tr("сцена {n} описана коротко: {error}", n=tells["missed"][0], error=tells["why"])
     return tr("сцены {scenes} описаны коротко: {error}", scenes=", ".join(map(str, tells["missed"])),
               error=tells["why"])  # fmt: skip
+
+
+def laid(starts: list[float], longs: list[float], seconds: float,
+         fixed: set[int] | None = None) -> tuple[list[float], float]:  # fmt: skip
+    """When each of the narrator's lines begins in a film of `seconds`, and how far the last goes past its end: each
+    with its scene (`starts`), or once the line before has ended. (64.9, the live film) The last line began with its
+    scene and was cut with the film, while there was silence between the ones before it: lines that do not fit are
+    said earlier now, SAY_EARLY_S before their scenes at most - but not those of `fixed`, a mouth in the frame moves
+    to them."""
+    begins: list[float] = []
+    for k, at in enumerate(starts):
+        begins.append(max(at + SAY_GAP_S[0], begins[-1] + longs[k - 1] + SAY_GAP_S[1] if begins else 0.0))
+    end = seconds
+    for k in range(len(starts) - 1, -1, -1):
+        late = begins[k] + longs[k] - end
+        if late <= 0 or k in (fixed or ()):
+            break
+        begins[k] -= min(late, max(0.0, begins[k] - max(starts[k] - SAY_EARLY_S, SAY_GAP_S[0])))
+        end = begins[k] - SAY_GAP_S[1]
+    for k in range(1, len(starts)):  # one that could not give way: the next goes after it all the same
+        begins[k] = max(begins[k], begins[k - 1] + longs[k - 1] + SAY_GAP_S[1])
+    return begins, max(0.0, begins[-1] + longs[-1] - seconds) if begins else 0.0
 
 
 def _stale_after(conn: sqlite3.Connection, film_id: str, n: int) -> None:
@@ -875,6 +952,7 @@ class Director:
         self._stops: dict[str, asyncio.Event] = {}  # «Стоп» of a film's question or filming
         self._tasks: dict[str, asyncio.Task] = {}  # the films at work in the background: written, shot, joined
         self._locks: dict[str, asyncio.Lock] = {}  # a film's change, one at a time (`one_at_a_time`)
+        self._heard = 0  # (64.9) sounds heard and judged so far: a joining counts its own by the difference
         self._waits_chat: set[str] = set()  # («доделки», after П11) films whose sound waits for a local answer
         self._making: dict[str, str] = {}  # (63.2б) films a piece of whose sound alone is being made: "music"
         self._telling: dict[str, int] = {}  # (64.0) films a scene of which is being described: its number
@@ -1762,20 +1840,24 @@ class Director:
 
         def read(conn: sqlite3.Connection) -> tuple[float | None, float]:
             pace = film_models.history(conn).get(model["model_id"], {}).get("pace")
-            return pace, paces.usual(conn, f"shoot:{who}") or 0.0
+            return pace, paces.usual(conn, f"shoot:{who}")
 
         pace, beside = await self._db.acall(read)
-        if not scenes or pace is None:
+        # (64.9, the live film) a director that looks and was never timed at it here was left out of the sum: 265-530 s
+        # were promised, and the shooting took 835
+        if not scenes or pace is None or (who and beside is None):
             return None
         width, height = video_size(found["shape"], False, model["clip"])
         seconds = sum(s["frames"] - 1 for s in scenes) / int(model["clip"]["fps"])
-        least = seconds * width * height / 1e6 * pace + beside * len(scenes)
+        least = seconds * width * height / 1e6 * pace + (beside or 0.0) * len(scenes)
         again = max(RETAKES, len(scenes)) if who and found["retakes"] else 0  # as many as a shooting allows (`_shoot`)
         return [round(least, 1), round(least * (1 + again / len(scenes)), 1)]
 
-    async def _join_wait(self, found: dict[str, Any]) -> float | None:
+    async def _join_wait(self, found: dict[str, Any]) -> list[float] | None:
         """The pieces of the added sound not made yet, each by its model's usual time, and what a joining takes besides.
-        A scene's sound is counted once: it is made again only when it is not right."""
+        (64.9, the live film) [with each scene's sound right at once, with each made FX_TAKES times]: counted once
+        alone, 147 s were promised of a joining that took 222. A scene filmed with a sound the listener called wrong
+        is to have one made; one not heard yet may be."""
         if not found["scenes"]:
             return None
         film_id, todo, seconds = found["id"], [], 0.0
@@ -1808,19 +1890,31 @@ class Director:
                         self._piece(film_id, "fx", *sound_key(s, long, models["effects"])).is_file()
                         for long in lengths):  # fmt: skip
                     todo.append(models["effects"])
+                    scenes.append(s["n"])
             return todo
 
         def read(conn: sqlite3.Connection) -> tuple[dict[int, dict[str, Any]], dict[str, float | None]]:
             jobs = {s["n"]: visual.job(conn, s["job_id"]) if s["job_id"] else None for s in found["scenes"]}
-            quiet = {n: job for n, job in jobs.items() if job is not None and not job.get("sound")}
-            kinds = [f"sound:{m}" for m in models.values()] + ["join", "join+lips"]
-            return quiet, {kind: paces.usual(conn, kind) for kind in kinds}
+            own = {s["n"]: s["heard"].get("own") or {} for s in found["scenes"]}
+            wrong = {n: job for n, job in jobs.items() if job is not None and (
+                not job.get("sound") or (own[n].get("job") == job["id"] and own[n].get("bad")))}  # fmt: skip
+            unheard.extend(n for n, job in jobs.items()
+                           if job is not None and job.get("sound") and own[n].get("job") != job["id"])
+            kinds = [f"sound:{m}" for m in models.values()] + ["join", "join+heard", "join+lips"]
+            return wrong, {kind: paces.usual(conn, kind) for kind in kinds}
 
+        unheard: list[int] = []  # filmed with sound, and not heard yet
+        scenes: list[int] = []  # whose sound is to be made
         silent, usual = await self._db.acall(read)
         speaks = found["voice"] and any(s["speaks"] and s["say"] for s in found["scenes"])
-        took = [usual["join+lips" if speaks else "join"],
-                *(usual[f"sound:{m}"] for m in await asyncio.to_thread(missing))]  # fmt: skip
-        return None if None in took else round(sum(took), 1)
+        pieces = await asyncio.to_thread(missing)
+        listens = found["sound"] and models["effects"] and await self._sound.ready("listener")
+        doubt = sum(s["n"] in unheard and bool(s["sound_words"]) for s in found["scenes"])
+        again = len(scenes) * (FX_TAKES - 1) + doubt * FX_TAKES if listens else 0
+        more = [usual[f"sound:{models['effects']}"]] * again
+        took = [usual["join+lips" if speaks else "join+heard" if again else "join"],
+                *(usual[f"sound:{m}"] for m in pieces)]  # fmt: skip
+        return None if None in took + more else [round(sum(took), 1), round(sum(took + more), 1)]
 
     async def stop(self, film_id: str) -> dict[str, Any]:
         """«Стоп»: the director's question is let go, or the scene being filmed is stopped in the engine and no next
@@ -2038,6 +2132,22 @@ class Director:
         await self._paid(film_id, tells, said["tokens"], said["cost_usd"])
         await self._scene(film_id, n, prompt=said["prompt"], told_from=told_from)
 
+    async def _count(self, film_id: str, looks: dict[str, Any], chosen: str, ends: list[dict[str, str]],
+                     ask: dict[str, Any]) -> dict[str, str] | None:  # fmt: skip
+        """(64.9) The parts of a take counted in its first and last frames (`ends`) by a model not told of the scene;
+        None - they are as many, or its answer was no count: the look goes on without it."""
+        system, prompt, form = count_question()
+        try:
+            said = await self._judge.complete(chosen, system, prompt, count_reader, form=form, images=ends, **ask)
+        except JudgeError as exc:
+            if exc.kind != "form" or ask["cancel"].is_set():  # silent, or not there: the look would hear no more
+                raise
+            await self._paid(film_id, looks, exc.tokens, exc.cost_usd)
+            log.info("a take's parts are not counted: %s", exc)
+            return None
+        await self._paid(film_id, looks, said["tokens"], said["cost_usd"])
+        return {key: said[key] for key in ("first", "last", "changed")} if said["changed"] else None
+
     async def _look(self, found: dict[str, Any], model: dict[str, Any], n: int, job: dict[str, Any],
                     looks: dict[str, Any], stop: asyncio.Event) -> bool:  # fmt: skip
         """The take of scene `n` looked at by the director's model (51.3): three of its frames and the product's
@@ -2069,23 +2179,23 @@ class Director:
             images = [{"media_type": "image/jpeg", "data": base64.b64encode(f).decode("ascii")} for f in frames]
             full = film_prompts.recipe(model).words(scene["mode"])  # (64.0г) as full as the video model wants it
             after = next((s for s in found["scenes"] if s["n"] == n + 1), None)
-            system, prompt, form = look_question(
-                scene | ({"tries": 0} if only else {}),  # «Проверить сцену» looks at the take it has: none before it
-                photo=bool(photo), cfg=room, frames=len(frames), room=full,
-                goes_on=after is not None and after["mode"] in ("continue", "frames"))  # fmt: skip
             if local and kept:  # its answer comes from the card: the film lets it go for the question
                 self._studio.lend(stop.set)
             # (63.1в) a look alone keeps no card: «Выгрузить» while its director here answers stops it, as a film
             # being joined (`_fits`, С3)
             asking = self._studio.asking(stop.set) if local and not kept else contextlib.nullcontext()
             shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}  # (М4) a cloud's: as was
+            ask = {"conversation_id": None, "meta": {"purpose": "director", "film_id": film_id, "scene": n},
+                   "timeout_s": LOOK_TIMEOUT_S, "cancel": stop, **shorter}  # fmt: skip
             try:
                 with asking:
-                    said = await self._judge.complete(chosen, system, prompt, look_reader(room),
-                                                      conversation_id=None,
-                                                      meta={"purpose": "director", "film_id": film_id, "scene": n},
-                                                      form=form, images=images + photo, timeout_s=LOOK_TIMEOUT_S,
-                                                      cancel=stop, **shorter)  # fmt: skip
+                    counted = await self._count(film_id, looks, chosen, [images[0], images[-1]], ask)
+                    system, prompt, form = look_question(
+                        scene | ({"tries": 0} if only else {}),  # «Проверить сцену»: the take it has, none before it
+                        photo=bool(photo), cfg=room, frames=len(frames), room=full, counted=counted,
+                        goes_on=after is not None and after["mode"] in ("continue", "frames"))  # fmt: skip
+                    said = await self._judge.complete(chosen, system, prompt, look_reader(room), form=form,
+                                                      images=images + photo, **ask)  # fmt: skip
             finally:
                 if local and kept:
                     self._keep_card(stop)
@@ -2623,17 +2733,15 @@ class Director:
                         first=self._sound.noise(words=air, seconds=min(seconds, audio_cpp.EFFECT_S[1]),
                                                 model=makers[0]))  # fmt: skip
         await self._takes(found, sounds, todo, stop, hears, worded, makers=makers)
-        lines, free, note = [], 0.0, ""
-        spoken = []  # (63.2з) each line as it is said: when it begins, how long its reading is, its words
-        for (path, at), (_at, text, _take) in zip(said, plan["lines"], strict=True):
-            begins = max(at + SAY_GAP_S[0], free)
-            long = await asyncio.to_thread(seconds_of, path)
-            free = begins + long + SAY_GAP_S[1]
-            lines.append((path, begins))
-            spoken.append((begins, long, text))
-        if lines and free - SAY_GAP_S[1] > seconds + 0.05:
-            note = tr("диктор не уместился в фильм на {over} с — сократите его текст",
-                      over=f"{free - SAY_GAP_S[1] - seconds:.1f}")  # fmt: skip
+        note, longs = "", [await asyncio.to_thread(seconds_of, path) for path, _at in said]
+        saying = [s for s in found["scenes"] if s["say"]]  # the order of the plan's lines
+        begins, over = laid([at for _path, at in said], longs, seconds,
+                            {k for k, s in enumerate(saying) if s["speaks"]})  # fmt: skip
+        lines = [(path, at) for (path, _at), at in zip(said, begins, strict=True)]
+        # (63.2з) each line as it is said: when it begins, how long its reading is, its words
+        spoken = [(at, long, text) for at, long, (_at, text, _take) in zip(begins, longs, plan["lines"], strict=True)]
+        if over > 0.05:
+            note = tr("диктор не уместился в фильм на {over} с — сократите его текст", over=f"{over:.1f}")
         # (63.2д) a made sound the director's model called wrong take after take is not the film's (`_takes`: `out`);
         # its file is kept all the same (`kept`)
         mixed = [fx for fx in sounds if not fx["out"]]
@@ -2670,8 +2778,8 @@ class Director:
                 amiss = False
                 if listens:
                     said = await self._measured(take, stop)
-                    amiss = said is not None and bool(hearing.fault(*said))
-                    hums += [makers[n]] if said is not None and hearing.hums(*said) else []
+                    amiss = said is not None and bool(hearing.fault(*said, asked=words))
+                    hums += [makers[n]] if said is not None and hearing.hums(*said, asked=words) else []
                 takes.append((amiss, n, take))
                 if not amiss:
                     break
@@ -2925,7 +3033,9 @@ class Director:
         listener did not say: nothing is known of the sound, and it stays as it is."""
         if (measured := await self._measured(sound, stop, made=made)) is None:
             return None
-        return hearing.verdict(*measured, await self._fits(found, scene, measured[0], hears, stop))
+        self._heard += 1
+        return hearing.verdict(*measured, await self._fits(found, scene, measured[0], hears, stop),
+                               asked=scene.get("sound_words") or "")  # fmt: skip
 
     async def _fits(self, found: dict[str, Any], scene: dict[str, Any], labels: list[tuple[str, float]],
                     hears: dict[str, Any], stop: asyncio.Event) -> dict[str, Any] | None:  # fmt: skip
@@ -2982,7 +3092,7 @@ class Director:
         clips, made = list(clips), None
         said: list[str] = []  # (63.2г) what the join says of the film besides its sound's own note
         mixed = target  # (63.2з) the film with its sound mixed, before its subtitles are drawn: beside, then
-        began, worked = time.monotonic(), self._sound.worked  # (64.5)
+        began, worked, heard = time.monotonic(), self._sound.worked, self._heard  # (64.5)
         try:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
             if added:  # the pieces first: (57.4) a speaking scene's lips go where its line is said
@@ -3035,7 +3145,8 @@ class Director:
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread(beside.unlink, True)
         rest = time.monotonic() - began - (self._sound.worked - worked)  # (64.5) what it took besides its pieces
-        what = "join+lips" if added and added["lips"] else "join"
+        # (64.9) a joining that heard no scene takes seconds, one that heard three - a minute and more: told apart
+        what = "join+lips" if added and added["lips"] else "join+heard" if self._heard > heard else "join"
         await self._db.acall(lambda conn: paces.note(conn, what, max(0.01, rest)))
         # the ones joined before - not the film's improved videos, nor the joined video one of them is being made
         # from: the mask is theirs too (the Studio's audit, А3)
