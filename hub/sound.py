@@ -1,6 +1,6 @@
 """The sound added to a film (stage 53): the narrator's voice, music, a scene's sounds - made by audio.cpp
-(hub/audio_cpp.py), a program the hub runs once for each piece. The fourth part is the listener (53.11): it says
-what is heard in a sound - on the processor, the card not taken.
+(hub/audio_cpp.py), a program the hub runs once for each piece. Two parts make nothing and take no card: the listener
+(53.11) says what is heard in a sound, and the check of the voice (64.10) - which words a line was read with.
 
 Each part is made by one of its models (64.1: `audio_cpp.MODELS`), fetched when the user asks for it (`install`): the
 engine's build for this computer the first time - with any model - and the model, a GGUF file of some gigabytes into
@@ -31,9 +31,10 @@ from typing import Any
 
 import httpx
 
+from common import spoken
 from common.i18n import decimal, tr
 
-from . import audio_cpp, hf
+from . import audio_cpp, ffmpeg, hearing, hf
 from .engines import EngineError
 from .events import EventBus
 from .gpu_card import ASKER, SOUND, GpuCard, rank
@@ -41,6 +42,7 @@ from .gpu_card import ASKER, SOUND, GpuCard, rank
 log = logging.getLogger(__name__)
 ROOM = 1 << 30  # left free on the disk after a download
 TICK_S = 0.5  # how often a download is told to the window
+HEARERS = ("listener", "words")  # the parts that make no sound: they hear one, on the processor
 
 
 class SoundError(Exception):
@@ -257,7 +259,7 @@ class Sound:
         the caller's look at the queue): refused in words. («Доделки» П9) Nor the listener while it listens - a film's
         join hears its sounds without the engine's holder."""
         model = self._known(name)
-        if needed or self._one.locked() or (audio_cpp.MODELS[model]["part"] == "listener" and self._listens):
+        if needed or self._one.locked() or (audio_cpp.MODELS[model]["part"] in HEARERS and self._listens):
             raise SoundError(tr("звук сейчас делается — дождитесь конца или нажмите «Стоп», потом удалите"))
         await self.stop(model)
         self._loads.pop(model, None)
@@ -454,29 +456,63 @@ class Sound:
         finally:
             self._listens -= 1
 
+    async def _words(self, path: Path, text: str, cancel: asyncio.Event) -> str | None:
+        """(64.10) The words heard in a reading of this line; None - not known: the recogniser is not here, it does not
+        know the line's language, or did not answer - and the reading is taken as it is."""
+        if not audio_cpp.language_of(text) or not await self.ready("words"):
+            return None
+        args = audio_cpp.words_args(self.models, audio=path)
+        self._listens += 1
+        try:
+            work = lambda program, _backend, halt: audio_cpp.read_back(program, args, halt)  # noqa: E731
+            return await self._run(audio_cpp.first_of("words"), cancel, work)
+        except SoundError as exc:
+            if cancel.is_set():
+                raise
+            log.warning("a line read is not checked by its words: %s", exc)
+            return None
+        finally:
+            self._listens -= 1
+
     async def speak(self, target: Path, cancel: asyncio.Event, *, text: str, voice: str, take: int = 0,
-                    model: str = "", tone: str = "") -> Path:  # fmt: skip
+                    model: str = "", tone: str = "", told: Callable[[str], None] | None = None) -> Path:  # fmt: skip
         """A line read by a voice into `target` (WAV). Inside `working`. `model` (64.1; in `music` and `effect` too) -
         which of the part's models makes it, '' - its first. (53.8) A reading that came in another
         voice than the clip's, or did not end by itself, is not the line: it is read again by the next seed,
         `SAY_TAKES` times at most - the nearest to the voice is kept. `take` - which reading of these words by this
         voice it is (the Studio's audit, Б7: «Прочитать» once more gave the same reading): its seeds are its own,
-        `SAY_TAKES` of them, shared with no other reading. `tone` (64.7) - audio_cpp.TONES."""
-        takes: list[tuple[float, Path]] = []
+        `SAY_TAKES` of them, shared with no other reading. `tone` (64.7) - audio_cpp.TONES.
+        (64.10; DirectorIssues, problem 280) With the recogniser here each reading is read back: one with a word
+        spoilt is not the line either. Asked for a tone and spoilt by every seed, it is read with none: a tone spoils
+        short lines most. `told` - what was heard of the reading kept, when even that one is not clear; '' - it is."""
+        takes: list[tuple[tuple[bool, bool, float, float], Path, str]] = []
         model = model or audio_cpp.first_of("voice")
         seeds = take * audio_cpp.SAY_TAKES  # this reading's first: `take` below is a try's file
+        reads = [(tone, seeds + n) for n in range(audio_cpp.SAY_TAKES)]
+        if audio_cpp.tone_of(model, tone):
+            reads += [("", seeds + n) for n in range(audio_cpp.SAY_TAKES)]
         try:
-            for n in range(audio_cpp.SAY_TAKES):
+            for n, (how, seed) in enumerate(reads):
+                if how != tone and not all(mark[1] for mark, *_rest in takes):
+                    break  # with its tone the line is clear: only its pitch is off, and the nearest of them is kept
                 take = target.with_name(f"{target.stem}.take{n}{target.suffix}")
-                args = lambda b, s=seeds + n: audio_cpp.speak_args(self.models, b, text=text, voice=voice,  # noqa: E731
-                                                                       take=s, model=model, tone=tone)  # fmt: skip
+                args = lambda b, s=seed, t=how: audio_cpp.speak_args(  # noqa: E731
+                    self.models, b, text=text, voice=voice, take=s, model=model, tone=t)  # fmt: skip
                 await self._make(model, take, cancel, args)
-                takes.append((await asyncio.to_thread(audio_cpp.amiss, take, text=text, voice=voice), take))
-                if takes[-1][0] <= audio_cpp.PITCH_OFF:
+                far = await asyncio.to_thread(audio_cpp.amiss, take, text=text, voice=voice)
+                heard = await self._words(take, text, cancel)
+                like = 1.0 if heard is None else spoken.alike(text, heard)
+                unclear = like < audio_cpp.CLEAR
+                # no voice at all is the worst, then a word spoilt, then a voice that is another's
+                takes.append(((far >= 1, unclear, -like if unclear else 0.0, far), take, heard or ""))
+                if far <= audio_cpp.PITCH_OFF and not unclear:
                     break
-            await asyncio.to_thread(os.replace, min(takes, key=lambda t: t[0])[1], target)
+            (_none, unclear, *_), best, heard = min(takes, key=lambda t: t[0])
+            await asyncio.to_thread(os.replace, best, target)
+            if told is not None:
+                told((heard or "…") if unclear else "")
         finally:
-            for _far, take in takes:
+            for _mark, take, _heard in takes:
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread(take.unlink, True)
         return target
@@ -515,8 +551,21 @@ class Sound:
     async def effect(self, target: Path, cancel: asyncio.Event, *, words: str, seconds: float,
                      take: int = 0, model: str = "") -> Path:  # fmt: skip
         """What is heard in a scene, by its description, into `target` (WAV). Inside `working`. `take` (53.13) -
-        which making of it: each is another sound."""
+        which making of it: each is another sound. (64.10; DirectorIssues, problem 281) One that crackles, where what
+        was asked for does not, is smoothed (`ffmpeg.smoothed`)."""
         model = model or audio_cpp.first_of("effects")
         args = lambda b: audio_cpp.effect_args(self.models, b, words=words, seconds=seconds, take=take,  # noqa: E731
                                                model=model)  # fmt: skip
-        return await self._make(model, target, cancel, args)
+        await self._make(model, target, cancel, args)
+        # ffmpeg as it lies in the same folder of programs; not fetched for this: the Studio's sounds do without it
+        if (program := await asyncio.to_thread(ffmpeg.find, self.tools)) is not None:
+
+            def smooth() -> None:
+                if hearing.crackles({"crackle": ffmpeg.crackle(program, target)}, words):
+                    ffmpeg.smoothed(program, target, target)
+
+            try:
+                await asyncio.to_thread(smooth)
+            except EngineError as exc:
+                log.warning("a sound that crackles is left as it was made: %s", exc)
+        return target

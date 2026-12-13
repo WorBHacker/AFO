@@ -1,7 +1,7 @@
 """/v1/sound - the sound added to a film (stage 53; hub/sound.py): the engine and its parts. The desktop app's.
 
-GET / - the engine's build and whether it is here, the parts (voice, music, effects, listener: ready, loading - how
-far, missing - its size), each with its `models` the same way (64.1), the voices; POST /parts/<id> - «Скачать»: the
+GET / - the engine's build and whether it is here, the parts (voice, music, effects, listener, words: ready, loading -
+how far, missing - its size), each with its `models` the same way (64.1), the voices; POST /parts/<id> - «Скачать»: the
 engine the first time, and the model, in the background; POST /parts/<id>/stop - the download stopped, what came
 stays; DELETE /parts/<id> - the model gone from the disk. <id> - a model's, or a part's: its first model then.
 Event: sound.changed (the same as GET /).

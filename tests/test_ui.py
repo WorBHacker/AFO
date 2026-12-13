@@ -442,7 +442,9 @@ class FakeClient:
                           ("voice", "Голос диктора", "Qwen3-TTS 1.7B: девять голосов", 2817055200),
                           ("music", "Музыка", "ACE-Step 1.5 turbo: музыка без слов по описанию", 6185468096),
                           ("effects", "Звуки сцен", "MOSS-SoundEffect v2: звук сцены по описанию", 4001175520),
-                          ("listener", "Слушатель", "CED small: узнаёт, что слышно в звуке сцены", 86607904))],
+                          ("listener", "Слушатель", "CED small: узнаёт, что слышно в звуке сцены", 86607904),
+                          ("words", "Проверка голоса", "GigaAM v3: слышит, те ли слова прочитал диктор, — для русского",
+                           442520704))],
             "voices": [{"id": "ryan", "name": "Райан — мужской"}, {"id": "serena", "name": "Серена — женский"}],
             "tones": [{"id": "soft", "name": "Мягко", "longer": 1.35}, {"id": "happy", "name": "Радостно",
                                                                         "longer": 1.06}],
@@ -19898,7 +19900,7 @@ def test_the_models_that_make_a_film_are_chosen_by_clicks(qapp, tmp_path):
         window.show()
         wait_until(lambda: not app.bg.busy and films.available and app.mode == "studio")
         films.setKind("director")
-        wait_until(lambda: not app.bg.busy and len(films.soundParts) == 4)
+        wait_until(lambda: not app.bg.busy and len(films.soundParts) == 5)
         window.grabWindow()
 
         def named(name):
@@ -20428,7 +20430,7 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         studio = window.findChild(QObject, "studioView")
         window.grabWindow()
         click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
-        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 4)
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 5)
         director = item_named(studio, "directorView")
         window.grabWindow()
 
@@ -20648,7 +20650,7 @@ def sound_sheet(qapp, **film):
         studio = window.findChild(QObject, "studioView")
         window.grabWindow()
         click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
-        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 4)
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 5)
         director = item_named(studio, "directorView")
         window.grabWindow()
 
@@ -21468,7 +21470,7 @@ def test_a_scenes_card_says_what_sounds_in_it_and_the_listener_is_fetched_as_a_p
         studio = window.findChild(QObject, "studioView")
         window.grabWindow()
         click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
-        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 4)
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 5)
         director = item_named(studio, "directorView")
         window.grabWindow()
 
