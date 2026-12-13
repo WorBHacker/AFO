@@ -802,17 +802,24 @@ def test_how_long_a_film_is_going_to_take_is_told_by_this_computers_own_measures
         f.join()
         for model in (audio_cpp.first_of("voice"), audio_cpp.first_of("effects")):
             assert db.call(lambda conn, m=model: paces.usual(conn, f"sound:{m}")) > 0, model
-        assert wait()["join"] == pytest.approx(db.call(lambda conn: paces.usual(conn, "join")), abs=0.1)  # all made
+        usual = db.call(lambda conn: paces.usual(conn, "join"))
+        assert wait()["join"] == pytest.approx([usual, usual], abs=0.1)  # all made
 
         # the same film with figures one can count: a scene took a minute and 10 s besides, a line 8 s, a sound 15 s
         db.call(lambda conn: conn.execute("UPDATE visual_jobs SET seconds = 60"))
         sounds = (("sound:" + audio_cpp.first_of("voice"), 8.0), ("sound:" + audio_cpp.first_of("effects"), 15.0))
         measured(("shoot:", 10.0), *sounds, ("join", 5.0))
-        assert wait() == {"shoot": None, "join": 5.0}
+        assert wait() == {"shoot": None, "join": [5.0, 5.0]}
         f.client.update_scene(f.film, 2, {"say": "Чай уже готов."})  # its line is read anew, its clip stays
-        assert wait() == {"shoot": None, "join": 13.0}
+        assert wait() == {"shoot": None, "join": [13.0, 13.0]}
         f.client.update_scene(f.film, 1, {"sound_words": "a gust of wind"})
-        assert wait() == {"shoot": [70.0, 70.0], "join": 28.0}
+        assert wait() == {"shoot": [70.0, 70.0], "join": [28.0, 28.0]}
+        # (64.9, the live film: 147 s promised, 222 taken) the listener is here: the sound may be made three times, and
+        # a joining that hears takes longer - measured apart from one that does not
+        install(f.hub, "listener")
+        assert wait()["join"] is None
+        db.call(lambda conn: paces.note(conn, "join+heard", 40.0))
+        assert wait()["join"] == [40.0 + 8 + 15, 40.0 + 8 + 15 * 3]
         f.client.update_film(f.film, {"checks": True})  # the director looks: two scenes more at most (`RETAKES`)
         assert wait()["shoot"] is None  # (64.9) how long this model looks is not measured: nothing is promised
         measured(("shoot:studio-cloud/eye", 20.0), *sounds)

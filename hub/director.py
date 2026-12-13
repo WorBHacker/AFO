@@ -694,8 +694,9 @@ LOOK_FORM = ('{{"seen": "<what changes from frame to frame: the parts, their num
              '"why": {whys}, "reason": "<one short sentence, in {tongue}>", '
              '"prompt": "<the prompt written anew{length}>"{cfg}}}')  # fmt: skip
 # (64.9, the live film) the look was told by the scene's own words that the marks are three, and said «three» of a last
-# frame with two of them: it named the loss in one look of twelve. Shown the first and the last frame alone, and not told of the scene,
-# the same model found the loss every time, and none in the good takes: it counts first, and the look is told of it
+# frame with two of them: it named the loss in one look of twelve. Shown the first and the last frame alone, and not
+# told of the scene, the same model found the loss every time, and none in the good takes: it counts first, and the
+# look is told of it
 COUNT_SYSTEM = """You look at pictures closely and say exactly what is drawn in them, not what you would expect.
 
 The first picture is how a video take begins, the second is how it ends. Things may have moved, turned or come nearer \
@@ -951,6 +952,7 @@ class Director:
         self._stops: dict[str, asyncio.Event] = {}  # «Стоп» of a film's question or filming
         self._tasks: dict[str, asyncio.Task] = {}  # the films at work in the background: written, shot, joined
         self._locks: dict[str, asyncio.Lock] = {}  # a film's change, one at a time (`one_at_a_time`)
+        self._heard = 0  # (64.9) sounds heard and judged so far: a joining counts its own by the difference
         self._waits_chat: set[str] = set()  # («доделки», after П11) films whose sound waits for a local answer
         self._making: dict[str, str] = {}  # (63.2б) films a piece of whose sound alone is being made: "music"
         self._telling: dict[str, int] = {}  # (64.0) films a scene of which is being described: its number
@@ -1851,9 +1853,11 @@ class Director:
         again = max(RETAKES, len(scenes)) if who and found["retakes"] else 0  # as many as a shooting allows (`_shoot`)
         return [round(least, 1), round(least * (1 + again / len(scenes)), 1)]
 
-    async def _join_wait(self, found: dict[str, Any]) -> float | None:
+    async def _join_wait(self, found: dict[str, Any]) -> list[float] | None:
         """The pieces of the added sound not made yet, each by its model's usual time, and what a joining takes besides.
-        A scene's sound is counted once: it is made again only when it is not right."""
+        (64.9, the live film) [with each scene's sound right at once, with each made FX_TAKES times]: counted once
+        alone, 147 s were promised of a joining that took 222. A scene filmed with a sound the listener called wrong
+        is to have one made; one not heard yet may be."""
         if not found["scenes"]:
             return None
         film_id, todo, seconds = found["id"], [], 0.0
@@ -1886,19 +1890,31 @@ class Director:
                         self._piece(film_id, "fx", *sound_key(s, long, models["effects"])).is_file()
                         for long in lengths):  # fmt: skip
                     todo.append(models["effects"])
+                    scenes.append(s["n"])
             return todo
 
         def read(conn: sqlite3.Connection) -> tuple[dict[int, dict[str, Any]], dict[str, float | None]]:
             jobs = {s["n"]: visual.job(conn, s["job_id"]) if s["job_id"] else None for s in found["scenes"]}
-            quiet = {n: job for n, job in jobs.items() if job is not None and not job.get("sound")}
-            kinds = [f"sound:{m}" for m in models.values()] + ["join", "join+lips"]
-            return quiet, {kind: paces.usual(conn, kind) for kind in kinds}
+            own = {s["n"]: s["heard"].get("own") or {} for s in found["scenes"]}
+            wrong = {n: job for n, job in jobs.items() if job is not None and (
+                not job.get("sound") or (own[n].get("job") == job["id"] and own[n].get("bad")))}  # fmt: skip
+            unheard.extend(n for n, job in jobs.items()
+                           if job is not None and job.get("sound") and own[n].get("job") != job["id"])
+            kinds = [f"sound:{m}" for m in models.values()] + ["join", "join+heard", "join+lips"]
+            return wrong, {kind: paces.usual(conn, kind) for kind in kinds}
 
+        unheard: list[int] = []  # filmed with sound, and not heard yet
+        scenes: list[int] = []  # whose sound is to be made
         silent, usual = await self._db.acall(read)
         speaks = found["voice"] and any(s["speaks"] and s["say"] for s in found["scenes"])
-        took = [usual["join+lips" if speaks else "join"],
-                *(usual[f"sound:{m}"] for m in await asyncio.to_thread(missing))]  # fmt: skip
-        return None if None in took else round(sum(took), 1)
+        pieces = await asyncio.to_thread(missing)
+        listens = found["sound"] and models["effects"] and await self._sound.ready("listener")
+        doubt = sum(s["n"] in unheard and bool(s["sound_words"]) for s in found["scenes"])
+        again = len(scenes) * (FX_TAKES - 1) + doubt * FX_TAKES if listens else 0
+        more = [usual[f"sound:{models['effects']}"]] * again
+        took = [usual["join+lips" if speaks else "join+heard" if again else "join"],
+                *(usual[f"sound:{m}"] for m in pieces)]  # fmt: skip
+        return None if None in took + more else [round(sum(took), 1), round(sum(took + more), 1)]
 
     async def stop(self, film_id: str) -> dict[str, Any]:
         """«Стоп»: the director's question is let go, or the scene being filmed is stopped in the engine and no next
@@ -3017,6 +3033,7 @@ class Director:
         listener did not say: nothing is known of the sound, and it stays as it is."""
         if (measured := await self._measured(sound, stop, made=made)) is None:
             return None
+        self._heard += 1
         return hearing.verdict(*measured, await self._fits(found, scene, measured[0], hears, stop),
                                asked=scene.get("sound_words") or "")  # fmt: skip
 
@@ -3075,7 +3092,7 @@ class Director:
         clips, made = list(clips), None
         said: list[str] = []  # (63.2г) what the join says of the film besides its sound's own note
         mixed = target  # (63.2з) the film with its sound mixed, before its subtitles are drawn: beside, then
-        began, worked = time.monotonic(), self._sound.worked  # (64.5)
+        began, worked, heard = time.monotonic(), self._sound.worked, self._heard  # (64.5)
         try:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
             if added:  # the pieces first: (57.4) a speaking scene's lips go where its line is said
@@ -3128,7 +3145,8 @@ class Director:
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread(beside.unlink, True)
         rest = time.monotonic() - began - (self._sound.worked - worked)  # (64.5) what it took besides its pieces
-        what = "join+lips" if added and added["lips"] else "join"
+        # (64.9) a joining that heard no scene takes seconds, one that heard three - a minute and more: told apart
+        what = "join+lips" if added and added["lips"] else "join+heard" if self._heard > heard else "join"
         await self._db.acall(lambda conn: paces.note(conn, what, max(0.01, rest)))
         # the ones joined before - not the film's improved videos, nor the joined video one of them is being made
         # from: the mask is theirs too (the Studio's audit, А3)

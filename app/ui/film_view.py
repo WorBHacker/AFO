@@ -1018,7 +1018,7 @@ class FilmView(QObject):
         if what == "shoot":
             return " · " + (tr("снять — {time}", time=between_text(*known)) if known else
                             tr("сколько снимать, станет видно после первой сцены"))  # fmt: skip
-        return " · " + (f"≈ {left_text(known)}" if known else tr("сколько это займёт, здесь ещё не замерено"))
+        return " · " + (between_text(*known) if known else tr("сколько это займёт, здесь ещё не замерено"))
 
     def _left(self) -> float | None:
         """Seconds the shooting going on still takes: the frames left to film by what a frame took here - in this
