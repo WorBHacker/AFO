@@ -1028,20 +1028,40 @@ Item {
                         visible: Films.hasPhoto
                         spacing: Theme.gap.lg
                         Rectangle {
-                            width: 64
-                            height: 64
+                            width: 96
+                            height: 96
                             radius: Theme.radius.md
                             color: Theme.p.card
                             border.color: Theme.p.hairline
-                            Image {
+                            Image {  // (problem 268) the whole photo; what the film's frame has no room for is dimmed
+                                id: filmPhotoPicture
+                                objectName: "filmPhotoPicture"
+                                readonly property real goesW: Math.min(paintedWidth, paintedHeight * Films.photoFrame)
+                                readonly property real goesH: Math.min(paintedHeight, paintedWidth / Films.photoFrame)
+                                readonly property real lost: paintedWidth > 0 && paintedHeight > 0
+                                    ? 1 - goesW * goesH / (paintedWidth * paintedHeight) : 0
                                 anchors.fill: parent
                                 anchors.margins: 3
                                 source: Films.photoSource
-                                sourceSize.width: 128
-                                sourceSize.height: 128
-                                fillMode: Image.PreserveAspectCrop
+                                sourceSize.width: 192
+                                sourceSize.height: 192
+                                fillMode: Image.PreserveAspectFit
                                 asynchronous: true
                                 cache: false
+                                Repeater {
+                                    model: filmPhotoPicture.lost > 0.02 ? 2 : 0  // the sides, or the top and the bottom
+                                    Rectangle {
+                                        readonly property bool sides: filmPhotoPicture.goesW < filmPhotoPicture.paintedWidth
+                                        readonly property real x0: (filmPhotoPicture.width - filmPhotoPicture.paintedWidth) / 2
+                                        readonly property real y0: (filmPhotoPicture.height - filmPhotoPicture.paintedHeight) / 2
+                                        width: sides ? (filmPhotoPicture.paintedWidth - filmPhotoPicture.goesW) / 2 : filmPhotoPicture.paintedWidth
+                                        height: sides ? filmPhotoPicture.paintedHeight : (filmPhotoPicture.paintedHeight - filmPhotoPicture.goesH) / 2
+                                        x: x0 + (sides && index === 1 ? filmPhotoPicture.paintedWidth - width : 0)
+                                        y: y0 + (!sides && index === 1 ? filmPhotoPicture.paintedHeight - height : 0)
+                                        color: "#000000"
+                                        opacity: 0.65
+                                    }
+                                }
                             }
                         }
                         Column {
@@ -1055,6 +1075,13 @@ Item {
                                 onClicked: Films.clearPhoto()
                             }
                         }
+                    }
+                    Note {
+                        objectName: "filmPhotoCut"
+                        visible: Films.hasPhoto && filmPhotoPicture.lost > 0.1
+                        width: parent.width
+                        text: qsTr("Затемнённое в ролик не войдёт: кадр другой формы. Если там важное — выберите другую форму ролика или другое фото.")
+                        color: Theme.p.faint
                     }
                 }
                 Named {
