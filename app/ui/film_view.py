@@ -34,6 +34,7 @@ from .link_files import LinkFiles, coming
 from .models import ITEM_ROLES, RowModel
 from .visual_view import (
     CARD_FLASH_MS,
+    CHIP_S,
     SOUND_WORDS,
     STATUS,
     WAITS_CHAT,
@@ -53,6 +54,9 @@ SHAPE_NAMES = [("wide", N_("Широкая")), ("tall", N_("Высокая")), (
 SCENE_MODES = {"picture": N_("по фото"), "continue": N_("продолжение"), "frames": N_("к фото"),
                "text": N_("по описанию")}  # fmt: skip
 SCENE_LENGTHS = [("2", N_("2 с")), ("3", N_("3 с")), ("4", N_("4 с")), ("5", N_("5 с"))]
+# a Mac's chip (64.8; the hub's director.CHIP): a film of four scenes of two seconds at most, each filmed for minutes
+CHIP_LENGTHS = [("6", N_("6 с")), ("8", N_("8 с"))]
+CHIP_NOTE = N_("На Mac — до четырёх сцен по 2 секунды. Каждая снимается несколько минут, и Mac в это время занят.")
 JOINTS = [("cut", N_("Встык")), ("fade", N_("Плавно"))]
 RETAKES = [("yes", N_("Переснимать брак")), ("no", N_("Только отмечать"))]  # (63.1г) what the look does with a bad take
 # (63.1к) what is done with the joined film by itself: «Улучшить ролик» with these - the hub's `after`
@@ -130,6 +134,8 @@ class FilmView(QObject):
         # its description, each switch, re-read the whole «Режиссёр» and built its scenes' cards anew
         self.studio.jobsChanged.connect(self.changed.emit)
         self.studio.videoModelsChanged.connect(self.changed.emit)
+        self._chip = False  # (64.8) a Mac's chip, as the form was told of it last
+        app.statusChanged.connect(self._chip_changed)
         self.studio.stepped.connect(self.progressChanged)  # a scene's step, an improved video's (Д9.1)
         app.modelChanged.connect(self.changed.emit)  # the models that may write the script
         self.changed.connect(self._sync_cards)
@@ -205,9 +211,30 @@ class FilmView(QObject):
     def idea(self) -> str:
         return self._idea
 
+    def _lengths(self) -> list[tuple[str, str]]:
+        return CHIP_LENGTHS if self.studio.onChip else LENGTHS
+
+    def _fitting(self, length: str) -> str:
+        """The length, if this computer offers it; a film of another - written before, or on another computer - keeps
+        its own, but for one longer than a Mac's chip films (64.8): the longest it does."""
+        offered = [k for k, _n in self._lengths()]
+        return offered[-1] if self.studio.onChip and int(length) > int(offered[-1]) else length
+
+    def _chip_changed(self) -> None:
+        """The hub's first status says what computer it is: the form's lengths are its."""
+        if self.studio.onChip != self._chip:
+            self._chip = self.studio.onChip
+            self._length = self._fitting(self._length)
+            self.changed.emit()
+
     @Property(list, notify=changed)
     def lengths(self) -> list:
-        return [{"id": k, "name": tr(n)} for k, n in LENGTHS]
+        return [{"id": k, "name": tr(n)} for k, n in self._lengths()]
+
+    @Property(str, notify=changed)
+    def lengthNote(self) -> str:
+        """Why a film is no longer here (64.8: a Mac's chip); '' - nothing to say."""
+        return tr(CHIP_NOTE) if self.studio.onChip else ""
 
     @Property(str, notify=changed)
     def length(self) -> str:
@@ -1243,7 +1270,8 @@ class FilmView(QObject):
 
     @Property(list, notify=changed)
     def sceneLengths(self) -> list:
-        return [{"id": k, "name": tr(name)} for k, name in SCENE_LENGTHS]
+        chip = self.studio.onChip
+        return [{"id": k, "name": tr(name)} for k, name in SCENE_LENGTHS if not chip or float(k) <= CHIP_S]
 
     # ---- the player ----
 
@@ -1354,7 +1382,7 @@ class FilmView(QObject):
         """A film on the screen - or {}: a new one; its own values in the fields."""
         self._film, self._photo, self._no_photo, self._shown, self._run = film, {}, False, 0, set()
         self._idea = film.get("idea", "")
-        self._length = str(film.get("seconds", 15))
+        self._length = self._fitting(str(film.get("seconds", 15)))
         self._shape = film.get("shape", "wide")
         self._joint = "fade" if film.get("fade") else "cut"
         self._checks = bool(film.get("checks", True))
@@ -1452,7 +1480,8 @@ class FilmView(QObject):
 
     @Slot(str)
     def setLength(self, length: str) -> None:
-        self._length = length if length in {k for k, _n in LENGTHS} else "15"
+        offered = [k for k, _n in self._lengths()]
+        self._length = length if length in offered else self._fitting("15")
         self.changed.emit()
 
     @Slot(str)

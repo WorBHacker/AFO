@@ -113,6 +113,7 @@ PICTURES = {"test/Clip-GGUF": {"clip-Q4_K_M.gguf": b"C" * 50_000},  # a video mo
             "test/Words-GGUF": {"words-Q4_K_M.gguf": b"W" * 60_000},
             "test/Vae": {"split_files/vae/vae.safetensors": b"V" * 30_000},
             "test/Sound-Vae": {"vae/clip_audio_vae.safetensors": b"A" * 20_000},  # a video family's sound (52.4)
+            "test/Quick-Decoder": {"small.safetensors": b"S" * 3_000},  # a Mac's small decoder (64.8)
             # a found model of Draw's family (47.5), quantized by someone else: its variants, no encoder or VAE
             "someone/Draw-More-GGUF": {"draw-more-Q2_K.gguf": b"d" * 20_000, "draw-more-Q4_0.gguf": b"d" * 40_000,
                                        "draw-more-Q8_0.gguf": b"d" * 80_000,
@@ -1118,7 +1119,12 @@ def test_a_macs_picture_model_is_judged_in_its_one_memory():
     assert mi.picture_verdict(ti2v, {**MAC_MACHINE, "video": "cloud"}) == "no"  # an 8 GB Mac
     assert mi.picture_verdict(ltx, MACHINE) == "fast"  # a card's: as it was
     shipped = json.loads(Path(mi.__file__).with_name("model_catalog.json").read_text(encoding="utf-8"))["pictures"]
-    assert sorted(e["id"] for e in shipped if e.get("mac")) == ["wan2.2-ti2v-5b", "wan2.2-ti2v-5b-turbo"]
+    mac = [e for e in shipped if e.get("mac")]
+    assert sorted(e["id"] for e in mac) == ["wan2.2-ti2v-5b", "wan2.2-ti2v-5b-turbo"]
+    for entry in mac:  # (64.8) there the small decoder comes in place of the VAE; on a card - as it was
+        here = {f["role"]: f["path"] for f in mi.set_here(entry, MAC_MACHINE)["files"]}
+        assert here["tae"] == "taew2_2.safetensors" and "vae" not in here
+        assert mi.set_here(entry, MACHINE) == entry and "vae" in {f["role"] for f in entry["files"]}
 
 
 def test_a_macs_picture_model_comes_with_the_metal_engine_alone(hub, monkeypatch):
@@ -1135,7 +1141,7 @@ def test_a_macs_picture_model_comes_with_the_metal_engine_alone(hub, monkeypatch
     listed = {m["id"]: m for m in hub.get("/v1/install/pictures").json()["models"]}
     assert (listed["draw"]["verdict"], listed["clip"]["verdict"], listed["probe"]["verdict"]) == ("fast", "no", "slow")
     assert listed["clip"]["words"] == "на Mac — нет: из видео на графике чипа идёт только Wan2.2-TI2V-5B"
-    assert listed["probe"]["words"] == "только попробовать: десятки минут на короткий ролик"
+    assert listed["probe"]["words"] == "медленно — минуты на ролик в 2 секунды"
 
     job = hub.post("/v1/install/pictures", json={"id": "draw"}).json()["job"]
     assert [(f["role"], f.get("build")) for f in job["files"]] == [
@@ -1194,6 +1200,80 @@ def test_a_macs_video_model_turns_its_frames_into_pictures_on_the_processor(hub,
     assert flags.count("--backend") == 1 and flags[flags.index("--backend") + 1] == "vae=MTL0"
     for build in ("cuda12", "vulkan", "cpu"):  # a card's, a processor's: as they were
         assert "--backend" not in mi.flags_now({**plan, "build": build}, [probe])
+
+
+SMALL = {"mac": True, "mac_files": {"vae": {"role": "tae", "repo": "test/Quick-Decoder", "path": "small.safetensors"}}}
+
+
+def test_a_macs_video_model_comes_with_the_small_decoder(hub, monkeypatch):
+    """64.8 live, Apple M1 Pro: Wan2.2-TI2V-5B's clip of 2 s - its VAE on the processor turns the frames in 1918 s, the
+    small decoder (`--tae`) on the chip's graphics in 14 s. A family of the catalog that has one for a Mac
+    (`mac_files`) is installed there with it in place of the VAE - not downloaded, not in the card's words of the size -
+    and nothing of its engine goes to the processor; on a graphics card the same family comes with its VAE."""
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["pictures"] = [{**CLIP, **SMALL}]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    installer = hub.app.state.installer
+    monkeypatch.setattr(installer, "machine", lambda: {**MACHINE, "tiles": False})
+    assert hub.get("/v1/install/pictures").json()["models"][0]["size"] == 120_000  # a card's: with the VAE
+    monkeypatch.setattr(installer, "machine", lambda: MAC_MACHINE)
+    assert hub.get("/v1/install/pictures").json()["models"][0]["size"] == 93_000
+    job = hub.post("/v1/install/pictures", json={"id": "clip"}).json()["job"]
+    assert [f["role"] for f in job["files"]] == ["engine", "diffusion-model", "t5xxl", "tae"]
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]
+    command = lc.model_view(hub.config.read_text(encoding="utf-8"), "clip")["command"]
+    small = Path(next(f for f in done["files"] if f["role"] == "tae")["at"])
+    assert f'--tae "{small.as_posix()}"' in command and "--vae " not in command and "--backend" not in command
+    assert "--vae-tiling" in command and "--max-vram" in command
+    row = hub.get("/v1/install/jobs").json()["jobs"][0]
+    assert row["decoder"] == "on" and hub.post(f"/v1/install/jobs/{job['id']}/decoder").status_code == 409
+    assert not hub.get("/v1/visual/models").json()["videos"][0]["vae_cpu"]
+
+
+def test_a_macs_video_model_installed_before_gets_the_small_decoder_added(hub, monkeypatch):
+    """64.8: a video model put on a Mac by AFO 0.1.19 turns its frames on the processor. Its row says the decoder can be
+    added, «Снимать быстрее» fetches that one file, its block names it in place of the VAE, the processor's flag goes
+    and the model is tried again; what its videos took before is no measure of it any more (`since`). A card's model
+    and one whose family has no small decoder are offered none."""
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["pictures"] = [DRAW, {**CLIP, "mac": True}]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    installer = hub.app.state.installer
+    monkeypatch.setattr(installer, "machine", lambda: MAC_MACHINE)
+    ids = [hub.post("/v1/install/pictures", json={"id": each}).json()["job"]["id"] for each in ("clip", "draw")]
+    assert [wait_for(hub, each, "done", "failed")["status"] for each in ids] == ["done", "done"]
+    clip, draw = ids
+
+    def row(job_id):
+        return next(j for j in hub.get("/v1/install/jobs").json()["jobs"] if j["id"] == job_id)
+
+    assert "vae=cpu" in lc.model_view(hub.config.read_text(encoding="utf-8"), "clip")["command"]
+    assert hub.get("/v1/visual/models").json()["videos"][0]["vae_cpu"] and row(clip)["decoder"] == ""
+    refused = hub.post(f"/v1/install/jobs/{clip}/decoder")  # its family has none yet
+    assert refused.status_code == 409 and "декодера нет" in refused.json()["detail"]
+
+    catalog["pictures"] = [DRAW, {**CLIP, **SMALL}]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    assert row(clip)["decoder"] == "add" and row(draw)["decoder"] == ""
+    card = {**row(clip), "plan": {**row(clip)["plan"], "build": "cuda12"}}
+    assert mi.decoder_of(card, mi.picture_sets()) == ""
+    FakeHub.picture_auth.clear()
+    trials = len(FakeLlamaSwap.video)
+    asked = hub.post(f"/v1/install/jobs/{clip}/decoder").json()["job"]
+    assert asked["status"] == "queued" and asked["files"][-1]["role"] == "tae"
+    done = wait_for(hub, clip, "done", "failed")
+    assert done["status"] == "done", done["error"]
+    assert len(FakeHub.picture_auth) == 1 and len(FakeLlamaSwap.video) == trials + 1  # one file; tried with it
+    command = lc.model_view(hub.config.read_text(encoding="utf-8"), "clip")["command"]
+    small = Path(next(f for f in done["files"] if f["role"] == "tae")["at"])
+    assert small.read_bytes() == PICTURES["test/Quick-Decoder"]["small.safetensors"]
+    assert f'--tae "{small.as_posix()}"' in command and "--vae " not in command and "--backend" not in command
+    assert row(clip)["decoder"] == "on"
+    shown = hub.get("/v1/visual/models").json()["videos"][0]
+    assert not shown["vae_cpu"] and shown["since"] >= done["created_at"]
 
 
 def test_a_picture_model_installed_with_its_engine_tried_and_removed(hub, monkeypatch):

@@ -661,8 +661,11 @@ class VisualView(QObject):
                                            clip_of(model.get("clip")))  # the family's own (48.3)  # fmt: skip
                 text = tr("{name} · {width} × {height} · {seconds} с", name=model["name"], width=width,
                           height=height, seconds=self._length)  # fmt: skip
-            # a Mac's chip (M3.1): how long, before it is filmed
-            return tr("{text} — графика чипа снимает его десятки минут", text=text) if self._chip else text
+            if not self._chip:
+                return text
+            # a Mac's chip (M3.1): how long, before it is filmed - (64.8) by what turns its frames
+            return tr("{text} — графика чипа снимает его около получаса", text=text) if model.get("vae_cpu") else tr(
+                "{text} — графика чипа снимает его минуты", text=text)  # fmt: skip
         model, width, height, why = self._plan()
         if model is None:
             return why
@@ -1024,9 +1027,12 @@ class VisualView(QObject):
 
     def video_times(self, model: str, limit: int = 3) -> list[tuple[float, int]]:
         """The latest videos filmed here by this model, each (how long it took, its frames): what its frame costs on
-        this computer. (64.5) Another model's say nothing of it: one films ten times faster than another."""
+        this computer. (64.5) Another model's say nothing of it: one films ten times faster than another. (64.8) Nor do
+        its own from before it got the small decoder (`since`)."""
+        since = next((m.get("since") or "" for m in self._videos if m["model_id"] == model), "")
         done = [j for j in self._recent if j.get("kind") == "video" and j["status"] == "done"
-                and j.get("model_id") == model and j.get("seconds") and j.get("frames")]  # fmt: skip
+                and j.get("model_id") == model and j.get("seconds") and j.get("frames")
+                and (j.get("created_at") or "") >= since]  # fmt: skip
         return [(float(j["seconds"]), int(j["frames"])) for j in done[:limit]]
 
     def _picture(self, blob: str) -> bytes:

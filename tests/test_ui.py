@@ -13241,7 +13241,10 @@ def test_a_macs_studio_films_a_short_small_clip(qapp):
         view.setQuality("quality")
         view.setLength("3")
         assert view.length == "2"
-        assert view.modelText == "Wan2.2 TI2V 5B Turbo · 832 × 480 · 2 с — графика чипа снимает его десятки минут"
+        said = "Wan2.2 TI2V 5B Turbo · 832 × 480 · 2 с — графика чипа снимает его "
+        assert view.modelText == said + "минуты"  # (64.8) with the small decoder; without it - the processor's time
+        view._videos[0]["vae_cpu"] = True
+        assert view.modelText == said + "около получаса"
         view.draw()
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         asked = client.visual_calls[-1][1]
@@ -13252,6 +13255,47 @@ def test_a_macs_studio_films_a_short_small_clip(qapp):
         wait_until(lambda: view.queue and view.queue[0]["words"] == tr(GIVEN_WORDS))
         for _ in range(10):
             QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_macs_film_is_eight_seconds_at_most(qapp):
+    """64.8: on a Mac's chip the Director's form offers a film of 6 or 8 s - four scenes of 2 s at most -, says why
+    under the length, and a scene no longer than 2 s; a film written elsewhere and longer opens at 8 s. On a graphics
+    card - as it was."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        wan = {"model_id": "wan", "name": "Wan", "tier": "video", "size": 832, "steps": 4, "cfg": 1.0,
+               "modes": ["text", "picture"]}  # fmt: skip
+        client.visual_models = lambda: {"models": [], "default": "", "videos": [wan]}
+        films = app.film_view
+        assert [x["id"] for x in films.lengths] == ["15", "30", "60"] and films.length == "15"
+        assert films.lengthNote == "" and [x["id"] for x in films.sceneLengths] == ["2", "3", "4", "5"]
+        client.status = lambda: {**STATUS, "gpu": {**STATUS["gpu"], "name": "Apple M1 Pro", "unified": True}}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("unified"))
+        assert [x["id"] for x in films.lengths] == ["6", "8"] and films.length == "8"
+        assert [x["id"] for x in films.sceneLengths] == ["2"]
+        films.setLength("60")
+        assert films.length == "8"
+        films.setLength("6")
+        assert films.length == "6"
+        films._open({"id": "f1", "idea": "Лиса", "seconds": 30, "scenes": [], "status": "draft"})
+        assert films.length == "8"
+        app.visual_view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and app.visual_view.loaded and films.available)
+        films.setKind("director")
+        quick.window.grabWindow()
+        note = item_named(quick.window.findChild(QObject, "studioView"), "filmLengthNote")
+        assert note.property("visible") and "четырёх сцен по 2 секунды" in note.property("text")
         assert quick.warnings == []
     finally:
         quick.close()
@@ -17617,6 +17661,12 @@ def test_a_models_file_shown_in_explorer(app, tmp_path, monkeypatch):
     assert [(a["id"], a["label"]) for a in silent[0]["actions"]] == [
         ("sound", "Добавить звук"), ("show", show), ("remove", "Удалить")]  # fmt: skip
     assert [a["id"] for a in silent[1]["actions"]] == ["show", "remove"]
+    # (64.8) a Mac's video model without the small decoder: the button, and what it gives - in its row
+    slow = job_rows([{**picture, "decoder": "add"}, {**picture, "id": "p2", "decoder": "on"}])
+    assert [(a["id"], a["label"]) for a in slow[0]["actions"]] == [
+        ("decoder", "Снимать быстрее"), ("show", show), ("remove", "Удалить")]  # fmt: skip
+    assert "около получаса" in slow[0]["advice"] and slow[1]["advice"] == ""
+    assert [a["id"] for a in slow[1]["actions"]] == ["show", "remove"]
     app.install_view._jobs = [{**base, "status": "done"}]
     app.install_view.act("j1", "show")
     assert started[-1] == shown

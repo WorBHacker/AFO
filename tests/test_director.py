@@ -214,22 +214,59 @@ def _colour(b64: str, x: int = 32) -> tuple[int, int, int]:
     return pixel.red(), pixel.green(), pixel.blue()
 
 
-def test_a_macs_chip_films_no_film(hub):  # noqa: F811
-    """M3.1: a film is many scenes, and a Mac's chip films each for tens of minutes (Wan2.2-TI2V-5B, only to try it) -
-    refused in words: before a storyboard is written, and a film made before is not shot; no scene goes to the
-    engine. A card's: as it was."""
-    from tests.test_visual import CHIP, FakeDrawSwap, _install
+def test_a_macs_chip_films_a_short_film_by_the_small_decoder(hub):  # noqa: F811
+    """64.8: a Mac's chip films a scene of 2 s in minutes when its video model has the small decoder - and for half an
+    hour with a VAE on the processor (M3.1): a film by such a model is refused in words, before its storyboard and
+    before its shooting. With the decoder - four scenes of 2 s at most: a longer film, asked for or written before, is
+    refused in words; the director is told so many scenes and so long, asked again when it wrote more, its longer scene
+    cut; a scene's length set by hand keeps within. A card's film: as it was."""
+    from tests.test_visual import CHIP, CLIP_PLAN, FakeDrawSwap, _install
 
-    _install(hub, "film", LTX)
+    def say(**fields):
+        return hub.post("/v1/films", json={"idea": "Ролик о лампе", "sound": False, "checks": False, **fields})
+
+    slow = {**CLIP_PLAN, "build": "metal", "flags": [*CLIP_PLAN["flags"], "--backend", "vae=cpu"]}
+    _install(hub, "slow", slow)
     hub.app.state.installer.machine = lambda: CHIP
-    refused = hub.post("/v1/films", json={"idea": "Ролик о лампе", "seconds": 15})
-    assert refused.status_code == 409 and refused.json()["detail"].startswith("фильм на Mac — нет"), refused.text
-    film_id = _film_of(hub, SCENES)
-    shot = hub.post(f"/v1/films/{film_id}/shoot")
-    assert shot.status_code == 409 and shot.json()["detail"].startswith("фильм на Mac — нет"), shot.text
+    refused = say(seconds=8)
+    assert refused.status_code == 409 and "быстрым декодером" in refused.json()["detail"], refused.text
+    short = [{"mode": "text", "words": f"Кадр {k}", "prompt": f"shot {k}", "frames": 49} for k in range(1, 5)]
+    shot = hub.post(f"/v1/films/{_film_of(hub, short)}/shoot")
+    assert shot.status_code == 409 and "быстрым декодером" in shot.json()["detail"], shot.text
     assert not FakeDrawSwap.video
+
+    _install(hub, "quick", {**CLIP_PLAN, "build": "metal", "set": "quick"})  # «Авто» films by this one
+    assert say(seconds=8, model="slow").status_code == 409
+    long = say(seconds=15)
+    assert long.status_code == 422 and "до 8 с: до 4 сцен по 2 с" in long.json()["detail"], long.text
+    for scenes in (SCENES, [*short, short[0]]):  # its scenes too long; one too many
+        shot = hub.post(f"/v1/films/{_film_of(hub, scenes)}/shoot")
+        assert shot.status_code == 422 and "до 8 с" in shot.json()["detail"], shot.text
+    assert not FakeDrawSwap.video
+
+    film_id = say(seconds=8).json()["film"]["id"]
+    assert hub.patch(f"/v1/films/{film_id}", json={"seconds": 30}).status_code == 422
+    board = [{"mode": "text", "seconds": 3, "words": f"Кадр {k}", "prompt": f"shot {k}"} for k in range(5)]
+    cloud = SeeingCloud([json.dumps({"scenes": some}, ensure_ascii=False) for some in (board, board[:4])])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        found = hub.portal.call(hub.app.state.director.write, film_id)
+        told = cloud.asked[0]["messages"][0]["content"]
+        assert "1 to 2 seconds long" in told and "At most 4 scenes." in told
+        assert len(cloud.asked) == 2 and [s["frames"] for s in found["scenes"]] == [49] * 4, found["error"]
+        assert found["chosen"]["video"]["model"] == "quick"
+    finally:
+        cloud.close()
+    assert hub.put(f"/v1/films/{film_id}/scenes/2", json={"seconds": 5}).json()["film"]["scenes"][1]["frames"] == 49
+    assert hub.post(f"/v1/films/{film_id}/shoot").status_code == 200
+    _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert {v["video_frames"] for v in FakeDrawSwap.video} == {49}
+
     hub.app.state.installer.machine = lambda: {"build": "cuda12", "pictures": "main", "quality": False}
-    assert hub.post("/v1/films", json={"idea": "Ролик о лампе", "seconds": 15}).status_code == 200
+    assert say(seconds=15).status_code == 200
+    plain = director.question("Ролик о лампе", 15, "wide", ["text"], False)[0]
+    assert "1 to 5 seconds long; together they are the length asked for.\n" in plain and "At most" not in plain
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")

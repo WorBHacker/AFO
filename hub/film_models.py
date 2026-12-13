@@ -27,6 +27,7 @@ from common.picture_sizes import can_film, clip_of
 
 from . import audio_cpp, hearing
 from .model_install import PICTURE_MAIN, picture_sets, variant_fit
+from .visual import installed
 
 PARTS = ("video", "voice", "music", "effects")
 MARKS = 3  # a model's mean mark is known by so many marked takes at least
@@ -87,13 +88,14 @@ def history(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     """What this computer knows of its video models: model -> {pace - seconds of work for a second of film a million
     pixels large, the median of its last LATEST videos (a trial's are small, a film's are not: a frame's cost goes by
     its pixels); mark - the mean of the director's marks of the takes it filmed, when there are MARKS of them}; None -
-    not known."""
+    not known. (64.8) The videos a model filmed before it got the small decoder say nothing of its speed now."""
     paces: dict[str, list[float]] = {}
-    for row in conn.execute("SELECT model_id, seconds, frames, fps, width, height FROM visual_jobs WHERE "
+    since = {m["model_id"]: m["since"] for m in installed(conn, "video")}
+    for row in conn.execute("SELECT model_id, seconds, frames, fps, width, height, created_at FROM visual_jobs WHERE "
                             "kind = 'video' AND status = 'done' AND enhance = '' AND seconds > 0 AND frames > 1 "
                             "AND fps > 0 ORDER BY created_at DESC, rowid DESC"):  # fmt: skip
         mine = paces.setdefault(row["model_id"], [])
-        if len(mine) < LATEST:
+        if len(mine) < LATEST and row["created_at"] >= since.get(row["model_id"], ""):
             mine.append(row["seconds"] / ((row["frames"] - 1) / row["fps"]) / (row["width"] * row["height"] / 1e6))
     takes: dict[str, float] = {}  # a take's job -> its mark
     for (kept,) in conn.execute("SELECT takes FROM film_scenes WHERE takes != ''"):
@@ -149,12 +151,14 @@ def videos(models: list[dict[str, Any]], found: dict[str, Any], known: dict[str,
     """The video models a film (`found`) may be filmed by, the best first by the hub's rule: {id, name, sound, rate,
     mark, stands - its mark, or the one its family begins with (`measured`), knows - what is said of it to the
     director}. Left out: one that does not film as the film begins - from its photo, or by words -, one that does not
-    fit this computer (`fits`), and, of a film with sound nothing here would make (`made_sound`), one that films
-    without it - each while another is left. The rule: the marks of its scenes, then, of a film with sound, its own
+    fit this computer (`fits`), one whose frames a VAE turns on the processor (64.8: a Mac's, half an hour a scene),
+    and, of a film with sound nothing here would make (`made_sound`), one that films without it - each while another is
+    left. The rule: the marks of its scenes, then, of a film with sound, its own
     sound, then its speed here. `about` - the catalog's words on its family."""
     photo = bool(found["photo"])
     able = [m for m in models if can_film(m["modes"], photo)]
     able = _only(able, lambda m: fits(m["model_id"]))
+    able = _only(able, lambda m: not m.get("vae_cpu"))
     able = _only(able, lambda m: ("picture" if photo else "text") in m["modes"])
     if found["sound"] and not made_sound:
         able = _only(able, lambda m: bool(m.get("sound")))

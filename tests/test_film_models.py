@@ -53,6 +53,24 @@ def test_what_a_models_videos_here_tell_of_it(tmp_path):
     db.close()
 
 
+def test_videos_filmed_before_the_small_decoder_say_nothing_of_the_speed_now(hub):  # noqa: F811
+    """64.8: a Mac's video model that got the small decoder films ten times faster: half an hour a clip of before is no
+    measure of it - the film's promised time is told by the videos filmed since, and by none while there are none."""
+    db = hub.app.state.db
+    _install(hub, "wan", {**FIRST, "since": "2026-12-13T10:00:00.000Z"})
+
+    def fill(job, seconds, at):
+        db.call(lambda conn: conn.execute(
+            "INSERT INTO visual_jobs (id, kind, prompt, model_id, width, height, seed, frames, fps, seconds, status, "
+            "created_at) VALUES (?, 'video', 'x', 'wan', 1000, 1000, 7, 49, 24, ?, 'done', ?)",
+            (job, seconds, at)))  # fmt: skip
+
+    fill("a1", 2100, "2026-12-09T08:00:00.000Z")
+    assert db.call(film_models.history)["wan"]["pace"] is None
+    fill("a2", 200, "2026-12-13T11:00:00.000Z")
+    assert db.call(film_models.history)["wan"]["pace"] == 100.0
+
+
 def test_the_hub_leaves_out_what_cannot_film_this_and_lists_the_best_first():
     """A model that only goes on from a picture is not offered a film without one, one that does not fit the computer
     is not offered, of a film with sound nothing would make - one without its own is not; each while another is left.
@@ -67,6 +85,8 @@ def test_the_hub_leaves_out_what_cannot_film_this_and_lists_the_best_first():
     assert listed(models, {"sound": True}, made_sound=False) == ["c"]
     assert listed(models, {}, fits=lambda model: model != "c") == ["b"]
     assert listed(models, {}, fits=lambda model: False) == ["b", "c"]  # none fits: a slow film is better than none
+    slow = [m | {"vae_cpu": m["model_id"] == "b"} for m in models]  # (64.8) a Mac's, its frames on the processor
+    assert listed(slow, {}) == ["c"] and listed(slow[:2], {}) == ["b"]
     rates = {"b": {"pace": 150.0, "mark": None}, "c": {"pace": 50.0, "mark": None}}
     assert listed(models, {}, rates) == ["c", "b"]
     assert listed(models, {}, {**rates, "b": {"pace": 150.0, "mark": 8.5}}) == ["b", "c"]

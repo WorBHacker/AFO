@@ -1133,6 +1133,7 @@ Item {
                         value: Films.length
                         onPicked: (id) => Films.setLength(id)
                     }
+                    Note { objectName: "filmLengthNote"; visible: text !== ""; text: Films.lengthNote; color: Theme.p.faint }
                 }
                 Named {
                     Label { text: qsTr("Форма кадра") }  // as the hand form's (Д4.1б): «Кадр» there is a way to film

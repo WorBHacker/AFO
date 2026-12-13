@@ -128,8 +128,8 @@ models:
     assert mac["gpu"]["title"] == "Графика чипа" and mac["gpu"]["ok"] is None  # a build for the processor alone
     if sys.platform == "darwin":  # M3.1: pictures on the chip, no word of a card or of the cloud
         assert mac["pictures"]["text"] == ("Apple M1 Pro: картинки на графике чипа, в общей памяти — моделям до 11,5 "
-                                           "ГБ; видео — только попробовать, одной моделью Wan2.2-TI2V-5B: десятки "
-                                           "минут на короткий ролик")  # fmt: skip
+                                           "ГБ; видео — одной моделью, Wan2.2-TI2V-5B: минуты на ролик в 2 "
+                                           "секунды")  # fmt: skip
     (server.parent / "libggml-metal.0.dylib").write_bytes(b"\xcf\xfa\xed\xfe")  # M2.3: a Mac's build, with Metal
     metal = {line["id"]: line for line in asyncio.run(diagnostics.check(state))}["gpu"]
     assert (metal["ok"], metal["advice"]) == (True, "")

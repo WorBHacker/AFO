@@ -380,11 +380,11 @@ CARD_WORDS = N_("не хватило памяти видеокарты — за�
 if MAC:  # a Mac's chip (M3.1): its graphics computes in the memory the programs share
     CARD_WORDS = N_("не хватило памяти графике чипа — закройте программы, которые занимают память, или снимите ролик "
                     "короче или меньше")  # fmt: skip
-# a Mac's chip (M3.1) films Wan2.2-TI2V-5B only to try it - tens of minutes for a short clip: this long at most, and
-# no «Качественнее» (HD's 1280×704 - hours)
+# a Mac's chip (M3.1) films Wan2.2-TI2V-5B alone - minutes for a short clip with the small decoder (64.8), tens of
+# them with the VAE on the processor: this long at most, and no «Качественнее» (HD's 1280×704 - hours)
 MAC_VIDEO_S = 2.0
 MAC_HD_WORDS = N_("на Mac — без «Качественнее»: графика чипа снимала бы такой ролик часами")
-MAC_LONG_WORDS = N_("на Mac — ролик до {seconds} с: графика чипа снимает его десятки минут")
+MAC_LONG_WORDS = N_("на Mac — ролик до {seconds} с: длиннее графика чипа снимала бы слишком долго")
 
 
 def short_of_card(log: str) -> bool:
@@ -394,6 +394,7 @@ def short_of_card(log: str) -> bool:
 
 
 SOUND_ROLE = "audio-vae"  # the file a model films sound with (52.3): LTX's audio VAE, sd-server's flag of that name
+DECODER_ROLE = "tae"  # (64.8) the small decoder a Mac's video model turns its frames by: sd-server's flag of that name
 WEBM = b"\x1a\x45\xdf\xa3"  # how the engine's clip with sound begins: Matroska's header
 SOUND_SUFFIX, POSTER_SUFFIX = ".webm", ".jpg"
 SOUND_WORDS = 600  # the longest «what is heard»
@@ -657,10 +658,11 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
     (--high-noise-steps, 0 - sd.cpp splits `steps` at --moe-boundary), flow_shift, clip - a video family's own (48.3;
     one installed before - TI2V-5B's), modes - how it films (48.5; one installed before - by words), sound - whether
     it films with sound (52.3): its audio VAE is among its files, vae_cpu - its VAE on the processor (M3.4: a Mac's
-    chip, `--backend vae=cpu`), made - the steps and the guidance it is made for (63.4в): those its install's flags
-    say, and only those - `steps` and `cfg` are what the engine is asked when the flags say none, not the model's
-    own, set - its family in the catalog, asks - (64.0) the words a film's scene is described to it in: {shown,
-    told} (`film_prompts.asks`)}."""
+    chip, `--backend vae=cpu`), since - (64.8) when it got the small decoder after its install, '' - never: what its
+    videos took before is another model's speed, made - the steps and the guidance it is made for (63.4в): those its
+    install's flags say, and only those - `steps` and `cfg` are what the engine is asked when the flags say none, not
+    the model's own, set - its family in the catalog, asks - (64.0) the words a film's scene is described to it in:
+    {shown, told} (`film_prompts.asks`)}."""
     out = []
     for row in conn.execute("SELECT model_id, name, plan, files FROM model_installs WHERE status = 'done' "
                             "ORDER BY name"):  # fmt: skip
@@ -679,7 +681,8 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
                     "flow_shift": _flag(flags, "--flow-shift", 0.0), "clip": clip_of(plan.get("clip")),
                     "modes": [m for m in plan.get("modes") or ["text"] if m in VIDEO_MODES],
                     "sound": any(f.get("role") == SOUND_ROLE for f in json.loads(row["files"] or "[]")),
-                    "vae_cpu": "vae=cpu" in _text_flag(flags, "--backend", "").split(",")})  # fmt: skip
+                    "vae_cpu": "vae=cpu" in _text_flag(flags, "--backend", "").split(","),
+                    "since": plan.get("since") or ""})  # fmt: skip
     return out
 
 
