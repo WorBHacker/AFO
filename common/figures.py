@@ -1,7 +1,7 @@
 """(64.11; DirectorIssues, problem 283) Figures written out as they are said, in nine languages; Russian has its own,
-with its cases (common/spoken.py). The narrator's voices misread them in every language - «15 % Rabatt» came as «Fifteen
-Prozent», «Ouvert de 8h00» as «ouvert de haut», «9月5日» as another day (the stand, 2026-12-13: three models of voice,
-two voices each).
+with its cases (common/spoken.py), twenty more are in common/counting.py. The narrator's voices misread them in every
+language - «15 % Rabatt» came as «Fifteen Prozent», «Ouvert de 8h00» as «ouvert de haut», «9月5日» as another day (the
+stand, 2026-12-13: three models of voice, two voices each).
 
 What is known here: whole numbers under a million, hours, shares, prices by their sign, fractions, days of a month,
 phone numbers, «8:00-21:30» and «8-10 people». What is not - figures grown into a word (3D, A4), a number whose word
@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+
+from . import counting
 
 _row = str.split  # words of numbers in their order, written in a row
 _EN = _row(
@@ -152,6 +154,7 @@ def _ko(n: int) -> str:
 
 NUMBER: dict[str, Callable[[int], str]] = {"en": _en, "de": _de, "fr": _fr, "es": _es, "pt": _pt, "it": _it, "zh": _zh,
                                            "ja": _ja, "ko": _ko}  # fmt: skip
+KNOWN = frozenset({"ru", *NUMBER, *counting.NUMBER})  # the languages whose figures are written out for the voice
 POINT = {"en": ".", "zh": ".", "ja": ".", "ko": "."}  # what begins a fraction, a comma elsewhere; the other - thousands
 FRACTION = {"en": " point ", "de": " Komma ", "fr": " virgule ", "es": " coma ", "pt": " vírgula ", "it": " virgola ",
             "zh": "点", "ja": "点", "ko": " 점 "}  # fmt: skip
@@ -159,15 +162,15 @@ SHARE = {"en": "{} percent", "de": "{} Prozent", "fr": "{} pour cent", "es": "{}
          "it": "{} per cento", "zh": "百分之{}", "ja": "{}パーセント", "ko": "{} 퍼센트"}  # fmt: skip
 # a sign of money -> its words: of one and of many; what stands before the hundredths
 MONEY: dict[str, dict[str, tuple[str, str]]] = {
-    "en": {"$": ("dollar", "dollars"), "€": ("euro", "euros"), "£": ("pound", "pounds")},
-    "de": {"$": ("Dollar", "Dollar"), "€": ("Euro", "Euro"), "£": ("Pfund", "Pfund")},
-    "fr": {"$": ("dollar", "dollars"), "€": ("euro", "euros"), "£": ("livre", "livres")},
-    "es": {"$": ("dólar", "dólares"), "€": ("euro", "euros"), "£": ("libra", "libras")},
-    "pt": {"R$": ("real", "reais"), "$": ("dólar", "dólares"), "€": ("euro", "euros")},
-    "it": {"$": ("dollaro", "dollari"), "€": ("euro", "euro"), "£": ("sterlina", "sterline")},
-    "zh": {"¥": ("元", "元"), "$": ("美元", "美元"), "€": ("欧元", "欧元")},
-    "ja": {"¥": ("円", "円"), "$": ("ドル", "ドル"), "€": ("ユーロ", "ユーロ")},
-    "ko": {"₩": ("원", "원"), "$": ("달러", "달러"), "€": ("유로", "유로")},
+    "en": {"$": ("dollar", "dollars"), "€": ("euro", "euros"), "£": ("pound", "pounds"), "₽": ("rouble", "roubles")},
+    "de": {"$": ("Dollar", "Dollar"), "€": ("Euro", "Euro"), "£": ("Pfund", "Pfund"), "₽": ("Rubel", "Rubel")},
+    "fr": {"$": ("dollar", "dollars"), "€": ("euro", "euros"), "£": ("livre", "livres"), "₽": ("rouble", "roubles")},
+    "es": {"$": ("dólar", "dólares"), "€": ("euro", "euros"), "£": ("libra", "libras"), "₽": ("rublo", "rublos")},
+    "pt": {"R$": ("real", "reais"), "$": ("dólar", "dólares"), "€": ("euro", "euros"), "₽": ("rublo", "rublos")},
+    "it": {"$": ("dollaro", "dollari"), "€": ("euro", "euro"), "£": ("sterlina", "sterline"), "₽": ("rublo", "rubli")},
+    "zh": {"¥": ("元", "元"), "$": ("美元", "美元"), "€": ("欧元", "欧元"), "₽": ("卢布", "卢布")},
+    "ja": {"¥": ("円", "円"), "$": ("ドル", "ドル"), "€": ("ユーロ", "ユーロ"), "₽": ("ルーブル", "ルーブル")},
+    "ko": {"₩": ("원", "원"), "$": ("달러", "달러"), "€": ("유로", "유로"), "₽": ("루블", "루블")},
 }
 HUNDREDTHS = {"en": " and {} cents", "de": " {}", "fr": " {}", "es": " con {}", "pt": " e {}", "it": " e {}"}
 # the word of one changes with what is counted («una taza», «ein Tee»): such a number before a word stays in figures
@@ -254,12 +257,16 @@ _SIGNS_END = r"(?![0-9A-Za-z/]|[.,:-]\d)"
 
 
 def said(text: str, language: str, numbers: list[str] | None = None) -> str:
-    """A line with its figures written out as they are said in this language - one of NUMBER; another's line stays as it
-    is. `numbers` - where to put the numbers' own words, in their order: what a reading of the line must have."""
+    """A line with its figures written out as they are said in this language - one of KNOWN but Russian; another's line
+    stays as it is. `numbers` - where to put the numbers' own words, in their order: what a reading of the line must
+    have."""
+    if language in counting.NUMBER:
+        return counting.said(text, language, numbers)
     if language not in NUMBER or not re.search(r"\d", text):
         return text
     number, signs = NUMBER[language], language in ("zh", "ja", "ko")
     edge, end = (_SIGNS_EDGE, _SIGNS_END) if signs else (_EDGE, _END)
+    most = 10**8 if signs else 10**6  # «1,900,000원»
     found: dict[str, str] = {}  # a mark in the text -> the words that stand there, so that none is looked at twice
     order: dict[str, list[str]] = {}
 
@@ -305,7 +312,7 @@ def said(text: str, language: str, numbers: list[str] | None = None) -> str:
 
     def plain(whole: str, rest: str | None) -> tuple[str, list[str]]:
         value, after = parts(whole, rest)
-        if value >= 1000000 or (whole[0] == "0" and len(whole) > 1):
+        if value >= most or (whole[0] == "0" and len(whole) > 1):
             return "", []
         if not after:
             return number(value), [number(value)]
@@ -318,7 +325,7 @@ def said(text: str, language: str, numbers: list[str] | None = None) -> str:
         if sign not in MONEY[language] or (whole[0] == "0" and len(whole) > 1):
             return match.group()
         value, after = parts(whole, rest)
-        if value >= 1000000:
+        if value >= most:
             return match.group()
         one, many = MONEY[language][sign]
         cents = int(after.ljust(2, "0")) if after else 0
@@ -374,7 +381,7 @@ def said(text: str, language: str, numbers: list[str] | None = None) -> str:
         text = re.sub(rf"{edge}(1)(?:er)?(?=\s+(?:{_MOIS})\b)", day, text)
     elif language == "ko":  # the sixth month and the tenth have words of their own
         text = re.sub(edge + r"(6|10)(?=월)", lambda m: keep(*(("유",) * 2 if m[1] == "6" else ("시",) * 2)), text)
-    money = r"R\$|[$€£¥￥₩]"
+    money = r"R\$|[$€£¥￥₩₽]"
     named = figures.replace("(", "(?P<whole>", 1).replace(r"(\d{1,2})", r"(?P<rest>\d{1,2})")
     # a price has its sign before its figures or after them: one of the two, whichever is there
     before = rf"(?P<sign>{money})\s?{named}(?P<after>)(?![\w]|[.,]\d)"

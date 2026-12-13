@@ -51,6 +51,7 @@ import base64
 import contextlib
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -212,7 +213,8 @@ def says_question(idea: str, lines: list[tuple[str, int]], language: str,
     prompt = (f"<idea>\n{idea}\n</idea>\n<lines>\n{listed}\n</lines>\n"
               f"Write the {len(lines)} lines in {tongue}. Answer with the JSON only.")  # fmt: skip
     numbers = FIGURES[figures].format(tongue=tongue, count="")  # as long as they are in the line before
-    again = f"{form} - {len(lines)} lines in {tongue}, every number the same, in {'figures' if figures else 'words'}"
+    again = (f"{form} - {len(lines)} lines in {tongue}, every number the same, in {'figures' if figures else 'words'}, "
+             "the other words as few as a line can do with: there is no time in the film for more")  # fmt: skip
     return SAYS_SYSTEM.format(tongue=tongue, figures=numbers, form=form), prompt, again
 
 
@@ -235,11 +237,13 @@ def says_room(lines: list[str], language: str, *, letters: float, figures: bool)
             for own, takes, share in zip(numbers, said, words, strict=True)]  # fmt: skip
 
 
-def says_reader(lines: list[str], language: str, figures: bool = True) -> Callable[[str], dict[str, Any] | None]:
+def says_reader(lines: list[str], language: str, figures: bool = True, room: float = 0,
+                kept: list[list[str]] | None = None) -> Callable[[str], dict[str, Any] | None]:  # fmt: skip
     """(64.11) What reads them: {lines} - as many as the `lines` asked to be put. None - asked again: no JSON, not so
     many lines, an empty one, they are in other letters than the language's, or a line has other figures than it had;
-    the first time only - figures where words were asked for (`figures` false)."""
-    tries = [0]
+    the first time only - figures where words were asked for (`figures` false), (64.11б) and lines that are TOO_LONG
+    for the film's `room`, as they are said: they wait in `kept`, and of the two answers the shorter is taken."""
+    tries, kept = [0], [] if kept is None else kept
 
     def numbers(line: str) -> set[int]:
         return {int(n) for n in re.findall(r"\d+", line)} - {0, 1}  # «8:00» may be «8 Uhr», «a cup» - «1杯»
@@ -250,7 +254,10 @@ def says_reader(lines: list[str], language: str, figures: bool = True) -> Callab
             return True
         return [int(n) for n in re.findall(r"\d", was)] == [int(n) for n in re.findall(r"\d", now)]  # «1 900» - «1,900»
 
-    def read(answer: str) -> dict[str, Any] | None:
+    def long(found: list[str]) -> int:
+        return sum(len(spoken.in_words(line, language)) for line in found)
+
+    def taken(answer: str) -> list[str] | None:
         start, end = answer.find("{"), answer.rfind("}")
         try:
             data = json.loads(answer[start : end + 1]) if 0 <= start < end else None
@@ -262,12 +269,18 @@ def says_reader(lines: list[str], language: str, figures: bool = True) -> Callab
         found = [" ".join(str(line).split())[: TEXT_CHARS["say"]] for line in said]
         if not all(found) or not tongues.may_be(" ".join(found), language):
             return None
-        tries[0] += 1
         if not figures and tries[0] == 1 and any(map(numbers, found)):
             return None
-        if not all(same(was, now) for was, now in zip(lines, found, strict=True)):
+        return found if all(same(was, now) for was, now in zip(lines, found, strict=True)) else None
+
+    def read(answer: str) -> dict[str, Any] | None:
+        tries[0] += 1
+        found = taken(answer)
+        if found and room and tries[0] == 1 and long(found) > room * TOO_LONG:
+            kept.append(found)
             return None
-        return {"lines": found}
+        both = [*kept, *([found] if found else [])]
+        return {"lines": min(both, key=long)} if both else None
 
     return read
 
@@ -296,6 +309,8 @@ MUSIC_BYTES = 200 << 20
 SAY_GAP_S = (0.15, 0.25)  # a line begins this long after its scene does, and this long after the line before ends
 SAY_EARLY_S = 1.5  # (64.9) a line the film would cut begins before its scene - this long at most
 SAY_CUT_S = 0.05  # the narrator going on past the film's end for longer loses a word
+TOO_LONG = 1.2  # (64.11б) lines so many times longer, put into another language, than their film has room for
+SAY_PAUSE_S = 0.25  # (64.11б) ...the pauses inside such a line: «En kop — 190» had half a second of silence in it
 HURRY = (1.03, 1.06, 1.09, 1.12)  # (64.11) ...all the lines are read so much faster then: the least that is enough
 SAY_OVER_S = 0.3  # (63.2г) a speaking scene's line this much longer than the scene is said: the lips stop before it
 # (53.13) a scene's made sound that is not right is made again, by the next seed: so many takes at most. (64.2) With
@@ -396,8 +411,9 @@ def line_key(voice: str, text: str, take: int, tempo: float, model: str, tone: s
 
 def in_figures(model: str, tongue: str) -> bool:
     """(64.11) Whether the director writes the numbers of a line in figures: they are put into words for the voice
-    (`spoken.in_words`), or it reads them itself - the years of a Russian line. Else it writes the words."""
-    return tongue in numerals.NUMBER or tongue in audio_cpp.MODELS.get(model, {}).get("figures", ())
+    (`spoken.in_words`) - of a Russian line all but the years, so it has to read figures itself. Else it writes the
+    words."""
+    return tongue in numerals.KNOWN - {"ru"} or tongue in audio_cpp.MODELS.get(model, {}).get("figures", ())
 
 
 def narrated(found: dict[str, Any], model: str) -> float:
@@ -977,13 +993,13 @@ def undescribed(tells: dict[str, Any]) -> str:
               error=tells["why"])  # fmt: skip
 
 
-def laid(starts: list[float], longs: list[float], seconds: float,
-         fixed: set[int] | None = None) -> tuple[list[float], float]:  # fmt: skip
+def laid(starts: list[float], longs: list[float], seconds: float, fixed: set[int] | None = None,
+         early: float = SAY_EARLY_S) -> tuple[list[float], float]:  # fmt: skip
     """When each of the narrator's lines begins in a film of `seconds`, and how far the last goes past its end: each
     with its scene (`starts`), or once the line before has ended. (64.9, the live film) The last line began with its
     scene and was cut with the film, while there was silence between the ones before it: lines that do not fit are
-    said earlier now, SAY_EARLY_S before their scenes at most - but not those of `fixed`, a mouth in the frame moves
-    to them."""
+    said earlier now, `early` seconds before their scenes at most - but not those of `fixed`, a mouth in the frame
+    moves to them."""
     begins: list[float] = []
     for k, at in enumerate(starts):
         begins.append(max(at + SAY_GAP_S[0], begins[-1] + longs[k - 1] + SAY_GAP_S[1] if begins else 0.0))
@@ -992,7 +1008,7 @@ def laid(starts: list[float], longs: list[float], seconds: float,
         late = begins[k] + longs[k] - end
         if late <= 0 or k in (fixed or ()):
             break
-        begins[k] -= min(late, max(0.0, begins[k] - max(starts[k] - SAY_EARLY_S, SAY_GAP_S[0])))
+        begins[k] -= min(late, max(0.0, begins[k] - max(starts[k] - early, SAY_GAP_S[0])))
         end = begins[k] - SAY_GAP_S[1]
     for k in range(1, len(starts)):  # one that could not give way: the next goes after it all the same
         begins[k] = max(begins[k], begins[k - 1] + longs[k - 1] + SAY_GAP_S[1])
@@ -1473,8 +1489,8 @@ class Director:
         own = [says_of(found, s).get("") or s["say"] for s in lines]
         # the whole film: a line may begin before its scene (64.9); the rest is each line's breath and its edges
         read_in = sum(s["frames"] - 1 for s in found["scenes"]) / fps - SAY_BREATH_S * len(lines)
-        most = says_room(own, reads, letters=SAY_CPS * narrated(now, voice) * spoken.rate(reads) * read_in,
-                         figures=in_figures(voice, reads))  # fmt: skip
+        room, kept = SAY_CPS * narrated(now, voice) * spoken.rate(reads) * read_in, []
+        most = says_room(own, reads, letters=room, figures=in_figures(voice, reads))
         system, prompt, form = says_question(found["idea"], list(zip(own, most, strict=True)), into,
                                              in_figures(voice, reads))  # fmt: skip
         # (М4) a model on this computer thinks over a few lines for minutes, or without an end
@@ -1487,12 +1503,16 @@ class Director:
             got, error = None, ""
             try:
                 got = await self._judge.complete(
-                    chosen, system, prompt, says_reader(own, into, in_figures(voice, reads)), conversation_id=None,
+                    chosen, system, prompt, says_reader(own, into, in_figures(voice, reads), room, kept),
+                    conversation_id=None,
                     meta={"purpose": "director", "film_id": film_id, "choice": "language"}, form=form,
                     timeout_s=WRITE_TIMEOUT_S, cancel=stop, **shorter)  # fmt: skip
             except JudgeError as exc:
-                error = "" if stop.is_set() else tr("реплики не переведены: {error}", error=exc)
                 got = {"tokens": exc.tokens, "cost_usd": exc.cost_usd}
+                if kept and not stop.is_set():  # it was asked for shorter lines only
+                    got["lines"] = kept[0]
+                elif not stop.is_set():
+                    error = tr("реплики не переведены: {error}", error=exc)
             finally:
                 self._stops.pop(film_id, None)
                 self._putting.discard(film_id)
@@ -2885,11 +2905,11 @@ class Director:
         return made or self.media / f"{datetime.now(UTC):%Y-%m}" / name
 
     async def _hurried(self, film_id: str, voice: Path, tempo: float) -> Path:
-        """(64.11) A line's reading `tempo` times as fast, in a file of its own: the reading itself is kept - a film
-        made longer has it at its own pace again."""
-        path = self._piece(film_id, "say", voice.name, tempo)
+        """(64.11) A line's reading `tempo` times as fast and (64.11б) with no pause longer than SAY_PAUSE_S between its
+        words, in a file of its own: the reading itself is kept - a film made longer has it at its own pace again."""
+        path = self._piece(film_id, "say", voice.name, tempo, SAY_PAUSE_S)
         if not await asyncio.to_thread(path.is_file):
-            await self._studio.with_ffmpeg(path, lambda program: ffmpeg.paced(program, voice, path, tempo))
+            await self._studio.with_ffmpeg(path, lambda program: ffmpeg.paced(program, voice, path, tempo, SAY_PAUSE_S))
         return path
 
     async def _pieces(self, found: dict[str, Any], plan: dict[str, Any], stop: asyncio.Event) -> dict[str, Any]:
@@ -2980,14 +3000,15 @@ class Director:
         voices = [path for path, _at in said]
         if over > SAY_CUT_S:
             # (64.11; DirectorIssues, problem 286) the film would cut the last words: «centonovanta rubli» was heard
-            # as «cento». All the lines a little faster, no more than it takes: one pace for the whole film
-            for hurry in HURRY:
-                begins, over = laid([at for _path, at in said], [long / hurry for long in longs], seconds, fixed)
+            # as «cento». All the lines a little faster, no more than it takes: one pace for the whole film. (64.11б)
+            # Not enough - as early as the line before lets them besides: better a price before its scene than none
+            for early, hurry in itertools.product((SAY_EARLY_S, seconds), HURRY):
+                begins, over = laid([at for _path, at in said], [long / hurry for long in longs], seconds, fixed, early)
                 if over <= SAY_CUT_S:
                     break
             voices = [await self._hurried(film_id, path, hurry) for path in voices]
             longs = [await asyncio.to_thread(seconds_of, path) for path in voices]
-            begins, over = laid([at for _path, at in said], longs, seconds, fixed)
+            begins, over = laid([at for _path, at in said], longs, seconds, fixed, early)
         lines = list(zip(voices, begins, strict=True))
         # (63.2з) each line as it is said: when it begins, how long its reading is, its words
         spoken = [(at, long, text) for at, long, (_at, text, _take) in zip(begins, longs, plan["lines"], strict=True)]

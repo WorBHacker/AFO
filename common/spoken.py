@@ -9,7 +9,7 @@ import re
 import unicodedata
 from typing import Any
 
-from . import figures
+from . import counting, figures
 
 # letters of a number's words, about: Russian's, and English's are as long
 ONE, TEEN, TEN, HUNDRED, HUNDREDS, THOUSAND = 5, 12, 9, 3, 8, 6
@@ -40,10 +40,11 @@ def _number(found: re.Match[str]) -> str:
 # (64.11) A sign of these languages is read as long as so many Russian letters: 4-5 Chinese, 6-7 Japanese, 6-9 Korean,
 # 9 Arabic ones a second against 10-16 of Russian's (the stand, 2026-12-13: three voices' models, the quiet around the
 # words taken off). Latin letters are as long as Russian's here, though they go a sixth quicker (RATE)
-LONGER = (("\u4e00-\u9fff", 2.4), ("\u3040-\u30ff", 1.6), ("\uac00-\ud7a3", 1.75), ("\u0600-\u06ff", 1.15))
+LONGER = (("\u4e00-\u9fff", 2.4), ("\u3040-\u30ff", 1.6), ("\uac00-\ud7a3", 1.75), ("\u0600-\u06ff", 1.15),
+          ("\u0e00-\u0e7f", 1.4), ("\u0900-\u097f\u0590-\u05ff", 1.25), ("\u0e80-\u0eff", 1.2))  # fmt: skip
 # ...and so many letters a second a language has, of Russian's
 RATE = {"zh": 0.42, "ja": 0.55, "ko": 0.57, "ar": 0.87, "en": 1.15, "de": 1.15, "es": 1.2, "fr": 1.2, "it": 1.1,
-        "pt": 1.2}  # fmt: skip
+        "pt": 1.2, "th": 0.7, "hi": 0.8, "he": 0.8, "lo": 0.85, "id": 1.1, "ms": 1.1, "no": 1.1, "tl": 1.1}  # fmt: skip
 
 
 def rate(language: str) -> float:
@@ -196,12 +197,20 @@ OTHERWISE: dict[str, tuple[tuple[str, Any], ...]] = {
     "pt": ((r"\bdezanove\b", "dezenove"), (r"\bdezasseis\b", "dezesseis"), (r"\bdezassete\b", "dezessete")),
     "ko": ((r"(?<![가-힣])(십[일이]?|[일이삼사오육칠팔구])(?= ?시)",
             lambda m: figures.HOURS_KO[figures.KO.index(m[1])]),),
+    "ar": (("مائ", "مئ"),),
+    "tl": ((r"\bo(?:ch|ci)o\b", "otso"), (r"\bporcento\b", "porsiyento"), (r"\bsham\b", "siyam")),
+    "vi": ((r"mươi một\b", "mươi mốt"), (r"mươi bốn\b", "mươi tư"), (r"\blẻ\b", "linh"), (r"\bngàn\b", "nghìn")),
 }  # fmt: skip
 
 
 # ...and what is said in a number or not, as one likes: «one hundred (and) ninety», «(ein)hundertneunzig»
 UNSAID = {"en": (r"\band\b",), "de": (r"ein(?=hundert|tausend)",)}
 ENDS = {"zh": 1, "ja": 1, "ko": 2}  # letters of a line's end that are a word or a syllable: the others' - 3
+BEYOND = 3  # ...and so many times as many after its end are words that are not in it
+# (64.11б) a recogniser writes a long number of these languages with a letter or two of its own - «dziewnastie», «kahden
+# kymmeneen yhteen»: this share of a number's letters, in their order, is the number - if no other is nearer
+HEARD = 0.6
+NEARER = 0.012  # ...nearer by so much: a line shorter by a word that was not written down is always a little nearer
 
 
 def in_words(text: str, language: str) -> str:
@@ -214,6 +223,43 @@ def _bare(words: str) -> str:
     return "".join(ch for ch in unicodedata.normalize("NFKD", words.casefold()) if ch.isalpha())
 
 
+def _otherwise(digits: str) -> set[str]:
+    """The numbers one may be misread as, in figures: with one of them another, ten times as many and as few, «fourteen»
+    for «forty», its beginning and its end alone, an hour as any other. '' - not said at all."""
+    n, found = int(digits), {digits + "0", digits[:-1], digits.rstrip("0")}
+    for at, figure in enumerate(digits):
+        found |= {digits[:at] + other + digits[at + 1 :] for other in "0123456789" if other != figure}
+        found.add(digits[:at] + digits[at + 1 : at + 2] + figure + digits[at + 2 :])  # 190 and 109
+    if n < 25:
+        found |= {str(hour) for hour in range(25)}
+    if 13 <= n <= 19:
+        found.add(str((n - 10) * 10))
+    elif n < 10:
+        found |= {str(tens + n) for tens in range(10, 100, 10)}
+    elif n < 100 and not n % 10:
+        found.add(str(n // 10 + 10))
+    if n >= 100:
+        found |= {digits[0] + "0" * (len(digits) - 1), digits[1:]}
+    return {str(int(other)) if other else "" for other in found} - {str(n)}
+
+
+def _another(text: str, other: str, language: str, like: float) -> bool:
+    """(64.11б) Whether what was heard (`other` - its bare letters) is nearer to this line with another number in it, or
+    with none, than `like` - than to the line as it is."""
+    near = difflib.SequenceMatcher(None, other, "", autojunk=False)
+    for match in re.finditer(r"\d+(?:[., \u00a0\u202f]\d{3}(?!\d))*", text):
+        digits = re.sub(r"\D", "", match.group())
+        minutes = len(digits) if text[: match.start()].endswith(":") else 0
+        if minutes and not int(digits):  # «8:00»: its noughts are not said
+            continue
+        for number in _otherwise(digits):
+            line = text[: match.start()] + (number.zfill(minutes) if number else "") + text[match.end() :]
+            near.set_seq2(_bare(figures.said(line, language)))
+            if near.real_quick_ratio() > like and near.quick_ratio() > like and near.ratio() > like:
+                return True
+    return False
+
+
 def _alike(text: str, heard: str, language: str) -> float:
     """`alike`, of a language other than Russian. One whose figures are not written out here: where either the line or
     what was heard has a number in figures, they are compared by the rest of the words."""
@@ -223,6 +269,8 @@ def _alike(text: str, heard: str, language: str) -> float:
         got = re.sub(theirs, ours, got, flags=re.I)
     for said_or_not in UNSAID.get(language, ()):
         want, got, *numbers = (re.sub(said_or_not, "", words) for words in (want, got, *numbers))
+    if language in counting.NUMBER:  # «1 kop»: «en» or «et», the voice knows; here it is any of them
+        want, got = (re.sub(r"\d{1,6}", lambda m: counting.NUMBER[language](int(m[0])), words) for words in (want, got))
     one, other = _bare(want), _bare(got)
     if not one:
         return 1.0
@@ -231,9 +279,23 @@ def _alike(text: str, heard: str, language: str) -> float:
         return sum(block.size for block in near.get_matching_blocks()) / max(len(one if here else other), len(one) / 2)
     # the reading broke off: a line of ten signs lost its last and was still nine tenths of it
     alike = [block for block in near.get_matching_blocks() if block.size]
-    if alike and alike[-1].b + alike[-1].size == len(other) and (
-            len(one) - alike[-1].a - alike[-1].size >= ENDS.get(language, 3)):  # fmt: skip
+    until, till = (alike[-1].a + alike[-1].size, alike[-1].b + alike[-1].size) if alike else (len(one), len(other))
+    least = ENDS.get(language, 3)
+    # ...or went on: the voice said the line, and then some words of nobody's
+    if (till == len(other) and len(one) - until >= least) or (
+            until == len(one) and len(other) - till >= least * BEYOND):  # fmt: skip
         return min(near.ratio(), WRONG_FIGURE)
+    if language in counting.NUMBER:
+        at = 0
+        for number in map(_bare, numbers):
+            at = one.find(number, at)
+            end = at + len(number)
+            if sum(max(0, min(end, b.a + b.size) - max(at, b.a)) for b in alike) < HEARD * len(number):
+                return min(near.ratio(), WRONG_FIGURE)
+            at = end
+        return (
+            min(near.ratio(), WRONG_FIGURE) if _another(text, other, language, near.ratio() + NEARER) else near.ratio()
+        )
     # the last letter goes by what is counted in some of them: «veintiuno», «veintiuna», «veintiún»
     ends = {"es": "oa", "pt": "oa", "fr": "e"}.get(language, "")
     at = 0

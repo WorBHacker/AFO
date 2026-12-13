@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
-from common import figures, spoken, tongues
+from common import spoken, tongues
 from common.i18n import N_, decimal, tr
 from common.picture_sizes import can_film, clip_of, film_model, scene_modes, video_size
 from common.plain_errors import plain
@@ -682,19 +682,14 @@ class FilmView(QObject):
 
     @Property(str, notify=changed)
     def languageNote(self) -> str:
-        """Under «Язык диктора»: the voice that reads this film does not know the language - which one does; or the hub
-        does not know its numbers (common/figures.py): a Polish line said 20:30 for 21:30, and nothing could tell."""
+        """Under «Язык диктора»: the voice that reads this film does not know the language - which one does; "" - it
+        does."""
         now, code = self._sound_model("voice"), self.narratorLanguage
-        if not code or not self.voice or not now:
+        if not code or not self.voice or not now or code in (now.get("languages") or (code,)):
             return ""
-        if code not in (now.get("languages") or (code,)):
-            able = next((m["name"] for m in self._sound_models("voice") if code in (m.get("languages") or ())), "")
-            return tr("{now} не знает этого языка. Его знает {able} — её можно поставить и выбрать в «Модели фильма…».",
-                      now=now["name"], able=able) if able else ""  # fmt: skip
-        if code in ("ru", *figures.NUMBER):
-            return ""
-        return tr("Часы и цены на этом языке режиссёр пишет словами, и программа их не проверяет: сверьте их в "
-                  "репликах.")  # fmt: skip
+        able = next((m["name"] for m in self._sound_models("voice") if code in (m.get("languages") or ())), "")
+        return tr("{now} не знает этого языка. Его знает {able} — её можно поставить и выбрать в «Модели фильма…».",
+                  now=now["name"], able=able) if able else ""  # fmt: skip
 
     @Property(str, notify=formChanged)
     def bedWords(self) -> str:

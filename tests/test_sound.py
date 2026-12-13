@@ -1316,13 +1316,14 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
         _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"] and f["file"] != joined["file"])
         assert len(hub.asked()) == len(made) and not (media / joined["file"]).exists()
 
-        long = "Наш дождевик не промокает даже в самую сильную грозу, проверено годами."
+        long = ("Наш дождевик не промокает даже в самую сильную грозу, это проверено годами, тысячами прохожих и всеми "
+                "дождями этого города.")  # fmt: skip
         edited = client.update_scene(film_id, 3, {"say": long})["film"]
         assert edited["file"] == "" and [s["status"] for s in edited["scenes"]] == ["done"] * 3  # the clip stays
         client.join_film(film_id)
         late = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"])
         assert [(a["family"], a["text"]) for a in hub.asked()[len(made) :]] == [("qwen3_tts", long)]
-        assert "диктор не уместился" in late["error"]  # 6 s of speech in a scene of 3, the film's last
+        assert "диктор не уместился" in late["error"]  # 10 s of speech in a film of 9 (64.11б: one of 6 begins earlier)
         # (64.11) a line the film would cut by a word is read a little faster, all the lines at one pace; what was
         # read is kept: joined again, nothing is read anew
         readings = lambda: sorted(media.glob(f"*/film-{film_id}-say-*.wav"))  # noqa: E731

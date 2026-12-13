@@ -21014,7 +21014,7 @@ def test_the_narrators_language_is_chosen_in_the_sound_sheet(qapp):
         s.app.on_event({"type": "sound.changed", "payload": client.sound()})
         client.update_film("f1", {"voice_model": "voxcpm2"})
         s.app.on_event({"type": "film.changed", "payload": {"film": copy.deepcopy(client.films_list[0])}})
-        wait_until(lambda: films.languageNote.startswith("Часы и цены на этом языке режиссёр пишет словами"))
+        wait_until(lambda: films.languageNote == "")
         click(window, s.named("soundDone"))
         films.pick("")  # a film not begun yet
         films.setVoice("ryan")

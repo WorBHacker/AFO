@@ -2958,7 +2958,6 @@
  "Цена: до ≈ ${cost} за работу модели (без проверяющей)": "Price: up to ≈ ${cost} for the model's work (the judge not included)",
  "Цены облачных моделей": "Cloud model prices",
  "Цены, $ за 1 млн токенов — свои вместо поставщика (с датой)": "Prices, $ per 1M tokens — your own instead of the provider's (with a date)",
- "Часы и цены на этом языке режиссёр пишет словами, и программа их не проверяет: сверьте их в репликах.": "The director writes hours and prices in this language in words, and the program does not check them: compare them in the lines.",
  "Чат": "Chat",
  "Чат без названия": "Untitled chat",
  "Чат не привязан": "No chat linked",

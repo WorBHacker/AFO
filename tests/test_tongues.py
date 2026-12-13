@@ -4,11 +4,13 @@
 import array
 import itertools
 import json
+import shutil
 import wave
+from pathlib import Path
 
 import pytest
 
-from common import figures, spoken, tongues
+from common import counting, figures, spoken, tongues
 from hub import audio_cpp, director, ffmpeg
 
 
@@ -72,7 +74,8 @@ def test_a_films_language_is_the_one_chosen_then_its_lines_then_its_ideas():
     ("ja", "9月5日まで15%割引。", "九月五日まで十五パーセント割引。"), ("ja", "一杯190円", "一杯百九十円"),
     ("ko", "8:00부터 21:30까지", "여덟 시부터 이십일 시 삼십 분까지"),
     ("ko", "6월 10일, 1900원", "유월 십일, 천구백원"),
-    ("pl", "15% zniżki", "15% zniżki"), ("", "15% off", "15% off")])  # fmt: skip
+    ("fr", "190 ₽", "cent quatre-vingt-dix roubles"), ("ko", "1,900,000원", "백구십만원"),
+    ("uk", "15% знижки", "15% знижки"), ("", "15% off", "15% off")])  # fmt: skip
 def test_the_figures_of_a_line_are_written_as_its_language_says_them(language, line, said):
     """DirectorIssues, problem 283: the voices read «15 % Rabatt» as «Fifteen Prozent», «8h00» as «haut». What is not
     known how to say - and all the figures of a language not known here - stays in figures."""
@@ -80,7 +83,7 @@ def test_the_figures_of_a_line_are_written_as_its_language_says_them(language, l
 
 
 def test_every_number_has_words_of_its_own():
-    for language, number in figures.NUMBER.items():
+    for language, number in {**figures.NUMBER, **counting.NUMBER}.items():
         words = [number(n) for n in (*range(2000), *range(2000, 1000000, 997))]
         assert len(set(words)) == len(words) and not any(ch.isdigit() for w in words for ch in w), language
 
@@ -136,8 +139,10 @@ def test_the_director_writes_the_narrators_lines_in_the_language_chosen():
     signs = ask("zh", pace=spoken.rate("zh"), figures=director.in_figures("qwen3-tts-1.7b", "zh"))
     assert "at most 4 characters for each second" in signs and "write them in figures" in signs
     assert "190 is 13" not in signs  # three signs of Chinese, as it is written
-    polish = ask("pl", figures=director.in_figures("voxcpm2", "pl"))
-    assert "write them out in words" in polish and "in Polish, never" in polish
+    # every language of the narrator's but Russian: its years stay in figures, and this voice misreads them
+    assert [t for t in tongues.NAMES if not director.in_figures("voxcpm2", t)] == ["ru"]
+    unknown = ask("uk", figures=director.in_figures("voxcpm2", "uk"))  # an idea in a language no voice reads
+    assert "write them out in words" in unknown
 
     system, prompt, form = director.says_question("Ролик о лампе", [("Гляди ближе.", 18), ("Чашка — 190 ₽", 12)], "ja",
                                                   figures=True)  # fmt: skip
@@ -158,9 +163,28 @@ def test_the_director_writes_the_narrators_lines_in_the_language_chosen():
                             ("Чашка за сто девяносто", "A cup is 190 roubles", True),
                             ("Работаем круглосуточно", "We are open 24/7", True)):  # fmt: skip
         assert (director.says_reader([was], "en")(told(now)) is not None) is taken, (was, now)
-    # a language whose numbers the hub does not know: words are asked for once more, then it is taken as it is
-    read, figured = director.says_reader(["Чашка за 190 ₽"], "pl", figures=False), told("Kawa — 190 rubli")
-    assert read(figured) is None and read(figured) == {"lines": ["Kawa — 190 rubli"]}
+    # Russian for a voice that misreads figures: words are asked for once more, then it is taken as it is
+    read, figured = director.says_reader(["A cup — 190 ₽"], "ru", figures=False), told("Чашка — 190 рублей")
+    assert read(figured) is None and read(figured) == {"lines": ["Чашка — 190 рублей"]}
+
+
+def test_lines_too_long_for_their_film_are_asked_for_once_more():
+    """64.11б, the live film of nine seconds: Greek, Thai, Finnish and Arabic lines did not fit by 1.5-2.8 s, and the
+    price at the end was cut. What counts is how long they are said: «8:00–21:30» is 9 characters and 40 letters."""
+    was = ["Ждём вас с 8:00 до 21:30.", "Чашка — 190 рублей."]
+    told = lambda *lines: json.dumps({"lines": lines}, ensure_ascii=False)  # noqa: E731
+    long = ["Σας περιμένουμε κάθε μέρα 8:00–21:30.", "Η κούπα κοστίζει 190 ρούβλια."]
+    short = ["Ανοιχτά 8:00–21:30.", "Κούπα — 190 ρούβλια."]
+    kept = []
+    read = director.says_reader(was, "el", room=70, kept=kept)
+    assert read(told(*long)) is None and kept == [long] and read(told(*short)) == {"lines": short}
+    # no shorter, or no answer at all: what there was before is taken, the film says itself that it did not fit
+    for second in (told(*long, "…"), "no", told("Κούπα", "Κούπα 191")):
+        read = director.says_reader(was, "el", room=70)
+        assert read(told(*long)) is None and read(second) == {"lines": long}
+    assert director.says_reader(was, "el", room=150)(told(*long)) == {"lines": long}
+    read = director.says_reader(was, "el", room=70)  # the second answer is the last one: long as it is, it is taken
+    assert read("no") is None and read(told(*long)) == {"lines": long}
 
 
 def test_a_line_put_into_another_language_has_the_room_it_is_read_in():
@@ -175,6 +199,17 @@ def test_a_line_put_into_another_language_has_the_room_it_is_read_in():
     assert sum(room("zh")) < sum(french) / 1.8 and room("fr", 20)[0] > 2 * french[0]
     assert room("pl", figures=False)[1] > 40  # its numbers are written in words: they are the line's length
     assert min(room("fr", 1)) >= 14  # a short phrase at least
+
+
+def test_a_line_is_said_long_before_its_scene_rather_than_cut():
+    """64.11б, the Greek film: its hours are four seconds long in a scene of three. A line begins a second and a half
+    before its scene at most; where the film would cut the price after it - as soon as the line before has ended."""
+    starts, longs = [0.0, 4.04, 7.08], [1.3, 4.2, 2.6]
+    begins, over = director.laid(starts, longs, 9.0)
+    assert begins == pytest.approx([0.15, 2.54, 6.99], abs=0.01) and over == pytest.approx(0.59, abs=0.01)
+    begins, over = director.laid(starts, longs, 9.0, early=9.0)
+    assert begins == pytest.approx([0.15, 1.95, 6.4], abs=0.01) and over < 0.01
+    assert director.laid(starts, longs, 9.0, {1, 2}, early=9.0)[1] == pytest.approx(2.24, abs=0.01)  # mouths in frames
 
 
 def test_subtitles_of_a_language_without_spaces_are_cut_into_phrases():
@@ -209,3 +244,19 @@ def test_the_quiet_around_a_reading_is_taken_off_and_its_words_are_whole(tmp_pat
         found = array.array("h", sound.readframes(sound.getnframes()))
     assert len(found) / rate == pytest.approx(left, abs=0.06) and [n for n in found if n] == words
     assert (path.read_bytes() == was) is (after < 0.15) and [p.name for p in tmp_path.iterdir()] == ["say.wav"]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_pause_inside_a_line_that_does_not_fit_is_shortened(tmp_path):
+    """64.11б, the films in Filipino and Danish: «Tasa — 190» had half a second of silence before the price, and the
+    price was cut at the film's end. The words are as they were, a short pause between them too."""
+    rate, path, program = 24000, tmp_path / "say.wav", Path(shutil.which("ffmpeg"))
+    quiet = lambda seconds: [0] * round(seconds * rate)  # noqa: E731
+    words = [9000 if n // 40 % 2 else -9000 for n in range(rate)]
+    with wave.open(str(path), "wb") as sound:
+        sound.setparams((1, 2, rate, 0, "NONE", ""))
+        sound.writeframes(array.array("h", words + quiet(0.8) + words + quiet(0.2) + words).tobytes())
+    ffmpeg.paced(program, path, tmp_path / "short.wav", 1.0, director.SAY_PAUSE_S)
+    ffmpeg.paced(program, path, tmp_path / "fast.wav", 1.12)
+    assert audio_cpp.sounds_until(tmp_path / "short.wav") == pytest.approx(3.45, abs=0.06)
+    assert audio_cpp.sounds_until(tmp_path / "fast.wav") == pytest.approx(4.0 / 1.12, abs=0.06)
