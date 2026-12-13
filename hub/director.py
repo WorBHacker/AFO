@@ -709,9 +709,11 @@ Answer with the JSON object only: {form}"""  # i18n: keep
 COUNT_FORM = ('{"first": "<the parts and how many of each>", "last": "<the same parts: how many, and where>", '
               '"changed": "<which part is missing or added in the second picture; empty - none>"}')  # fmt: skip
 COUNT_CHARS = 300
-LOOK_COUNTED = ("Somebody who was shown only the take's first and last frames, and not told of the scene, counted the "
-                "parts: first - {first}; last - {last}; changed - {changed}. Look at the last frame again: a part that "
-                'is gone or added there, with nothing in the scene that explains it, is a "geometry" fault.\n')
+LOOK_COUNTED = (
+    "Somebody who was shown only the take's first and last frames, and not told of the scene, counted the "
+    "parts: first - {first}; last - {last}; changed - {changed}. Look at the last frame again: a part that "
+    'is gone or added there, with nothing in the scene that explains it, is a "geometry" fault.\n'
+)
 BEGINS = {"picture": "with the product's photo as its first frame",
           "continue": "with the last frame of the scene before - one unbroken shot",
           "frames": "with the last frame of the scene before, and ends on the product's photo",
@@ -1898,8 +1900,9 @@ class Director:
             own = {s["n"]: s["heard"].get("own") or {} for s in found["scenes"]}
             wrong = {n: job for n, job in jobs.items() if job is not None and (
                 not job.get("sound") or (own[n].get("job") == job["id"] and own[n].get("bad")))}  # fmt: skip
-            unheard.extend(n for n, job in jobs.items()
-                           if job is not None and job.get("sound") and own[n].get("job") != job["id"])
+            unheard.extend(
+                n for n, job in jobs.items() if job is not None and job.get("sound") and own[n].get("job") != job["id"]
+            )
             kinds = [f"sound:{m}" for m in models.values()] + ["join", "join+heard", "join+lips"]
             return wrong, {kind: paces.usual(conn, kind) for kind in kinds}
 
