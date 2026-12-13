@@ -31,6 +31,16 @@ from .model_install import PICTURE_MAIN, picture_sets, variant_fit
 PARTS = ("video", "voice", "music", "effects")
 MARKS = 3  # a model's mean mark is known by so many marked takes at least
 UNMARKED = 7.0  # in the rule a model not marked enough stands above one whose scenes came out so-so, 0 to 10
+# (64.4а; DirectorIssues, problem 1) What two hard scenes showed of a family - three marks turning on an iris, hands
+# pouring from a kettle into a cup; each filmed as the idea has it and with the parts at rest, two or three takes each
+# (the stand, 2026-12-13): its name's pattern, the mark an unmarked model of it begins with, the words for the director.
+# The turning marks stayed three in all three takes of LTX-2.3, in one of two of LTX-2.5 (Q3), in none of the three of
+# Wan 2.2 5B: it smeared the drawing and turned nothing. The cup and the hands came out in all
+MEASURED: tuple[tuple[str, float, str], ...] = (
+    (r"ltx[-_ .]?2[._]3", 8.0, "keeps small parts in their number and shape even while they turn"),
+    (r"ltx[-_ .]?2[._]5", UNMARKED, "a small pattern that turns may smear"),
+    (r"ti2v[-_ .]?5b", 6.0, "smears a flat drawing, and a small pattern in it does not turn"),
+)
 LATEST = 20  # the last videos a model's speed is told by
 WHY_CHARS = 90
 
@@ -115,6 +125,13 @@ def too_big(conn: sqlite3.Connection, space: dict[str, Any]) -> set[str]:
     return out
 
 
+def measured(model: dict[str, Any]) -> tuple[float, str]:
+    """(64.4а) The mark a video model begins with, before its scenes here are marked, and what is said of it to the
+    director - by its family (MEASURED); one nobody measured begins with UNMARKED, and nothing is said."""
+    named = " ".join(str(model.get(key) or "") for key in ("set", "model_id", "name")).lower()
+    return next(((mark, words) for pattern, mark, words in MEASURED if re.search(pattern, named)), (UNMARKED, ""))
+
+
 def abouts() -> dict[str, str]:
     """What the catalog says of each family of video models, in English: {its id: the words}."""
     return {e["id"]: (e.get("about") or {}).get("en") or "" for e in picture_sets() if e.get("kind") == "video"}
@@ -124,10 +141,11 @@ def videos(models: list[dict[str, Any]], found: dict[str, Any], known: dict[str,
            made_sound: bool, fits: Callable[[str], bool] = lambda _model: True,
            about: dict[str, str] | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """The video models a film (`found`) may be filmed by, the best first by the hub's rule: {id, name, sound, rate,
-    mark, knows - what is said of it to the director}. Left out: one that does not film as the film begins - from its
-    photo, or by words -, one that does not fit this computer (`fits`), and, of a film with sound nothing here would
-    make (`made_sound`), one that films without it - each while another is left. The rule: the marks of its scenes,
-    then, of a film with sound, its own sound, then its speed here. `about` - the catalog's words on its family."""
+    mark, stands - its mark, or the one its family begins with (`measured`), knows - what is said of it to the
+    director}. Left out: one that does not film as the film begins - from its photo, or by words -, one that does not
+    fit this computer (`fits`), and, of a film with sound nothing here would make (`made_sound`), one that films
+    without it - each while another is left. The rule: the marks of its scenes, then, of a film with sound, its own
+    sound, then its speed here. `about` - the catalog's words on its family."""
     photo = bool(found["photo"])
     able = [m for m in models if can_film(m["modes"], photo)]
     able = _only(able, lambda m: fits(m["model_id"]))
@@ -142,15 +160,17 @@ def videos(models: list[dict[str, Any]], found: dict[str, Any], known: dict[str,
         ways = [words for mode, words in (("text", "from words"), ("picture", "from a first picture"),
                                           ("frames", "between a first and a last picture"))
                 if mode in model["modes"]]  # fmt: skip
-        said = [str((about or {}).get(model.get("set") or "") or ""), f"films {', '.join(ways)}",
+        begins, holds = measured(model)
+        said = [str((about or {}).get(model.get("set") or "") or ""), f"films {', '.join(ways)}", holds,
                 "films with sound" if model.get("sound") else "films without sound",
                 f"on this computer a second of film takes {max(rate / 60, 0.1):.1f} minutes" if rate else
                 "its speed here is not known yet",
                 f"the scenes it filmed here are marked {mark:.1f} of 10" if mark is not None else
                 "its scenes are not marked enough yet"]  # fmt: skip
         listed.append({"id": model["model_id"], "name": model["name"], "sound": bool(model.get("sound")),
-                       "rate": rate, "mark": mark, "knows": "; ".join(s.rstrip(". ") for s in said if s)})  # fmt: skip
-    return sorted(listed, key=lambda m: (-(UNMARKED if m["mark"] is None else m["mark"]),
+                       "rate": rate, "mark": mark, "stands": begins if mark is None else mark,
+                       "knows": "; ".join(s.rstrip(". ") for s in said if s)})  # fmt: skip
+    return sorted(listed, key=lambda m: (-m["stands"],
                                          bool(found["sound"]) and not m["sound"],
                                          float("inf") if m["rate"] is None else m["rate"]))  # fmt: skip
 
@@ -203,6 +223,8 @@ def first(part: str, offers: list[dict[str, Any]], found: dict[str, Any]) -> dic
         rates = [m["rate"] for m in rest]
         if rest and best["mark"] is not None and best["mark"] > UNMARKED:
             why = tr("её сцены здесь получили лучшие оценки")
+        elif rest and best["mark"] is None and best["stands"] > max(UNMARKED, *(m["stands"] for m in rest)):
+            why = tr("лучше держит мелкие детали")
         elif rest and found["sound"] and best["sound"] and not all(m["sound"] for m in rest):
             why = tr("снимает со звуком")
         elif rest and best["rate"] and all(rates):

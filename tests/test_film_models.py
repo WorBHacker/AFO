@@ -75,6 +75,17 @@ def test_the_hub_leaves_out_what_cannot_film_this_and_lists_the_best_first():
     assert film_models.first("video", offers, FILM) == {"model": "c", "why": "снимает здесь быстрее других"}
     assert "0.3 minutes" in offers[0]["knows"] and "not marked enough" in offers[0]["knows"]
     assert film_models.first("video", offers[:1], FILM)["why"] == ""  # nothing to choose from: nothing said
+    # (64.4а) not marked here yet: what two hard scenes showed of its family - small parts held, though it is slower;
+    # its own marks, once there are, are above that. The old code: the faster one
+    models = [_video("wan2.2-ti2v-5b-turbo", "picture"), _video("ltx-2.3-distilled", "picture"),
+              _video("other", "picture")]  # fmt: skip
+    rates = {"wan2.2-ti2v-5b-turbo": {"pace": 25.0, "mark": None}, "ltx-2.3-distilled": {"pace": 60.0, "mark": None}}
+    offers = film_models.videos(models, FILM | {"photo": "p.png"}, rates, made_sound=True)
+    assert [m["id"] for m in offers] == ["ltx-2.3-distilled", "other", "wan2.2-ti2v-5b-turbo"]
+    assert film_models.first("video", offers, FILM)["why"] == "лучше держит мелкие детали"
+    assert "even while they turn" in offers[0]["knows"] and "smears" in offers[2]["knows"]
+    rates["ltx-2.3-distilled"]["mark"] = 5.0
+    assert listed(models, {"photo": "p.png"}, rates)[0] == "other"
 
 
 def test_a_voice_is_taken_by_the_language_and_the_figures_of_the_film():
