@@ -45,6 +45,7 @@ from typing import Any
 
 import httpx
 
+from common import spoken
 from common.i18n import N_, tr
 
 from . import engines, hf, winjob
@@ -440,7 +441,7 @@ def voice_clip(voice: str) -> Path:
 def say_seconds(text: str) -> float:
     """The longest a line of this text may be: the model, lost, goes on to the end of its tokens - eleven minutes
     of sound for three words (53.8, seen with a low temperature)."""
-    return SAY_LONG[0] * len(text) / SPEECH_CPS + SAY_LONG[1]
+    return SAY_LONG[0] * spoken.letters(text) / SPEECH_CPS + SAY_LONG[1]
 
 
 def tone_of(model: str, tone: str) -> str:

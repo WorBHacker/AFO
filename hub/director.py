@@ -157,7 +157,10 @@ SAY_RULE = ('- "say": the narrator\'s line read while the scene goes, in the lan
             "idea's own, none changed or left unsaid in part: {figures}\n")  # fmt: skip
 # (64.7; DirectorIssues, problem 275) a director on this computer turned «9:00 - 21:45» into «from nine to nine
 # forty-five»: a voice that reads figures right (audio_cpp.MODELS, `figures`) gets them as the idea has them
-FIGURES = {True: "write them in figures, exactly as the idea does.",
+# (64.9, the live film; problem 276) ...and counts them as long as their figures are: «Чашка - 190 рублей» went to a
+# scene of two seconds and was cut with the film
+FIGURES = {True: "write them in figures, exactly as the idea does - but count them as long as they are said: 190 is 13 "
+                 "characters, 21:30 is 25.",
            False: "write them out in words, each number whole - 21:45 is said \"twenty-one forty-five\" in the "
                   "language of the idea, never \"nine forty-five\"."}  # fmt: skip
 # (53.4) asked of a film whose music is made
@@ -638,9 +641,10 @@ prompt; you check the take. You get the scene - what happens in it, how it begin
 and pictures: {frames} frames of the take in order, evenly spread from its first to its last{photo}.
 
 Look at the frames one after another, as a viewer sees them. First find the parts of the subject that must stay \
-what they are - name them and count them in the first frame. Then go frame by frame: are they all there, as many, \
-of the same shape, in their places relative to each other? Does what moves go the way the scene asks? Does what \
-the scene does not move stay as it began?
+what they are - name them and count them in the first frame. What they look like is what that frame shows, not what \
+the prompt calls them: a mark the prompt calls a dot and that frame shows with a tail is right with its tail. Then go \
+frame by frame: are they all there, as many, of the same shape, in their places relative to each other? Does what \
+moves go the way the scene asks? Does what the scene does not move stay as it began?
 
 Reject the take for a fault a viewer sees at once:
 - "product": {product}; text or a logo made up on it.
@@ -649,7 +653,7 @@ is not what the scene asks for, or it goes the other way.
 - "geometry": the subject does not keep its build - a part appears, vanishes, doubles or changes its number; parts \
 drift from their places, lose their even spacing or their shape; the subject's outline or proportions change where \
 the scene asks for no such change. What the camera's own move, the one the scene asks for, takes out of the frame is \
-no fault.
+no fault; nor is a part that goes under a highlight, a lid or a hand and comes out again.
 - "artifacts": broken shapes - melted or smeared things, extra limbs or fingers, a garbled face; a frame that is \
 blank or noise.
 - "colours": the colours or the light drift from where the take began - it greys, darkens or burns out.
@@ -688,6 +692,24 @@ LOOK_FORM = ('{{"seen": "<what changes from frame to frame: the parts, their num
              'most>", "ok": true, "score": <0 to 10>}} - or {{"seen": "...", "ok": false, "score": <0 to 10>, '
              '"why": {whys}, "reason": "<one short sentence, in {tongue}>", '
              '"prompt": "<the prompt written anew{length}>"{cfg}}}')  # fmt: skip
+# (64.9, the live film) the look was told by the scene's own words that the marks are three, and said «three» of a last
+# frame with two of them - in eight looks of nine. Shown the first and the last frame alone, and not told of the scene,
+# the same model found the loss every time, and none in the good takes: it counts first, and the look is told of it
+COUNT_SYSTEM = """You look at pictures closely and say exactly what is drawn in them, not what you would expect.
+
+The first picture is how a video take begins, the second is how it ends. Things may have moved, turned or come nearer \
+between them. Find the small parts that belong to the build of the main thing there - marks, spots, buttons, wheels, \
+fingers, petals, letters - and count each kind in the first picture, then in the second one anew. A part hidden behind \
+something, or outside the second picture because it shows the thing from nearer, is not missing. Steam, smoke, liquid, \
+light and shadow are no parts.
+
+Answer with the JSON object only: {form}"""  # i18n: keep
+COUNT_FORM = ('{"first": "<the parts and how many of each>", "last": "<the same parts: how many, and where>", '
+              '"changed": "<which part is missing or added in the second picture; empty - none>"}')  # fmt: skip
+COUNT_CHARS = 300
+LOOK_COUNTED = ("Somebody who was shown only the take's first and last frames, and not told of the scene, counted the "
+                "parts: first - {first}; last - {last}; changed - {changed}. Look at the last frame again: a part that "
+                'is gone or added there, with nothing in the scene that explains it, is a "geometry" fault.\n')
 BEGINS = {"picture": "with the product's photo as its first frame",
           "continue": "with the last frame of the scene before - one unbroken shot",
           "frames": "with the last frame of the scene before, and ends on the product's photo",
@@ -704,11 +726,12 @@ def cfg_room(model: dict[str, Any], scene: dict[str, Any]) -> tuple[float, float
 
 
 def look_question(scene: dict[str, Any], *, photo: bool, cfg: tuple[float, float, float] | None,
-                  frames: int = LOOK_FRAMES, room: film_prompts.Words | None = None,
-                  goes_on: bool = False) -> tuple[str, str, str]:  # fmt: skip
+                  frames: int = LOOK_FRAMES, room: film_prompts.Words | None = None, goes_on: bool = False,
+                  counted: dict[str, str] | None = None) -> tuple[str, str, str]:  # fmt: skip
     """What the look at a filmed scene asks (51.2): (system, prompt, form). `cfg` - `cfg_room`'s; `room` (64.0) - the
     words of a full prompt, when the video model wants one: the prompt written anew is as full. (64.4б) `goes_on` - the
-    next scene begins with this take's last frame. A scene rejected before says for what."""
+    next scene begins with this take's last frame. A scene rejected before says for what. `counted` (64.9) - what
+    `count_reader` read, when the parts did not add up."""
     # (63.8, the live film) told «in the language of what happens in the scene», a model on this computer gave
     # the reason of three rejected takes of four in English: the window's language is named to it, as the
     # listener's is (hearing.TONGUES, 53.16)
@@ -724,9 +747,32 @@ def look_question(scene: dict[str, Any], *, photo: bool, cfg: tuple[float, float
                                 again=LOOK_AGAIN.format(reason=before) if before else "")  # fmt: skip
     prompt = (f"<scene>\nWhat happens: {scene['words']}\nIt begins {BEGINS[scene['mode']]}.\n"
               f"The prompt it was filmed from: {scene['prompt']}\n</scene>\n"
-              f"The pictures: the take's {frames} frames in order" + (", then the product's photo" if photo else "")
+              + (LOOK_COUNTED.format(**counted) if counted else "")
+              + f"The pictures: the take's {frames} frames in order" + (", then the product's photo" if photo else "")
               + ". Does the take stay? Answer with the JSON only.")  # fmt: skip
     return system, prompt, form
+
+
+def count_question() -> tuple[str, str, str]:
+    """(64.9) What is asked of a take's first and last frames before the look at it: (system, prompt, form)."""
+    return (COUNT_SYSTEM.format(form=COUNT_FORM),
+            "The take's first frame, then its last. Count, and answer with the JSON only.", COUNT_FORM)  # fmt: skip
+
+
+def count_reader(answer: str) -> dict[str, str] | None:
+    """What reads the count: {first, last, changed} - `changed` '': the parts are as many; None - no count, asked
+    again."""
+    start, end = answer.find("{"), answer.rfind("}")
+    try:
+        data = json.loads(answer[start : end + 1]) if 0 <= start < end else None
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in ("first", "last", "changed")):
+        return None
+    said = {key: " ".join(data[key].split())[:COUNT_CHARS] for key in ("first", "last", "changed")}
+    if said["changed"].strip(" .").lower() in ("none", "empty", "nothing", "no"):
+        said["changed"] = ""
+    return said
 
 
 def look_reader(cfg: tuple[float, float, float] | None) -> Callable[[str], dict[str, Any] | None]:
@@ -753,7 +799,9 @@ def look_reader(cfg: tuple[float, float, float] | None) -> Callable[[str], dict[
         if data["ok"]:
             return {"ok": True, "why": "", "reason": "", "prompt": "", "cfg": None, "score": score}
         why = data.get("why") if data.get("why") in REASONS else "scene"
-        reason = " ".join(str(data.get("reason") or "").split())[: TEXT_CHARS["words"]] or tr(REASONS[why])
+        reason = " ".join(str(data.get("reason") or "").split())[: TEXT_CHARS["words"]]
+        if not reason or not hearing.in_tongue(reason):
+            reason = tr(REASONS[why])
         prompt = " ".join(str(data.get("prompt") or "").split())[: TEXT_CHARS["prompt"]]
         asked = None
         if cfg is not None:
@@ -2045,6 +2093,22 @@ class Director:
         await self._paid(film_id, tells, said["tokens"], said["cost_usd"])
         await self._scene(film_id, n, prompt=said["prompt"], told_from=told_from)
 
+    async def _count(self, film_id: str, looks: dict[str, Any], chosen: str, ends: list[dict[str, str]],
+                     ask: dict[str, Any]) -> dict[str, str] | None:  # fmt: skip
+        """(64.9) The parts of a take counted in its first and last frames (`ends`) by a model not told of the scene;
+        None - they are as many, or its answer was no count: the look goes on without it."""
+        system, prompt, form = count_question()
+        try:
+            said = await self._judge.complete(chosen, system, prompt, count_reader, form=form, images=ends, **ask)
+        except JudgeError as exc:
+            if exc.kind != "form" or ask["cancel"].is_set():  # silent, or not there: the look would hear no more
+                raise
+            await self._paid(film_id, looks, exc.tokens, exc.cost_usd)
+            log.info("a take's parts are not counted: %s", exc)
+            return None
+        await self._paid(film_id, looks, said["tokens"], said["cost_usd"])
+        return {key: said[key] for key in ("first", "last", "changed")} if said["changed"] else None
+
     async def _look(self, found: dict[str, Any], model: dict[str, Any], n: int, job: dict[str, Any],
                     looks: dict[str, Any], stop: asyncio.Event) -> bool:  # fmt: skip
         """The take of scene `n` looked at by the director's model (51.3): three of its frames and the product's
@@ -2076,23 +2140,23 @@ class Director:
             images = [{"media_type": "image/jpeg", "data": base64.b64encode(f).decode("ascii")} for f in frames]
             full = film_prompts.recipe(model).words(scene["mode"])  # (64.0г) as full as the video model wants it
             after = next((s for s in found["scenes"] if s["n"] == n + 1), None)
-            system, prompt, form = look_question(
-                scene | ({"tries": 0} if only else {}),  # «Проверить сцену» looks at the take it has: none before it
-                photo=bool(photo), cfg=room, frames=len(frames), room=full,
-                goes_on=after is not None and after["mode"] in ("continue", "frames"))  # fmt: skip
             if local and kept:  # its answer comes from the card: the film lets it go for the question
                 self._studio.lend(stop.set)
             # (63.1в) a look alone keeps no card: «Выгрузить» while its director here answers stops it, as a film
             # being joined (`_fits`, С3)
             asking = self._studio.asking(stop.set) if local and not kept else contextlib.nullcontext()
             shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}  # (М4) a cloud's: as was
+            ask = {"conversation_id": None, "meta": {"purpose": "director", "film_id": film_id, "scene": n},
+                   "timeout_s": LOOK_TIMEOUT_S, "cancel": stop, **shorter}  # fmt: skip
             try:
                 with asking:
-                    said = await self._judge.complete(chosen, system, prompt, look_reader(room),
-                                                      conversation_id=None,
-                                                      meta={"purpose": "director", "film_id": film_id, "scene": n},
-                                                      form=form, images=images + photo, timeout_s=LOOK_TIMEOUT_S,
-                                                      cancel=stop, **shorter)  # fmt: skip
+                    counted = await self._count(film_id, looks, chosen, [images[0], images[-1]], ask)
+                    system, prompt, form = look_question(
+                        scene | ({"tries": 0} if only else {}),  # «Проверить сцену»: the take it has, none before it
+                        photo=bool(photo), cfg=room, frames=len(frames), room=full, counted=counted,
+                        goes_on=after is not None and after["mode"] in ("continue", "frames"))  # fmt: skip
+                    said = await self._judge.complete(chosen, system, prompt, look_reader(room), form=form,
+                                                      images=images + photo, **ask)  # fmt: skip
             finally:
                 if local and kept:
                     self._keep_card(stop)

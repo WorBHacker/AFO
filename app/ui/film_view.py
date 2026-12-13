@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
+from common import spoken
 from common.i18n import N_, decimal, tr
 from common.picture_sizes import can_film, clip_of, film_model, scene_modes, video_size
 from common.plain_errors import plain
@@ -730,7 +731,7 @@ class FilmView(QObject):
             return ""
         have = float(length) if length else (scene["frames"] - 1) / self._fps()
         longer = next((t["longer"] for t in self._sounds.get("tones") or [] if t["id"] == self.tone), 1.0)
-        need = len(text) / SAY_CPS / self._pace() * (longer if self._toned() else 1.0)  # (64.7)
+        need = spoken.letters(text) / SAY_CPS / self._pace() * (longer if self._toned() else 1.0)  # (64.7)
         if need <= have + SAY_OVER_S:
             return ""
         if n == scenes[-1]["n"]:

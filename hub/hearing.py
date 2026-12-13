@@ -106,7 +106,10 @@ def heard_words(labels: Labels) -> str:
 def in_tongue(words: str) -> bool:
     """(63.8, the live film) Whether the model's words are in the window's language: a model on this computer
     named one sound of four in English though told the language. Russian is known by its letters; of another
-    language nothing is asked."""
+    language nothing is asked. (64.9) One broke into Chinese in the middle of a Russian sentence: neither language of
+    the window has a hieroglyph."""
+    if language() in TONGUES and re.search("[\u3040-\u9fff\uac00-\ud7af]", words):
+        return False
     return language() != "ru" or bool(re.search("[а-яё]", words.lower()))  # i18n: keep
 
 
