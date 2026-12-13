@@ -694,7 +694,7 @@ LOOK_FORM = ('{{"seen": "<what changes from frame to frame: the parts, their num
              '"why": {whys}, "reason": "<one short sentence, in {tongue}>", '
              '"prompt": "<the prompt written anew{length}>"{cfg}}}')  # fmt: skip
 # (64.9, the live film) the look was told by the scene's own words that the marks are three, and said «three» of a last
-# frame with two of them - in eight looks of nine. Shown the first and the last frame alone, and not told of the scene,
+# frame with two of them: it named the loss in one look of twelve. Shown the first and the last frame alone, and not told of the scene,
 # the same model found the loss every time, and none in the good takes: it counts first, and the look is told of it
 COUNT_SYSTEM = """You look at pictures closely and say exactly what is drawn in them, not what you would expect.
 
