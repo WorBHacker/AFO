@@ -225,6 +225,12 @@ def test_a_batch_asks_git_once_whether_it_is_a_repository(repo, monkeypatch):
         watcher = ProjectWatcher(bus, flush_s=0.1)
         watcher.start([project(repo.resolve())])
         await until(lambda: any(t == "project.git" for t, _ in bus.events))
+        # a Mac tells of the files the fixture has just made, too, and git is read for them: on a busy one those
+        # questions fell into the batch's count. The batch comes once git is asked nothing more
+        seen = -1
+        while seen != len(asked):
+            seen = len(asked)
+            await asyncio.sleep(0.5)
         asked.clear()
         watcher._note("p1", Batch(changed={"notes.txt"}))
         await until(lambda: any(t == "project.files" for t, _ in bus.events))
