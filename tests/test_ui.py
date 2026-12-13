@@ -20782,7 +20782,7 @@ def test_a_scenes_sheet_says_that_its_line_is_longer_than_the_scene(qapp):
         line, note = opened(4)  # the film's last scene, 3 s
         line.setProperty("text", "Лампа, которая остаётся с вами на долгие годы и ещё дольше")
         window.grabWindow()
-        assert note.property("visible") and "сцена последняя — ролик кончится раньше" in note.property("text")
+        assert note.property("visible") and "сцена последняя — реплика начнётся раньше неё" in note.property("text")
         closed()
         assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) != ""
         films.setVoice("")  # no narrator: nobody reads the line

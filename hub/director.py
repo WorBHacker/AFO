@@ -185,6 +185,7 @@ MUSIC = ("", "made", "file")  # films.music: none, made by its description, the 
 MUSIC_FILES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")
 MUSIC_BYTES = 200 << 20
 SAY_GAP_S = (0.15, 0.25)  # a line begins this long after its scene does, and this long after the line before ends
+SAY_EARLY_S = 1.5  # (64.9) a line the film would cut begins before its scene - this long at most
 SAY_OVER_S = 0.3  # (63.2г) a speaking scene's line this much longer than the scene is said: the lips stop before it
 # (53.13) a scene's made sound that is not right is made again, by the next seed: so many takes at most. (64.2) With
 # «Авто» the last of them is another model's, when one is here
@@ -835,6 +836,28 @@ def undescribed(tells: dict[str, Any]) -> str:
         return tr("сцена {n} описана коротко: {error}", n=tells["missed"][0], error=tells["why"])
     return tr("сцены {scenes} описаны коротко: {error}", scenes=", ".join(map(str, tells["missed"])),
               error=tells["why"])  # fmt: skip
+
+
+def laid(starts: list[float], longs: list[float], seconds: float,
+         fixed: set[int] | None = None) -> tuple[list[float], float]:  # fmt: skip
+    """When each of the narrator's lines begins in a film of `seconds`, and how far the last goes past its end: each
+    with its scene (`starts`), or once the line before has ended. (64.9, the live film) The last line began with its
+    scene and was cut with the film, while there was silence between the ones before it: lines that do not fit are
+    said earlier now, SAY_EARLY_S before their scenes at most - but not those of `fixed`, a mouth in the frame moves
+    to them."""
+    begins: list[float] = []
+    for k, at in enumerate(starts):
+        begins.append(max(at + SAY_GAP_S[0], begins[-1] + longs[k - 1] + SAY_GAP_S[1] if begins else 0.0))
+    end = seconds
+    for k in range(len(starts) - 1, -1, -1):
+        late = begins[k] + longs[k] - end
+        if late <= 0 or k in (fixed or ()):
+            break
+        begins[k] -= min(late, max(0.0, begins[k] - max(starts[k] - SAY_EARLY_S, SAY_GAP_S[0])))
+        end = begins[k] - SAY_GAP_S[1]
+    for k in range(1, len(starts)):  # one that could not give way: the next goes after it all the same
+        begins[k] = max(begins[k], begins[k - 1] + longs[k - 1] + SAY_GAP_S[1])
+    return begins, max(0.0, begins[-1] + longs[-1] - seconds) if begins else 0.0
 
 
 def _stale_after(conn: sqlite3.Connection, film_id: str, n: int) -> None:
@@ -2694,17 +2717,15 @@ class Director:
                         first=self._sound.noise(words=air, seconds=min(seconds, audio_cpp.EFFECT_S[1]),
                                                 model=makers[0]))  # fmt: skip
         await self._takes(found, sounds, todo, stop, hears, worded, makers=makers)
-        lines, free, note = [], 0.0, ""
-        spoken = []  # (63.2з) each line as it is said: when it begins, how long its reading is, its words
-        for (path, at), (_at, text, _take) in zip(said, plan["lines"], strict=True):
-            begins = max(at + SAY_GAP_S[0], free)
-            long = await asyncio.to_thread(seconds_of, path)
-            free = begins + long + SAY_GAP_S[1]
-            lines.append((path, begins))
-            spoken.append((begins, long, text))
-        if lines and free - SAY_GAP_S[1] > seconds + 0.05:
-            note = tr("диктор не уместился в фильм на {over} с — сократите его текст",
-                      over=f"{free - SAY_GAP_S[1] - seconds:.1f}")  # fmt: skip
+        note, longs = "", [await asyncio.to_thread(seconds_of, path) for path, _at in said]
+        saying = [s for s in found["scenes"] if s["say"]]  # the order of the plan's lines
+        begins, over = laid([at for _path, at in said], longs, seconds,
+                            {k for k, s in enumerate(saying) if s["speaks"]})  # fmt: skip
+        lines = [(path, at) for (path, _at), at in zip(said, begins, strict=True)]
+        # (63.2з) each line as it is said: when it begins, how long its reading is, its words
+        spoken = [(at, long, text) for at, long, (_at, text, _take) in zip(begins, longs, plan["lines"], strict=True)]
+        if over > 0.05:
+            note = tr("диктор не уместился в фильм на {over} с — сократите его текст", over=f"{over:.1f}")
         # (63.2д) a made sound the director's model called wrong take after take is not the film's (`_takes`: `out`);
         # its file is kept all the same (`kept`)
         mixed = [fx for fx in sounds if not fx["out"]]

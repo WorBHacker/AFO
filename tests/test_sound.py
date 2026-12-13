@@ -651,6 +651,7 @@ def test_waves_and_knocks_heard_surely_are_not_blamed_for_their_highs():
     # (64.9, the live film) a hum that was asked for is none by mistake; a bad dull rain stays bad whatever was asked
     deep = [("Music", 0.86)], {"level": -23.0, "low": 0.9, "mid": 0.029, "top": 0.0, "air": 0.0}
     assert hearing.fault(*deep, asked="a low, slow drone hum beneath a faint whoosh") == ""
+    assert hearing.fault(*deep, asked="a single deep low pulse") == ""
     assert not hearing.hums(*deep, asked="низкий гул") and hearing.hums(*deep, asked="a human steps on gravel")
     silent = hearing.verdict([("Silence", 0.9)], None, None)
     assert silent["bad"] == "тишина" and silent["hum"]
@@ -1100,6 +1101,16 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
         late = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"])
         assert [(a["family"], a["text"]) for a in hub.asked()[len(made) :]] == [("qwen3_tts", long)]
         assert "диктор не уместился" in late["error"]  # 6 s of speech in a scene of 3, the film's last
+        # (64.9, the live film) three lines of 2.3, 3.7 and 2.4 s in scenes of 4, 3 and 2: the last was cut by 1.4 s,
+        # while there was silence before it - the lines are said earlier now; a mouth in the frame keeps its line
+        starts, longs = [0.0, 4.0, 7.0], [2.32, 3.68, 2.36]
+        begins, over = director.laid(starts, longs, 9.0)
+        assert over < 0.05 and begins == pytest.approx([0.15, 2.72, 6.65], abs=0.02)
+        assert director.laid(starts, longs, 9.0, {2})[1] == pytest.approx(1.44, abs=0.01)
+        assert director.laid(starts, longs, 20.0) == (pytest.approx([0.15, 4.15, 8.08]), 0.0)
+        begins, over = director.laid([0.0, 3.0], [2.0, 9.0], 6.0)  # no room for it anyhow: as early as it may be
+        assert begins == pytest.approx([0.15, 2.4], abs=0.01) and over == pytest.approx(5.4, abs=0.01)
+        assert director.laid([], [], 5.0) == ([], 0.0)
         assert len(list(media.glob(f"*/film-{film_id}-say-*.wav"))) == 2  # the line before is gone
 
         own = _tone(program, tmp_path / "own.wav", 330, 4.0)

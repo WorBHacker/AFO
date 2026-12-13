@@ -47,8 +47,8 @@ MUFFLED = frozenset({
 SURELY = 0.6
 # (64.9, the live film) ...and what was asked for as a low sound: «a slow drone hum» came out as one, and was made anew
 # three times for having no highs
-DEEP = re.compile(r"\b(hum(s|ming)?|drones?|rumbl\w*|(sub-?)?bass|thunder\w*|heart ?beats?|engines?|гул\w*|рокот\w*|"
-                  r"бас(а|ы|ов\w*)?|гром(а|ом)?|сердцебиени\w*)\b", re.IGNORECASE)  # i18n: keep  # fmt: skip
+DEEP = re.compile(r"\b(deep|hum(s|ming)?|drones?|rumbl\w*|(sub-?)?bass|thunder\w*|heart ?beats?|engines?|"
+                  r"гул\w*|рокот\w*|бас(а|ы|ов\w*)?|гром(а|ом)?|сердцебиени\w*)\b", re.I)  # i18n: keep  # fmt: skip
 SURE = 0.2  # a label the listener is at least this sure of is heard
 AIR = 0.03  # a broad noise with less of its energy above 8 kHz sounds as from an old loudspeaker
 MID = 0.05  # a sound with less above 1 kHz is a hum
