@@ -444,6 +444,8 @@ class FakeClient:
                           ("effects", "Звуки сцен", "MOSS-SoundEffect v2: звук сцены по описанию", 4001175520),
                           ("listener", "Слушатель", "CED small: узнаёт, что слышно в звуке сцены", 86607904))],
             "voices": [{"id": "ryan", "name": "Райан — мужской"}, {"id": "serena", "name": "Серена — женский"}],
+            "tones": [{"id": "soft", "name": "Мягко", "longer": 1.35}, {"id": "happy", "name": "Радостно",
+                                                                        "longer": 1.06}],
         }  # fmt: skip
         self.enhance_calls = []  # «Улучшить ролик» (54.6): its parts
         self.frame_calls, self.frame = [], PICTURE  # (56) the frames asked to click the object on
@@ -906,7 +908,7 @@ class FakeClient:
         kept = {k: v for k, v in fields.items() if k in ("idea", "seconds", "shape", "fade", "checks", "sound",
                                                          "voice", "music", "music_words", "director",
                                                          "retakes", "after",
-                                                         "music_db", "effects_db", "voice_tempo",
+                                                         "music_db", "effects_db", "voice_tempo", "voice_tone",
                                                          "subtitles", "bed_words", "appearance",
                                                          "voice_model", "music_model", "effects_model")}  # fmt: skip
         if "model" in fields:  # (64.1) the video model, "" - «Авто»
@@ -940,6 +942,7 @@ class FakeClient:
                 blank = {"state": "missing", "got": 0, "total": spec["size"], "error": ""}
                 models.append({"id": model, "name": spec["name"], "about": spec["about"], "size": spec["size"],
                                "licence": spec["licence"], "terms": spec.get("terms", ""), **blank,
+                               "tones": list(spec.get("tones") or ()),
                                **self.sound_models.get(model, {})})  # fmt: skip
             here = next((m for s in ("ready", "loading") for m in models if m["state"] == s), models[0])
             part |= {**here, "id": part["id"], "name": part["name"], "model": here["id"],
@@ -20901,6 +20904,39 @@ def test_a_scenes_line_is_read_anew_by_a_click_and_the_narrator_has_a_pace(qapp)
         wait_until(lambda: not s.app.bg.busy and films.voice == "")
         s.open_sound()
         assert not pace.property("visible")  # no narrator: no pace to choose
+        click(window, s.named("soundDone"))
+
+
+def test_the_narrators_tone_is_chosen_in_the_sound_sheet(qapp):
+    """64.7 (DirectorIssues, problem 17): «Тон диктора» in «Звук фильма…» - sent at once; a voice that was not taught
+    it says so beside, and which one reads so; a soft line takes longer, and the note of a line too long for its scene
+    counts it. Real QML, mouse clicks, no screen."""
+    scenes = film_scenes("done", "done", "done", "done", s1={"say": "Тёплый свет для дома на долгие-долгие годы"})
+    with sound_sheet(qapp, voice="serena", voice_tone="", scenes=scenes) as s:
+        films, client, window = s.films, s.client, s.window
+        s.open_sound()
+        tone, note = s.named("filmTone"), s.named("filmToneNote")
+        assert tone.property("visible") and [t["name"] for t in films.tones] == ["Обычный", "Мягко", "Радостно"]
+        assert films.tone == "" and not note.property("visible")
+        click(window, item_saying(tone, "Мягко"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"voice_tone": "soft"}))
+        window.grabWindow()
+        assert films.tone == "soft" and note.property("visible")
+        assert note.property("text").startswith("Qwen3-TTS 1.7B читает только обычным тоном. Выбранным читает Cosy")
+        line = "Тёплый свет для дома на долгие-долгие годы ещё"
+        assert films.sayNote(1, line, "", False) == ""  # this voice reads it in 3.8 s
+        client.sound_models["cosyvoice3"] = {"state": "ready"}
+        s.app.on_event({"type": "sound.changed", "payload": client.sound()})
+        client.update_film("f1", {"voice_model": "cosyvoice3"})
+        film = copy.deepcopy(client.films_list[0])
+        s.app.on_event({"type": "film.changed", "payload": {"film": film}})
+        wait_until(lambda: not s.app.bg.busy and films.toneNote == "")
+        window.grabWindow()
+        assert not note.property("visible") and "около 5,2 с" in films.sayNote(1, line, "", False)
+        films.setVoice("")
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        window.grabWindow()
+        assert not tone.property("visible")  # no narrator: no tone to choose
         click(window, s.named("soundDone"))
 
 

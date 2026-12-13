@@ -96,6 +96,13 @@ def test_a_voice_is_taken_by_the_language_and_the_figures_of_the_film():
     assert film_models.better(here, "Всего 1299 рублей") == {"model": "cosyvoice3", "why": "верно читает цифры"}
     assert film_models.better(here, "مصباح") == {"model": "voxcpm2", "why": "знает язык ролика"}
     assert film_models.better([*here, "cosyvoice3"], "Всего 1299 рублей") == {} == film_models.better([], "1299")
+    # (64.7) the tone chosen for the narrator: the voice that was taught it, figures or not - the old code: the first
+    assert [m["id"] for m in film_models.sounds("voice", ids, "Ролик о лампе", "soft")] == ["cosyvoice3"]
+    assert film_models.first("voice", film_models.sounds("voice", ids, "Ролик о лампе", "soft"), FILM) == {
+        "model": "cosyvoice3", "why": "читает выбранным тоном"}  # fmt: skip
+    assert [m["id"] for m in film_models.sounds("voice", here, "Ролик о лампе", "soft")] == here  # none here was
+    assert film_models.better(here, "Ролик о лампе", "soft") == {"model": "cosyvoice3", "why": "читает выбранным тоном"}
+    assert film_models.better([*here, "cosyvoice3"], "Ролик о лампе", "soft") == {}
     effects = audio_cpp.models_of("effects")
     assert listed(effects, "", "effects") == ["moss-soundeffect-v2"]
     assert listed(["stable-audio-3-sfx"], "", "effects") == ["stable-audio-3-sfx"]  # it alone is here

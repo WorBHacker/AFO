@@ -160,6 +160,7 @@ class FilmView(QObject):
         self._voice, self._music, self._music_words, self._music_path = "", "", "", ""
         self._music_db, self._effects_db = 0.0, 0.0  # (63.2а) the mix's levels of a film not begun yet
         self._tempo = 1.0  # (63.2в) the narrator's pace of a film not begun yet
+        self._tone = ""  # (64.7) and its tone
         self._wait: dict[str, Any] = {}  # (64.5) {shoot, join}: how long the film open is going to take, by the hub
         self._wait_of: tuple[Any, ...] = ()  # the film, as it was, that this is of
         self._subtitles = False  # (63.2з) the narrator's lines as subtitles, of a film not begun yet
@@ -613,6 +614,32 @@ class FilmView(QObject):
         """(63.2в) The narrator's pace, as its switch names it: the choice nearest to the film's own."""
         return min(TEMPOS, key=lambda choice: abs(float(choice[0]) - self._pace()))[0]
 
+    @Property(list, notify=changed)
+    def tones(self) -> list:
+        """(64.7) «Тон диктора»: as the voice reads, and the tones the hub knows."""
+        told = self._sounds.get("tones") or []
+        return [{"id": "", "name": tr("Обычный")}, *({"id": t["id"], "name": t["name"]} for t in told)] if told else []
+
+    @Property(str, notify=changed)
+    def tone(self) -> str:
+        return (self._film.get("voice_tone") or "") if self.hasFilm else self._tone
+
+    def _toned(self) -> bool:
+        """Whether the voice that reads this film reads in the tone chosen: one not taught it reads as ever."""
+        return self.tone in (self._sound_model("voice").get("tones") or ())
+
+    @Property(str, notify=changed)
+    def toneNote(self) -> str:
+        """Under «Тон диктора»: the voice that reads this film has no such tone - which one has; "" - it has."""
+        if not self.tone or not self.voice or self._toned():
+            return ""
+        now = self._sound_model("voice").get("name", "")
+        able = next((m["name"] for m in self._sound_models("voice") if self.tone in (m.get("tones") or ())), "")
+        if not now or not able:
+            return ""
+        return tr("{now} читает только обычным тоном. Выбранным читает {able} — её можно поставить и выбрать в «Модели "
+                  "фильма…».", now=now, able=able)  # fmt: skip
+
     @Property(str, notify=formChanged)
     def bedWords(self) -> str:
         """(63.2ж) «Фон»: what is heard around, under the whole film - its description; "" - none."""
@@ -695,7 +722,8 @@ class FilmView(QObject):
         if scene is None or not text or not self.voice:
             return ""
         have = float(length) if length else (scene["frames"] - 1) / self._fps()
-        need = len(text) / SAY_CPS / self._pace()
+        longer = next((t["longer"] for t in self._sounds.get("tones") or [] if t["id"] == self.tone), 1.0)
+        need = len(text) / SAY_CPS / self._pace() * (longer if self._toned() else 1.0)  # (64.7)
         if need <= have + SAY_OVER_S:
             return ""
         if n == scenes[-1]["n"]:
@@ -1324,6 +1352,7 @@ class FilmView(QObject):
         self._music_words, self._music_path = film.get("music_words") or "", ""
         self._music_db, self._effects_db = float(film.get("music_db") or 0.0), float(film.get("effects_db") or 0.0)
         self._tempo = float(film.get("voice_tempo") or 1.0)
+        self._tone = film.get("voice_tone") or ""
         self._subtitles = bool(film.get("subtitles"))
         self._bed_words = film.get("bed_words") or ""
         self._appearance = film.get("appearance") or ""
@@ -1578,6 +1607,14 @@ class FilmView(QObject):
         self._added({"voice_tempo": self._tempo}, N_("Темп диктора не изменить: {error}"))
 
     @Slot(str)
+    def setTone(self, tone: str) -> None:
+        """(64.7) «Тон диктора»: softly, joyfully - by a voice that was taught it."""
+        if tone == self.tone or self.busy:
+            return
+        self._tone = tone
+        self._added({"voice_tone": tone}, N_("Тон диктора не изменить: {error}"))
+
+    @Slot(str)
     def setBedWords(self, words: str) -> None:
         """(63.2ж) «Фон»: the sound of the surroundings under the whole film, in words - kept when the sheet closes,
         made when the film is joined; "" - none."""
@@ -1738,6 +1775,8 @@ class FilmView(QObject):
         mixed = {k: v for k, v in (("music_db", self._music_db), ("effects_db", self._effects_db)) if v}
         if self._tempo != 1.0:  # (63.2в) the narrator's pace, the same way
             mixed["voice_tempo"] = self._tempo
+        if self._tone:  # (64.7)
+            mixed["voice_tone"] = self._tone
         if self._subtitles:  # (63.2з)
             mixed["subtitles"] = True
         if self._bed_words:  # (63.2ж)

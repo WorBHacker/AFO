@@ -83,10 +83,35 @@ def listen(args: list[str]) -> int:
 
 
 def main() -> int:
+    """(64.5а) One piece - or, with --request-sequence, each of the list, as one start of the engine makes them: each is
+    told of in the log as if it were asked alone, and how many starts there were - in $FAKE_AUDIO_LOG.starts.
+    $FAKE_AUDIO_NO_LIST - an engine that takes no list."""
     args = sys.argv[1:]
     if "--task" in args and args[args.index("--task") + 1] == "cls":
         return listen(args)
+    if log := os.environ.get("FAKE_AUDIO_LOG"):
+        with open(log + ".starts", "a", encoding="utf-8") as f:
+            f.write(args[args.index("--family") + 1] + "\n")
+    if "--request-sequence" not in args:
+        return make(args)
+    if os.environ.get("FAKE_AUDIO_NO_LIST"):
+        print("error: unknown option --request-sequence")
+        return 2
+    at, to = args.index("--request-sequence"), args.index("--out-dir")
+    head = [a for i, a in enumerate(args) if i not in (at, at + 1, to, to + 1)]
+    with open(args[at + 1], encoding="utf-8") as f:
+        asked = json.load(f)["requests"]
+    names = {"text": "--text", "voice_ref": "--voice-ref", "language": "--language", "seed": "--seed",
+             "max_tokens": "--max-tokens"}  # fmt: skip
+    for one in asked:
+        own = [part for key, name in names.items() if key in one for part in (name, str(one[key]))]
+        own += [part for key, v in one.get("options", {}).items() for part in ("--request-option", f"{key}={v}")]
+        if code := make([*head, *own, "--out", os.path.join(args[to + 1], one["id"] + ".wav")]):
+            return code
+    return 0
 
+
+def make(args: list[str]) -> int:
     def value(name: str, default: str = "") -> str:
         return args[args.index(name) + 1] if name in args else default
 

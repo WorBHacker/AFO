@@ -21,6 +21,7 @@ import contextlib
 import logging
 import os
 import shutil
+import tempfile
 import threading
 import time
 import wave
@@ -48,6 +49,10 @@ class SoundError(Exception):
     def __init__(self, message: str, status: int = 409):
         super().__init__(message)
         self.status = status
+
+
+# (64.5а) a piece as `Sound.ahead` is asked for it: its model, and the command that makes it on a backend
+Ask = tuple[str, Callable[[str], list[str]]]
 
 
 def not_here(part: str, named: str = "") -> str:
@@ -83,6 +88,7 @@ class Sound:
         # `worked` - those of all the pieces so far: a joining counts its own by the difference
         self.measured: Callable[[str, float], Awaitable[Any]] | None = None
         self.worked = 0.0
+        self._ahead: dict[tuple[str, ...], Path] = {}  # (64.5а) pieces made already, by the commands that make them
         self._one = asyncio.Lock()  # one holder of the engine at a time
         self._listens = 0  # («доделки» П9) the listener's runs going on now: they need no holder (`listen`)
         self._engine = asyncio.Lock()  # one fetch of the engine
@@ -101,6 +107,7 @@ class Sound:
         ready = engine and audio_cpp.has(self.models, model)
         return {"id": model, "name": spec["name"], "about": tr(spec["about"]), "size": spec["size"],
                 "licence": spec["licence"], "terms": tr(spec["terms"]) if spec.get("terms") else "",
+                "tones": list(spec.get("tones") or ()),  # (64.7) a voice's: what it reads in, asked to
                 "state": "loading" if going else "ready" if ready else "missing",
                 "got": load.get("got", 0) if going else 0, "total": load.get("total", spec["size"]),
                 "speed": round(load.get("speed", 0)) if going else 0,
@@ -121,7 +128,9 @@ class Sound:
         engine = await asyncio.to_thread(audio_cpp.find, self.tools, build) is not None
         parts = await asyncio.to_thread(lambda: [self._part(p, engine) for p in audio_cpp.PARTS])
         return {"engine": {"tag": audio_cpp.TAG, "build": build, "ready": engine}, "parts": parts,
-                "voices": [{"id": k, "name": tr(v)} for k, v in audio_cpp.VOICES.items()]}  # fmt: skip
+                "voices": [{"id": k, "name": tr(v)} for k, v in audio_cpp.VOICES.items()],
+                "tones": [{"id": k, "name": tr(name), "longer": longer}
+                          for k, (name, longer) in audio_cpp.TONES.items()]}  # fmt: skip
 
     async def here(self, part: str) -> list[str]:
         """(64.2) The models of a part on this computer, in the part's order; [] - the engine is not here."""
@@ -358,15 +367,72 @@ class Sound:
         except EngineError as exc:
             raise SoundError(str(exc), 502) from None
 
-    async def _make(self, model: str, target: Path, cancel: asyncio.Event, args: Callable[[str], list[str]]) -> Path:
-        began = time.monotonic()
-        await self._run(
-            model, cancel, lambda program, backend, halt: audio_cpp.run(program, args(backend), target, halt)
-        )
-        took = time.monotonic() - began
-        self.worked += took
+    def line(self, *, text: str, voice: str, take: int = 0, model: str = "", tone: str = "") -> Ask:
+        """(64.5а) What `speak` asks first for this line - for `ahead`."""
+        model = model or audio_cpp.first_of("voice")
+        return model, lambda b: audio_cpp.speak_args(self.models, b, text=text, voice=voice,
+                                                     take=take * audio_cpp.SAY_TAKES, model=model,
+                                                     tone=tone)  # fmt: skip
+
+    def noise(self, *, words: str, seconds: float, take: int = 0, model: str = "") -> Ask:
+        """(64.5а) What `effect` asks for this sound - for `ahead`."""
+        model = model or audio_cpp.first_of("effects")
+        return model, lambda b: audio_cpp.effect_args(self.models, b, words=words, seconds=seconds, take=take,
+                                                      model=model)  # fmt: skip
+
+    @contextlib.asynccontextmanager
+    async def ahead(self, asks: list[Ask], cancel: asyncio.Event) -> AsyncIterator[None]:
+        """(64.5а; DirectorIssues, recommendation Т32) These pieces made at once, the model of each loaded once for all
+        of its own: `speak` and `effect`, asked for them inside, take them ready. Inside `working`. A model asked for
+        one piece is left to make it in its turn; a list the engine did not make - its words in the log - is made piece
+        by piece, as it always was. Two pieces asked for by the same words, length and seed - two scenes with one
+        sound - are one sound: it is made once, and each has a copy."""
+        by: dict[str, list[Ask]] = {}
+        for ask in asks:
+            by.setdefault(ask[0], []).append(ask)
+        with tempfile.TemporaryDirectory(prefix="afo-sound-", ignore_cleanup_errors=True) as place:
+            try:
+                for k, (model, mine) in enumerate(by.items()):
+                    if len(mine) < 2:
+                        continue
+                    began, folder = time.monotonic(), Path(place) / str(k)
+                    commands: list[list[str]] = []
+
+                    def work(program: Path, backend: str, halt: threading.Event, mine: list[Ask] = mine,
+                             commands: list[list[str]] = commands, folder: Path = folder) -> list[Path]:  # fmt: skip
+                        commands[:] = [list(c) for c in dict.fromkeys(tuple(args(backend)) for _model, args in mine)]
+                        return audio_cpp.run_all(program, commands, folder, halt)
+
+                    try:
+                        made = await self._run(model, cancel, work)
+                    except SoundError as exc:
+                        if cancel.is_set() or exc.status != 502:
+                            raise
+                        log.warning("%s: %s pieces are made one by one: %s", model, len(mine), exc)
+                        continue
+                    self._ahead |= {tuple(args): path for args, path in zip(commands, made, strict=True)}
+                    await self._took(model, time.monotonic() - began, len(made))
+                yield
+            finally:
+                self._ahead.clear()
+
+    async def _took(self, model: str, seconds: float, pieces: int = 1) -> None:
+        self.worked += seconds
         if self.measured is not None:
-            await self.measured(model, took)
+            for _ in range(pieces):
+                await self.measured(model, seconds / pieces)
+
+    async def _make(self, model: str, target: Path, cancel: asyncio.Event, args: Callable[[str], list[str]]) -> Path:
+        ready = self._ahead.get(tuple(args(audio_cpp.backend_of(await self.build()))))
+        if ready is not None:
+            await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.copyfile, ready, target)
+        else:
+            began = time.monotonic()
+            await self._run(
+                model, cancel, lambda program, backend, halt: audio_cpp.run(program, args(backend), target, halt)
+            )
+            await self._took(model, time.monotonic() - began)
         # («мелочи» С5) the engine said it did well, and its file is no WAV: a failure of the engine, in words - it
         # went on as a piece made, and whoever read its length failed «внутренняя ошибка хаба»
         try:
@@ -389,13 +455,13 @@ class Sound:
             self._listens -= 1
 
     async def speak(self, target: Path, cancel: asyncio.Event, *, text: str, voice: str, take: int = 0,
-                    model: str = "") -> Path:  # fmt: skip
+                    model: str = "", tone: str = "") -> Path:  # fmt: skip
         """A line read by a voice into `target` (WAV). Inside `working`. `model` (64.1; in `music` and `effect` too) -
         which of the part's models makes it, '' - its first. (53.8) A reading that came in another
         voice than the clip's, or did not end by itself, is not the line: it is read again by the next seed,
         `SAY_TAKES` times at most - the nearest to the voice is kept. `take` - which reading of these words by this
         voice it is (the Studio's audit, Б7: «Прочитать» once more gave the same reading): its seeds are its own,
-        `SAY_TAKES` of them, shared with no other reading."""
+        `SAY_TAKES` of them, shared with no other reading. `tone` (64.7) - audio_cpp.TONES."""
         takes: list[tuple[float, Path]] = []
         model = model or audio_cpp.first_of("voice")
         seeds = take * audio_cpp.SAY_TAKES  # this reading's first: `take` below is a try's file
@@ -403,7 +469,7 @@ class Sound:
             for n in range(audio_cpp.SAY_TAKES):
                 take = target.with_name(f"{target.stem}.take{n}{target.suffix}")
                 args = lambda b, s=seeds + n: audio_cpp.speak_args(self.models, b, text=text, voice=voice,  # noqa: E731
-                                                                       take=s, model=model)  # fmt: skip
+                                                                       take=s, model=model, tone=tone)  # fmt: skip
                 await self._make(model, take, cancel, args)
                 takes.append((await asyncio.to_thread(audio_cpp.amiss, take, text=text, voice=voice), take))
                 if takes[-1][0] <= audio_cpp.PITCH_OFF:

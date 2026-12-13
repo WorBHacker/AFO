@@ -73,7 +73,7 @@ from .db import Database, utc_now
 from .events import EventBus
 from .gpu_card import MAC
 from .judge import Judge, JudgeError
-from .sound import Sound, SoundError, not_here, seconds_of
+from .sound import Ask, Sound, SoundError, not_here, seconds_of
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +108,9 @@ briefly. Describe the product as the photo shows it; invent no text, logos or la
 give each a scene of its own: a video model asked for two in one take does neither well.
 - Name the parts that must keep their number, shape and place ("the three marks, evenly spaced around the \
 centre") and say that they keep them - a video model left to itself adds, drops and bends them.
+- Small intricate things - a pattern of marks, gears, lettering, fingers at work - break first. When the idea is not \
+about their own motion, let them rest where they are and move the camera or the light. When it is, give that motion a \
+scene of its own: slow, one way, everything else holding its place.
 - A scene that begins with a picture ("picture", "continue", "frames"): the video model sees that frame already - \
 do not spend the prompt retelling what it shows, say what happens next. A crisp picture described by its looks \
 alone stays a still picture.
@@ -121,10 +124,14 @@ Answer with the JSON object only: {form}"""  # i18n: keep
 MODE_WORDS = {
     "picture": '- "picture": the scene begins with the product\'s photo as its first frame - the product itself, as '
                "it is.",
-    "continue": '- "continue": the scene goes on from the last frame of the scene before - one unbroken shot. Not for '
-                "the first scene.",
+    "continue": '- "continue": the scene goes on from the last frame of the scene before - one unbroken shot: the '
+                "scene before leaves its subject in the frame. Not for the first scene.",
+    # (64.4б; DirectorIssues: problem 267, recommendation Т49) a fox two scenes away from where its photo has it was
+    # to end on that photo: it melted into it, as a slide does
     "frames": '- "frames": the scene goes from the last frame of the scene before to the product\'s photo as its last '
-              "frame - a return to the product. Not for the first scene.",
+              "frame - a return to the product. Only while the subject is still where the photo has it: one that has "
+              "walked, turned or been carried away cannot be back in a few seconds - end the film with another mode "
+              "then. Not for the first scene.",
     "text": '- "text": by your words alone, nothing shown to the video model.',
 }  # fmt: skip
 # (52.6) asked only of a film whose video model films with sound
@@ -188,7 +195,7 @@ FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "sta
                "tokens", "cost_usd", "checks", "checking", "sound", "voice", "music", "music_words",
                "music_file",
                "music_db", "effects_db", "voice_tempo", "subtitles", "bed_words", "appearance",
-               "voice_model", "music_model", "effects_model", "chosen", "fps")  # fmt: skip
+               "voice_model", "music_model", "effects_model", "chosen", "fps", "voice_tone")  # fmt: skip
 SOUNDS = ("voice", "music", "effects")  # (64.1) a film's parts of sound: each has a model of its own choice
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
                 "reason", "sound_words", "say", "heard", "speaks", "lips", "before",
@@ -242,13 +249,22 @@ def needs(found: dict[str, Any]) -> tuple[str, ...]:
                                               ("effects", found["sound"] or found["bed_words"])) if has))  # fmt: skip
 
 
-def line_key(voice: str, text: str, take: int, tempo: float, model: str) -> tuple[Any, ...]:
+def line_key(voice: str, text: str, take: int, tempo: float, model: str, tone: str = "") -> tuple[Any, ...]:
     """What a line's file is named by (`Director._piece`). "clip": read by the voice's clip (53.8) - a line read before
     that, by the model's own voices, is not kept. The first reading at the voice's own pace is named as it always was:
-    a film joined before keeps its lines. (64.1) Another model than the part's first is named too."""
+    a film joined before keeps its lines. (64.1) Another model than the part's first is named too, (64.7) and the
+    tone, of a model that reads in it."""
     first = ("clip", voice, text)
     reading = first if not take and tempo == 1.0 else (*first, take, tempo)
-    return (*reading, *made_by("voice", model))
+    tone = audio_cpp.tone_of(model, tone)
+    return (*reading, *made_by("voice", model), *((f"tone:{tone}",) if tone else ()))
+
+
+def narrated(found: dict[str, Any], model: str) -> float:
+    """(64.7) How fast the film's narrator reads, of the voice's own pace: the film's pace, and its tone's, if this
+    model reads in it."""
+    _name, longer = audio_cpp.TONES.get(audio_cpp.tone_of(model, found["voice_tone"]), ("", 1.0))
+    return float(found.get("voice_tempo") or 1.0) / longer
 
 
 def sound_key(scene: dict[str, Any], seconds: float, model: str) -> tuple[Any, ...]:
@@ -634,7 +650,7 @@ the scene asks for no such change.
 blank or noise.
 - "colours": the colours or the light drift from where the take began - it greys, darkens or burns out.
 - "scene": the take shows something other than the scene asked for - an action the prompt does not have, or one \
-it has is missing.
+it has is missing{next}.
 Grain, a slight flicker, a soft frame stay: a take filmed anew costs minutes. But a fault is not accepted because \
 the rest of the take is good.
 
@@ -644,12 +660,19 @@ by how near it is to a good one.
 
 When you reject, write the prompt anew so that the fault does not come back: {anew} If the prompt asked for two \
 actions, keep the one the scene is about. Name the parts that must keep their number, shape and place, and say that \
-they keep them. {retell}Do not write "static" or "still" in a scene whose subject moves.{cfg}
+they keep them. {retell}Do not write "static" or "still" in a scene whose subject moves.{again}{cfg}
 
 Answer with the JSON object only: {form}"""  # i18n: keep
 LOOK_ANEW = ("English, one paragraph, the same scene. Begin with the motion - who or what moves and how. One action "
              "only.")  # fmt: skip
 LOOK_RETELL = "Do not retell what the first frame shows. "
+# (64.4б; DirectorIssues, problem 1) a part that broke once broke again by a longer prompt about the same motion: the
+# second time the scene asks for less
+LOOK_AGAIN = (" The scene was filmed before, and that take was rejected: {reason} If the same fault is in this take "
+              "too, more words about it will not mend it: ask for less. Let the part that broke rest where it is, as "
+              "the first frame has it, and let the camera or the light do the moving.")  # fmt: skip
+LOOK_NEXT = ("; or the subject has left the frame by the last picture - the next scene goes on from that very frame, "
+             "and needs it there")  # fmt: skip
 LOOK_PHOTO = ", then the product's photo - the last picture"
 LOOK_PRODUCT = {True: "the product is not the one in the photo - another shape or colour, another thing",
                 False: "the product turns into another thing during the take - another shape or colour"}  # fmt: skip
@@ -675,10 +698,11 @@ def cfg_room(model: dict[str, Any], scene: dict[str, Any]) -> tuple[float, float
 
 
 def look_question(scene: dict[str, Any], *, photo: bool, cfg: tuple[float, float, float] | None,
-                  frames: int = LOOK_FRAMES,
-                  room: film_prompts.Words | None = None) -> tuple[str, str, str]:  # fmt: skip
+                  frames: int = LOOK_FRAMES, room: film_prompts.Words | None = None,
+                  goes_on: bool = False) -> tuple[str, str, str]:  # fmt: skip
     """What the look at a filmed scene asks (51.2): (system, prompt, form). `cfg` - `cfg_room`'s; `room` (64.0) - the
-    words of a full prompt, when the video model wants one: the prompt written anew is as full."""
+    words of a full prompt, when the video model wants one: the prompt written anew is as full. (64.4б) `goes_on` - the
+    next scene begins with this take's last frame. A scene rejected before says for what."""
     # (63.8, the live film) told «in the language of what happens in the scene», a model on this computer gave
     # the reason of three rejected takes of four in English: the window's language is named to it, as the
     # listener's is (hearing.TONGUES, 53.16)
@@ -686,9 +710,12 @@ def look_question(scene: dict[str, Any], *, photo: bool, cfg: tuple[float, float
                             tongue=hearing.TONGUES.get(language(), "English"),
                             length=film_prompts.length(room))  # fmt: skip
     said = LOOK_CFG.format(low=cfg[0], high=cfg[1], now=cfg[2]) if cfg else ""
+    before = scene.get("reason") if scene.get("tries") and scene.get("verdict") == "reject" else ""
+    before = before and before.rstrip(" .!") + "."
     system = LOOK_SYSTEM.format(frames=frames, photo=LOOK_PHOTO if photo else "", product=LOOK_PRODUCT[photo],
                                 cfg=said, form=form, anew=film_prompts.anew(room) or LOOK_ANEW,
-                                retell="" if room else LOOK_RETELL)  # fmt: skip
+                                retell="" if room else LOOK_RETELL, next=LOOK_NEXT if goes_on else "",
+                                again=LOOK_AGAIN.format(reason=before) if before else "")  # fmt: skip
     prompt = (f"<scene>\nWhat happens: {scene['words']}\nIt begins {BEGINS[scene['mode']]}.\n"
               f"The prompt it was filmed from: {scene['prompt']}\n</scene>\n"
               f"The pictures: the take's {frames} frames in order" + (", then the product's photo" if photo else "")
@@ -1042,19 +1069,22 @@ class Director:
 
     # the film's fields that change how its joined file sounds, and nothing of its scenes: another value of one
     # forgets the joined file alone (`change`)
-    HEARD = ("voice", "music", "music_words", "music_db", "effects_db", "voice_tempo", "subtitles", "bed_words")
+    HEARD = ("voice", "music", "music_words", "music_db", "effects_db", "voice_tempo", "voice_tone", "subtitles",
+             "bed_words")  # fmt: skip
 
     @staticmethod
     def _mixed(spec: dict[str, Any]) -> dict[str, Any]:
         """How the film's added sound is mixed, as a request names it (63.2а) - a film begun alone has it: the
         levels of its music and of its scenes' sounds, dB from the usual, within LEVEL_DB; (63.2в) the narrator's
-        pace, within TEMPO."""
+        pace, within TEMPO, (64.7) and tone, of audio_cpp.TONES - '' for another."""
         fields: dict[str, Any] = {}
         for name in ("music_db", "effects_db"):
             if spec.get(name) is not None:
                 fields[name] = round(min(LEVEL_DB[1], max(LEVEL_DB[0], float(spec[name]))), 1)
         if spec.get("voice_tempo") is not None:
             fields["voice_tempo"] = round(min(TEMPO[1], max(TEMPO[0], float(spec["voice_tempo"]))), 2)
+        if spec.get("voice_tone") is not None:
+            fields["voice_tone"] = spec["voice_tone"] if spec["voice_tone"] in audio_cpp.TONES else ""
         if spec.get("subtitles") is not None:  # (63.2з) the narrator's lines drawn into the picture
             fields["subtitles"] = int(bool(spec["subtitles"]))
         if spec.get("bed_words") is not None:  # (63.2ж) the sound of the surroundings under the whole film
@@ -1138,6 +1168,9 @@ class Director:
         # (64.2) a part of sound the film has from now on, left to «Авто»: what it takes is the film's at once
         now = found | fields
         new = tuple(p for p in SOUNDS if p in needs(now) and not took(now, p)) if found["scenes"] else ()
+        # (64.7) and the voice, left to «Авто», of a film whose narrator is to read in another tone
+        if found["scenes"] and now["voice"] and now["voice_tone"] != found["voice_tone"] and "voice" not in new:
+            new = (*new, "voice")
         if new and (taken := await self._ruled(now, await self._offers(now, new))):
             fields["chosen"] = json.dumps(found["chosen"] | taken)
         models = await self._db.acall(lambda conn: visual.installed(conn, "video"))
@@ -1239,7 +1272,7 @@ class Director:
             return named if named in here else ""
         if (kept := took(found, part)) in here:
             return kept
-        return next((m["id"] for m in film_models.sounds(part, here, self._text(found))), "")
+        return next((m["id"] for m in film_models.sounds(part, here, self._text(found), found["voice_tone"])), "")
 
     @staticmethod
     def _text(found: dict[str, Any]) -> str:
@@ -1264,7 +1297,8 @@ class Director:
                     fits=lambda model, big=big: model not in big,
                     about=await asyncio.to_thread(film_models.abouts))  # fmt: skip
             elif part in SOUNDS and not found[f"{part}_model"]:
-                offers[part] = film_models.sounds(part, await self._sound.here(part), self._text(found))
+                offers[part] = film_models.sounds(part, await self._sound.here(part), self._text(found),
+                                                  found["voice_tone"])  # fmt: skip
         return {part: listed for part, listed in offers.items() if listed}
 
     async def _ruled(self, found: dict[str, Any], offers: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str, Any]]:
@@ -1273,7 +1307,8 @@ class Director:
         taken: dict[str, dict[str, Any]] = {}
         for part, listed in offers.items():
             taken[part] = {k: v for k, v in film_models.first(part, listed, found).items() if v}
-            if part == "voice" and (better := film_models.better(await self._sound.here(part), self._text(found))):
+            if part == "voice" and (better := film_models.better(await self._sound.here(part), self._text(found),
+                                                                 found["voice_tone"])):  # fmt: skip
                 taken[part]["better"] = better
         return taken
 
@@ -1383,7 +1418,7 @@ class Director:
             voice = await self._makes(found, "voice") if found["voice"] else ""
             system, prompt, form = question(
                 found["idea"], found["seconds"], found["shape"], model["modes"], bool(images), **asks,
-                pace=float(found.get("voice_tempo") or 1.0),
+                pace=narrated(found, voice),
                 figures=bool(audio_cpp.MODELS.get(voice, {}).get("figures")))  # fmt: skip
             read = reader(clip=model["clip"], modes=model["modes"], photo=bool(images), seconds=found["seconds"],
                           **asks)  # fmt: skip
@@ -1753,7 +1788,8 @@ class Director:
         def missing() -> list[str]:
             tempo = float(found.get("voice_tempo") or 1.0)
             for s in found["scenes"] if found["voice"] else ():
-                key = line_key(found["voice"], s["say"], int(s.get("say_take") or 0), tempo, models["voice"])
+                key = line_key(found["voice"], s["say"], int(s.get("say_take") or 0), tempo, models["voice"],
+                               found["voice_tone"])  # fmt: skip
                 if s["say"] and not self._piece(film_id, "say", *key).is_file():
                     todo.append(models["voice"])
             if found["music"] == "made" and found["music_words"]:
@@ -2031,7 +2067,11 @@ class Director:
             photo = await self._photo(found)
             images = [{"media_type": "image/jpeg", "data": base64.b64encode(f).decode("ascii")} for f in frames]
             full = film_prompts.recipe(model).words(scene["mode"])  # (64.0г) as full as the video model wants it
-            system, prompt, form = look_question(scene, photo=bool(photo), cfg=room, frames=len(frames), room=full)
+            after = next((s for s in found["scenes"] if s["n"] == n + 1), None)
+            system, prompt, form = look_question(
+                scene | ({"tries": 0} if only else {}),  # «Проверить сцену» looks at the take it has: none before it
+                photo=bool(photo), cfg=room, frames=len(frames), room=full,
+                goes_on=after is not None and after["mode"] in ("continue", "frames"))  # fmt: skip
             if local and kept:  # its answer comes from the card: the film lets it go for the question
                 self._studio.lend(stop.set)
             # (63.1в) a look alone keeps no card: «Выгрузить» while its director here answers stops it, as a film
@@ -2289,7 +2329,8 @@ class Director:
         starts = [sum(lengths[:k]) - k * fade for k in range(len(lengths))]
         plan: dict[str, Any] = {"seconds": sum(lengths) - (len(lengths) - 1) * fade, "lines": [], "effects": [],
                                 "music": None, "voice": found["voice"],
-                                "tempo": float(found.get("voice_tempo") or 1.0)}  # fmt: skip
+                                "tempo": float(found.get("voice_tempo") or 1.0),
+                                "tone": found["voice_tone"]}  # fmt: skip
         if found["voice"]:  # (63.2в) each with which reading of it the scene has
             plan["lines"] = [(starts[k], s["say"], int(s.get("say_take") or 0))
                              for k, s in enumerate(found["scenes"]) if s["say"]]  # fmt: skip
@@ -2513,14 +2554,15 @@ class Director:
         film_id, seconds, todo = found["id"], plan["seconds"], []
         models = {part: plan["models"].get(part) or sounds_by(found, part) for part in SOUNDS}  # (64.1)
 
-        def place(kind: str, make: Callable[[Path], Awaitable[Path]], *key: Any) -> Path:
+        def place(kind: str, make: Callable[[Path], Awaitable[Path]], *key: Any, first: Ask | None = None) -> Path:
+            """`first` (64.5а) - what the engine of sound is asked for it first: made ahead with the others."""
             path = self._piece(film_id, kind, *key)
             # («мелочи» С6) one line of two scenes is one file: made once, not twice into one place
-            if not path.is_file() and all(path != made for made, _make in todo):
-                todo.append((path, make))
+            if not path.is_file() and all(path != made for made, *_rest in todo):
+                todo.append((path, make, first))
             return path
 
-        tempo = float(plan.get("tempo") or 1.0)
+        tempo, tone = float(plan.get("tempo") or 1.0), plan.get("tone") or ""
 
         def read(text: str, take: int) -> Callable[[Path], Awaitable[Path]]:
             """What reads a line into its file. (63.2в) `take` - which reading of it this is; a narrator of another
@@ -2530,11 +2572,11 @@ class Director:
             async def make(path: Path) -> Path:
                 if tempo == 1.0:
                     return await self._sound.speak(path, stop, text=text, voice=plan["voice"], take=take,
-                                                   model=models["voice"])  # fmt: skip
+                                                   model=models["voice"], tone=tone)  # fmt: skip
                 own = path.with_name(f"{path.stem}.read{path.suffix}")
                 try:
                     await self._sound.speak(own, stop, text=text, voice=plan["voice"], take=take,
-                                            model=models["voice"])  # fmt: skip
+                                            model=models["voice"], tone=tone)  # fmt: skip
                     await self._studio.with_ffmpeg(path, lambda program: ffmpeg.paced(program, own, path, tempo))
                 finally:
                     with contextlib.suppress(OSError):
@@ -2543,7 +2585,9 @@ class Director:
 
             return make
 
-        said = [(place("say", read(text, take), *line_key(plan["voice"], text, take, tempo, models["voice"])), at)
+        said = [(place("say", read(text, take), *line_key(plan["voice"], text, take, tempo, models["voice"], tone),
+                       first=self._sound.line(text=text, voice=plan["voice"], take=take, model=models["voice"],
+                                              tone=tone)), at)
                 for at, text, take in plan["lines"]]  # fmt: skip
         sounds = [{"scene": scene, "at": at, "seconds": length, "takes": [],
                    # (63.2д) made in place of the scene's own sound, which was not right (`_own`): the better of
@@ -2574,8 +2618,9 @@ class Director:
         if plan.get("bed"):
             key = (plan["bed"], round(seconds), *made_by("effects", models["effects"]))
             air = plan["bed"] if self._piece(film_id, "bed", *key).is_file() else await worded(plan["bed"], "sound")
-            bed = place("bed", lambda p: self._bed(p, stop, words=air, seconds=seconds,
-                                                     makers=makers), *key)  # fmt: skip
+            bed = place("bed", lambda p: self._bed(p, stop, words=air, seconds=seconds, makers=makers), *key,
+                        first=self._sound.noise(words=air, seconds=min(seconds, audio_cpp.EFFECT_S[1]),
+                                                model=makers[0]))  # fmt: skip
         await self._takes(found, sounds, todo, stop, hears, worded, makers=makers)
         lines, free, note = [], 0.0, ""
         spoken = []  # (63.2з) each line as it is said: when it begins, how long its reading is, its words
@@ -2746,7 +2791,7 @@ class Director:
         return said["english"]
 
     async def _takes(self, found: dict[str, Any], sounds: list[dict[str, Any]],
-                     todo: list[tuple[Path, Callable[[Path], Awaitable[Path]]]], stop: asyncio.Event,
+                     todo: list[tuple[Path, Callable[[Path], Awaitable[Path]], Ask | None]], stop: asyncio.Event,
                      hears: dict[str, Any], worded: Callable[[str, str], Awaitable[str]], *,
                      makers: list[str]) -> None:  # fmt: skip
         """The pieces to be made (`todo`) and the scenes' sounds (`sounds`: scene, seconds, path) - made, the card
@@ -2787,8 +2832,11 @@ class Director:
                 for fx in making:  # (63.2к) in English for the engine - asked before the card is taken
                     fx["words"] = await worded(fx["scene"]["sound_words"], "sound")
                 if making or todo:
-                    async with self._sound.working(stop, waits):
-                        for path, make in todo:
+                    firsts = [first for _path, _make, first in todo if first is not None]
+                    firsts += [self._sound.noise(words=fx["words"], seconds=fx["seconds"], take=n, model=makers[n])
+                               for fx in making]  # fmt: skip
+                    async with self._sound.working(stop, waits), self._sound.ahead(firsts, stop):
+                        for path, make, _first in todo:
                             if stop.is_set():
                                 raise SoundError(tr("остановлено"))
                             await make(path)
