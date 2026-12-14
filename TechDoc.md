@@ -13682,6 +13682,11 @@ Mac ничего не запускалось, номера строк — на `
 строку, следующий вопрос — в той же нити, цвет картинки, размышления видны. Тесты — `tests/test_chatgpt.py` с подставным
 `codex` (`tests/fake_codex.py`), `tests/test_ui.py::test_the_persons_chatgpt_subscription_in_the_window`.
 
+Прогоны 2026-12-15 со всеми правками Ч58–Ч80 и подпиской: окно целиком (`tests/test_ui.py` и смежные файлы), чат,
+шлюз, Claude Code, цели, агенты, `test_together.py` — прошли. Одно падение — `tests/test_graphics.py::
+test_a_video_on_a_window_drawn_by_direct3d_lets_the_window_be_grabbed_and_shown`: экран был заблокирован, на прежнем
+коде `344da903` тест в эту минуту падал так же. Весь pytest не запускался — он перед выпуском.
+
 Осталось: на Mac место программы (`Codex.app/Contents/Resources/codex`) не проверено; `app-server` у OpenAI помечен
 «experimental» — новая версия Codex может изменить разговор (окно тогда говорит «Программа Codex не ответила»); OpenAI
 пишет, что вход ChatGPT через `app-server` не для коммерческих и размещённых сервисов — до продажи AFO спросить OpenAI.
