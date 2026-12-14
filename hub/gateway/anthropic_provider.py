@@ -32,7 +32,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from .base import Model, ProviderError, StreamEvent, long_tier, own_raw
+from .base import BROKE_OFF, Model, ProviderError, StreamEvent, long_tier, own_raw
 
 log = logging.getLogger("hub.gateway.anthropic")
 
@@ -59,8 +59,8 @@ _CATALOG: dict[str, tuple[str, dict[str, float]]] = {
         {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write": 12.5},
     ),
 }
-# a thinking block whose conversation has changed since: left out, not a 400 - on every request, as the setting holds for
-# one request only. Unset, Fable 5.2 refuses and the rest may. The header is what lets the setting be sent
+# a thinking block whose conversation has changed since: left out, not a 400 - on every request, as the setting holds
+# for one request only. Unset, Fable 5.2 refuses and the rest may. The header is what lets the setting be sent
 BINDING = {"prefix_mismatch_behavior": "drop_block"}
 BINDING_HEADER = {"anthropic-beta": "thinking-binding-controls-2026-08-01"}
 CACHE_POINT = {"type": "ephemeral"}  # 5 minutes, as the automatic point: a longer one would have to come first
@@ -214,17 +214,18 @@ class AnthropicProvider:
         except Exception as exc:
             raise ProviderError(f"{self.name}: {_describe(exc)}") from exc
 
-        dropped = [t for t in getattr(snapshot, "input_transformations", None) or []
-                   if (t.get("type") if isinstance(t, dict) else getattr(t, "type", "")) == "thinking_dropped"]  # fmt: skip
-        if dropped:
-            log.info("%s: %d earlier thinking blocks left out by the service: the conversation before them has changed",
-                     model_ref, len(dropped))  # fmt: skip
+        if dropped := _dropped(snapshot):
+            log.info("%s: the service left out %d earlier thinking blocks: what stood before them has changed",
+                     model_ref, dropped)  # fmt: skip
         usage = _usage(getattr(snapshot, "usage", None))
         if cancel.is_set():
             # output tokens arrive only with the final message_delta; a cancelled run never gets them
             usage["output_tokens"] = max(usage["output_tokens"], math.ceil(streamed_chars / CHARS_PER_TOKEN_ESTIMATE))
             usage["estimated"] = 1
         stop_reason = getattr(snapshot, "stop_reason", None)
+        if stop_reason is None and not cancel.is_set():  # closed with no reason to stop (Ч36): not a whole answer
+            stop_reason = BROKE_OFF
+            log.info("%s: the answer stopped midway (no stop_reason)", model_ref)
         yield StreamEvent(
             "end",
             usage=usage,
@@ -348,6 +349,13 @@ def _usage(usage: Any) -> dict[str, int]:
         "cache_write_tokens": cache_write,
         "output_tokens": getattr(usage, "output_tokens", 0) or 0,
     }
+
+
+def _dropped(snapshot: Any) -> int:
+    """How many thinking blocks of the request the service left out (BINDING)."""
+    changes = getattr(snapshot, "input_transformations", None) or []
+    kinds = [c.get("type") if isinstance(c, dict) else getattr(c, "type", "") for c in changes]
+    return kinds.count("thinking_dropped")
 
 
 def _stats(output_tokens: int, started: float, first_at: float | None) -> dict[str, float]:

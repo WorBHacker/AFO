@@ -35,7 +35,17 @@ import httpx
 
 from common.efforts import own_efforts
 
-from .base import INVALID_JSON, Model, ProviderError, StreamEvent, long_tier, own_raw, scheduled, stream_lines
+from .base import (
+    BROKE_OFF,
+    INVALID_JSON,
+    Model,
+    ProviderError,
+    StreamEvent,
+    long_tier,
+    own_raw,
+    scheduled,
+    stream_lines,
+)
 
 log = logging.getLogger("hub.gateway.openai")
 
@@ -214,6 +224,9 @@ class OpenAIProvider:
             counted["output_tokens"] = -(-streamed_chars // 3)
             counted["estimated"] = 1
         reason = (final.get("incomplete_details") or {}).get("reason")
+        if not whole and not cancel.is_set():  # closed with neither its end nor an error (Ч36): not a whole answer
+            reason = BROKE_OFF
+            log.info("%s: the answer stopped midway (no response.completed)", model_ref)
         calls = []
         for item in output:
             if item.get("type") == "function_call":

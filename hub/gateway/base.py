@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import date
@@ -303,6 +304,18 @@ async def stream_lines(response: Any) -> AsyncIterator[str]:
             yield line.removesuffix("\r")
     if held:
         yield held.removesuffix("\r")
+
+
+def stray_error(lines: list[str]) -> dict[str, Any] | None:
+    """The error a service wrote into a stream outside its `data:` lines, as plain JSON over one line or several - None
+    when those lines are no such thing (an empty line, a comment, `event:`)."""
+    try:
+        said = json.loads("\n".join(lines)) if lines else None
+    except ValueError:
+        return None
+    said = said[0] if isinstance(said, list) and said else said
+    error = said.get("error") if isinstance(said, dict) else None
+    return error if isinstance(error, dict) else None
 
 
 STOP_GRACE_S = 1.0  # after a stop: the time a provider has to see it at its next piece and end with its own count

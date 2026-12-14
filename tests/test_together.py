@@ -849,7 +849,7 @@ class BrokenStream(an.FakeStream):
         raise anthropic.APIConnectionError(request=None)
 
 
-def claude_chat(hub, claude):
+def claude_chat(hub, claude):  # noqa: F811
     """A chat with `claude`: say(text) - a message, or «Продолжить» when there is no text - till its answer ends; the
     chat's messages."""
     hub.app.state.gateway.register(an.provider(claude))

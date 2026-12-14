@@ -17,6 +17,9 @@ What it takes care of (ai.google.dev, read 2026-10-27; Google steers new work to
 - usage: promptTokenCount is the whole prompt, cachedContentTokenCount the part read from Google's implicit cache;
   output is candidatesTokenCount + thoughtsTokenCount
 - a blocked prompt (promptFeedback.blockReason) or a stop for safety is a refusal; its tokens still count
+- a whole answer says why it ended (finishReason): a stream that closed without it broke off (BROKE_OFF) - what came
+  is kept as such and «Продолжить» writes it on; an error in the middle - in a `data:` line or as plain JSON beside
+  them - is the service's error (the «Чаты» audit of 2026-12-14, Ч36)
 - prices: the published paid-tier table below; a model without a price here is not offered. The Pro models cost
   more for the whole request when the prompt is over 200K tokens - the table's long tier (stage 20.1). Google's free
   tier may use requests to improve its products (D10: the connection says so)
@@ -35,7 +38,17 @@ from typing import Any
 
 import httpx
 
-from .base import Model, ProviderError, StreamEvent, long_tier, own_raw, scheduled, stream_lines
+from .base import (
+    BROKE_OFF,
+    Model,
+    ProviderError,
+    StreamEvent,
+    long_tier,
+    own_raw,
+    scheduled,
+    stray_error,
+    stream_lines,
+)
 
 log = logging.getLogger("hub.gateway.gemini")
 
@@ -213,6 +226,7 @@ class GeminiProvider:
         usage: dict[str, Any] = {}
         finish: str | None = None
         blocked: str | None = None
+        stray: list[str] = []  # what came beside the `data:` lines: an error the service broke the answer off with
         timeout = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
         url = self._model_url(model_ref, "streamGenerateContent")
         try:
@@ -227,8 +241,12 @@ class GeminiProvider:
                     if cancel.is_set():
                         break
                     if not line.startswith("data:"):
+                        if line.strip() and not line.startswith((":", "event:", "id:", "retry:")):
+                            stray.append(line)
                         continue
                     chunk = json.loads(line[5:].strip() or "{}")
+                    if isinstance(chunk.get("error"), dict):
+                        raise ProviderError(f"{self.name}: {_midway(chunk['error'])}")
                     usage = chunk.get("usageMetadata") or usage
                     blocked = (chunk.get("promptFeedback") or {}).get("blockReason") or blocked
                     for candidate in (chunk.get("candidates") or [])[:1]:
@@ -244,6 +262,11 @@ class GeminiProvider:
             raise ProviderError(f"{self.name}: cannot reach {self.service} ({type(exc).__name__})") from exc
         except ValueError as exc:
             raise ProviderError(f"{self.name}: an answer that could not be read; try again") from exc
+        if (error := stray_error(stray)) is not None and finish is None and not cancel.is_set():
+            raise ProviderError(f"{self.name}: {_midway(error)}")
+        broke_off = finish is None and not blocked and not cancel.is_set()
+        if broke_off:
+            log.info("%s: the answer stopped midway (no finishReason)", model_ref)
         if finish == "MALFORMED_FUNCTION_CALL":
             raise ProviderError(f"{self.name}: the model sent a function call that could not be read; try again")
 
@@ -261,7 +284,9 @@ class GeminiProvider:
             "end",
             usage=counted,
             stats=_stats(counted["output_tokens"], started, first_at),
-            stop_reason={"MAX_TOKENS": "max_tokens", "STOP": "end_turn"}.get(finish or "", (finish or "").lower()),
+            stop_reason=BROKE_OFF
+            if broke_off
+            else {"MAX_TOKENS": "max_tokens", "STOP": "end_turn"}.get(finish or "", (finish or "").lower()),
             raw={"content": {"role": "model", "parts": parts}, "finishReason": finish},
             refusal=refusal,
             tool_calls=calls,
@@ -365,6 +390,12 @@ def _stats(output_tokens: int, started: float, first_at: float | None) -> dict[s
         "ttft_s": round(first_at - started, 2) if first_at else 0.0,
         "total_s": round(end - started, 2),
     }
+
+
+def _midway(error: dict[str, Any]) -> str:
+    """The service's error in the middle of its answer, in its own words."""
+    code = f"HTTP {error['code']}: " if isinstance(error.get("code"), int) else ""
+    return f"{code}{str(error.get('message') or 'the answer broke off').strip()[:300]}"
 
 
 def _describe(response: httpx.Response, rejected: str, forbidden: str) -> str:

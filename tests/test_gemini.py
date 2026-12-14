@@ -201,6 +201,42 @@ def test_refusals_and_errors():
         collect(GeminiProvider(lambda: None).stream_chat("gemini-3.8-flash", [], "low", asyncio.Event()))
 
 
+def test_an_answer_whose_stream_closed_early_is_not_a_whole_one():
+    """Ч36 (the «Чаты» audit of 2026-12-14): a whole answer says why it ended. A stream that closed without it was
+    stored as a finished answer - half a sentence, no «оборван», no «Продолжить»; so was one the service broke off
+    with an error, written as plain JSON beside the stream's lines or in one of them. The same of OpenAI's Responses
+    (no `response.completed`) and Claude's stream (no stop_reason)."""
+    from hub.gateway.base import BROKE_OFF
+    from hub.gateway.openai_responses import OpenAIProvider
+    from tests import test_anthropic as claude
+
+    said = [{"role": "user", "content": "x"}]
+    begun = sse({"candidates": [{"content": {"parts": [{"text": "Начало отв"}]}}]})
+
+    def gemini(answer):
+        return collect(provider(Api(answer)).stream_chat("gemini-3.8-flash", said, "low", asyncio.Event()))
+
+    assert gemini(begun)[-1].stop_reason == BROKE_OFF  # on the old code: ""
+    error = {"error": {"code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE"}}
+    for broken in (begun + json.dumps(error, indent=2) + "\n", begun + json.dumps([error]), begun + sse(error)):
+        with pytest.raises(ProviderError, match="503: The model is overloaded"):
+            gemini(broken)
+    stopped = asyncio.Event()
+    stopped.set()
+    end = collect(provider(Api(begun)).stream_chat("gemini-3.8-flash", said, "low", stopped))[-1]
+    assert end.stop_reason != BROKE_OFF  # «Стоп» is the person's
+
+    delta = {"type": "response.output_text.delta", "delta": "Начало отв"}
+    wire = httpx.MockTransport(lambda request: httpx.Response(200, text=f"data: {json.dumps(delta)}\n\n"))
+    openai = OpenAIProvider(lambda: KEY, transport=wire)
+    assert collect(openai.stream_chat("gpt-5.5", said, "low", asyncio.Event()))[-1].stop_reason == BROKE_OFF
+
+    half = claude.message([{"type": "text", "text": "Начало отв"}], stop_reason=None)
+    stream = claude.FakeStream(claude.default_events(), half)
+    end = asyncio.run(claude.collect(claude.provider(claude.FakeClient(stream=stream)), said))[-1]
+    assert end.stop_reason == BROKE_OFF
+
+
 def test_a_tool_loop_through_the_hub_replays_the_signed_turn(hub, repo):  # noqa: F811
     first = sse({"candidates": [{"content": {"role": "model", "parts": [
         {"functionCall": {"id": "fc-9", "name": "list_projects", "args": {}}, "thoughtSignature": "SIG9"}]},
