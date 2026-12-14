@@ -332,6 +332,96 @@ def test_a_long_plain_chat_leaves_its_oldest_messages_out_and_goes_on(hub):  # n
     assert len(stored) == 244 and stored[0]["content"][0]["text"].startswith("Вопрос 0:")
 
 
+def test_a_long_chat_with_a_project_drops_the_context_later_messages_replaced(hub, repo):  # noqa: F811
+    """Ч32 (the «Чаты» audit of 2026-12-14): each message of a chat with projects brings a context message - the live
+    state as it is then, the note on tools - and nothing ever took them out of a request: with a small window they
+    alone filled it, whatever else was shortened, and the chat ended «Разговор не помещается в модель» for good. Of
+    each layer only its latest version goes now, once the request is past the window."""
+    provider = Strict(16000)
+    hub.app.state.gateway.register(provider)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    pid = hub.post("/v1/projects", headers=auth(hub), json={"path": str(repo)}).json()["id"]
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={"title": "t"}).json()["id"]
+    assert hub.put(f"/v1/conversations/{conv}/projects", headers=auth(hub), json={"project_ids": [pid]}).is_success
+
+    def layer(key, text, **more):
+        return {"type": "context", "key": key, "text": text, "cloud_ok": True, **more}
+
+    def grow(conn):
+        for n in range(30):
+            store.add_message(conn, conv, "user", [{"type": "text", "text": f"Вопрос {n}"}])
+            card = [layer(f"project:{pid}", "КАРТОЧКА ПРОЕКТА", digest="d")] if n == 0 else []
+            store.add_message(conn, conv, "system", [layer("header", "[AFO context]"), *card,
+                                                     layer(f"live:{pid}", f"СОСТОЯНИЕ {n}: " + "слово " * 300),
+                                                     layer("tools", "Attached projects")])  # fmt: skip
+            store.add_message(conn, conv, "assistant", [{"type": "text", "text": f"Ответ {n}"}], model_id="strict/m")
+
+    hub.app.state.db.call(grow)
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+        asking = {"content": "и что в итоге?", "model_id": "strict/m"}
+        hub.post(f"/v1/conversations/{conv}/messages", headers=auth(hub), json=asking)
+        while (event := ws.receive_json())["type"] not in ("chat.done", "chat.error"):
+            pass
+    assert event["type"] == "chat.done", event["payload"]  # on the old code: the window is full of old states
+    sent = "\n".join(str(m["content"]) for m in provider.last)
+    assert "СОСТОЯНИЕ" not in sent and '<live_state project="proj">' in sent  # the state now, not as it was
+    assert "Вопрос 29" in sent and event["payload"]["fill"]["shortened"] is True
+    stored = hub.get(f"/v1/conversations/{conv}", headers=auth(hub)).json()["messages"]
+    assert len(stored) == 93  # the conversation itself is whole
+
+
+def test_a_cloud_answer_is_measured_once(hub):  # noqa: F811
+    """Ч33 of the same audit: a service's own blocks of an answer are stored beside its text, and the measure of a
+    request took both - and those of other services, which never go: a chat of cloud answers looked twice as long as
+    it was, was shortened early, and the most its request may cost was counted double."""
+    from hub.chat import _request
+    from hub.store import MessageRow
+
+    text = "слово " * 500
+    answers = {
+        "anthropic": {"id": "msg_1", "usage": {"input_tokens": 1}, "content": [{"type": "text", "text": text}]},
+        "gemini": {"content": {"role": "model", "parts": [{"text": text}]}, "finishReason": "STOP"},
+        "openai": {"output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]},
+    }
+    plain = fit.tokens({"role": "assistant", "content": text})
+    for provider, raw in answers.items():
+        entry = {"role": "assistant", "content": text, "provider": provider, "provider_raw": raw}
+        assert plain <= fit.tokens(entry) < plain * 1.1, provider  # on the old code: more than twice
+    beside = {"role": "assistant", "content": text, "provider": "deepseek", "provider_raw": {"reasoning_content": text}}
+    assert fit.tokens(beside) > plain * 1.9  # both go: DeepSeek wants its thinking back beside the text
+    thinking = {"type": "thinking", "thinking": "", "signature": "x" * 6000}
+    signed = {"role": "assistant", "content": "", "provider_raw": {"content": [thinking]}}
+    assert 900 < fit.tokens(signed) < 1100
+
+    rows = [MessageRow(1, 1, "user", None, [{"type": "text", "text": "?"}], ""),
+            MessageRow(2, 2, "assistant", "anthropic/m", [{"type": "text", "text": text}], "",
+                       answers["anthropic"])]  # fmt: skip
+    local = _request({"provider": "llama-swap", "locality": "local"}, rows, False, None)
+    assert local[1] == {"role": "assistant", "content": text}  # another service's blocks do not go, nor count
+    own = _request({"provider": "anthropic", "locality": "cloud"}, rows, True, None)
+    assert own[1]["provider_raw"] == answers["anthropic"]
+
+    # through the hub: 20 answers that fit the window with room to spare
+    cloud = [Model("fake/echo", "fake", "echo", "Echo", "cloud", {"context": 60_000}, {})]
+    provider = register_fake(hub, models=cloud)
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={"title": "t"}).json()["id"]
+
+    def grow(conn):
+        for n in range(30):
+            store.add_message(conn, conv, "user", [{"type": "text", "text": f"Вопрос {n}"}])
+            store.add_message(conn, conv, "assistant", [{"type": "text", "text": text}], model_id="fake/echo",
+                              provider_raw=answers["anthropic"])  # fmt: skip
+
+    hub.app.state.db.call(grow)
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+        asking = {"content": "и?", "model_id": "fake/echo"}
+        hub.post(f"/v1/conversations/{conv}/messages", headers=auth(hub), json=asking)
+        done = drain_until(ws, "chat.done")[-1]["payload"]
+    assert done["fill"]["shortened"] is False and "[…]" not in str(provider.last_prompt)
+
+
 def test_what_is_left_out_of_a_long_chat():
     """The fold by itself: whole exchanges from the chat's start, never past the task at hand, tool calls with their
     results, the context layers kept; the place it cuts at moves a few exchanges at a time, so the requests between

@@ -18,6 +18,7 @@ model shows a local-only project by name only (D10, D27), and everything passes 
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 from datetime import datetime
@@ -404,6 +405,29 @@ def previous_digests(history: list[Any]) -> dict[str, str]:
             if block.get("type") == "context" and block.get("digest"):
                 found[block["key"]] = block["digest"]
     return found
+
+
+def without_replaced(history: list[Any]) -> tuple[list[Any], int]:
+    """The history for a request that does not fit its model's window: of each layer only its latest version - an
+    older one is not true any more: the live state as it was then, a card since rewritten, the note on tools that
+    every context message repeats - and how many messages lost some. A message left with none goes whole. (The «Чаты»
+    audit of 2026-12-14, Ч32: every message of a chat with projects adds one, and nothing of them ever left a
+    request - a small window was full of them alone.) The stored conversation stays whole (D14)."""
+    latest: dict[str, int] = {}
+    for at, message in enumerate(history):
+        if message.role == "system":
+            latest |= {b.get("key", ""): at for b in message.content if b.get("type") == "context"}
+    out, lost = [], 0
+    for at, message in enumerate(history):
+        if message.role == "system":
+            kept = [b for b in message.content if b.get("type") != "context" or latest[b.get("key", "")] == at]
+            if len(kept) < len(message.content):
+                lost += 1
+                if not kept:
+                    continue
+                message = dataclasses.replace(message, content=kept)
+        out.append(message)
+    return out, lost
 
 
 def role_block(instructions: str) -> dict[str, Any]:

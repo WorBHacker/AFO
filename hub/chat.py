@@ -937,15 +937,26 @@ class ChatService:
                 window = (model.get("capabilities") or {}).get("context")
                 history = await self.compact(conversation_id, history, _share(model, system, tools, window, scale,
                                                                               cloud))  # fmt: skip
-            prompt = await asyncio.to_thread(_request, model, history, cloud, self.blobs)
-            if going_on is not None and (cloud or not prefill) and prompt and prompt[-1]["role"] == "assistant":
-                prompt.append({"role": "user", "content": GO_ON_NOTE})  # it writes on, asked in words (Э2)
-            if system:  # in front, the same in every request: the fixed part of the prompt (cache, D15)
-                prompt = [{"role": "system", "content": system}, *prompt]
-            # a long run outgrows the model's window: the oldest tool results give way in this request (hub/fit.py)
-            prompt, shortened = fit.fit(prompt, window=(model.get("capabilities") or {}).get("context"), tools=tools,
-                                        scale=scale, whole=_task_at(prompt, history),
-                                        hard=bool(squeezed))  # fmt: skip
+            in_words = going_on is not None and (cloud or not prefill)  # it writes on, asked in words (Э2)
+
+            def request(rows, model=model, cloud=cloud, system=system, in_words=in_words):
+                made = _request(model, rows, cloud, self.blobs)
+                if in_words and made and made[-1]["role"] == "assistant":
+                    made.append({"role": "user", "content": GO_ON_NOTE})
+                # in front, the same in every request: the fixed part of the prompt (cache, D15)
+                return [{"role": "system", "content": system}, *made] if system else made
+
+            prompt = await asyncio.to_thread(request, history)
+            # a long run outgrows the model's window: first the context layers a later message replaced (Ч32), then the
+            # oldest tool results give way in this request (hub/fit.py)
+            window, replaced = (model.get("capabilities") or {}).get("context"), 0
+            if fit.over(prompt, window, tools, scale):
+                lean, replaced = context.without_replaced(history)
+                if replaced:
+                    prompt = await asyncio.to_thread(request, lean)
+            prompt, shortened = fit.fit(prompt, window=window, tools=tools, scale=scale,
+                                        whole=_task_at(prompt, history), hard=bool(squeezed))  # fmt: skip
+            shortened += replaced
             if shortened:
                 log.info("conversation %s: %d old messages shortened to fit %s's window", conversation_id, shortened,
                          model["id"])  # fmt: skip
@@ -2547,8 +2558,16 @@ def _request(model: dict, history: list[store.MessageRow], cloud: bool, blobs: P
     every step of its answers. `history` is the caller's own list; a kept picture never changes (it is named by its
     hash), and one pruned meanwhile is left out. A cloud model's request holds the pictures its service takes
     (hub/attachments.py, `within`: Ч23 of the «Чаты» audit of 2026-12-14)."""
-    prompt = _pictures_for(model, _to_prompt(history, cloud=cloud, blobs=blobs))
+    prompt = _pictures_for(model, _own_blocks(model, _to_prompt(history, cloud=cloud, blobs=blobs)))
     return attachments.within(attachments.takes(model), prompt)
+
+
+def _own_blocks(model: dict, prompt: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The prompt with the stored blocks of `model`'s own service alone: another's are never sent to it, and are not
+    to be measured as if they were (hub/fit.py; the «Чаты» audit of 2026-12-14, Ч33)."""
+    own, stored = model["provider"], ("provider", "provider_raw")
+    return [entry if entry.get("provider", own) == own else {k: v for k, v in entry.items() if k not in stored}
+            for entry in prompt]  # fmt: skip
 
 
 def _task_at(prompt: list[dict[str, Any]], history: list[store.MessageRow]) -> int | None:
@@ -2588,7 +2607,7 @@ def _share(model: dict, system: str, tools: list[dict] | None, window: int | Non
     head = fit.tokens({"role": "system", "content": system}) if system else 0
 
     def share(rows: list[store.MessageRow]) -> float:
-        prompt = _pictures_for(model, _to_prompt(rows, cloud=cloud))
+        prompt = _pictures_for(model, _own_blocks(model, _to_prompt(rows, cloud=cloud)))
         return (head + fit.estimate(prompt)) * scale / room if room > 0 else 1.0
 
     return share

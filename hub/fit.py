@@ -25,9 +25,10 @@ English and code alike) against the window less room for the answer and the tool
    begin the same (the prompt cache);
 6. then the task itself keeps its beginning and end; when even that is not enough, the request goes as it is and the
    provider says so (in plain words: «Разговор не помещается в модель»).
-Before that, always: a look at a window (screen_look - a long tree of its elements) is stale once the agent has
-looked again; the older looks go as a note, LOOKS_BATCH at a time, so the last LOOKS_KEPT to LOOKS_KEPT +
-LOOKS_BATCH - 1 go whole - the request stays small and fast, and most requests only add to the one before: a note
+Before all of it, a chat with projects drops the context layers a later message replaced (hub/context.py,
+`without_replaced`; the «Чаты» audit of 2026-12-14, Ч32). And always: a look at a window (screen_look - a long tree
+of its elements) is stale once the agent has looked again; the older looks go as a note, LOOKS_BATCH at a time, so the
+last LOOKS_KEPT to LOOKS_KEPT + LOOKS_BATCH - 1 go whole - the request stays small and fast, and most requests only add to the one before: a note
 in place of a look changes the request from there on, and the prompt cache (the provider's, llama.cpp's own) writes
 everything after it again (D46, step 13.9: one at a time, that was every step of an agent looking at a window).
 
@@ -54,6 +55,7 @@ STUB = ("[{name}: прежний результат ({chars} знаков) уб�
         "вызовите снова, если он нужен]")  # fmt: skip  # i18n: keep
 CALL_STUB = ("[{chars} знаков этого вызова убрано, чтобы разговор поместился в контекст модели; вызов выполнен - что "
              "он записал, лежит на диске, прочитайте файл, если нужно]")  # fmt: skip  # i18n: keep
+SIGNED = frozenset({"signature", "data", "thoughtSignature", "encrypted_content"})  # thinking, as services sign it
 LOOKS = frozenset({"screen_look"})  # stale once the agent looked again
 LOOKS_KEPT = 2
 LOOKS_BATCH = 3
@@ -80,7 +82,26 @@ def tokens(value: Any) -> int:
     if isinstance(value, dict) and value.get("images"):
         rest = {k: v for k, v in value.items() if k != "images"}
         return tokens(rest) + IMAGE_TOKENS * len(value["images"])
+    if isinstance(value, dict) and value.get("provider_raw"):
+        value = _replayed(value)
     return int(len(json.dumps(value, ensure_ascii=False, default=str)) / CHARS_PER_TOKEN) + 4
+
+
+def _replayed(entry: dict[str, Any]) -> dict[str, Any]:
+    """An assistant turn that goes back to its service as that service's own blocks, as it is measured: the blocks
+    in place of the text and the calls they hold - not both, and not the rest of the stored answer (Ч33: a chat of a
+    cloud model's answers looked twice as long as it is, was shortened early and its cost's ceiling doubled). What
+    a chat API keeps beside the text (DeepSeek's reasoning_content) is added to it. A signature is the thinking
+    encrypted: nearly two characters for each of the text it stands for."""
+    raw = entry["provider_raw"]
+    rest = {k: v for k, v in entry.items() if k not in ("provider", "provider_raw")}
+    blocks = (raw.get("content") or raw.get("output")) if isinstance(raw, dict) else None
+    if not blocks:
+        return {**rest, "kept": raw}
+    blocks = blocks.get("parts") if isinstance(blocks, dict) else blocks
+    halved = [{k: v[: len(v) // 2] if k in SIGNED and isinstance(v, str) else v for k, v in b.items()}
+              if isinstance(b, dict) else b for b in blocks or []]  # fmt: skip
+    return {"role": entry["role"], "content": halved}
 
 
 def estimate(prompt: list[dict[str, Any]], tools: list[dict] | None = None) -> int:
@@ -166,6 +187,11 @@ def filled(usage: dict[str, Any], window: int | None, shortened: int = 0) -> dic
         return None
     return {"used": used, "window": window or None, "shortened": bool(shortened),
             "estimated": bool(usage.get("estimated"))}  # fmt: skip
+
+
+def over(prompt: list[dict[str, Any]], window: int | None, tools: list[dict] | None, scale: float) -> bool:
+    """Whether the request, as it is, is past what it may take of the window - as `fit` guesses."""
+    return bool(window) and estimate(prompt, tools) * scale > room(window)
 
 
 def fit(prompt: list[dict[str, Any]], *, window: int | None, tools: list[dict] | None = None, scale: float = 1.0,
