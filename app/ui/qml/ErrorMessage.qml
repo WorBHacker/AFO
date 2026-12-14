@@ -45,6 +45,7 @@ Rectangle {
             text: card.row?.text || ""
             color: (card.row?.hint || "") !== "" ? Theme.p.faint : Theme.p.text_soft
             selectionColor: Theme.p.selection
+            selectedTextColor: Theme.p.text
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.lg
         }

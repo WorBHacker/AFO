@@ -7636,6 +7636,70 @@ def test_a_call_at_work_says_what_goes_on_in_it(qapp):
         quick.close()
 
 
+def test_the_feed_goes_to_ones_own_message_and_has_a_way_back_to_its_end(qapp):
+    """Ч54 (the «Чаты» audit of 2026-12-14): a message sent from a place further up left the feed there - neither the
+    message nor the answer to it was in sight -, and nothing but the wheel led back to the end. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    long = {**HISTORY, "messages": [
+        {"id": n, "role": "assistant" if n % 2 else "user", "model_id": "llama-swap/coder",
+         "content": [{"type": "text", "text": "\n\n".join(f"абзац {k} сообщения {n}" for k in range(6))}]}
+        for n in range(200, 240)]}  # fmt: skip
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client, window = quick.controller, FakeClient(), quick.window
+        client.histories |= {"c1": long}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.modelId)
+        window.show()
+        app.openChat("c1")
+        feed, down = window.findChild(QObject, "chatView"), window.findChild(QObject, "chatToEnd")
+
+        def left():
+            """How far the end is below the view."""
+            return feed.property("originY") + feed.property("contentHeight") + feed.property("bottomMargin") - (
+                feed.property("contentY") + feed.property("height"))  # fmt: skip
+
+        wait_until(lambda: len(app.messages.rows) == 40 and abs(left()) < 3)
+        assert down is not None and not down.property("visible")  # the old code: no such button
+
+        def up():
+            feed.setProperty("contentY", feed.property("contentY") - 1500)
+            wait_until(lambda: not feed.property("follow"))
+            assert left() > 1000
+
+        up()
+        app.on_event(event("chat.run_started", model_id="llama-swap/coder"))  # what comes does not move a reader
+        for _ in range(20):
+            QApplication.processEvents()
+        assert left() > 1000 and down.property("visible")
+        click(window, down)
+        wait_until(lambda: abs(left()) < 3 and not down.property("visible"))
+        app.on_event(event("chat.done", cancelled=True, usage={}, cost_usd=0.0, message_id=None))
+        up()
+        app.send("ещё вопрос")
+        wait_until(lambda: not app.bg.busy and client.sent)
+        wait_until(lambda: abs(left()) < 3)  # the old code: where it was
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_selected_text_is_the_texts_colour_on_the_selections():
+    """Ч55: what states the selection's colour and not its text's had Qt's white on it - on the light theme's pale
+    violet a selected command, result or error could not be read."""
+    from app.ui.main import QML_DIR
+
+    white = []
+    for path in sorted(QML_DIR.glob("*.qml")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        stated = [n for n, line in enumerate(lines) if line.strip().startswith("selectionColor:")]
+        white += [f"{path.name}:{n + 1}" for n in stated if "selectedTextColor:" not in lines[n + 1]]
+    assert white == []
+
+
 def test_how_long_a_request_waits_and_who_waits():
     from app.ui.approvals import age, waiting_rows
 

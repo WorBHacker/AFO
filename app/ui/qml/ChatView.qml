@@ -52,7 +52,7 @@ ListView {
             function onRestyling() { if (slot.inSight) App.restyleRow(slot.index) }
         }
         // the last row grows while an answer streams: its end stays in view
-        onHeightChanged: if (list.follow && index === list.count - 1) Qt.callLater(list.toEnd)
+        onHeightChanged: if (list.follow && index === list.count - 1) Qt.callLater(list.keepAtEnd)
         ListView.onReused: {
             if (loader.item && loader.item.reused)
                 loader.item.reused()
@@ -114,10 +114,42 @@ ListView {
         }
         lastY = contentY
     }
-    onCountChanged: if (follow) Qt.callLater(toEnd)
+    onCountChanged: if (follow) Qt.callLater(keepAtEnd)
+    function keepAtEnd() { if (follow) toEnd() }  // asked for a moment ago: the reader may have scrolled up since (Ч54)
+    function goToEnd() {
+        follow = true
+        toEnd()
+        Qt.callLater(keepAtEnd)  // a last row that was not laid out has its own height only now
+    }
     Connections {
         target: App
         function onCurrentChanged() { list.follow = true }
+        function onMessageSent() { list.goToEnd() }  // one's own message and its answer are what is wanted now (Ч54)
+    }
+    // the way back from a place further up (Ч54: there was none but the wheel). The keyboard stays in the input
+    AbstractButton {
+        id: down
+        objectName: "chatToEnd"
+        parent: list
+        z: 5
+        visible: !list.follow && list.count > 0
+        x: (list.width + list.column) / 2 - width
+        y: list.height - list.bottomMargin + 12 - height
+        width: 34
+        height: 34
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
+        onClicked: list.goToEnd()
+        background: Rectangle {
+            radius: height / 2
+            color: down.hovered ? Qt.tint(Theme.p.popup, Theme.p.item_hover) : Theme.p.popup
+            border.color: Theme.p.hairline_strong
+            SoftShadow {}
+        }
+        contentItem: Item { Icon { anchors.centerIn: parent; name: "chevron-down"; size: 16; tint: Theme.p.text } }
+        ToolTip.visible: hovered
+        ToolTip.delay: 600
+        ToolTip.text: qsTr("К последнему сообщению")
     }
 
     Column {

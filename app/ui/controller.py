@@ -265,6 +265,7 @@ class Controller(QObject):
     claudeCodeChanged = Signal()
     statsChanged = Signal()
     draftRestored = Signal(str)  # a message that did not go out comes back to the composer
+    messageSent = Signal()  # the open chat's message went to the hub
     uiRequested = Signal(str)  # the view should open something: "models", "budgets", "settings", "rename", ...
     budgetError = Signal(str)  # the hub refused a budget (e.g. a warning above the limit)
     restartRequested = Signal()  # another language: the window opens again in it (10.5)
@@ -2579,6 +2580,8 @@ class Controller(QObject):
         if conversation_id == self.current:
             self._chat_seen += 1  # a history read before the hub took the message says the chat is free
         self._adopt(conversation_id, origin)
+        if conversation_id == self.current:
+            self.messageSent.emit()
         self.busyChanged.emit()
         self.chatsChanged.emit()
 
@@ -2786,6 +2789,7 @@ class Controller(QObject):
                         **(payload.get("usage") or {}),
                         "cancelled": payload.get("cancelled"),
                         "stop_reason": payload.get("stop_reason"),
+                        "provider_error": payload.get("provider_error"),
                     }
                     row = self.messages.rows[index]
                     said = bool((row.get("markdown") or "").strip()) or bool(row.get("tools"))  # Б3: nothing at all

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 
 // An answer: who answered, the reasoning accordion, a status line (model loading), what it looked at with the
 // hub's tools, the text and code, a footer.
@@ -135,7 +136,12 @@ Column {
         visible: !answer.row?.streaming && !!answer.row?.footer
         spacing: Theme.gap.md
         Text {
+            objectName: "answerFooter"
             width: Math.max(0, Math.min(implicitWidth, answer.width - 60 - (goOn.visible ? goOn.width + 8 : 0)))
+            ToolTip.visible: truncated && overFooter.hovered  // why an answer was cut may be longer than the line
+            ToolTip.delay: 600
+            ToolTip.text: text
+            HoverHandler { id: overFooter }
             elide: Text.ElideRight
             text: answer.row?.footer || ""
             textFormat: Text.PlainText

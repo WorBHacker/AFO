@@ -67,6 +67,7 @@ Popup {
                 placeholderTextColor: Theme.p.faint
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
+                selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.xl
                 background: null

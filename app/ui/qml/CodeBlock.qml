@@ -95,6 +95,7 @@ Rectangle {
             text: block.html
             color: Theme.p.text
             selectionColor: Theme.p.selection
+            selectedTextColor: Theme.p.text
             font.family: Theme.monoFont
             font.pixelSize: Theme.font.md
         }

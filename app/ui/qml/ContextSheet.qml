@@ -130,6 +130,7 @@ Sheet {
                 selectByMouse: true
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
+                selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.md
                 padding: 10
@@ -273,6 +274,7 @@ Sheet {
                         text: block.modelData.text
                         color: Theme.p.text_soft
                         selectionColor: Theme.p.selection
+                        selectedTextColor: Theme.p.text
                         font.family: Theme.monoFont
                         font.pixelSize: Theme.font.sm
                     }

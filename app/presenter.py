@@ -8,6 +8,7 @@ from typing import Any
 
 from common.efforts import nearest_effort, own_efforts
 from common.i18n import N_, decimal, plural, tr
+from common.plain_errors import explain, plain
 from hub.fit import room
 
 __all__ = ["plural"]  # presenter.plural: the views' plural forms (common.i18n)
@@ -117,9 +118,19 @@ def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost
         parts.append(tr("обрезано по лимиту"))
     if broken_off(usage) and usage.get("hub_stopped"):  # (П4) what was kept of it as it came, AFO stopped all at once
         parts.append(tr("ответ оборван: AFO закрылось посреди ответа"))
+    elif broken_off(usage) and usage.get("provider_error"):  # the service failed midway, its words (Ч56)
+        usual = explain(usage["provider_error"])
+        why = usual[0] if usual else cut_words(plain(usage["provider_error"]), 120)
+        parts.append(tr("ответ оборван: {why}", why=why[:1].lower() + why[1:] if usual else why))
     elif broken_off(usage):
         parts.append(tr("ответ оборван: модель остановилась посреди ответа"))
     return " · ".join(parts)
+
+
+def cut_words(text: str, most: int) -> str:
+    """A service's words on one line, no longer than `most`."""
+    line = " ".join(text.split())
+    return line if len(line) <= most else line[: most - 1].rstrip() + "…"
 
 
 def broken_off(usage: dict[str, Any] | None) -> bool:

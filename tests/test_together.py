@@ -630,6 +630,12 @@ def test_an_answer_cut_by_the_services_error_or_its_silence_keeps_what_was_writt
     assert "ответ оборван" in presenter.answer_meta(saved["usage"])
     said = BrokeOff.FAILED if way == "error_after" else "nothing came for 0.5 s"
     assert said in saved["usage"]["provider_error"]
+    # (Ч56 of the audit of 2026-12-14) the caption said «модель остановилась» where the service had failed: its own
+    # words now, or the usual plain ones - as the answer ends and when the chat is opened again
+    assert said in done["provider_error"]
+    for usage in (saved["usage"], {**done["usage"], **{k: done[k] for k in ("stop_reason", "provider_error")}}):
+        caption = presenter.answer_meta(usage)
+        assert "ответ оборван: " in caption and "модель остановилась" not in caption, caption
     if way == "stall":
         assert broke_off.released.wait(5), "the silent connection was kept"
 

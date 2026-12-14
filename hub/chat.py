@@ -2348,6 +2348,7 @@ class RunTotals:
             "cost_usd": self.cost,
             "steps": self.steps,
             "stop_reason": last.stop_reason,
+            **({"provider_error": last.provider_error} if last.provider_error else {}),  # what cut it (C1, Ч56)
             "cancelled": cancelled or last.cancelled,
             # how full the model's window is now: by the run's last request, not the sum of its steps (stage 40)
             "fill": fit.filled(last.usage, last.window, last.shortened),

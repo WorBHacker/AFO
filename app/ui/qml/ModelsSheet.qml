@@ -167,6 +167,7 @@ SettingsPage {
                 selectByMouse: true
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
+                selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.md
                 padding: 10
