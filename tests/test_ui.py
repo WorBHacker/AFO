@@ -3307,6 +3307,66 @@ def test_a_model_chosen_while_the_chat_is_read_stays_chosen(app):
     assert app.modelId == "anthropic/claude-opus-5-5"
 
 
+def test_a_new_chat_begins_with_the_model_chosen_for_it(app):
+    """Ч40 (the «Чаты» audit of 2026-12-14): «Модель нового чата» was applied by «Новый чат» alone, and the model the
+    window starts with was overwritten by opening any old chat - so the first chat after a start went to the model of
+    the old chat read last, a paid one it may be. What a chat goes on with is the chat's; what new chats begin with
+    is what the person chose: for them, or last by hand."""
+    app.chooseModel("llama-swap/coder")
+    opened(app)
+    assert app.modelId == "anthropic/claude-opus-5-5"  # the old chat's
+    assert app.settings.value("chat/model") == "llama-swap/coder"  # on the old code: Claude's
+    app.newChat()
+    assert app.modelId == "llama-swap/coder"
+    app.chooseModel("anthropic/claude-opus-5-5")  # chosen in the new chat: the list read anew leaves it
+    app._set_models(app.model_list)
+    assert app.modelId == "anthropic/claude-opus-5-5"
+
+    client = FakeClient()
+    client.model_settings = lambda _model_id: {"settings": {"roles": {"chat": "llama-swap/coder"}}}
+    again = Controller(app.paths, app.settings, app.theme)  # the window started anew
+    try:
+        again.attach(client, start_events=False)
+        wait_until(lambda: not again.bg.busy and again.roles)
+        assert again.current is None and again.modelId == "llama-swap/coder"  # on the old code: Claude's
+        assert again.flashText == ""
+    finally:
+        again.shutdown()
+
+
+def test_a_model_gone_from_the_list_is_said_and_never_becomes_a_paid_one(app):
+    """Ч41 of the same audit: the chat's model not offered any more - the engine off, a key taken away - gave way
+    silently to the first by name, and did not come back with the list: a local one gone, the next message could go to
+    a paid one."""
+    everything = list(app.model_list)
+    local = [m for m in everything if m["locality"] == "local"]
+    cloud = [m for m in everything if m["locality"] != "local"]
+    app._set_roles({})
+    app.chooseModel("llama-swap/coder")
+    app._set_models(cloud)  # the engine is off: only paid ones are left
+    assert app.modelId == "" and app.modelName == "Выберите модель"  # on the old code: a paid one
+    assert "«Coder» сейчас нет" in app.flashText and app.flashError
+    restored = []
+    app.draftRestored.connect(restored.append)
+    app.send("привет")
+    assert "Выберите модель" in app.flashText and not app.client.sent
+    app._set_models(everything)  # the engine is back, and so is the chat's model
+    assert app.modelId == "llama-swap/coder"
+
+    app.newChat()
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 2)
+    assert app.modelId == "anthropic/claude-opus-5-5"
+    app._set_models(local)  # the key is gone: what new chats begin with stands in, and the person is told
+    assert app.modelId == "llama-swap/coder" and "вместо неё «Coder»" in app.flashText
+    app._set_models(everything)
+    assert app.modelId == "anthropic/claude-opus-5-5"
+    app._set_models(local)
+    app.chooseModel("llama-swap/coder")  # chosen: the other one does not come back over it
+    app._set_models(everything)
+    assert app.modelId == "llama-swap/coder"
+
+
 def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
     """The «Чаты» audit, step 17 (finding Ч11): the window had no «is being sent». In a new chat a second Enter before
     the hub answered the first (with files that is seconds) made a second chat; so did a goal's card asking for the

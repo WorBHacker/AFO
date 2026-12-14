@@ -321,7 +321,14 @@ class Controller(QObject):
         self._pending = None
         self._errors = 0
         self._link: bool | None = None  # events connection: never up yet / up / lost
+        # the open chat's model. «chat/model» of the settings is another thing: the one the person chose last by hand,
+        # which a new chat begins with when «Модель нового чата» names none (Ч40)
         self._model_id = str(settings.value("chat/model") or "")
+        self._lost_model = ""  # (Ч41) the chat's model, not offered now: another stands in for it till it is back
+        self._told_lost = ""  # the one the person was told of
+        self._model_names: dict[str, str] = {}  # every model's name seen so far: one not offered is named by it too
+        self._new_chosen = 0  # `_chosen` as the new chat began: a model chosen in it since stays
+        self._roles_read = False  # what a new chat begins with is not known before
         self._effort = str(settings.value("chat/effort", "medium"))
         mode = str(settings.value("ui/mode", "chats"))
         self._mode = mode if mode in MODES else "chats"
@@ -640,7 +647,9 @@ class Controller(QObject):
 
     @Property(str, notify=modelChanged)
     def modelName(self) -> str:
-        return rows.model_name(self.models, self._model_id) if self._model_id in self.models else tr("Нет моделей")
+        if self._model_id in self.models:
+            return rows.model_name(self.models, self._model_id)
+        return tr("Выберите модель") if self.models else tr("Нет моделей")
 
     @Property(bool, notify=modelChanged)
     def modelCloud(self) -> bool:
@@ -1382,6 +1391,8 @@ class Controller(QObject):
     def _set_roles(self, general: dict[str, Any]) -> None:
         """Which model does what (D39): a new chat, project cards, a new agent; the hub keeps the spare one."""
         self.roles = dict((general.get("settings") or {}).get("roles") or {})
+        self._roles_read = True
+        self._settle_model()
         self.modelChanged.emit()  # what names a role's model (the goal's judge, the film's director) - read anew
 
     def role_model(self, role: str) -> str:
@@ -1418,19 +1429,62 @@ class Controller(QObject):
     def _set_models(self, models: list[dict[str, Any]]) -> None:
         self.model_list = models
         self.models = {m["id"]: m for m in models}
-        if self._model_id not in self.models:
-            ordered = presenter.sorted_models(models)
-            self._model_id = ordered[0]["id"] if ordered else ""
+        self._model_names |= {m["id"]: m.get("name") or m["id"] for m in models}
+        self._settle_model()
         self.modelChanged.emit()
         self.effortChanged.emit()  # the depths the model takes may be new (0.1.13)
         self.chatsChanged.emit()
 
+    def _settle_model(self) -> None:
+        """The list of models or the roles came. A new chat whose model the person has not touched has the one new chats
+        begin with - at the window's start too (the «Чаты» audit of 2026-12-14, Ч40: that was applied by «Новый чат»
+        alone, and the window's first chat went to the model of whichever old chat was opened last); any other chat
+        keeps its own, and gets it back when it is offered again."""
+        new = self.current is None and self._chosen == self._new_chosen
+        self._take_model(self._new_chats_model() if new else self._lost_model or self._model_id)
+
+    def _new_chats_model(self) -> str:
+        return self.roles.get("chat") or str(self.settings.value("chat/model") or "")
+
+    def _take_model(self, wanted: str) -> None:
+        """The chat's model, not the person's choice of it: nothing of it is kept for new chats (Ч40). One not offered
+        now gives way to another and the person is told (Ч41: the first by name stood in its place silently - a local
+        one gone, that could be a paid one): what new chats begin with, else a local one, never a cloud one nobody
+        chose - then they are asked to choose."""
+        lost = ""
+        if wanted not in self.models:
+            lost, ordered = wanted, presenter.sorted_models(self.model_list)
+            chosen = [m for m in (self._new_chats_model(), str(self.settings.value("chat/model") or ""))
+                      if m in self.models]  # fmt: skip
+            free = [m["id"] for m in ordered if not lost or m.get("locality") == "local"]
+            wanted = next(iter([*chosen, *free]), "")
+        self._lost_model = lost
+        if wanted != self._model_id:
+            self._model_id = wanted
+            own = (self.models.get(wanted) or {}).get("effort")  # the model's own reasoning depth (D39)
+            self._effort = own or str(self.settings.value("chat/effort", "medium"))
+            self.modelChanged.emit()
+            self.effortChanged.emit()
+        if lost and lost != self._told_lost and self._roles_read and self.model_list:
+            self._told_lost = lost
+            name = self._model_names.get(lost, lost)
+            self.flash(tr("Модели «{lost}» сейчас нет в списке — вместо неё «{model}»", lost=name,
+                          model=self._model_names[wanted]) if wanted
+                       else tr("Модели «{lost}» сейчас нет в списке — выберите другую рядом с полем ввода", lost=name),
+                       error=not wanted, ms=10000)  # fmt: skip
+        elif not lost:
+            self._told_lost = ""
+
     @Slot(str)
     def chooseModel(self, model_id: str) -> None:
+        """The person's choice: the open chat's model, and the one new chats begin with."""
         self._chosen += 1
-        if model_id in self.models and model_id != self._model_id:
+        if model_id not in self.models:
+            return
+        self.settings.setValue("chat/model", model_id)
+        self._lost_model = self._told_lost = ""
+        if model_id != self._model_id:
             self._model_id = model_id
-            self.settings.setValue("chat/model", model_id)
             self.modelChanged.emit()
             self.effortChanged.emit()  # its own depths (0.1.13)
             if self.models[model_id].get("effort"):  # the model's own reasoning depth (D39)
@@ -1596,11 +1650,11 @@ class Controller(QObject):
         # an ordinary chat, and no session of a project: newProjectChat sets both after this. A new chat that stayed
         # «a session» with no project stood in «Проекты» as an empty «Новый сеанс» that was nobody's (Ч25)
         self._new_home, self._project_chat = "", False
-        if self.role_model("chat"):  # the model the user chose for new chats (D39)
-            self.chooseModel(self.role_model("chat"))
         if self.current is not None:
             self._hold_files()  # (Ч24) the chat's files stay with it; a new chat's own come back below
         self.current = self._shown = None
+        self._new_chosen = self._chosen
+        self._settle_model()  # the model the user chose for new chats (D39), else the one they chose last (Ч40)
         self._title, self._meta = tr("Новый чат"), ""
         self._count, self._spent, self._last_author = 0, 0.0, ""
         self.messages.reset([])
@@ -1875,7 +1929,7 @@ class Controller(QObject):
             # the chat goes on with its model - once, as it is opened: read anew, it keeps the model chosen in it since
             # (Ч10: a reconnect put the last answer's model back, and the next message went to it); one chosen while
             # it was read is the one wanted (step О3 е)
-            self.chooseModel(last_model)
+            self._take_model(last_model)
         self.busyChanged.emit()
 
     def _update_meta(self) -> None:
@@ -2378,7 +2432,7 @@ class Controller(QObject):
             self.restore_draft(here, text)
             return
         if self._model_id not in self.models:
-            self.show_error(tr("Нет доступной модели"))
+            self.show_error(tr("Выберите модель рядом с полем ввода") if self.models else tr("Нет доступной модели"))
             self.restore_draft(here, text)
             return
         self._send(text, self._model_id, self._depth(), self.current)
