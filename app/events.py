@@ -63,6 +63,7 @@ TOPICS = [
     "hub.*",
     "approval.*",
     "claude_code.*",
+    "chatgpt.*",
     "file.*",
     "history.*",  # a project file's new versions (hub/history.py)
     "rules.*",

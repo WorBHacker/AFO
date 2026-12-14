@@ -205,6 +205,8 @@ def cost_text(model: dict[str, Any] | None, tokens_k: str) -> str:
     if not model:
         return ""
     prices = model.get("prices") or {}
+    if (model.get("capabilities") or {}).get("subscription"):
+        return tr("Цена: платит подписка — тратятся её лимиты")
     if not prices:
         return tr("Цена: бесплатно — модель локальная")
     try:

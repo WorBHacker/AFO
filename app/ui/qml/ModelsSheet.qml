@@ -396,7 +396,7 @@ SettingsPage {
         }
 
         SettingCard {
-            visible: !ModelSetup.local
+            visible: !ModelSetup.local && ModelSetup.priceFields.length > 0
             title: qsTr("Цены, $ за 1 млн токенов — свои вместо поставщика (с датой)")
             Repeater {
                 model: ModelSetup.priceFields

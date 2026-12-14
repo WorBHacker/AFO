@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+from typing import Any
 from urllib.parse import urlsplit
 
 from ..db import Database
@@ -21,6 +22,12 @@ PRICE_PAGES = {
     "vertex": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
     "deepseek": "https://api-docs.deepseek.com/quick_start/pricing",
 }
+
+
+def subscribed(model: dict[str, Any]) -> bool:
+    """A model the person's own subscription pays - Claude Code, ChatGPT through Codex: for their chats here, not for
+    other programs over the hub's OpenAI-like address."""
+    return bool((model.get("capabilities") or {}).get("subscription"))
 
 
 class Gateway:
@@ -101,8 +108,9 @@ def locality_of(url: str) -> str:
 def build_default_gateway(db: Database, llama_swap_url: str, secrets: SecretStore) -> Gateway:
     """The gateway: local models through llama-swap, Claude by API key (D34), Gemini, OpenAI, DeepSeek and OpenRouter
     by API key (D6), Gemini on Vertex AI by a service account's key file (stage 30), and Claude Code when its CLI is
-    installed (stage 4, D8) - the chat runs those through hub/claude_code.py. A provider without its key offers no
-    models and makes no network call."""
+    installed (stage 4, D8) - the chat runs those through hub/claude_code.py -, and OpenAI's on the person's ChatGPT
+    subscription when its Codex is installed and signed in (2026-12-14). A provider without its key offers no models
+    and makes no network call."""
     from .. import llama_config
     from ..claude_code import ClaudeCodeProvider
     from ..connections import (
@@ -114,6 +122,7 @@ def build_default_gateway(db: Database, llama_swap_url: str, secrets: SecretStor
         chosen_models,
     )
     from .anthropic_provider import AnthropicProvider
+    from .chatgpt_provider import ChatGptProvider
     from .cloud_openai import DeepSeekProvider, OpenRouterProvider
     from .gemini_provider import GeminiProvider
     from .openai_compat import OpenAICompatProvider
@@ -134,4 +143,5 @@ def build_default_gateway(db: Database, llama_swap_url: str, secrets: SecretStor
     gateway.register(OpenRouterProvider(lambda: secrets.get(OPENROUTER_API_KEY),
                                         lambda: db.acall(lambda conn: chosen_models(conn, "openrouter"))))  # fmt: skip
     gateway.register(ClaudeCodeProvider())
+    gateway.register(ChatGptProvider(db.path.parent / "codex"))
     return gateway

@@ -750,11 +750,13 @@ def picker_items(
     advice: dict[str, Any] | None = None,
     *,
     subscription: str = "",
+    chatgpt: str = "",
     unified: bool = False,
 ) -> list[dict[str, Any]]:
     """Sections and models for the picker: the hub's advice for this chat first (D11), local ones (which is in VRAM
     now), then cloud ones with prices; a model the chat may not use says why and cannot be picked. `subscription`:
-    Claude Code's limits in a line (20.3), said at its models. `unified` - a Mac's chip (M2.2): no video card."""
+    Claude Code's limits in a line (20.3), `chatgpt` - ChatGPT's, said at their models. `unified` - a Mac's chip
+    (M2.2): no video card."""
     items: list[dict[str, Any]] = []
     options = {o["model_id"]: o for o in (advice or {}).get("options") or []}
     best = options.get((advice or {}).get("recommended") or "")
@@ -783,6 +785,12 @@ def picker_items(
                     note += tr(" · вызовы текстом")
                 elif "tools" in caps:  # (portion 6) as its chat template says, the probe found, or the person set it
                     note += tr(" · с инструментами") if caps["tools"] else tr(" · без инструментов")
+            elif caps.get("subscription") and m.get("provider") == "chatgpt":
+                note = tr("подписка ChatGPT")
+                if caps.get("context"):
+                    note += tr(" · контекст {size}K", size=caps["context"] // 1000)
+                if chatgpt:
+                    note += " · " + chatgpt
             elif caps.get("subscription"):
                 note = tr("подписка Claude Code · работает в папке проекта чата")
                 if subscription:

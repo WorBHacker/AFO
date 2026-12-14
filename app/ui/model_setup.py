@@ -40,8 +40,8 @@ TOOLS_TRIED = {
 }
 # the local models' provider is the engine: said «Локальные», not by the program's name (DirectorIssues 193)
 PROVIDERS = {"llama-swap": N_("Локальные"), "anthropic": "Claude", "claude-code": "Claude Code",
-             "openai": "OpenAI", "gemini": "Gemini", "vertex": "Vertex AI", "deepseek": "DeepSeek",
-             "openrouter": "OpenRouter"}  # fmt: skip
+             "chatgpt": "ChatGPT", "openai": "OpenAI", "gemini": "Gemini", "vertex": "Vertex AI",
+             "deepseek": "DeepSeek", "openrouter": "OpenRouter"}  # fmt: skip
 NUMBERS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "max_tokens")
 INTEGERS = ("top_k", "max_tokens")
 LABELS = {"temperature": (N_("Температура"), N_("0–2, выше — разнообразнее")), "top_p": ("top_p", "0–1"),
@@ -875,6 +875,8 @@ class ModelSetup(QObject):
     @Property(list, notify=changed)
     def priceFields(self) -> list:
         model = self._info.get("model") or {}
+        if (model.get("capabilities") or {}).get("subscription"):
+            return []  # its subscription pays: a price of one's own would count money nobody takes
         prices = model.get("prices") or {}
         return [{"id": f"price_{part}", "name": tr(label),
                  "hint": tr("у поставщика ${price:g}", price=prices.get(part, 0))}

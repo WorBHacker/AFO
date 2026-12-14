@@ -24,9 +24,9 @@ from common.i18n import tr
 
 from .. import budgets, fit, model_settings, store
 from ..auth import Client
-from ..claude_code import PROVIDER as CLAUDE_CODE
 from ..gateway import GatewayError
 from ..gateway.base import BROKE_OFF, StreamEvent, cost_usd, until_cancelled
+from ..gateway.registry import subscribed
 from ..gpu_card import GIVEN_WORDS, OPENAI, ask_as
 from ..openai_proxy import (
     EFFORTS,
@@ -97,7 +97,7 @@ async def _complete(request: Request, client: Client, body: dict[str, Any]) -> J
     state = request.app.state
     model_id = str(body.get("model") or "")
     model = await state.db.acall(lambda conn: store.get_model(conn, model_id))
-    if model is None or not model["enabled"] or model["provider"] == CLAUDE_CODE:
+    if model is None or not model["enabled"] or subscribed(model):
         raise ProxyError(404, "model_not_found", f"no model {model_id!r} here; GET /v1/openai/models lists them")
     if model["prices"] and await state.db.acall(lambda conn: budgets.reached(conn, model_id)):
         raise ProxyError(402, "insufficient_quota", "a budget for this model is used up (AFO budgets, D12)")

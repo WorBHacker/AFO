@@ -148,6 +148,40 @@ SettingsPage {
         font.pixelSize: Theme.font.md
     }
 
+    // ---------- the subscriptions: no key and no password of the hub's - each is signed in to in its own program ----
+    SettingCard {
+        objectName: "subscriptionsCard"
+        title: qsTr("Подписки")
+        Repeater {
+            model: Subscriptions.rows.length
+            delegate: SettingRow {
+                id: plan
+                required property int index
+                readonly property var row: Subscriptions.rows[index]
+                objectName: "subscription_" + row.id
+                title: row.title
+                hint: row.state
+                more: row.more
+                Row {
+                    spacing: Theme.gap.md
+                    PlainButton {
+                        objectName: "getProgram_" + plan.row.id
+                        visible: !plan.row.ok
+                        text: qsTr("Где взять")
+                        onClicked: Subscriptions.openSite(plan.row.id)
+                    }
+                    PlainButton {
+                        objectName: "checkProgram_" + plan.row.id
+                        iconName: "refresh"
+                        text: qsTr("Проверить")
+                        enabled: !Subscriptions.busy
+                        onClicked: Subscriptions.check(plan.row.id)
+                    }
+                }
+            }
+        }
+    }
+
     // ---------- the connections ----------
     // (step О9) rows changed in place, by name: a list handed over whole made every row anew at a row's change, and
     // what was typed in another row's field went

@@ -69,6 +69,7 @@ from .sandbox_view import SandboxView
 from .scenes import Scenes
 from .schedule_view import SchedulesView
 from .setup_view import SetupView
+from .subscriptions import Subscriptions
 from .tasks_view import TasksView
 from .terminals import Terminals
 from .theme import MOTIONS, Theme, glass_share
@@ -443,6 +444,7 @@ class Controller(QObject):
         self.gpu_view = GpuView(self)  # programs on the graphics card to the integrated graphics (43.7)
         self.mail_view = MailView(self)  # the agent's mailbox, a section of Connections (9.4b, Q21)
         self.agent_keys = AgentKeys(self)  # the user's API keys for the agent's requests (9.4b)
+        self.subscriptions = Subscriptions(self)  # ChatGPT's and Claude Code's, a section of Connections
         self.sandbox_view = SandboxView(self)  # «Песочница»: a chat's changes in its worktree (D17, 9.4b)
         self.chat_folder = ChatFolder(self)  # Claude Code's folder in a chat with no project (31.7)
         self.install_view = InstallView(self)  # local models from Hugging Face (10.1, D37)
@@ -692,11 +694,15 @@ class Controller(QObject):
     def pickerItems(self) -> list:
         return rows.picker_items(self.model_list, set(self._status["loaded"]), self._model_id, self._advice,
                                  subscription=presenter.subscription(self._limits)[0],
-                                 unified=self._status["unified"])  # fmt: skip
+                                 chatgpt=self.subscriptions.line, unified=self._status["unified"])  # fmt: skip
+
+    @Property(str, notify=subscriptionChanged)
+    def subscriptionLine(self) -> str:
+        return presenter.subscription(self._limits)[0]
 
     @Property(str, notify=subscriptionChanged)
     def subscriptionText(self) -> str:
-        line = presenter.subscription(self._limits)[0]
+        line = self.subscriptionLine
         return tr("Claude Code: {line}", line=line) if line else ""
 
     @Property(str, notify=subscriptionChanged)
@@ -1166,7 +1172,8 @@ class Controller(QObject):
         self.install_view.connected()  # an install going on: in the capsule before the sheet is opened
         self.load_studio()
         self.loadRetention()
-        self._call(lambda: self.client.claude_code(), self._set_claude_code, lambda _e: None)
+        self.load_claude_code()
+        self.subscriptions.load()
         self.loadAutostart()
         if self.current:
             # read anew, not opened (Ч10): `openChat` is the way to a chat - from «Проекты» it leads to «Чаты»
@@ -1362,6 +1369,9 @@ class Controller(QObject):
             self.openFolder(str(file.parent))
         else:
             self.show_error(tr("Файла нет на этом компьютере: {path}", path=path))
+
+    def load_claude_code(self) -> None:
+        self._call(lambda: self.client.claude_code(), self._set_claude_code, lambda _e: None)
 
     def _set_claude_code(self, status: dict[str, Any]) -> None:
         self._claude_code = status
@@ -2918,6 +2928,8 @@ class Controller(QObject):
             self.load_models()
             if kind == "secrets.changed":
                 self.connections.load()
+            else:  # Codex was looked at with them: at the hub's start the window comes before that is over
+                self.subscriptions.load()
         elif kind.startswith(("connections.", "telegram.")):
             self.connections.on_event(kind, payload)
         elif kind == "system.status":
@@ -2997,6 +3009,8 @@ class Controller(QObject):
                 key = f"e{self._errors}"  # near is a warning, and the answer goes on: no red «Ошибка» (Ч75)
                 self.messages.append(rows.error_row(key, said) if reached
                                      else rows.warning_row(key, tr("Подписка"), said))  # fmt: skip
+        elif kind == "chatgpt.limits":
+            self.subscriptions.on_event(kind, payload)
         elif kind == "claude_code.limits":
             self._set_limits(payload.get("limits") or [])
         elif kind == "hub.stopping":

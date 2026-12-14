@@ -185,6 +185,9 @@ class Activity(QObject):
         if app.subscriptionText:
             out.append(row("subscription", SPENT, "cloud", app.subscriptionText, app.subscriptionTip,
                            tone="warn" if app.subscriptionWarn else ""))  # fmt: skip
+        if line := app.subscriptions.line:
+            out.append(row("chatgpt", SPENT, "cloud", tr("ChatGPT: {line}", line=line), app.subscriptions.tip,
+                           tone="warn" if app.subscriptions.warn else ""))  # fmt: skip
         return out
 
     def _update(self) -> None:

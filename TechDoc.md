@@ -82,6 +82,8 @@
 - `hub/chat.py` — один ответ модели через шлюз с потоком в шину событий
 - `hub/checkpoints.py` — контрольные точки цели
 - `hub/claude_code.py` — Claude Code под управлением хаба
+- `hub/codex.py` — программа Codex от OpenAI: поиск, запуск без её собственных инструментов, разговор с `codex
+  app-server`
 - `hub/commands.py` — команды, которые запускают модели
 - `hub/compact.py` — определения инструментов по размеру модели
 - `hub/completion.py` — автодополнение кода для редактора окна
@@ -208,6 +210,7 @@
 - `hub/api/budgets.py` — `/v1/budgets`: бюджеты
 - `hub/api/cards.py` — карточка проекта
 - `hub/api/changes.py` — что записали модели, постоянные ответы проекта
+- `hub/api/chatgpt.py` — `/v1/chatgpt`: подписка ChatGPT — вход, план, лимиты
 - `hub/api/claude_code.py` — `/v1/claude-code`: Claude Code пользователя
 - `hub/api/connections.py` — `/v1/connections`: ключи и адреса
 - `hub/api/conversations.py` — `/v1/conversations`: чаты и сообщения
@@ -348,6 +351,7 @@
 - `hub/gateway/__init__.py` — пакет шлюза
 - `hub/gateway/anthropic_provider.py` — адаптер Anthropic
 - `hub/gateway/base.py` — общие типы шлюза
+- `hub/gateway/chatgpt_provider.py` — модели OpenAI по подписке ChatGPT, через Codex
 - `hub/gateway/cloud_openai.py` — облачные провайдеры по протоколу OpenAI: OpenAI, DeepSeek, OpenRouter
 - `hub/gateway/gemini_provider.py` — адаптер Gemini
 - `hub/gateway/openai_compat.py` — OpenAI-совместимый адаптер (llama-swap)
@@ -497,6 +501,7 @@
 - `app/ui/setup_view.py` — мастер первого запуска
 - `app/ui/snap.py` — поведение окна без рамки в Windows; со стеклом Windows под панелью `WM_NCACTIVATE` идёт самой
   Windows — иначе она рисует серый неактивного окна (Д15.1)
+- `app/ui/subscriptions.py` — «Подписки» в «Подключениях»: ChatGPT и Claude Code
 - `app/ui/tasks_view.py` — доска координатора
 - `app/ui/term_screen.py` — экран терминала
 - `app/ui/terminals.py` — панель терминалов
@@ -685,6 +690,7 @@
 - `tests/fake_audio_cli.py` — подставной движок звука: настоящий процесс, пишет настоящий WAV; как слушатель
   называет звук по его тону
 - `tests/fake_claude.py` — подставной `claude`
+- `tests/fake_codex.py` — подставной `codex`
 - `tests/fake_enhance.py` — подставные программы «Улучшить ролик» (RIFE, Real-ESRGAN, sd-cli): настоящий процесс,
   пишет кадры
 - `tests/fake_mail_server.py` — подставной почтовый сервер
@@ -714,6 +720,7 @@
 - `tests/test_chat.py` — чат через хаб целиком
 - `tests/test_checks.py` — проверки проекта по его файлам
 - `tests/test_checkpoints.py` — контрольные точки цели
+- `tests/test_chatgpt.py` — модели OpenAI по подписке ChatGPT
 - `tests/test_claude_code.py` — Claude Code под хабом
 - `tests/test_client_rights.py` — права клиентов кроме окна
 - `tests/test_cloud_openai.py` — OpenAI, DeepSeek, OpenRouter

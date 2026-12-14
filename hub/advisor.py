@@ -17,6 +17,7 @@ from typing import Any
 from common.i18n import tr
 
 from . import budgets, model_settings, stats, store
+from .gateway.chatgpt_provider import NAME as CHATGPT
 
 PRIORITIES = {  # weights of quality, speed, price
     "balanced": (0.4, 0.3, 0.3),
@@ -109,7 +110,8 @@ def advise(
         subscription = (model.get("capabilities") or {}).get("subscription")
         if subscription:
             price = 0.9
-            reasons.append(tr("платит подписка Claude Code"))
+            reasons.append(tr("платит подписка ChatGPT") if model["provider"] == CHATGPT
+                           else tr("платит подписка Claude Code"))  # fmt: skip
         elif cost:
             price = 1 / (1 + cost * 40)
             if mine and mine["cost_usd"]:

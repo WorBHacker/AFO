@@ -17,7 +17,7 @@ import time
 import uuid
 from typing import Any
 
-from .claude_code import PROVIDER as CLAUDE_CODE
+from .gateway.registry import subscribed
 
 EFFORTS = {"minimal": "low", "low": "low", "medium": "medium", "high": "high"}
 
@@ -124,7 +124,7 @@ def client_params(body: dict[str, Any]) -> dict[str, Any]:
 def model_list(models: list[dict[str, Any]]) -> dict[str, Any]:
     return {"object": "list", "data": [
         {"id": m["id"], "object": "model", "created": 0, "owned_by": m["provider"]}
-        for m in models if m["provider"] != CLAUDE_CODE and not m.get("hidden")
+        for m in models if not subscribed(m) and not m.get("hidden")
     ]}  # fmt: skip
 
 

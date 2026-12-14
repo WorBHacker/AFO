@@ -103,6 +103,32 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
             "помещается в память. Переустановите модель или обновите движок в «Первом запуске»."
         ),
     ),
+    # OpenAI's models on the person's ChatGPT subscription, through its program Codex (2026-12-14): before the rules of
+    # the services with keys - there is no key here, nor money on an account
+    (
+        re.compile(r"the subscription's limit is reached"),
+        N_("Лимит подписки ChatGPT исчерпан"),
+        N_(
+            "Модели этой подписки снова ответят, когда лимит сбросится, — время сброса написано ниже. А пока "
+            "выберите другую модель рядом с полем ввода."
+        ),
+    ),
+    (
+        re.compile(r"Codex is not (signed in|installed)"),
+        N_("Codex не вошёл в ChatGPT"),
+        N_(
+            "Модели ChatGPT работают через программу Codex от OpenAI. Откройте её, войдите в свою учётную запись "
+            "ChatGPT и нажмите «Проверить» в «Подключениях»."
+        ),
+    ),
+    (
+        re.compile(r"chatgpt: Codex: "),
+        N_("Программа Codex не ответила"),
+        N_(
+            "Модели ChatGPT работают через программу Codex от OpenAI, а она остановилась или не запустилась. "
+            "Спросите ещё раз; если так каждый раз — обновите Codex."
+        ),
+    ),
     (  # before the next: «cannot reach … (ConnectTimeout)» is no slow model (Ч49)
         re.compile(
             r"(?i)name resolution|getaddrinfo|Network is unreachable|no route to host|SSL|certificate|"

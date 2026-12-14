@@ -240,6 +240,7 @@ class QuickApp:
         context.setContextProperty("Completer", self.controller.editor.completer)
         context.setContextProperty("Ghost", self.controller.editor.ghost)
         context.setContextProperty("Rewriter", self.controller.editor.rewriter)
+        context.setContextProperty("Subscriptions", self.controller.subscriptions)
         context.setContextProperty("Services", self.controller.connections)  # "Connections" is a QML type
         context.setContextProperty("Theme", self.theme)
         context.setContextProperty("Frost", self.frost)

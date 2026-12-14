@@ -231,6 +231,15 @@ AFO не входит в аккаунт Claude и не просит ни пар�
 («Подключения»). Условия Anthropic: [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance),
 [Usage Policy](https://www.anthropic.com/legal/aup).
 
+## Подписка ChatGPT
+
+Модели OpenAI по вашей подписке ChatGPT работают через программу Codex от OpenAI: установите её, войдите в ней в свою
+учётную запись и нажмите «Проверить» в «Подключениях». В списке моделей появятся те, что Codex даёт вашему плану. Это
+обычные модели чата — с инструментами AFO и правами этого чата; собственные инструменты Codex (терминал, браузер,
+управление компьютером) для них выключены, а ваша настройка Codex не меняется. Вход остаётся в Codex: AFO его не читает и
+не хранит. Другим программам эти модели через AFO недоступны. Подписка рассчитана на обычную работу одного человека; для
+работы без вас надёжнее модель OpenAI по ключу API. AFO не связана с OpenAI и не одобрена ею.
+
 ## Подпись кода · Code signing policy
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)

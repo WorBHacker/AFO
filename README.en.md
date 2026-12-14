@@ -183,6 +183,16 @@ exam can run Claude Code often and without you — for that kind of work a Claud
 the safer choice. Anthropic's terms: [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance),
 [Usage Policy](https://www.anthropic.com/legal/aup).
 
+## Your ChatGPT subscription
+
+OpenAI's models on your ChatGPT subscription work through OpenAI's own program, Codex: install it, sign in to your
+account there and press “Check” in Connections. The list of models then has those Codex gives your plan. They are
+ordinary models of the chat, with AFO's tools and the chat's rights; Codex's own tools (terminal, browser, computer use)
+are off for them, and your Codex settings are not changed. The sign-in stays in Codex: AFO neither reads nor keeps it.
+Other programs cannot reach these models through AFO. A subscription is meant for one person's ordinary use; for work
+that goes on without you an OpenAI model with an API key is the safer choice. AFO is not affiliated with or endorsed by
+OpenAI.
+
 ## Code signing policy
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)

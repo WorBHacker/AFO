@@ -37,8 +37,9 @@ def money(usd: float) -> str:
 
 
 def spent(summary: dict[str, Any]) -> str:
-    """What a model's runs cost: Claude Code's - its subscription's limits, no money counted (20.5)."""
-    return tr("подписка") if summary["model_id"].startswith("claude-code/") else money(summary["cost_usd"])
+    """What a model's runs cost: Claude Code's and ChatGPT's - a subscription's limits, no money counted (20.5)."""
+    paid = summary["model_id"].startswith(("claude-code/", "chatgpt/"))
+    return tr("подписка") if paid else money(summary["cost_usd"])
 
 
 def cell(run: dict[str, Any] | None) -> dict[str, Any]:
@@ -136,6 +137,8 @@ class ProvingView(QObject):
             note = on if local else tr("облачная: платная")
             if model.get("provider") == "claude-code":
                 note = tr("подписка Claude Code: тратит её лимиты, цена не считается")
+            elif model.get("provider") == "chatgpt":
+                note = tr("подписка ChatGPT: тратит её лимиты, цена не считается")
             out.append({"id": model_id, "name": model.get("name") or model_id, "chosen": model_id in self._models,
                         "note": note, "icon": "cpu" if local else "cloud"})  # fmt: skip
         return out

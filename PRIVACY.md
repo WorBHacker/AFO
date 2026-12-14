@@ -26,6 +26,10 @@ Each of these services works under its own privacy policy.
   by default); mail is read by local models only. With a key set, the hub also asks the provider for its list of
   models.
 - **Claude Code** — AFO runs your own `claude` program, which talks to Anthropic under your subscription or key.
+- **ChatGPT subscription** — when OpenAI's Codex is installed and you are signed in to it, AFO runs it and offers the
+  models of your ChatGPT plan; what goes to a cloud model goes to OpenAI under that account. AFO does not read the
+  sign-in. By default OpenAI may train its models on the conversations of personal accounts; you turn that off in
+  ChatGPT, Settings → Data controls. The hub asks Codex for its models and your limits when it starts.
 - **Web search and web pages** — when a model searches, the query goes to the engine you connected
   ([SearXNG](https://docs.searxng.org) at your address, [Tavily](https://www.tavily.com/privacy) or
   [Brave Search](https://search.brave.com/help/privacy-policy) with your key); when it reads a page, the address is
@@ -76,6 +80,10 @@ MCP) нужен токен, который вы для неё создаёте.
   этому проекту (по умолчанию нет); почту читают только локальные модели. С заданным ключом хаб ещё спрашивает у
   поставщика список его моделей;
 - Claude Code — AFO запускает вашу программу `claude`, она работает с Anthropic по вашей подписке или ключу;
+- подписка ChatGPT — если установлена программа Codex от OpenAI и вы в неё вошли, AFO запускает её и предлагает модели
+  вашего плана: то, что уходит облачной модели, уходит в OpenAI под этой учётной записью. Вход AFO не читает. По
+  умолчанию OpenAI может учить свои модели на разговорах личных учётных записей — это выключается в ChatGPT: Настройки →
+  Управление данными. Список моделей и лимиты хаб спрашивает у Codex при запуске;
 - поиск и страницы в интернете — запрос уходит в подключённый вами поисковик (SearXNG по вашему адресу, Tavily или
   Brave Search с вашим ключом); страница, которую читает модель, скачивается по её адресу;
 - Telegram — если вы привязали своего бота: запросы подтверждения и законченные задачи приходят в ваш чат; у проекта

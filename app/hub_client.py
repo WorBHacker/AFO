@@ -1287,6 +1287,14 @@ class HubClient:
         """{limits, limited_until}: the subscription's limits as Claude Code last told them (20.3)."""
         return self._call("GET", "/v1/claude-code/limits")
 
+    def chatgpt(self) -> dict:
+        """{installed, signed_in, plan, detail, limits}: OpenAI's models on the person's ChatGPT subscription."""
+        return self._call("GET", "/v1/chatgpt")
+
+    def chatgpt_look(self) -> dict:
+        """The same, asked of Codex anew: installed or signed in to a moment ago."""
+        return self._call("POST", "/v1/chatgpt/look", timeout=90)
+
     def claude_code_terminal(self, project_id: str, cols: int = 120, rows: int = 30) -> dict:
         return self._call("POST", f"/v1/projects/{project_id}/claude-code/terminal", {"cols": cols, "rows": rows})
 

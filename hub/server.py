@@ -31,6 +31,7 @@ from .api import (
     budgets,
     cards,
     changes,
+    chatgpt,
     claude_code,
     connections,
     conversations,
@@ -92,6 +93,7 @@ from .editor import Editor
 from .enhance import Enhance
 from .events import EventBus
 from .fetched import Fetched
+from .gateway.chatgpt_provider import NAME as CHATGPT
 from .gateway.registry import build_default_gateway
 from .goals import Goals
 from .gpu_card import GpuCard
@@ -259,6 +261,12 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.db = db
         app.state.bus = bus
         app.state.gateway = gateway
+        app.state.chatgpt = by_subscription = gateway.provider(CHATGPT)  # OpenAI's models, through its Codex
+
+        async def chatgpt_limits(limits: list[dict]) -> None:
+            await bus.publish("chatgpt.limits", {"limits": limits}, persist=False)
+
+        by_subscription.on_limits = chatgpt_limits
         app.state.chat = ChatService(db, bus, gateway)
         app.state.chat.secrets = secrets_store
         app.state.editor = app.state.chat.editor = Editor(db, bus)  # VS Code's open file and commands (stage 6.6)
@@ -505,6 +513,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("tuner", app.state.tuner.stop())
             await _stopped("telegram", app.state.telegram.stop())
             await _stopped("claude_code", app.state.claude_code.stop())
+            await _stopped("chatgpt", by_subscription.stop())  # after the answers: its Codex writes none now
             await _stopped("terminals", app.state.terminals.stop())
             await bus.publish("hub.stopping", {})
             db.close()
@@ -561,6 +570,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(links.router)
     app.include_router(approvals.router)
     app.include_router(claude_code.router)
+    app.include_router(chatgpt.router)
     app.include_router(changes.router)
     app.include_router(history.router)
     app.include_router(agents.router)

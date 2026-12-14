@@ -17,6 +17,7 @@ from common.paths import DATA_DIR_ENV, HOME_ENV, MODELS_ENV, data_paths
 from hub import secret_filter
 from hub.autostart import LLAMA_SWAP_START_ENV, RUN_STORE_ENV
 from hub.claude_code import CLI_ENV
+from hub.codex import CLI_ENV as CODEX_ENV
 from hub.engines import GITHUB_ENV
 from hub.gpu_prefs import KEY as GPU_PREFS_KEY
 from hub.gpu_prefs import KEY_ENV as GPU_PREFS_KEY_ENV
@@ -133,6 +134,7 @@ def isolation(folder: Path) -> dict[str, str]:
         STORE_ENV: "memory",
         RUN_STORE_ENV: "memory",  # nor the Windows registry's Run key (autostart)
         CLI_ENV: str(folder / "no-claude.exe"),  # the user's Claude Code CLI is never found or run
+        CODEX_ENV: str(folder / "no-codex.exe"),  # nor their Codex, with their ChatGPT subscription behind it
         HF_ENV: "http://127.0.0.1:9",  # nor Hugging Face: a test that forgets its stand-in fails fast
         GITHUB_ENV: "http://127.0.0.1:9",  # nor GitHub (the wizard's engines, the system check)
         # nor the user's llama-swap (its config, its start script) or LocalChat's own folder in %LOCALAPPDATA% (10.3)

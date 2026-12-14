@@ -1629,6 +1629,13 @@ class FakeClient:
     def claude_code_limits(self):  # Claude Code's subscription limits (20.3): none known
         return {"limits": []}
 
+    codex = None  # ChatGPT's subscription, as Codex says it; None - no Codex here
+
+    def chatgpt(self):
+        return self.codex or {"installed": False, "signed_in": False, "plan": "", "detail": "", "limits": []}
+
+    chatgpt_look = chatgpt
+
     def gpu(self):  # «Видеокарта — моделям» (43.6): nothing said - the view keeps what it has
         return {}
 
@@ -26242,6 +26249,58 @@ def test_the_small_things_of_the_chats_view(qapp):
         window.grabWindow()
         scene = item_named(chats, "rowBusyScene")
         assert scene is not None and scene.property("running")  # the old code: nothing said it answers
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_persons_chatgpt_subscription_in_the_window(qapp):
+    """2026-12-14, the user's word - models of other companies' subscriptions in the chat, as OpenAI's: «Подписки» in
+    «Подключения» with no password asked, whose plan it is and what is spent; the same at its models in the list, in the
+    capsule and in a goal's price; «Проверить» after a sign-in brings the models."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.goal_view import cost_text
+    from app.ui.main import QuickApp
+    from app.ui.proving_view import spent
+
+    luna = {"id": "chatgpt/gpt-6-luna", "provider": "chatgpt", "model_ref": "gpt-6-luna",
+            "name": "ChatGPT · GPT-6 Luna", "locality": "cloud", "prices": {},
+            "capabilities": {"subscription": True, "context": 258400, "efforts": ["low", "high"]}}  # fmt: skip
+    five = {"status": "allowed", "window": "five_hour", "used": 0.12, "resets_at": None}
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        card = quick.window.findChild(QObject, "subscriptionsCard")
+        row = item_named(card, "subscription_chatgpt")
+        assert row.property("hint") == "программа Codex не найдена"
+        assert item_named(row, "getProgram_chatgpt").property("visible")
+        assert item_named(card, "subscription_claude-code").property("hint") == "программа найдена"
+
+        client.codex = {"installed": True, "signed_in": False, "plan": "", "detail": "", "limits": []}
+        click(quick.window, item_named(row, "checkProgram_chatgpt"))
+        wait_until(lambda: "вход в ChatGPT" in row.property("hint"))
+        client.codex = {"installed": True, "signed_in": True, "plan": "plus", "detail": "", "limits": [five]}
+        client.models = lambda: [*MODELS, luna]
+        click(quick.window, item_named(row, "checkProgram_chatgpt"))
+        send(app, "models.synced", {})  # the hub says it as it has looked
+        wait_until(lambda: "1 модель" in row.property("hint"))
+        assert row.property("hint") == "план Plus · 1 модель · 5 часов — 12 %"
+        assert not item_named(row, "getProgram_chatgpt").property("visible")
+
+        (listed,) = [i for i in app.pickerItems if i.get("id") == "chatgpt/gpt-6-luna"]
+        assert listed["note"] == "подписка ChatGPT · контекст 258K · 5 часов — 12 %" and listed["enabled"]
+        send(app, "chatgpt.limits", {"limits": [{**five, "used": 0.9, "status": "allowed_warning"}]})
+        wait_until(lambda: "90 %" in row.property("hint"))
+        (said,) = [r for r in app.activity._rows if r["key"] == "chatgpt"]
+        assert said["text"] == "ChatGPT: 5 часов — 90 %" and said["tone"] == "warn"
+        assert cost_text(luna, "500") == "Цена: платит подписка — тратятся её лимиты"  # not «модель локальная»
+        assert spent({"model_id": "chatgpt/gpt-6-luna", "cost_usd": 0.0}) == "подписка"
         assert quick.warnings == []
     finally:
         quick.close()

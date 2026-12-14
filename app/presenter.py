@@ -166,7 +166,8 @@ def claude_code_limit(info: dict[str, Any]) -> str:
 
 
 LIMIT_WINDOWS = {"five_hour": N_("5 часов"), "seven_day": N_("неделя"), "seven_day_opus": N_("неделя Opus"),
-                 "seven_day_sonnet": N_("неделя Sonnet"), "overage": N_("сверх лимита")}  # fmt: skip
+                 "seven_day_sonnet": N_("неделя Sonnet"), "overage": N_("сверх лимита"),
+                 "day": N_("сутки"), "month": N_("месяц")}  # the last two: ChatGPT's  # fmt: skip
 
 
 def _reset_time(seconds: float | None) -> str:
@@ -189,15 +190,16 @@ def limit_line(state: dict[str, Any]) -> str:
     return f"{window} — {said}" + (tr(", сброс в {when}", when=when) if when else "")
 
 
-def subscription(limits: list[dict[str, Any]]) -> tuple[str, str, bool]:
-    """Claude Code's subscription (20.3): the window nearest its limit in a line, the tooltip (every window) and
-    whether to warn - ("", "", False) when Claude Code has told nothing yet."""
+def subscription(limits: list[dict[str, Any]], whose: str = "Claude Code") -> tuple[str, str, bool]:
+    """A subscription - Claude Code's (20.3), ChatGPT's: the window nearest its limit in a line, the tooltip (every
+    window) and whether to warn - ("", "", False) when its program has told nothing yet."""
     if not limits:
         return "", "", False
     reached = [s for s in limits if s.get("status") == "rejected"]
     worst = reached[0] if reached else max(limits, key=lambda s: (s.get("status") == "allowed_warning",
                                                                   s.get("used") or 0))  # fmt: skip
-    tip = tr("Лимиты подписки Claude Code (по его последнему сообщению):") + "\n" + "\n".join(map(limit_line, limits))
+    tip = tr("Лимиты подписки {name} (по последнему сообщению):", name=whose) + "\n" + "\n".join(
+        map(limit_line, limits))  # fmt: skip
     warn = bool(reached) or worst.get("status") == "allowed_warning"
     return limit_line(worst), tip, warn
 
