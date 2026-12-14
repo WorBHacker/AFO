@@ -24,7 +24,9 @@ ROLES = [
     "tools",
     "title",  # an error card's plain words (10.6); the hub's note to the model (D44)
     "hint",
+    "mild",  # an error's card for what is only a warning (Ч75)
     "note",  # the hub's note: what it says, in short
+    "goal",  # ...and it is a goal's: its mark (Ч76: the row had it, the view never learned)
     "files",  # the files and pictures sent with the user's message
     "broken",  # the chat's last answer, one the server broke off: «Продолжить» under it (Э2)
 ]

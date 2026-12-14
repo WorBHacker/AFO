@@ -149,14 +149,38 @@ WORKER_WHY = {"plan": N_("план"), "investigate": N_("поиск причин
               "another_way": N_("другой путь после отката")}  # fmt: skip
 
 
+CHECKED = "CHECK OF YOUR LAST TURN"  # the part of a goal's note with what the hub's check found (hub/goals.py)
+PART = re.compile(r"(THE JUDGE SAYS|THE USER ADDED|Find the root cause|</goal_loop>|\S+ \d+ of )")  # what follows it
+
+
+def unmet(text: str) -> int:
+    """How many things the check named in a goal's note found missing (Ч76: every «- » of the note was counted - the
+    stages, the rules, what the person added)."""
+    count, inside, tail = 0, False, False
+    for line in text.splitlines():
+        if line.startswith(CHECKED):
+            inside = True
+        elif inside and PART.match(line):
+            break
+        elif inside and line.startswith("- "):
+            named = line.startswith("- criterion ")
+            count += named or not tail  # a command's own last lines, under its criterion, may have their «- »
+            tail = line.endswith("Its last lines:") if named else tail
+    return count
+
+
+def from_hub(message: dict[str, Any]) -> bool:
+    """A note of the hub's to the model, in the person's place in the chat."""
+    return message["role"] == "user" and any(b.get("hub") for b in message["content"])
+
+
 def hub_row(message: dict[str, Any], models: dict[str, dict]) -> dict[str, Any]:
     text, _ = presenter.split_blocks(message["content"])
     found = GOAL_LOOP.search(text)
     what = tr(HUB_NOTES.get(found.group(1), N_("цель"))) if found else tr("напоминание")
     notes = []
     if found:
-        missing = sum(1 for line in text.splitlines() if line.startswith("- ") and "HARD CONSTRAINTS" not in line)
-        if "CHECK OF YOUR LAST TURN" in text and missing:
+        if missing := unmet(text):
             notes.append(tr("не выполнено: {count}", count=missing))
         if "THE JUDGE SAYS" in text:
             notes.append(tr("слово проверяющей модели"))
@@ -358,7 +382,8 @@ def tool_label(name: str, args: Any) -> str:
             return tr("Поручаю агенту «{agent}»: {task}", agent=a.get("agent", ""),
                       task=" ".join(str(a.get("task", "")).split())[:80])  # fmt: skip
         case "delegate_tasks":  # a batch (16.1, D50)
-            given = [t for t in a.get("tasks") or [] if isinstance(t, dict)]
+            tasks = a.get("tasks")  # as the model wrote it: a number here took the whole chat's rows with it (Ч78)
+            given = [t for t in tasks if isinstance(t, dict)] if isinstance(tasks, list) else []
             names = ", ".join(f"«{n}»" for n in dict.fromkeys(str(t.get("agent_profile", "")) for t in given))
             head = tr("Поручаю {count} {tasks}", count=len(given),
                       tasks=presenter.plural(len(given), "задачу", "задачи", "задач"))  # fmt: skip
@@ -613,6 +638,11 @@ def error_row(key: str, text: str) -> dict[str, Any]:
             "title": plain[0] if plain else tr("Ошибка"), "hint": plain[1] if plain else ""}  # fmt: skip
 
 
+def warning_row(key: str, title: str, text: str) -> dict[str, Any]:
+    """The card of an error, for what is none: something to know, with the answer going on."""
+    return {**error_row(key, text), "title": title, "hint": "", "mild": True}
+
+
 def error_text(said: dict[str, Any]) -> str:
     """An answer's error in the card's words - from the hub's event, or from its read of the chat (Ч2)."""
     detail = said.get("detail") or tr("ошибка")
@@ -660,7 +690,7 @@ def rows_for(messages: list[dict[str, Any]], models: dict[str, dict]) -> list[di
 def message_row(message: dict[str, Any], models: dict[str, dict]) -> dict[str, Any]:
     """A stored user or assistant message as its row; the hub's notes to the model are rows of their own."""
     if message["role"] == "user":
-        return hub_row(message, models) if any(b.get("hub") for b in message["content"]) else user_row(message)
+        return hub_row(message, models) if from_hub(message) else user_row(message)
     return assistant_row(message, models)
 
 

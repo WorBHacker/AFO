@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from markdown_it import MarkdownIt
+from markdown_it.token import Token as Piece
 from pygments import highlight
 from pygments.formatter import Formatter
 from pygments.lexers import TextLexer, get_lexer_by_name
@@ -127,7 +128,52 @@ def _image(self, tokens, idx, options, env):
     return label if not words or words == address else f"{label} ({html.escape(address, quote=False)})"
 
 
+_ADDRESS = re.compile(r"https?://[^\s<>\"'`«»]+")
+
+
+def _address_end(address: str) -> str:
+    """The address without the sentence's own signs after it: «…/page).» - the bracket too, unless it opened in it."""
+    while address:
+        last = address[-1]
+        if last in ".,;:!?…*_" or (last in ")]}" and address.count(last) > address.count("([{"[")]}".index(last)])):
+            address = address[:-1]
+        else:
+            break
+    return address
+
+
+def _bare_links(state) -> None:
+    """An address written as plain words is a link too (the «Чаты» audit of 2026-12-14, Ч74): models write most of
+    theirs so, and they could only be selected and copied. Not in code, nor in a link's own words."""
+    for block in state.tokens:
+        if block.type != "inline" or "://" not in block.content:
+            continue
+        out, inside = [], 0
+        for token in block.children or []:
+            inside += (token.type == "link_open") - (token.type == "link_close")
+            if token.type != "text" or inside or "://" not in token.content:
+                out.append(token)
+                continue
+            text, at = token.content, 0
+            for found in _ADDRESS.finditer(text):
+                address = _address_end(found.group())
+                if not address.partition("://")[2]:
+                    continue
+                opened, words, closed = Piece("link_open", "a", 1), Piece("text", "", 0), Piece("link_close", "a", -1)
+                opened.attrSet("href", address)
+                words.content = address
+                before = Piece("text", "", 0)
+                before.content = text[at : found.start()]
+                out += [before, opened, words, closed]
+                at = found.start() + len(address)
+            rest = Piece("text", "", 0)
+            rest.content = text[at:]
+            out.append(rest)
+        block.children = out
+
+
 _md = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable(["table", "strikethrough"])
+_md.core.ruler.push("bare_links", _bare_links)
 _md.add_render_rule("fence", _fence)
 _md.add_render_rule("code_block", _fence)
 _md.add_render_rule("image", _image)

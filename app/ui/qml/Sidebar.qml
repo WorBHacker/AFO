@@ -166,6 +166,7 @@ Glass {
         id: row
         property string iconName
         property bool chosen: false
+        property bool busy: false  // its chat answers: the cup of tea, as in «Чаты» (Ч64)
         height: 32
         hoverEnabled: true
         background: Rectangle {
@@ -182,7 +183,7 @@ Glass {
             }
             Text {
                 x: 32
-                width: parent.width - 40
+                width: parent.width - (row.busy ? 62 : 40)
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.text
                 textFormat: Text.PlainText
@@ -190,6 +191,17 @@ Glass {
                 color: row.chosen ? Theme.p.text : Theme.p.text_soft
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.md
+            }
+            Scene {
+                objectName: "rowBusyScene"
+                visible: row.busy
+                running: row.busy
+                drawing: "tea"
+                size: 14
+                icon: "chat"
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
             }
         }
     }
@@ -300,6 +312,7 @@ Glass {
                 id: sessionRow
                 required property string key  // the chat's id
                 required property string title
+                required busy
                 width: ListView.view.width
                 iconName: "chat"
                 text: title

@@ -1,3 +1,5 @@
+import re
+
 from app.render import Code, Prose, highlight_code, language_label, page, render_plain, render_segments
 from tests.test_ui import qapp  # noqa: F401 - the qapp fixture
 
@@ -167,3 +169,17 @@ def test_a_streamed_answers_prose_is_cut_between_its_blocks_only():
         else:
             run += s.html
     assert [*joined, run] == [p if isinstance(p, Code) else p.html for p in whole]
+
+
+def test_an_address_in_plain_words_is_a_link():
+    """Ч74 (the «Чаты» audit of 2026-12-14): models write most addresses so, and they could not be pressed."""
+
+    def links(text):
+        return re.findall(r'<a href="([^"]*)">', "".join(s.html for s in render_segments(text) if isinstance(s, Prose)))
+
+    assert links("Смотри https://a.b/c_d_e, и (http://x.y/z).") == ["https://a.b/c_d_e", "http://x.y/z"]
+    assert links("https://ru.wikipedia.org/wiki/Чай_(напиток)") == ["https://ru.wikipedia.org/wiki/Чай_(напиток)"]
+    assert links("**https://a.b/?x=1&y=2**") == ["https://a.b/?x=1&amp;y=2"]
+    assert links("`https://a.b` и [слово](https://c.d) и <https://e.f>") == ["https://c.d", "https://e.f"]
+    assert links("https:// и file://a/b и javascript:alert(1)") == []
+    assert "<script" not in render_segments("https://a.b/<script>alert(1)</script>")[0].html

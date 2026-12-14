@@ -45,6 +45,11 @@ def test_answer_meta():
     assert presenter.answer_meta(cancelled) == "~7 ток. · остановлено"
     assert presenter.answer_meta({"output_tokens": 5, "stop_reason": "max_tokens"}).endswith("обрезано по лимиту")
     assert presenter.answer_meta({"output_tokens": 5, "stop_reason": "length"}).endswith("обрезано по лимиту")  # llama
+    # Ч66 (the «Чаты» audit of 2026-12-14): cut by the service for another reason, half a sentence looked whole
+    for word in ("content_filter", "SAFETY", "recitation"):
+        assert "фильтр" in presenter.answer_meta({"output_tokens": 5, "stop_reason": word})
+    assert "сервис прервал" in presenter.answer_meta({"output_tokens": 5, "stop_reason": "other"})
+    assert presenter.answer_meta({"output_tokens": 5, "stop_reason": "end_turn"}) == "5 ток."
     assert presenter.answer_meta(None) == ""
 
 

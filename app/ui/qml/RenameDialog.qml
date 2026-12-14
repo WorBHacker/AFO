@@ -45,6 +45,7 @@ Popup {
             id: title
             objectName: "renameTitle"
             width: dialog.availableWidth
+            maximumLength: 200  // the hub's limit of a title: a longer one was refused with the sheet closed (Ч60)
             onAccepted: dialog.save()
         }
         Row {

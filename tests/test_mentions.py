@@ -93,3 +93,17 @@ def test_files_route(repo):
         assert hub.get(f"/v1/projects/{pid}/files", params={"q": "app"}).json() == {"files": ["src/app.py"]}
         assert len(hub.get(f"/v1/projects/{pid}/files", params={"limit": 1}).json()["files"]) == 1
         assert hub.get("/v1/projects/nope/files").status_code == 404
+
+
+def test_an_at_in_code_is_the_codes():
+    """Ч59 (the «Чаты» audit of 2026-12-14): a decorator in pasted code attached the project of that name to the
+    chat, and its files went to the model."""
+    projects = [{"id": "a", "name": "app"}, {"id": "r", "name": "route"}]
+
+    def ids(text):
+        return mentions.mentioned(text, projects)[0]
+
+    assert ids("почему не работает?\n@app.route('/')\ndef index(): ...") == []
+    assert ids("```py\n@app\n@route\n```\nчто это?") == [] and ids("что делает `@app`?") == []
+    assert ids("```\n@app") == []  # a block not closed yet
+    assert ids("```py\nx\n```\nпосмотри в @app.") == ["a"] and ids("(@route), @app/src/a.py") == ["r", "a"]

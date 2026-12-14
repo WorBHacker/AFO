@@ -154,7 +154,8 @@ ListView {
 
     Column {
         anchors.centerIn: parent
-        visible: list.count === 0
+        objectName: "emptyChat"
+        visible: list.count === 0 && !App.chatReading  // a chat being read is no new one (Ч73)
         spacing: Theme.gap.lg
         Icon { name: "chat"; size: 28; tint: Theme.p.faint; anchors.horizontalCenter: parent.horizontalCenter }
         Text {

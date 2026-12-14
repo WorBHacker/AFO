@@ -115,7 +115,7 @@ SettingsPage {
             title: qsTr("Открыто")
             hint: qsTr("Закроется через 10 минут без изменений")
             more: sheet.kept
-            PlainButton { iconName: "lock"; text: qsTr("Закрыть"); onClicked: Services.lock() }
+            PlainButton { iconName: "lock"; text: qsTr("Закрыть сейчас"); onClicked: Services.lock() }
         }
 
         // ---------- the hub has not said yet ----------

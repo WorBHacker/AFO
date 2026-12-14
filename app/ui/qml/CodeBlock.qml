@@ -17,6 +17,7 @@ Rectangle {
         copy.done = false
     }
 
+    FontMetrics { id: metrics; font.family: Theme.monoFont; font.pixelSize: Theme.font.md }
     Rectangle {
         id: head
         x: 1; y: 1
@@ -92,6 +93,7 @@ Rectangle {
             selectByMouse: true
             textFormat: TextEdit.RichText
             wrapMode: TextEdit.NoWrap
+            tabStopDistance: metrics.advanceWidth(" ") * 4  // Qt's own is 80 points: two levels left the window (Ч78)
             text: block.html
             color: Theme.p.text
             selectionColor: Theme.p.selection

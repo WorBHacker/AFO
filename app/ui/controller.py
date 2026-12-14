@@ -152,6 +152,9 @@ class LiveRun:
     model_id: str
     text: str = ""
     reasoning: str = ""
+    before: str = ""  # the broken-off answer it writes on (Э2): its words stand before these
+    text_at: int = 0  # where in the answer (its thinking) the words here begin: past its start in a window that came
+    reasoning_at: int = 0  # in the middle of it, until the chat's read gives what was said before (Ч63)
     loading: str = ""
     memory: str = ""  # while it loads: other programs hold the memory the model needs (38.2)
     clock_from: float = field(default_factory=time.monotonic)
@@ -162,8 +165,31 @@ class LiveRun:
         return (self.answer_at or time.monotonic()) - self.clock_from
 
     @property
+    def whole(self) -> str:
+        return self.before + self.text
+
+    @property
     def thinking(self) -> bool:
-        return bool(self.reasoning) and not self.text
+        return bool(self.reasoning) and not self.whole
+
+    def add(self, what: str, piece: str, at: int | None) -> None:
+        """A piece of the answer's `text` or its `reasoning`, at its place in it (`at`, the hub's word): one that is
+        here already - the chat's read brought it first - is not written twice, and past a gap the words begin
+        anew, until the read."""
+        had, start = getattr(self, what), getattr(self, f"{what}_at")
+        if at is not None and not start <= at <= start + len(had):
+            had, start = "", at
+        kept = had if at is None or at == start + len(had) else had[: at - start]
+        setattr(self, what, kept + piece)
+        setattr(self, f"{what}_at", start)
+
+    def catch_up(self, said: dict[str, Any]) -> None:
+        """What the hub's read of the chat says was written by then, and after it what has come here since."""
+        for what in ("text", "reasoning"):
+            whole, had, start = said.get(what) or "", getattr(self, what), getattr(self, f"{what}_at")
+            if start <= len(whole):
+                setattr(self, what, whole + had[len(whole) - start :])
+                setattr(self, f"{what}_at", 0)
 
 
 # the sidebar: as it was, and how far it may go - no narrower than its four tabs with their names (Design.md, Д3.3)
@@ -314,6 +340,7 @@ class Controller(QObject):
         self._title = tr("Новый чат")
         self._meta = ""
         self._count = 0  # the open chat: messages, money spent, the model of its last answer
+        self._answer_counted = False  # ...and whether the answer going on is in the count already (Ч61)
         self._spent = 0.0
         self._last_author = ""
         self._flash = ""
@@ -347,6 +374,7 @@ class Controller(QObject):
         # before the hub's answer to its POST came does not make the chat busy again
         self._ends = 0
         self._ended_at: dict[str, int] = {}
+        self._over: set[str] = set()  # chats whose last turn the window saw end (Ч58)
         # (step О2 в) the files of a message that did not go out, by the drafts' keys: back when their chat is opened
         self._held_files: dict[str, list[dict[str, Any]]] = {}
         theme.changed.connect(self._restyle)
@@ -477,6 +505,11 @@ class Controller(QObject):
     def chats(self) -> list:
         """«Чаты»: the ordinary chats - a project's sessions live in «Проекты» (2026-10-28, the user's word)."""
         return rows.chat_rows([c for c in self.conversations if not c.get("home_project")], self.busy, self.models)
+
+    @Property(bool, notify=headerChanged)
+    def chatReading(self) -> bool:
+        """The open chat has not been read yet: its empty feed is no new conversation (Ч73)."""
+        return self.current is not None and self._shown != self.current
 
     # ---------- a project's sessions: its chats, in «Проекты» (2026-10-28, the user's word) ----------
 
@@ -1098,6 +1131,7 @@ class Controller(QObject):
             # back after a break: deltas are not replayed, so fetch what happened. An answer that was streaming
             # and is not running now (the hub restarted) ended without an event: the status will say so.
             self._stale_runs = set(self.live)
+            self._over.clear()  # what went on during the break is the hub's to say
             self.reload_all()
             self.terminals.resync()  # the terminals' output of the break: read by offset (D46)
         if connected:  # the hub forgets the editor's unsaved files of a window gone away, a restarted one knows none
@@ -1574,7 +1608,7 @@ class Controller(QObject):
             for cid in self._stale_runs - set(status["busy"]):
                 self._end_dead_run(cid)
             self._stale_runs = set()
-            self.busy = set(status["busy"]) | set(self.live)
+            self.busy = set(status["busy"]) - self._over | set(self.live)
             self.busyChanged.emit()
 
     def refresh_usage(self) -> None:
@@ -1640,7 +1674,9 @@ class Controller(QObject):
         self._call(lambda: self.client.conversations(), self._set_conversations)
 
     def _set_conversations(self, data: dict[str, Any]) -> None:
-        self.busy |= set(data.get("busy", []))
+        # (Ч58) the hub lets a chat go a moment after it says the answer has ended, and the list is read at that word:
+        # the chat stood in it as one at work, and stayed «отвечает» until «Стоп»
+        self.busy |= set(data.get("busy", [])) - self._over
         self.conversations = data["conversations"]
         self.chatsChanged.emit()
         self.busyChanged.emit()
@@ -1668,6 +1704,7 @@ class Controller(QObject):
         self._settle_model()  # the model the user chose for new chats (D39), else the one they chose last (Ч40)
         self._title, self._meta = tr("Новый чат"), ""
         self._count, self._spent, self._last_author = 0, 0.0, ""
+        self._answer_counted = False
         self.messages.reset([])
         self._think_timer.stop()
         self._set_chat_projects([home] if home else [], push=False)
@@ -1846,6 +1883,7 @@ class Controller(QObject):
             self._hold_files()  # (Ч24) the files chosen in the chat that is left are that chat's
             self.current, self._shown = conversation_id, None
             self.messages.reset([])
+            self._set_chat_question(None)  # the other chat's: it hung over this one until this one was read (Ч65)
             self._set_fill(None)  # the other chat's figure until this one's comes
             title = next((c["title"] for c in self.conversations if c["id"] == conversation_id), "")
             self._title, self._meta = title or tr("Новый чат"), ""
@@ -1888,7 +1926,8 @@ class Controller(QObject):
             self._read_chat(conversation_id)
             if not first:
                 return
-        answering = conversation_id in self.busy if late else bool(data.get("busy"))
+        answering = conversation_id in self.busy if late else (
+            bool(data.get("busy")) and conversation_id not in self._over)  # fmt: skip
         if answering:
             self._load_chat_question(conversation_id)  # it may be waiting on a question to the user
         else:
@@ -1937,7 +1976,9 @@ class Controller(QObject):
         self._set_context(data["messages"], data.get("context"))
         self._set_fill(data.get("fill"))
         last_model = next((m["model_id"] for m in reversed(data["messages"]) if m["role"] == "assistant"), None)
-        self._count = sum(1 for m in data["messages"] if m["role"] in ("user", "assistant") and not rows.goes_on(m))
+        self._count, self._answer_counted = 0, False
+        for m in data["messages"]:
+            self._count_message(m)
         self._spent = sum((m.get("usage") or {}).get("cost_usd", 0) for m in data["messages"])
         self._last_author = rows.model_name(self.models, last_model) if last_model else ""
         self._title = data.get("title") or tr("Новый чат")
@@ -1950,6 +1991,11 @@ class Controller(QObject):
             self.busy.discard(conversation_id)
             if not writing:
                 self._going_on.pop(conversation_id, None)
+        if answering and not late and (said := data.get("writing")):  # Ч63: a window opened in the middle of an
+            # answer, or back after a break of the link, showed only what came after
+            run = self.live.setdefault(conversation_id, LiveRun(said.get("model_id") or ""))
+            run.model_id = run.model_id or said.get("model_id") or ""
+            run.catch_up(said)
         if conversation_id in self.live or answering or writing:
             self._ensure_live_row()
             self._render_live()
@@ -1959,6 +2005,17 @@ class Controller(QObject):
             # it was read is the one wanted (step О3 е)
             self._take_model(last_model)
         self.busyChanged.emit()
+
+    def _count_message(self, message: dict[str, Any]) -> None:
+        """(Ч61) «N сообщений» counts what the person and the model said to each other: a message of the person's, and
+        an answer - one, however many steps with tools it took. The hub's own notes to the model are neither, yet
+        what the model says to one is another answer."""
+        if message["role"] == "user":
+            self._count += not rows.from_hub(message)
+            self._answer_counted = False
+        elif message["role"] == "assistant" and not rows.goes_on(message):
+            self._count += not self._answer_counted
+            self._answer_counted = True
 
     def _update_meta(self) -> None:
         """'4 сообщения · Claude Opus 5.5 · $0.0071' under the title."""
@@ -2291,6 +2348,10 @@ class Controller(QObject):
         for url in urls:
             text = url.toString() if isinstance(url, QUrl) else str(url)
             path = Path(QUrl(text).toLocalFile() if text.startswith("file:") else text)
+            if path.is_dir():  # silence looked like a window that had not seen it (Ч65)
+                self.show_error(tr("«{name}» — это папка. Приложите файлы из неё или подключите её как проект",
+                                   name=path.name or str(path)))  # fmt: skip
+                continue
             if not path.is_file() or any(f["path"] == str(path) for f in files):
                 continue
             if len(files) >= MAX_FILES:
@@ -2577,6 +2638,7 @@ class Controller(QObject):
         the chat it was written in."""
         if ends is None or self._ended_at.get(conversation_id, 0) <= ends:
             self.busy.add(conversation_id)
+            self._over.discard(conversation_id)
         if conversation_id == self.current:
             self._chat_seen += 1  # a history read before the hub took the message says the chat is free
         self._adopt(conversation_id, origin)
@@ -2735,9 +2797,10 @@ class Controller(QObject):
             self._chat_seen += 1
         if kind == "chat.run_started":
             self.busy.add(cid)
+            self._over.discard(cid)
             self.live[cid] = LiveRun(payload.get("model_id", ""))
             if cid in self._going_on:  # the broken-off answer written on (Э2): its text, then what comes
-                self.live[cid].text = self._going_on[cid]["markdown"]
+                self.live[cid].before = self._going_on[cid]["markdown"]
             self._run_models[cid] = payload.get("model_id", "")
             if cid == self.current:
                 self._ensure_live_row()
@@ -2754,11 +2817,10 @@ class Controller(QObject):
             # after a tool step the run goes on with the same model: its next answer is that model's, too
             run = self.live.setdefault(cid, LiveRun(self._run_models.get(cid, "")))
             run.loading = ""
-            if payload.get("kind") == "reasoning":
-                run.reasoning += payload.get("text", "")
-            else:
+            what = "reasoning" if payload.get("kind") == "reasoning" else "text"
+            if what == "text":
                 run.answer_at = run.answer_at or time.monotonic()
-                run.text += payload.get("text", "")
+            run.add(what, payload.get("text", ""), payload.get("at"))
             self._schedule_render(cid)
         elif kind == "chat.message":
             message = payload["message"]
@@ -2927,11 +2989,14 @@ class Controller(QObject):
         elif kind in ("model.settings", "llama.config", "tune.changed"):
             self.model_setup.on_event(kind, payload)
         elif kind == "claude_code.limit":
-            said = presenter.claude_code_limit(payload.get("info") or {})
-            self.flash(said, error=True, ms=20000)
+            info = payload.get("info") or {}
+            said, reached = presenter.claude_code_limit(info), info.get("status") == "rejected"
+            self.flash(said, error=reached, ms=20000)
             if cid and cid == self.current:  # near or reached: the chat says it too, where the answer stopped (20.3)
                 self._errors += 1
-                self.messages.append(rows.error_row(f"e{self._errors}", said))
+                key = f"e{self._errors}"  # near is a warning, and the answer goes on: no red «Ошибка» (Ч75)
+                self.messages.append(rows.error_row(key, said) if reached
+                                     else rows.warning_row(key, tr("Подписка"), said))  # fmt: skip
         elif kind == "claude_code.limits":
             self._set_limits(payload.get("limits") or [])
         elif kind == "hub.stopping":
@@ -2978,6 +3043,7 @@ class Controller(QObject):
         if conversation_id:
             self._ends += 1
             self._ended_at[conversation_id] = self._ends
+            self._over.add(conversation_id)
         self.live.pop(conversation_id, None)
         # (Ч16) an answer whose own end came - replayed after a break of the link, too - is not one the hub lost: the
         # status that says the chat is free would call it cut; and when the status came first and did (`_end_dead_run`
@@ -3011,7 +3077,7 @@ class Controller(QObject):
             if shown.get("broken"):
                 self.messages.update(index, broken=False)
         went = self._going_on.pop(self.current or "", None) if rows.goes_on(message) else None
-        self._count += 0 if went else 1
+        self._count_message(message)
         if message["role"] == "assistant":
             self._last_author = rows.model_name(self.models, message.get("model_id"))
         self._update_meta()
@@ -3102,9 +3168,9 @@ class Controller(QObject):
             changes["thinking"] = rows.thinking(
                 run.reasoning, run.think_elapsed, running=run.thinking, open_=bool(before.get("open"))
             )
-        if run.text != self.messages.rows[index]["markdown"]:
-            changes["markdown"] = run.text
-            changes["segments"] = rows.live_segments(run.text)  # a piece a paragraph; a heading's «-» waits
+        if run.whole != self.messages.rows[index]["markdown"]:
+            changes["markdown"] = run.whole
+            changes["segments"] = rows.live_segments(run.whole)  # a piece a paragraph; a heading's «-» waits
         self.messages.update(index, **changes)
         if run.thinking and not self._think_timer.isActive():
             self._think_timer.start()

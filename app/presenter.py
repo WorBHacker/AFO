@@ -86,6 +86,12 @@ def split_blocks(content: list[dict[str, Any]]) -> tuple[str, str]:
     return text, reasoning
 
 
+CUT_SHORT = ("max_tokens", "length", "model_context_window_exceeded")  # as hub/gateway/base.py says it
+FILTERED = ("content_filter", "safety", "recitation", "blocklist", "prohibited_content", "spii", "language",
+            "sensitive")  # fmt: skip
+GAVE_UP = ("other", "error", "insufficient_system_resource")  # Gemini's, OpenRouter's, DeepSeek's
+
+
 def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost: float | None = None,
                 said: bool = True) -> str:  # fmt: skip
     """'46.0 т/с · 120 ток. · $0.0012' - what an answer took. Cancelled and estimated runs say so; an answer that
@@ -110,12 +116,17 @@ def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost
         parts.append(tr("подписка, по оценке ≈{cost}", cost=money(estimate)) if estimate else tr("подписка"))
     if usage.get("cancelled"):
         parts.append(tr("остановлено"))
-    if usage.get("stop_reason") in ("max_tokens", "length") and not said and not usage.get("cancelled"):
+    ended = str(usage.get("stop_reason") or "").lower()
+    if ended in CUT_SHORT and not said and not usage.get("cancelled"):
         # nothing written up to the limit (gemma4-12b, the live check 2026-11-30: 13 780 tokens, an empty answer)
         parts.append(tr("ничего не написано до предела длины — модель, похоже, зациклилась; попробуйте ещё раз "
                         "или другую модель"))  # fmt: skip
-    elif usage.get("stop_reason") in ("max_tokens", "length"):  # llama.cpp's and OpenAI's word: a limit or the window
+    elif ended in CUT_SHORT:  # llama.cpp's and OpenAI's word: a limit or the window
         parts.append(tr("обрезано по лимиту"))
+    elif ended in FILTERED:  # half a sentence with nothing under it looked like the model's whole answer (Ч66)
+        parts.append(tr("ответ обрезан: сработал фильтр сервиса"))
+    elif ended in GAVE_UP:
+        parts.append(tr("ответ обрезан: сервис прервал его"))
     if broken_off(usage) and usage.get("hub_stopped"):  # (П4) what was kept of it as it came, AFO stopped all at once
         parts.append(tr("ответ оборван: AFO закрылось посреди ответа"))
     elif broken_off(usage) and usage.get("provider_error"):  # the service failed midway, its words (Ч56)

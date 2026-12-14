@@ -26031,3 +26031,212 @@ def test_a_settings_rows_more_opens_by_the_keys_as_by_the_mouse(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+# --- the small ones of the «Чаты» audit of 2026-12-14 (Ч58-Ч78) ---
+
+
+def test_a_chat_is_free_once_its_answer_has_ended_whatever_the_list_says(app):
+    """Ч58: the hub says «the answer has ended» a moment before it lets the chat go, and the window reads the list of
+    chats at that word: the chat stood in it as one at work, and stayed «отвечает» until «Стоп»."""
+    opened(app)
+    listed_chats = app.client.conversations()
+    app.client.conversations = lambda: {**listed_chats, "busy": ["c1"]}
+    app.client.histories["c1"] = {**HISTORY, "busy": True}  # its read says the same
+    send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "llama-swap/coder"})
+    app.load_conversations()
+    wait_until(lambda: not app.bg.busy)
+    assert app.busyNow  # at work, and the list does not say otherwise
+    app.on_event(event("chat.done", usage={}, cost_usd=0.0, message_id=None))
+    wait_until(lambda: not app.bg.busy)
+    assert not app.busyNow and not any(c["busy"] for c in app.chats)  # the old code: at work for good
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy)
+    assert not app.busyNow and app.messages.find("live") < 0
+    send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "llama-swap/coder"})  # the next one
+    app.load_conversations()
+    wait_until(lambda: not app.bg.busy)
+    assert app.busyNow
+
+
+def test_a_window_that_comes_in_the_middle_of_an_answer_shows_its_beginning(app):
+    """Ч63: a window opened (or back after a break of the link) while a chat answered showed only what came after."""
+    written = {"model_id": "llama-swap/coder", "text": "Раз два ", "reasoning": "думаю"}
+    app.client.histories["c1"] = {**HISTORY, "busy": True, "writing": written}
+
+    def said(at, text, kind="content"):
+        app.on_event(event("chat.delta", kind=kind, text=text, at=at))
+
+    said(4, "два ")  # heard before the chat's read comes: in the middle
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy and app.messages.find("live") >= 0)
+
+    def live():
+        app._render_live()
+        return app.messages.rows[app.messages.find("live")]
+
+    assert live()["markdown"] == "Раз два " and live()["thinking"]["text"] == "думаю"  # the old code: «два »
+    said(4, "два ")  # one the read had already, late on its way
+    said(8, "три")
+    assert live()["markdown"] == "Раз два три"
+    said(11, " четыре")
+    assert live()["markdown"] == "Раз два три четыре"
+    app.client.histories["c1"]["writing"] = {**written, "text": "Раз два три четыре пять шесть"}
+    said(24, "шесть")  # a break of the link: what was said in it is not here
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy)
+    assert live()["markdown"] == "Раз два три четыре пять шесть"
+
+
+def test_messages_are_counted_as_the_person_sees_them(app):
+    """Ч61: «N сообщений» counted the hub's notes to the model and each step of an answer with tools."""
+
+    def said(n, role, **block):
+        return {"id": n, "role": role, "model_id": "llama-swap/coder" if role == "assistant" else None,
+                "content": [{"type": "text", "text": "слово", **block}], "usage": None}  # fmt: skip
+
+    call = {"type": "tool_call", "id": "t1", "name": "read_file", "input": {}}
+    step = {**said(2, "assistant"), "content": [call]}
+    result = {"id": 3, "role": "tool", "content": [{"type": "tool_result", "id": "t1", "output": "x"}]}
+    note = said(5, "user", hub=True)
+    shown = [said(1, "user"), step, result, said(4, "assistant"), note, said(6, "assistant")]
+    app.client.histories["c1"] = {**HISTORY, "messages": shown}
+    app.openChat("c1")
+    wait_until(lambda: app.messages.rows and not app.bg.busy)
+    assert app.currentMeta.startswith("3 сообщения")  # the old code: five
+    for message in (said(7, "user"), {**step, "id": 8}, said(9, "assistant")):
+        app.on_event(event("chat.message", message=message))
+    assert app.currentMeta.startswith("5 сообщений")
+
+
+def test_the_question_of_a_chat_goes_with_it_and_a_folder_is_not_met_with_silence(app, tmp_path):
+    """Ч65: chat A's question hung over chat B until B had been read; a folder dropped into the input did nothing."""
+    import threading
+
+    opened(app)
+    app._chat_question_event("run.question", {"run_id": "c1", "id": "q1", "question": "Какой файл?", "options": []})
+    assert app.chatQuestion.get("id") == "q1"
+    app.client.slow = threading.Event()  # the other chat is being read
+    try:
+        app.openChat("c0")
+        assert app.chatQuestion == {}  # the old code: the first chat's
+    finally:
+        app.client.slow.set()
+    wait_until(lambda: not app.bg.busy)
+    folder = tmp_path / "Отчёты"
+    folder.mkdir()
+    app.attachFiles([str(folder)])
+    assert app.attachments == [] and "Отчёты" in app.flashText and "папка" in app.flashText
+
+
+def test_near_the_subscriptions_limit_is_a_warning_and_reached_an_error(app):
+    """Ч75: «лимит близко» came as the red card «Ошибка», in the middle of an answer that went on."""
+    opened(app)
+    app.on_event(event("claude_code.limit", info={"status": "allowed_warning"}))
+    near = app.messages.rows[-1]
+    assert near["mild"] and near["title"] == "Подписка" and "близко" in near["text"]
+    app.on_event(event("claude_code.limit", info={"status": "rejected"}))
+    assert not app.messages.rows[-1].get("mild") and "исчерпан" in app.messages.rows[-1]["text"]
+
+
+def test_a_goals_note_counts_what_its_check_found_and_odd_calls_do_not_break_the_chat():
+    """Ч76, Ч78: «не выполнено: N» counted the goal's stages and rules too; a model's `delegate_tasks` with a number
+    for its tasks was a TypeError, and the chat did not open."""
+    note = ('[AFO hub] <goal_loop type="continuation">\nGOAL: x\nSTAGES:\n- one\n- two\n'
+            "CHECK OF YOUR LAST TURN: not met.\n- criterion 1: `pytest` exit 1. Its last lines:\n- a line of its own\n"
+            "- criterion 3 (in words, the judge checks it): y\n- a.py does not parse\n"
+            "THE USER ADDED WHILE YOU WORKED - it comes first in this step:\n- and this\nTurn 2 of 9\n"
+            "</goal_loop>")  # fmt: skip
+    row = rows.hub_row({"id": 1, "role": "user", "content": [{"type": "text", "text": note, "hub": True}]}, {})
+    assert "не выполнено: 3" in row["note"]
+    for odd in (5, "две", {"a": 1}, None, [3, {"agent_profile": "код"}]):
+        assert "Поручаю" in rows.tool_label("delegate_tasks", {"tasks": odd})
+
+
+def test_the_small_things_of_the_chats_view(qapp):
+    """Ч60, Ч62, Ч64, Ч73, Ч76-Ч78, in the real window: a title's limit; the copy of an answer with no caption, none of
+    an answer with no words; a project's session at work; the empty feed of a chat being read; a goal's mark; a long
+    caption whole; a tab in code."""
+    import threading
+
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    def said(n, text, usage=None, **more):
+        return {"id": n, "role": "assistant", "model_id": "anthropic/claude-opus-5-5", "usage": usage,
+                "content": [{"type": "text", "text": text}], **more}  # fmt: skip
+
+    call = {"type": "tool_call", "id": "t1", "name": "read_file", "input": {"path": "a.py"}}
+    goal = (
+        '[AFO hub] <goal_loop type="continuation">\nCHECK OF YOUR LAST TURN: not met.\n- criterion 1: x\n</goal_loop>'
+    )
+    why = "the service said a very long thing about why it could not go on with this answer " * 3
+    history = {**HISTORY, "messages": [
+        {"id": 1, "role": "user", "model_id": None, "usage": None,
+         "content": [{"type": "text", "text": goal, "hub": True}]},
+        {**said(2, ""), "content": [call]},
+        said(3, "Шаг без подписи"),
+        said(4, "```py\nif x:\n\treturn 1\n```",
+             {"output_tokens": 5, "stop_reason": "broken_off", "provider_error": why})]}  # fmt: skip
+    now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client, window = quick.controller, FakeClient(), quick.window
+        client.histories |= {"c1": history}
+        client.chat_list = [{"id": "c1", "title": "Первый", "updated_at": now},
+                            {"id": "s1", "title": "Сеанс", "updated_at": now, "home_project": "p1"}]  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.modelId)
+        window.resize(1100, 1400)
+        window.show()
+        empty = item_named(window.contentItem(), "emptyChat")
+        assert empty.isVisible()  # a new chat
+        client.slow = threading.Event()
+        app.openChat("c1")
+        QApplication.processEvents()
+        assert not app.messages.rows and not empty.isVisible()  # the old code: «Новый разговор» over an old chat
+        client.slow.set()
+        feed = window.findChild(QObject, "chatView")
+        wait_until(lambda: len(app.messages.rows) == 4 and not app.bg.busy)
+        window.grabWindow()
+
+        def row(n):
+            return feed.property("contentItem").childItems() and next(
+                i for i in feed.property("contentItem").childItems() if i.property("index") == n and i.isVisible()
+            )
+
+        icons = [i for i in items_below(row(0)) if i.metaObject().className().startswith("Icon_")]
+        assert icons[0].property("name") == "target"  # the old code: the mark of a reminder
+        assert not item_named(row(1), "copyStep").isVisible()
+        step = item_named(row(2), "copyStep")
+        assert step.isVisible() and not item_named(row(2), "copyAnswer").parentItem().isVisible()
+        copied = []
+        app.copy = copied.append
+        assert step.property("words") == "Шаг без подписи"
+        caption = item_named(row(3), "answerFooter")
+        assert why.strip()[-20:] in caption.property("text") and not caption.property("truncated")
+        assert caption.property("lineCount") > 1 and caption.width() <= feed.width()
+        (code,) = [
+            i for i in items_below(row(3)) if i.property("tabStopDistance") and "return" in str(i.property("text"))
+        ]
+        assert 0 < code.property("tabStopDistance") < 60  # four signs; the old code: 80 points
+
+        dialog = window.findChild(QObject, "renameDialog")
+        dialog.setProperty("chatId", "c1")
+        QMetaObject.invokeMethod(dialog, "open")
+        wait_until(lambda: dialog.property("opened"))
+        assert window.findChild(QObject, "renameTitle").property("maximumLength") == 200
+        QMetaObject.invokeMethod(dialog, "close")
+
+        app.projects.openProject("p1")
+        app.setMode("projects")
+        send(app, "chat.run_started", {"conversation_id": "s1", "model_id": "llama-swap/coder"})
+        chats = window.findChild(QObject, "projectChatList")
+        wait_until(lambda: not app.bg.busy and chats.property("count") == 1)
+        window.grabWindow()
+        scene = item_named(chats, "rowBusyScene")
+        assert scene is not None and scene.property("running")  # the old code: nothing said it answers
+        assert quick.warnings == []
+    finally:
+        quick.close()

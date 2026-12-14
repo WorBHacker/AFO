@@ -7,6 +7,8 @@ Column {
     id: answer
     property var row: ({})  // read as row?.x: while a delegate is torn down, its row is null for a moment
     property int rowIndex: -1
+    // an answer of calls alone has nothing to copy: the button put an empty line and said «Скопировано» (Ч62)
+    readonly property bool copyable: !answer.row?.streaming && (answer.row?.markdown || "").trim() !== ""
     property bool onScreen: true  // its row on the chat's screen (ChatView): its videos play only then
     spacing: Theme.gap.xl
     // the chat's row now shows another answer (ChatView.reuseItems): its pieces are kept where they match, so
@@ -33,7 +35,8 @@ Column {
         }
         Text {
             objectName: "answerAuthor"
-            width: Math.max(0, Math.min(implicitWidth, answer.width - 30 - (answering.visible ? answering.implicitWidth + 8 : 0)))
+            width: Math.max(0, Math.min(implicitWidth, answer.width - 30 - (answering.visible ? answering.implicitWidth + 8 : 0)
+                                                       - (copyStep.visible ? copyStep.width + 8 : 0)))
             elide: Text.ElideRight
             text: answer.row?.author || ""
             textFormat: Text.PlainText
@@ -51,6 +54,13 @@ Column {
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
+        }
+        // an answer with no caption - a step of Claude Code's, a service that counts no tokens - is copied too (Ч62)
+        CopyAnswer {
+            id: copyStep
+            objectName: "copyStep"
+            visible: answer.copyable && !answer.row?.footer
+            words: answer.row?.markdown || ""
         }
     }
 
@@ -132,17 +142,24 @@ Column {
     Component { id: proseSegment; Prose { width: parent ? parent.width : 0 } }
     Component { id: codeSegment; CodeBlock { width: parent ? parent.width : 0 } }
 
+    component CopyAnswer: IconButton {
+        property string words
+        iconName: "copy"
+        tint: Theme.p.faint
+        implicitWidth: 22
+        implicitHeight: 22
+        tip: qsTr("Копировать ответ")
+        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+        onClicked: App.copy(words)
+    }
+
     Row {
         visible: !answer.row?.streaming && !!answer.row?.footer
         spacing: Theme.gap.md
         Text {
             objectName: "answerFooter"
             width: Math.max(0, Math.min(implicitWidth, answer.width - 60 - (goOn.visible ? goOn.width + 8 : 0)))
-            ToolTip.visible: truncated && overFooter.hovered  // why an answer was cut may be longer than the line
-            ToolTip.delay: 600
-            ToolTip.text: text
-            HoverHandler { id: overFooter }
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap  // its counts, its cost and why it was cut: whole, not ended with «…» (Ч77)
             text: answer.row?.footer || ""
             textFormat: Text.PlainText
             color: Theme.p.faint
@@ -150,15 +167,7 @@ Column {
             font.pixelSize: Theme.font.sm
             anchors.verticalCenter: parent.verticalCenter
         }
-        IconButton {
-            iconName: "copy"
-            tint: Theme.p.faint
-            implicitWidth: 22
-            implicitHeight: 22
-            tip: qsTr("Копировать ответ")
-            anchors.verticalCenter: parent.verticalCenter
-            onClicked: App.copy(answer.row?.markdown || "")
-        }
+        CopyAnswer { objectName: "copyAnswer"; visible: answer.copyable; words: answer.row?.markdown || "" }
         // the server broke the answer off (Э2): its model writes it on, here in the same answer
         PlainButton {
             id: goOn

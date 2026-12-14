@@ -64,10 +64,24 @@ def file_choices(project: dict[str, Any], files: list[str]) -> list[dict[str, An
 
 
 def _boundary_after(text: str, at: int) -> bool:
-    return at >= len(text) or text[at].isspace() or text[at] in TRAILING or text[at] == "/"
+    """The name ends here: not in `@app.route`, where what follows the dot is a word of the same name (Ч59)."""
+    if at >= len(text) or text[at].isspace() or text[at] == "/":
+        return True
+    return text[at] in TRAILING and not (text[at] == "." and text[at + 1 : at + 2].isalnum())
 
 
 _WORD = re.compile(r"\S*")
+_CODE = re.compile(r"^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1|\Z)|`[^`\n]+`", re.DOTALL | re.MULTILINE)
+
+
+def _prose(text: str) -> str:
+    """The text with its code - ``` blocks, `words` - as blanks of the same length: an @ in code is the code's
+    (a decorator), and it attached a project of that name to the chat (Ч59)."""
+    return (
+        _CODE.sub(lambda found: " " * len(found.group()), text)
+        if "@" in text and ("`" in text or "~~~" in text)
+        else text
+    )
 
 
 def mentioned(text: str, projects: list[dict[str, Any]]) -> tuple[list[str], list[tuple[str, str]]]:
@@ -75,6 +89,7 @@ def mentioned(text: str, projects: list[dict[str, Any]]) -> tuple[list[str], lis
     Runs on every keystroke: each @ looks at the few characters a name can take, not at the rest of the draft."""
     ids: list[str] = []
     files: list[tuple[str, str]] = []
+    text = _prose(text)
     by_length = [(p, p["name"].casefold()) for p in sorted(projects, key=lambda p: -len(p["name"]))]
     longest = len(by_length[0][0]["name"]) if by_length else 0
     at = text.find("@")
@@ -86,7 +101,7 @@ def mentioned(text: str, projects: list[dict[str, Any]]) -> tuple[list[str], lis
         folded = head.casefold()
         for p, name_folded in by_length:
             name = p["name"]
-            if not folded.startswith(name_folded) or not _boundary_after(head, len(name)):
+            if not folded.startswith(name_folded) or not _boundary_after(text, here + 1 + len(name)):
                 continue
             if p["id"] not in ids:
                 ids.append(p["id"])

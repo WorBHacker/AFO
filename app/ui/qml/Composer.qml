@@ -837,7 +837,7 @@ Item {
                 placeholderText: Goal.steering ? qsTr("Цель в работе: напишите уточнение — модель прочтёт его в начале следующего хода, не прерывая этот")
                                  : App.busyNow ? qsTr("Пока модель отвечает, можно набирать следующий вопрос…")
                                  : App.sendingNow ? qsTr("Сообщение отправляется…")
-                                 : qsTr("Спросите что-нибудь…  @ — проект или файл, /цель — работать до результата, Enter — отправить")
+                                 : qsTr("Спросите что-нибудь…  @ — проект или файл, /цель — работать до результата, Enter — отправить, Shift+Enter — новая строка")
                 placeholderTextColor: Theme.p.faint
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
@@ -967,7 +967,7 @@ Item {
                     ToolTip.visible: hovered
                     ToolTip.delay: 600
                     ToolTip.text: send.stops ? qsTr("Остановить ответ") : Goal.steering ? qsTr("Передать уточнение цели (Enter)")
-                                                                                  : qsTr("Отправить (Enter)")
+                                                                                  : qsTr("Отправить — Enter, новая строка — Shift+Enter")
                 }
             }
         }
