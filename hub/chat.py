@@ -1614,8 +1614,8 @@ class ChatService:
             allowed, why = await self._ask_user(conversation_id, call["name"], args, project, cancel)
             if not allowed:
                 return why, True
-        try:
-            return await commands.run(self.terminals, project, args, by="model"), False
+        try:  # «Стоп» of the turn ends the command it runs (Ч26)
+            return await commands.run(self.terminals, project, args, by="model", cancel=cancel), False
         except ToolError as exc:
             return str(exc), True
         except Exception as exc:  # a terminal that would not start: the model hears why, the run goes on

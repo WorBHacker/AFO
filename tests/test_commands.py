@@ -159,6 +159,31 @@ def test_a_command_waiting_for_an_answer_is_stopped_early(hub, repo, monkeypatch
     assert "exit code 0" in output and "готово" in output
 
 
+def test_stop_ends_the_command_the_model_runs(hub, repo):  # noqa: F811
+    """The «Чаты» audit of 2026-12-14, Ч26: «Стоп» while a model's command ran did nothing until the command ended by
+    itself or its timeout came - two minutes by default, ten at most: the chat stayed «отвечает» and the command went
+    on. Now «Стоп» ends the command with everything it started; the model's call is answered that the user stopped
+    it - with what the command had printed - and the chat is free in a moment."""
+    long = shell("Write-Output started; Start-Sleep 300", "echo started; sleep 300")
+    pid, conv, _provider = setup_chat(hub, repo, [[run(long, timeout_s=300)]], mode="trusted")
+    say(hub, conv)
+
+    def terminals(status):
+        found = hub.get("/v1/terminals", params={"project_id": pid}).json()["terminals"]
+        return [t for t in found if (t["status"] == "running") == (status == "running")]
+
+    (terminal,) = wait(lambda: terminals("running"))
+    wait(lambda: "started" in hub.get(f"/v1/terminals/{terminal['id']}/output").json()["data"])
+    began = time.monotonic()
+    assert hub.post(f"/v1/conversations/{conv}/cancel").json()["cancelled"] is True
+    messages = finished(hub, conv)  # the old code: «отвечает» for the command's five minutes
+    assert time.monotonic() - began < 15
+    result = result_of(messages)
+    assert "stopped by the user" in result["output"] and "started" in result["output"], result["output"]
+    assert [t["id"] for t in wait(lambda: terminals("ended"))] == [terminal["id"]]  # the command itself is over
+    assert messages[-1]["role"] == "tool"  # no answer is written after a stop
+
+
 def test_the_model_hears_the_shell_its_commands_run_in(tmp_path):
     """The macOS plan, M1.6: a model told «PowerShell» on a Mac wrote `Test-Path` and `-Confirm:$false`, which zsh
     does not know. The tool, its short text and the goal's draft name the shell a terminal of the hub runs - the

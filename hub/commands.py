@@ -138,8 +138,10 @@ def command_of(args: dict[str, Any]) -> str:
     return command.strip()
 
 
-async def run(terminals: Any, project: Project, args: dict[str, Any], *, by: str) -> str:
-    """Runs the command and waits for it (or for the timeout); what the model reads."""
+async def run(terminals: Any, project: Project, args: dict[str, Any], *, by: str,
+              cancel: asyncio.Event | None = None) -> str:  # fmt: skip
+    """Runs the command and waits for it (or for the timeout); what the model reads. `cancel`: the turn's «Стоп» -
+    set while the command runs, it ends the command."""
     command = command_of(args)
     timeout = args.get("timeout_s", DEFAULT_TIMEOUT_S)
     if isinstance(timeout, bool) or not isinstance(timeout, int):
@@ -147,12 +149,15 @@ async def run(terminals: Any, project: Project, args: dict[str, Any], *, by: str
     short = command if len(command) <= TITLE_CHARS else command[: TITLE_CHARS - 1] + "…"
     title = tr("Модель: {command}", command=short)
     done = await execute(terminals, project, command, folder=args.get("path") or "", timeout=timeout, by=by,
-                         title=title, early=True)  # fmt: skip
+                         title=title, early=True, cancel=cancel)  # fmt: skip
     lines = done["lines"]
     count = limit("terminal_lines")
     tail = "\n".join(lines[-count:])
     shown = f"last {min(len(lines), count)} of {len(lines)} lines" if lines else "no output"
-    if done["status"] == "running":
+    if done["status"] == "stopped":
+        head = (f"stopped by the user: they pressed Stop while it ran, and the command was ended with everything it "
+                f"started - it did not finish. {shown}:")  # fmt: skip
+    elif done["status"] == "running":
         head = (f"still running after {done['timeout']} s in terminal {done['terminal']} ({title}); it goes on - "
                 f"read it later with terminal_output. {shown}:")  # fmt: skip
     elif done["status"] == "silent":
@@ -177,13 +182,15 @@ async def run(terminals: Any, project: Project, args: dict[str, Any], *, by: str
 
 async def execute(
     terminals: Any, project: Project, command: str, *, folder: Any = "", timeout: int = DEFAULT_TIMEOUT_S, by: str,
-    title: str, early: bool = False,
+    title: str, early: bool = False, cancel: asyncio.Event | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """Runs a command line in a terminal of the hub inside the project (`folder` - a folder in it) and waits for it,
     at most `timeout` seconds: {terminal, status, exit_code, lines (its plain output), timeout, question}. Status:
     as the terminal's (exited...), "running" after the timeout, "asked" - it waited for an answer (`question`, its
     last line) and was stopped, or, with `early` (a model's command), "silent" - idle for SILENT_S on a line that may
-    be a question: it goes on, the caller hears of it now."""
+    be a question: it goes on, the caller hears of it now. `cancel` set while it runs (the person's «Стоп» of the
+    turn that runs it) ends the command with everything it started - "stopped": the wait used to go on to the
+    command's own end or its timeout, the chat busy all that time (the «Чаты» audit of 2026-12-14, Ч26)."""
     if terminals is None:
         raise ToolError("terminals are not available")
     if not isinstance(folder, str):
@@ -200,7 +207,7 @@ async def execute(
     info = await terminals.create(cwd=cwd, by=by, project_id=project.id, command=command, title=title,
                                   env=NO_QUESTIONS)  # fmt: skip
     deadline = time.monotonic() + timeout
-    end, question, silent = -1, "", False
+    end, question, silent, stopped = -1, "", False, False
     quiet_since = look_at = time.monotonic()
     work: tuple[float, frozenset[int]] | None = None  # what its processes had done when the quiet began
     looked = False
@@ -208,6 +215,10 @@ async def execute(
         await asyncio.sleep(POLL_S)
         info = await terminals.get(info["id"])
         if info["status"] != "running":
+            break
+        if cancel is not None and cancel.is_set():
+            stopped = True
+            await terminals.kill(info["id"])
             break
         tail = await terminals.output(info["id"], QUESTION_CHARS)
         now = time.monotonic()
@@ -235,6 +246,7 @@ async def execute(
             break
     output = await terminals.output(info["id"], 256 * 1024)
     lines = plain_terminal_text(output.get("data", "")).rstrip("\n").splitlines()
-    return {"terminal": info["id"], "status": "silent" if silent else "asked" if question else info["status"],
-            "exit_code": None if question else info.get("exit_code"), "lines": lines, "timeout": timeout,
+    status = "stopped" if stopped else "silent" if silent else "asked" if question else info["status"]
+    return {"terminal": info["id"], "status": status,
+            "exit_code": None if question or stopped else info.get("exit_code"), "lines": lines, "timeout": timeout,
             "question": question, "packages": unlinked}  # fmt: skip
