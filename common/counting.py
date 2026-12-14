@@ -645,16 +645,41 @@ def _el_hour(hours: int, minutes: int, before: str, after: str) -> Parts:
     return " και ".join(own), own
 
 
-def _sv_hour(hours: int, minutes: int, before: str, after: str) -> Parts:
-    """«halv tio på kvällen»: «tjugoett trettio» came as 28 and as 20 from both voices (the stand, 2026-12-13)."""
-    half = minutes == 30
-    own = [_sv((hours + half) % 12 or 12)] + ([_sv(minutes)] if minutes and not half else [])
-    said = ("halv " if half else "") + (" och " if minutes > 9 else " noll ").join(own)
-    part = "natten" if hours < 5 or hours == 24 else "morgonen" if hours < 10 else "förmiddagen" if hours < 12 else (
-        "" if hours == 12 else "eftermiddagen" if hours < 18 else "kvällen")  # fmt: skip
-    if part and not re.match(r"\s*(?:på |om |i )", after):
-        said += f" på {part}"
-    return ("" if re.search(r"\b(?:klockan|till|och)\s*$", before, re.I) else "klockan ") + said, own
+def _nordic_hour(
+    number: Callable[[int], str],
+    one: str,
+    past: tuple[str, str],
+    minute: tuple[str, str],
+    joins: str,
+    at: str,
+    parts: tuple[str, ...],
+) -> Callable[[int, int, str, str], Parts]:
+    """Danish, Norwegian and Swedish hours as they are said aloud: «halv tio på kvällen», «kvart i syv om aftenen». By
+    their two numbers they came wrong from both voices - «tjugoett trettio» as 28 and as 20, «atten femogfyrre» as
+    eight (the stand, 2026-12-13, -14). `one` - one o'clock, `past` - the words for so many minutes past an hour and to
+    it, `minute` - one minute, minutes, `joins` - «klockan» and the words it is not said again after, `at` - the word
+    before a part of the day, `parts` - night, morning, forenoon, afternoon, evening."""
+
+    def say(hours: int, minutes: int, before: str, after: str) -> Parts:
+        near = (hours + (minutes >= 30)) % 12 or 12
+        own, way = one if near == 1 else number(near), past[minutes > 30]
+        if minutes in (15, 45):
+            own = f"kvart {way} {own}"
+        elif minutes == 30:
+            own = f"halv {own}"
+        said, heard = own, [own]
+        if minutes not in (0, 15, 30, 45):
+            off = minutes if minutes < 30 else 60 - minutes
+            many = [number(off), own] if off > 1 else [own]
+            said, heard = f"{f'{many[0]} {minute[1]}' if off > 1 else minute[0]} {way} {own}", many
+        night, morning, forenoon, afternoon, evening = parts
+        part = night if hours < 5 or hours == 24 else morning if hours < 10 else forenoon if hours < 12 else (
+            "" if hours == 12 else afternoon if hours < 18 else evening)  # fmt: skip
+        if part and not re.match(r"\s*(?:på |om |i )", after):
+            said += f" {at} {part}"
+        return ("" if re.search(rf"\b(?:{joins})\s*$", before, re.I) else joins.split("|")[0] + " ") + said, heard
+
+    return say
 
 
 def _th_hour(hours: int, minutes: int, before: str, after: str) -> Parts:
@@ -777,6 +802,9 @@ _MINES = (
 _KUUTA = "tammi|helmi|maalis|huhti|touko|kesä|heinä|elo|syys|loka|marras|joulu"
 _SHUHUR = "يناير|فبراير|مارس|أبريل|ابريل|إبريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر"
 _SUM = {"da": _da, "no": _no, "sv": _sv}
+_DA_PARTS = ("natten", "morgenen", "formiddagen", "eftermiddagen", "aftenen")
+_NO_PARTS = ("natten", "morgenen", "formiddagen", "ettermiddagen", "kvelden")
+_SV_PARTS = ("natten", "morgonen", "förmiddagen", "eftermiddagen", "kvällen")
 
 TONGUES: dict[str, Tongue] = {
     "ar": Tongue(
@@ -787,7 +815,8 @@ TONGUES: dict[str, Tongue] = {
         " و{}", _ar_count, ready=((r"(?<![^\W_])([وف]?[بلك]|و)ـ?\s?(?=\d)", rf"\1{JOIN}"),),
         days=(_SHUHUR, _ar_day)),
     "da": Tongue(
-        _da, _plain_hour(_da, nought="nul", begin="klokken ", of="klokken|til|og"), "{} procent", "komma",
+        _da, _nordic_hour(_da, "et", ("over", "i"), ("et minut", "minutter"), "klokken|til|og", "om", _DA_PARTS),
+        "{} procent", "komma",
         ("fra {} til {}", "{} til {}", "fra|mellem|klokken"),
         {"$": ("dollar", "dollar"), "€": ("euro", "euro"), "£": ("pund", "pund"), "₽": ("rubel", "rubler"),
          "kr.": ("krone", "kroner"), "kr": ("krone", "kroner"), "DKK": ("krone", "kroner")},
@@ -843,7 +872,8 @@ TONGUES: dict[str, Tongue] = {
         {"Ks": ("ကျပ်", "ကျပ်"), "MMK": ("ကျပ်", "ကျပ်"), "$": ("ဒေါ်လာ", "ဒေါ်လာ"), "€": ("ယူရို", "ယူရို"),
          "₽": ("ရူဘယ်", "ရူဘယ်")}, eats=r"\s*နာရီ", signs=True),
     "no": Tongue(
-        _no, _plain_hour(_no, nought="null", begin="klokken ", of="klokken|til|og"), "{} prosent", "komma",
+        _no, _nordic_hour(_no, "ett", ("over", "på"), ("ett minutt", "minutter"), "klokken|til|og", "om", _NO_PARTS),
+        "{} prosent", "komma",
         ("fra {} til {}", "{} til {}", "fra|mellom|klokken"),
         {"$": ("dollar", "dollar"), "€": ("euro", "euro"), "£": ("pund", "pund"), "₽": ("rubel", "rubler"),
          "kr.": ("krone", "kroner"), "kr": ("krone", "kroner"), "NOK": ("krone", "kroner")},
@@ -864,7 +894,8 @@ TONGUES: dict[str, Tongue] = {
          "KES": ("shilingi", "shilingi"), "Sh": ("shilingi", "shilingi"), "$": ("dola", "dola"), "€": ("yuro", "yuro"),
          "₽": ("rubo", "rubo")}, " na senti {}", first=True),
     "sv": Tongue(
-        _sv, _sv_hour, "{} procent", "komma",
+        _sv, _nordic_hour(_sv, "ett", ("över", "i"), ("en minut", "minuter"), "klockan|till|och", "på", _SV_PARTS),
+        "{} procent", "komma",
         ("från {} till {}", "{} till {}", "från|mellan|klockan"),
         {"$": ("dollar", "dollar"), "€": ("euro", "euro"), "£": ("pund", "pund"), "₽": ("rubel", "rubel"),
          "kr": ("krona", "kronor"), "kr.": ("krona", "kronor"), "SEK": ("krona", "kronor")},

@@ -38,7 +38,21 @@ def test_a_films_language_is_the_one_chosen_then_its_lines_then_its_ideas():
     read = {code for m in audio_cpp.models_of("voice") for code in audio_cpp.MODELS[m]["languages"]}
     assert read == set(tongues.NAMES)  # what the voices read is what can be chosen
     assert audio_cpp.hears("ru") == "words" and audio_cpp.hears("de") == "words_all" == audio_cpp.hears("")
-    assert not audio_cpp.hears("he")
+    # (64.12) Norwegian, Swahili and Lao are heard too, though the recogniser's authors do not name them
+    unheard = [code for code in tongues.NAMES if not audio_cpp.hears(code)]
+    assert sorted(unheard) == ["he", "km", "my"]
+
+
+def test_a_text_surely_in_another_language_is_told_from_one_that_may_be_in_its_own():
+    """64.12: what a storyboard is held against. Letters tell at once; Latin words only when they are of the language
+    the idea is in - a guess between two others is no ground to ask again."""
+    other = tongues.is_other
+    assert other("Капучино за 190 рублей.", "da", "ru") and other("Mist drifts over the hill", "ru", "ru")
+    assert other("Look closer, it is the light that waits for you", "de", "en")
+    assert not other("Schau genauer hin, das Licht wartet auf dich", "de", "en")
+    assert not other("Guarda da vicino la luce di casa", "es", "en")  # whose words these are is a guess
+    assert not other("", "da", "ru") and not other("8:00-21:30", "ru", "ru") and not other("Nike Air", "", "")
+    assert not other("Vi har det hele for dig", "no", "da")  # so near that nobody tells them apart
 
 
 @pytest.mark.parametrize(("language", "line", "said"), [
@@ -115,10 +129,30 @@ def test_every_number_has_words_of_its_own():
     ("pl", "Cicho, on śpi.", "Czytaj on się.", False),
     ("tr", "Sizi sekizden yirmi bir otuza kadar bekliyoruz.", "Sizi sekizden 21-30'a kadar bekliyoruz.", True),
     ("tr", "Sizi sekizden yirmi bir otuza kadar bekliyoruz.", "21", False),
-    ("hi", "हर मौसम में गरम चाय।", "हर मौसम में गरम चाय", True)])  # fmt: skip
+    ("hi", "हर मौसम में गरम चाय।", "हर मौसम में गरम चाय", True),
+    # (64.12) the stand, 2026-12-14
+    ("no", "En kopp kaffe koster 190 kroner.", "En kop kaffe koster hundre og ni ti kroner.", True),
+    ("no", "Kom innom på vei til jobben.", "Kom inn om på veiten jobben.", True),
+    ("no", "Regnjakken vår holder deg tørr.", "En viktigken vort holder det tør.", False),
+    ("sw", "Kikombe cha kahawa ni shilingi 190.", "Kombechaka hawa ni shilingi miyamoya na tisini.", True),
+    ("sw", "Kikombe cha kahawa ni shilingi 190.", "Kikombe cha kahawa ni shilingi elfu moja.", False)])  # fmt: skip
 def test_a_reading_is_told_from_its_line_in_its_own_language(language, line, heard, clear):
     """What the recogniser of many languages (Qwen3-ASR) wrote of real readings on the stand, 2026-12-13."""
     assert (spoken.alike(line, heard, language) >= audio_cpp.CLEAR) is clear
+
+
+@pytest.mark.parametrize(("line", "heard", "clear"), [
+    ("ກາເຟຈອກລະ 19,000 ກີບ", "กาแฟจอกละหนึ่งหมื่นเก้าพันกิ๊บ", True),
+    ("ເປີດ 8:00 ຫາ 21:30", "เปิดแปดมุม หาเสาเอ็ดมุม สามสิบนาที", True),
+    ("ໂຄມໄຟເກົ່າຍັງສ່ອງແສງໃຫ້ຄົນເດີນທາງ", "โคมไฟเก่ายังส่องแสงให้คนเดินทาง", True),
+    ("ເມືອງນອນຫຼັບໃນສາຍຝົນ", "เมืองนอนหลับในใส่ฝุ่น", True),
+    ("ກາເຟສົດທຸກເຊົ້າ", "กาแฟสุทุกสั่ง", False),
+    ("ກາເຟຈອກລະ 19,000 ກີບ", "กาแฟจอกละเก้าพันกีบ", False),
+    ("ໂຄມໄຟເກົ່າຍັງສ່ອງແສງໃຫ້ຄົນເດີນທາງ", "เมืองนอนหลับในใส่ฝุ่น", False)])  # fmt: skip
+def test_a_lao_line_is_told_by_the_thai_letters_heard_of_it(line, heard, clear):
+    """64.12: no recogniser here writes Lao, and the one of many languages, told it is Thai, hears it: the letters of
+    the two stand for the same sounds. Its real answers on the stand, 2026-12-14."""
+    assert (spoken.alike(line, heard, "lo") >= audio_cpp.CLEAR_OF["lo"]) is clear, spoken.alike(line, heard, "lo")
 
 
 def test_a_sign_is_as_long_as_it_is_read():

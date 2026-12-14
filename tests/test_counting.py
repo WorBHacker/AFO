@@ -18,11 +18,13 @@ SAID = {
         ("حتى 9:30 م، ١٩٠ ر.س", "حتى التاسعة والنصف مساءً، مئة وتسعون ريالًا"),
     ],
     "da": [
-        ("Vi har åbent fra 8:00 til 21:30.", "Vi har åbent fra klokken otte til enogtyve tredive."),
+        ("Vi har åbent fra 8:00 til 21:30.", "Vi har åbent fra klokken otte om morgenen til halv ti om aftenen."),
         ("En kop kaffe koster 19 kr.", "En kop kaffe koster nitten kroner."),
-        ("kl. 8.00-21.30, 1 kop", "klokken otte til enogtyve tredive, 1 kop"),
+        ("kl. 8.00-21.30, 1 kop", "klokken otte om morgenen til halv ti om aftenen, 1 kop"),
         ("19,95 kr., siden 1995", "nitten kroner og femoghalvfems, siden nitten hundrede og femoghalvfems"),
         ("indtil den 5. september", "indtil den femte september"),
+        ("kl. 18.45, kl. 20.10, kl. 12.00", "klokken kvart i syv om aftenen, klokken ti minutter over otte om aftenen, "
+                                    "klokken tolv"),
     ],
     "el": [
         ("από τις 8:00 έως τις 21:30", "από τις οκτώ έως τις είκοσι μία και τριάντα"),
@@ -66,8 +68,10 @@ SAID = {
         ("€ 4,50, sinds 1995", "vier euro vijftig, sinds negentienhonderdvijfennegentig"),
     ],
     "no": [
-        ("kl. 8.00–21.30, 21. mai", "klokken åtte til tjueen tretti, tjueførste mai"),
+        ("kl. 8.00–21.30, 21. mai", "klokken åtte om morgenen til halv ti om kvelden, tjueførste mai"),
         ("koster 190 kroner", "koster hundre og nitti kroner"),
+        ("kl. 9:15, 13:00, 18:45", "klokken kvart over ni om morgenen, klokken ett om ettermiddagen, "
+                                   "klokken kvart på sju om kvelden"),
     ],
     "pl": [
         ("Otwarte od 8:00 do 21:30.", "Otwarte od ósmej do dwudziestej pierwszej trzydzieści."),
@@ -80,6 +84,8 @@ SAID = {
         ("från 8:00 till 21:30", "från klockan åtta på morgonen till halv tio på kvällen"),
         ("1 900 kr, 19,90 kr", "ettusen niohundra kronor, nitton kronor och nittio"),
         ("till den 5 september", "till den femte september"),
+        ("7:01, 9:15, 20:50", "klockan en minut över sju på morgonen, klockan kvart över nio på morgonen, "
+                              "klockan tio minuter i nio på kvällen"),
     ],
     "sw": [
         # the day begins at six in the morning; an hour with its part of the day is told so already

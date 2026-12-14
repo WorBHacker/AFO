@@ -8,6 +8,10 @@ the director's model is asked, in the background; PUT /<id>/scenes/<n> - a scene
 the Studio's: /v1/visual/jobs/<job>/mp4. Events: film.changed (the film with its scenes), film.progress (a scene
 begun: id, scene, job), film.deleted (id).
 
+(64.12) POST /<id>/advice - «Совет режиссёра»: how the director's model would make the film; its `advice` comes with
+film.changed: {length, shape, voice, music, subtitles, idea - each {value, why}}. `seconds` - any number of them within
+the hub's limits, 0 - the director says how many.
+
 (Stage 53) The added sound: `voice` - the narrator's voice (GET /v1/sound names them; '' - none), a scene's `say` -
 the line read while it goes; `music` - '' | made | file, `music_words` - what music is made, `music_path` (PATCH) -
 the user's own file. They are made and mixed in when the film is joined; POST /<id>/stop stops their making.
@@ -51,7 +55,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from common.i18n import tr
 
@@ -63,6 +67,15 @@ from .llama import require_app
 
 router = APIRouter(prefix="/v1/films")
 Shape = Literal["wide", "tall", "square"]
+
+
+def _length(seconds: int) -> int:
+    if seconds and not d.FILM_S[0] <= seconds <= d.FILM_S[1]:
+        raise ValueError(f"a film is {d.FILM_S[0]} to {d.FILM_S[1]} seconds long; 0 - as the director says")
+    return seconds
+
+
+Length = Annotated[int, AfterValidator(_length)]  # (64.12)
 
 
 def _director(request: Request) -> d.Director:
@@ -90,7 +103,7 @@ class Photo(BaseModel):
 
 class New(Photo):
     idea: str = Field(min_length=1, max_length=4000)
-    seconds: int = Field(default=15, ge=d.FILM_S[0], le=d.FILM_S[1])
+    seconds: Length = 15
     shape: Shape = "wide"
     director: str = Field(default="", max_length=200)  # '' - the model of the role «Режиссёр»
     model: str = Field(default="", max_length=120)  # '' - the first video model that can film it
@@ -109,7 +122,7 @@ class Change(Photo):
     """Only what is named changes; `photo: ""` - the photo taken away."""
 
     idea: str | None = Field(default=None, max_length=4000)
-    seconds: int | None = Field(default=None, ge=d.FILM_S[0], le=d.FILM_S[1])
+    seconds: Length | None = None
     shape: Shape | None = None
     director: str | None = Field(default=None, max_length=200)
     model: str | None = Field(default=None, max_length=120)
@@ -220,6 +233,16 @@ async def storyboard(request: Request, film_id: str, client: Annotated[Client, D
     """«Собрать сценарий»: the film as it begins to be written; the scenes come with film.changed."""
     try:
         return {"film": await _director(request).write(film_id, background=True)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/advice")
+async def advice(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(64.12) «Совет режиссёра»: the film as it begins to be advised; the advice comes with film.changed."""
+    ask_as(STUDIO)  # the person's: a director on this computer answers from the card given away
+    try:
+        return {"film": await _director(request).advise(film_id, background=True)}
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
 

@@ -228,6 +228,7 @@ def test_each_sound_model_is_asked_in_its_own_way_and_the_first_of_a_part_as_it_
     # (64.11) the recogniser of many languages is told which one; the Russian one knows no other
     heard = lambda tongue: a.words_args(tmp_path, audio=Path("a.wav"), tongue=tongue)  # noqa: E731
     assert "language=Japanese" in heard("ja") and "--request-option" not in [*heard("ru"), *heard("")]
+    assert "language=Thai" in heard("lo") and "language=Norwegian" in heard("no")  # (64.12)
     assert "gigaam_asr" in heard("ru") and "qwen3_asr" in heard("") and "cpu" in heard("ja")
     # ...and a tone is asked of a voice only in a language whose words it leaves clear
     assert [a.tone_of("cosyvoice3", "happy", t) for t in ("ru", "en", "de", "")] == ["happy", "happy", "", "happy"]
@@ -761,7 +762,8 @@ def test_a_line_read_with_a_word_spoilt_is_read_again_and_one_never_clear_is_tol
         monkeypatch.setenv("FAKE_AUDIO_SPOILT", "99")
         f.client.say_again(f.film, 1)
         told = f.join(first["file"])
-        assert seeds(since) == ["10", "11", "12"]  # another reading's seeds: each of them tried
+        # another reading's seeds: each of them tried, (64.12) and three more, no other reading's, for a hard line
+        assert seeds(since) == ["10", "11", "12", "100010", "100011", "100012"]
         assert f"«{line}»" in told["error"] and "«Клети плише»" in told["error"] and told["file"]
         said = told["scenes"][0]["heard"]["said"]
         assert said["heard"] == "Клети плише" and list(f.media.glob(f"*/{said['file']}"))

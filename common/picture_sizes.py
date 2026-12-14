@@ -25,6 +25,7 @@ VIDEO = {"wide": (832, 480), "tall": (480, 832), "square": (640, 640)}
 VIDEO_HD = {"wide": (1280, 704), "tall": (704, 1280), "square": (960, 960)}
 FPS = 24
 SECONDS = (0.5, 5.0)  # (50.4) a director's scene is 5 s at most: LTX's 121 frames
+FILM_SECONDS = (5, 120)  # (64.12) a film of «Режиссёр»: any number of seconds between; 0 - the director says how many
 STEPS = (1, 60)  # a video's own steps and guidance, said with a request (50.4)
 GUIDANCE = (1.0, 15.0)
 TRIAL = (480, 272)  # a video model's trial (29.8а): small and short

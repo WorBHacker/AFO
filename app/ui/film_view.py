@@ -7,6 +7,9 @@ or the user's own file) - and the parts of the engine of sound, each fetched by 
 narrator's line. (64.1) «Модели фильма…»: which model films the scenes, reads the narrator's lines, makes the music and
 the scenes' sounds - each «Авто» or one of those there are, fetched there too. (64.2) Of «Авто» it is said what was
 taken and why - the director's word or the hub's -, and which voice, not on this computer, would read this film better.
+(64.12) A new film is asked about first: is it heard, and in what language the narrator speaks (`soundAnswer`). Its
+length is any number of seconds, typed (`length`), or none - the director says it; «Совет режиссёра» (`advise`) - how it
+would make the film, a row for each thing, taken one by one or all at once (`advice`).
 
 The hub does it all (hub/director.py): this asks and shows. A film's changes come with `film.changed`. A scene's clip
 is a video of the Studio's: its step, its time and its MP4 for the player are the Studio view's
@@ -17,6 +20,7 @@ view's own form - its idea typed letter by letter, the music's words - rings its
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,10 +28,10 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common import spoken, tongues
 from common.i18n import N_, decimal, tr
-from common.picture_sizes import can_film, clip_of, film_model, scene_modes, video_size
+from common.picture_sizes import FILM_SECONDS, can_film, clip_of, film_model, scene_modes, video_size
 from common.plain_errors import plain
 
-from ..hub_client import HubError
+from ..hub_client import HubClient, HubError
 from .enhance_view import improvement
 from .install_view import gb, part_loading
 from .link_files import LinkFiles, coming
@@ -48,7 +52,10 @@ if TYPE_CHECKING:
     from .controller import Controller
 
 KINDS = [("manual", N_("Вручную")), ("director", N_("Режиссёр"))]
-LENGTHS = [("15", N_("15 с")), ("30", N_("30 с")), ("60", N_("60 с"))]
+# (64.12) the first question of a film: is it heard? With a narrator, with sounds and music alone, or silent
+ANSWERS = [("voice", N_("С диктором")), ("sounds", N_("Без слов")), ("none", N_("Без звука"))]
+ADVICE = {"length": N_("Длительность"), "shape": N_("Форма кадра"), "voice": N_("Голос диктора"),
+          "music": N_("Музыка"), "subtitles": N_("Субтитры"), "idea": N_("Идея подробнее")}  # fmt: skip
 SHAPE_NAMES = [("wide", N_("Широкая")), ("tall", N_("Высокая")), ("square", N_("Квадрат"))]
 SCENE_MODES = {"picture": N_("по фото"), "continue": N_("продолжение"), "frames": N_("к фото"),
                "text": N_("по описанию")}  # fmt: skip
@@ -118,6 +125,11 @@ class FilmView(QObject):
     # «Режиссёр» (some 140 getters a letter, its scenes' cards built anew). Every `changed` rings it too: a film
     # opened brings its own idea, and `canWrite` reads the film's state and who writes the script
     formChanged = Signal()
+    # (64.12) the form's smaller parts, each alone for the same reason: the length typed; why «Собрать сценарий» may not
+    # be pressed; what of the director's advice is taken (its rows are built anew with the list)
+    lengthChanged = Signal()
+    needChanged = Signal()
+    adviceChanged = Signal()
     appearanceChanged = Signal()  # (64.0д) «Облик ролика» as it is typed, alone - as the form's own fields (Д9.7)
     linkChanged = Signal()  # (63.5) «По ссылке…» alone: how far its file has come - not read at each letter typed
 
@@ -136,6 +148,9 @@ class FilmView(QObject):
         self.changed.connect(self._sync_parts)
         self.changed.connect(self.progressChanged)
         self.changed.connect(self.formChanged)
+        self.changed.connect(self.lengthChanged)
+        self.changed.connect(self.needChanged)
+        self.changed.connect(self.adviceChanged)
         self.changed.connect(self.appearanceChanged)
         # (step О5 б) the improved videos' rows change in place: a list handed to the view whole made every row anew
         # at each step of the Studio's queue
@@ -146,7 +161,10 @@ class FilmView(QObject):
         self._films: list[dict[str, Any]] = []
         self._film: dict[str, Any] = {}  # the film open; {} - a new one, not begun in the hub
         self._idea = ""
-        self._length = "15"
+        self._length = ""  # (64.12) seconds, as they are typed; "" - the director says how long the film is
+        self._answered = False  # (64.12) the person has said whether the film is heard; one begun has its answer
+        self._unheard: dict[str, Any] = {}  # what «Без звука» took away: back with another answer
+        self._held = False  # (64.12) «Без слов» was answered, and what was heard then is switched off since
         self._shape = "wide"
         self._photo: dict[str, str] = {}  # a photo chosen, not sent yet: {png: base64, shown: url}
         self._linking: dict[str, str] = {}  # (63.5) «По ссылке…»: what the hub is fetching - {key, what, text}
@@ -206,13 +224,261 @@ class FilmView(QObject):
     def idea(self) -> str:
         return self._idea
 
+    # ---- (64.12) is it heard, and how long is it ----
+
     @Property(list, notify=changed)
-    def lengths(self) -> list:
-        return [{"id": k, "name": tr(n)} for k, n in LENGTHS]
+    def soundAnswers(self) -> list:
+        return [{"id": k, "name": tr(n)} for k, n in ANSWERS]
 
     @Property(str, notify=changed)
+    def soundAnswer(self) -> str:
+        """The film's first question, «Нужен ли звук?»: voice - with a narrator, sounds - sounds and music alone, none -
+        silent; "" - a new film nobody has answered it of. Read off the film's sound itself. Its last sound switched
+        off by its own switch, the answer stays «Без слов» (`_held`): the person may be on the way to a film with
+        music alone, and the switch would go from under the mouse."""
+        if not self.hasFilm and not self._answered:
+            return ""
+        if self.voice:
+            return "voice"
+        return "sounds" if self._audible() or self._held else "none"
+
+    def _audible(self) -> bool:
+        """Something but a narrator is heard in the film."""
+        return bool(self.sound or self.music or self.bedWords)
+
+    @Property(str, notify=changed)
+    def soundAnswerNote(self) -> str:
+        """What the answer means for the film; of a film not asked yet - why it is asked first."""
+        if self.soundAnswer == "sounds" and not self._audible():
+            return tr("Сейчас в ролике ничего не слышно: включите звуки сцен или выберите музыку в «Звук фильма…».")
+        return tr({"": N_("С этого начинается ролик: от звука зависят сценарий и длительность."),
+                   "voice": N_("Диктор читает текст, который напишет режиссёр. Под ним — музыка и звуки сцен."),
+                   "sounds": N_("Без речи: только звуки сцен и музыка, если её выбрать."),
+                   "none": N_("Ролик совсем без звука.")}[self.soundAnswer])  # fmt: skip
+
+    @Property(list, notify=changed)
+    def soundNeeds(self) -> list:
+        """The parts of sound this answer needs and this computer has not: a voice that knows the narrator's language
+        and who checks its words in it; the maker of the scenes' sounds, for a video model that films without."""
+        answer, wanted = self.soundAnswer, set()
+        if answer == "voice":
+            wanted = {"voice", self._hears()}
+        elif answer == "sounds" and self.sound and not self._films_sound():
+            wanted = {"effects"}
+        tongue, rows = self._tongue(), []
+        for part in self._parts:
+            if part["id"] not in wanted:
+                continue
+            now = self._sound_model(part["id"])
+            if part["id"] == "voice" and tongue and tongue not in (now.get("languages") or (tongue,)):
+                now = next((m for m in self._sound_models("voice") if tongue in (m.get("languages") or ())), now)
+            if now and now["state"] != "ready":
+                rows.append({**self._model_row(now), "id": part["id"], "model": now["id"],
+                             "name": f"{part['name']} — {now['name']}: {now['about']}"})  # fmt: skip
+        return rows
+
+    def _hold(self, answered: dict[str, Any] | None = None) -> None:
+        """A switch of the film's sound is about to be turned: the answer of a film that is heard stays, whatever is
+        left of its sounds (`soundAnswer`); with another answer (`answered`) it does not."""
+        self._held = not answered and self.soundAnswer in ("voice", "sounds")
+
+    def _tongue(self) -> str:
+        """The language the narrator reads this film in, as far as it is known; "" - it is not."""
+        scenes = [s.get("say") or "" for s in self._scenes()]
+        return tongues.of_film(self._film.get("idea") or "" if self.hasFilm else self._idea, scenes,
+                               self.narratorLanguage)  # fmt: skip
+
+    def _hears(self) -> str:
+        """The part that checks the narrator's words by ear in its language; "" - nothing here hears it."""
+        told = {t["id"]: t.get("hears", "") for t in self._sounds.get("tongues") or []}
+        return told.get(self._tongue(), "")
+
+    @Slot(str)
+    def setSoundAnswer(self, answer: str) -> None:
+        """«Нужен ли звук?»: with a narrator - the voice it had, else the first; silent - no voice, no music, no sounds,
+        and all of them back with another answer. A film begun is told at once; scenes filmed with sound already - the
+        person says whether they are filmed anew, as of «Звуки сцен»."""
+        was = self.soundAnswer
+        if answer not in dict(ANSWERS) or answer == was or self.busy:
+            return
+        fields: dict[str, Any] = {}
+        if answer == "none":
+            self._unheard = {"music": self.music, "bed_words": self.bedWords, "voice": self.voice}
+            fields = {"voice": "", "music": "", "bed_words": ""}
+        else:
+            if was == "none":
+                fields = {k: v for k, v in self._unheard.items() if v and k != "voice"}
+            voices = [v["id"] for v in self._sounds.get("voices") or []]
+            named = self.voice or self._unheard.get("voice") or next(iter(voices), "ryan")
+            fields["voice"] = named if answer == "voice" else ""
+        sound = self.sound if was in ("voice", "sounds") and answer != "none" else answer != "none"
+        if answer == "sounds" and not (sound or self.music or self.bedWords):
+            sound = True  # a film of no words, its scenes' sounds off and no music, would be silent
+        self._answered, self._held = True, False
+        if not self.hasFilm:
+            self._voice, self._music = fields.get("voice", self._voice), fields.get("music", self._music)
+            self._bed_words, self._sound = fields.get("bed_words", self._bed_words), sound
+            self.changed.emit()
+        elif sound != self.sound:
+            self._ask_sound(sound, fields)
+        else:
+            self._tell(fields, N_("Звук не переключить: {error}"))
+
+    @Property(str, notify=lengthChanged)
     def length(self) -> str:
+        """The film's length as it is typed, seconds; "" - the director says it."""
         return self._length
+
+    def _seconds(self) -> int | None:
+        """The length typed: 0 - left to the director; None - not a film's length."""
+        if not self._length:
+            return 0
+        seconds = int(self._length) if self._length.isdecimal() else 0
+        return seconds if FILM_SECONDS[0] <= seconds <= FILM_SECONDS[1] else None
+
+    @Property(bool, notify=lengthChanged)
+    def lengthWrong(self) -> bool:
+        return self._seconds() is None
+
+    @Property(int, constant=True)
+    def longest(self) -> int:
+        return FILM_SECONDS[1]
+
+    @Property(str, notify=lengthChanged)
+    def lengthNote(self) -> str:
+        """Under «Длительность»: what it may be, who says it when it is not typed, how long it takes to film here."""
+        seconds, (low, high) = self._seconds(), FILM_SECONDS
+        if seconds is None:
+            return tr("Ролик — от {low} до {high} секунд.", low=low, high=high)
+        if not seconds:
+            return tr("От {low} до {high} секунд, любое число. Пусто — длительность назовёт режиссёр по вашей идее.",
+                      low=low, high=high)  # fmt: skip
+        took = self._video_times()
+        if not took or not any(frames for _t, frames in took):
+            return tr("От {low} до {high} секунд, любое число.", low=low, high=high)
+        work = sum(t for t, _f in took) / sum(f for _t, f in took) * self._fps() * seconds
+        return tr("Снимать такой ролик здесь — ≈ {time}, без пересъёмок.", time=left_text(work))
+
+    @Slot(str)
+    def setLength(self, length: str) -> None:
+        """«Длительность», as it is typed: the form's own, as the idea is."""
+        length = "".join(length.split())
+        if length != self._length:
+            wrong, self._length = self._seconds() is None, length
+            self.lengthChanged.emit()
+            if wrong != (self._seconds() is None):
+                self.formChanged.emit()  # whether «Собрать сценарий» may be pressed
+                self.needChanged.emit()
+            if self._film.get("advice"):
+                self.adviceChanged.emit()
+
+    @Slot(int)
+    def stepLength(self, by: int) -> None:
+        """«−» and «+» beside the length: a second less or more; from nothing typed - from a usual film's length."""
+        seconds = int(self._length) if self._length.isdecimal() else 15 - by
+        self.setLength(str(min(FILM_SECONDS[1], max(FILM_SECONDS[0], seconds + by))))
+
+    @Property(str, notify=needChanged)
+    def needText(self) -> str:
+        """Why «Собрать сценарий» may not be pressed yet, the first thing that is missing; "" - it may, or the film is
+        at work."""
+        if self.busy:
+            return ""
+        if not self.soundAnswer:
+            return tr("Сначала ответьте, нужен ли ролику звук.")
+        if not self._idea.strip():
+            return tr("Напишите, о чём ролик.")
+        if self.lengthWrong:
+            return tr("Ролик — от {low} до {high} секунд.", low=FILM_SECONDS[0], high=FILM_SECONDS[1])
+        return "" if self._writer() else tr("Выберите модель, которая напишет сценарий.")
+
+    # ---- (64.12) what the director advises ----
+
+    @Property(bool, notify=changed)
+    def advising(self) -> bool:
+        return bool(self._film.get("advising"))
+
+    @Property(str, notify=adviceChanged)
+    def adviseText(self) -> str:
+        return tr("Спросить ещё раз") if self.advice else tr("Совет режиссёра")
+
+    def _taken(self, aspect: str, value: Any) -> bool:
+        """Whether the film is already as this advice says."""
+        if aspect == "length":
+            return self._length == str(value)
+        if aspect == "idea":
+            return " ".join(self._idea.split()) == value
+        if aspect == "music":
+            return self.music == "made" and self.musicWords == value if value else not self.music
+        return {"shape": self._shape, "voice": self.voice, "subtitles": self.subtitles}[aspect] == value
+
+    @Property(list, notify=adviceChanged)
+    def advice(self) -> list:
+        """The director's advice, a row for each thing: {id, name, value - in words, why, taken - the film is so
+        already}. What is no more of this film - a voice of one without a narrator - is left out."""
+        told, rows = self._film.get("advice") or {}, []
+        for aspect, name in ADVICE.items():
+            said = told.get(aspect) or {}
+            if "value" not in said or (aspect in ("voice", "subtitles") and not self.voice) or (
+                    aspect == "music" and self.soundAnswer == "none"):  # fmt: skip
+                continue
+            value = said["value"]
+            if aspect == "length":
+                words = length_text(value)
+            elif aspect == "shape":
+                words = tr(dict(SHAPE_NAMES)[value])
+            elif aspect == "voice":
+                words = next((v["name"] for v in self._sounds.get("voices") or [] if v["id"] == value), value)
+            elif aspect == "subtitles":
+                words = tr("нужны") if value else tr("не нужны")
+            else:  # the music's words are English, as its model wants them: what they mean is said beside
+                words = said.get("said") or value or tr("не нужна")
+            rows.append({"id": aspect, "name": tr(name), "value": words, "why": said.get("why") or "",
+                         "taken": self._taken(aspect, value)})  # fmt: skip
+        return rows
+
+    @Property(bool, notify=adviceChanged)
+    def adviceLeft(self) -> bool:
+        """Something of the advice is not taken: «Принять всё» has what to do."""
+        return any(not row["taken"] for row in self.advice)
+
+    @Slot()
+    def advise(self) -> None:
+        """«Совет режиссёра»: the film begun, or its own changed, and the director asked how it would make it. Nothing
+        is changed by itself."""
+        if self.canWrite:
+            self._send(lambda client, film_id: client.advise_film(film_id), N_("Совет не получить: {error}"))
+
+    @Slot(str)
+    def takeAdvice(self, aspect: str) -> None:
+        """«Принять» of one row; "" - of all that are not taken yet. What the film itself has is told to the hub in one
+        request, the form's own - the length, the shape, the idea - goes with «Собрать сценарий»."""
+        told, fields = self._film.get("advice") or {}, {}
+        if self.busy:
+            return
+        for row in self.advice:
+            if row["taken"] or aspect not in ("", row["id"]):
+                continue
+            value = told[row["id"]]["value"]
+            if row["id"] == "length":
+                self._length = str(value)
+            elif row["id"] == "idea":
+                self._idea = value
+            elif row["id"] == "shape":
+                self._shape = value
+            elif row["id"] == "music":
+                fields |= {"music": "made", "music_words": value} if value else {"music": ""}
+            else:
+                fields[row["id"]] = value
+        if fields:
+            self._tell(fields, N_("Совет не принять: {error}"))
+        else:
+            self.changed.emit()
+
+    def _tell(self, fields: dict[str, Any], failed: str) -> None:
+        """The film begun told what of it has changed, in one request."""
+        film_id = self._film["id"]
+        self._request(lambda: self.app.client.update_film(film_id, fields), failed)
 
     @Property(list, notify=changed)
     def shapes(self) -> list:
@@ -256,7 +522,8 @@ class FilmView(QObject):
         new = {"id": "", "name": tr("Новый ролик"), "note": "", "icon": "plus", "selected": not self.hasFilm}
         return [new, *({"id": f["id"], "name": " ".join(f["idea"].split())[:60],
                         "selected": f["id"] == self._film.get("id"),
-                        "note": tr("{seconds} с · сцен: {scenes}", seconds=f["seconds"], scenes=len(f["scenes"]))}
+                        "note": tr("{seconds} с · сцен: {scenes}", seconds=f["seconds"], scenes=len(f["scenes"]))
+                        if f["seconds"] else tr("сценария ещё нет")}
                        for f in self._films)]  # fmt: skip
 
     @Property(str, notify=changed)
@@ -277,7 +544,8 @@ class FilmView(QObject):
 
     @Property(bool, notify=formChanged)
     def canWrite(self) -> bool:
-        return bool(self._idea.strip()) and not self.busy and bool(self._writer())
+        return (bool(self._idea.strip()) and not self.busy and bool(self._writer())
+                and (self._answered or bool(self._film)) and self._seconds() is not None)  # fmt: skip
 
     # ---- who writes the script («Стабилизация» 2026-11-27: «во вкладке "Режиссёр" … нет выбора роли») ----
 
@@ -640,9 +908,7 @@ class FilmView(QObject):
 
     def _reads_toned(self, model: dict[str, Any]) -> bool:
         """(64.11) ...a voice of the hub's list: a tone that spoils the words of a language is not asked of it there."""
-        scenes = [s.get("say") or "" for s in self._film.get("scenes") or []] if self.hasFilm else []
-        tongue = tongues.of_film(self._film.get("idea") or "" if self.hasFilm else self._idea, scenes,
-                                 self.narratorLanguage)  # fmt: skip
+        tongue = self._tongue()
         return self.tone in (model.get("tones") or ()) and tongue in ("", *(model.get("toned") or (tongue,)))
 
     @Property(str, notify=changed)
@@ -682,14 +948,22 @@ class FilmView(QObject):
 
     @Property(str, notify=changed)
     def languageNote(self) -> str:
-        """Under «Язык диктора»: the voice that reads this film does not know the language - which one does; "" - it
-        does."""
-        now, code = self._sound_model("voice"), self.narratorLanguage
-        if not code or not self.voice or not now or code in (now.get("languages") or (code,)):
+        """Under the narrator's language, what the person should know of it: the voice that reads this film does not
+        know it - which one does; (64.12) nobody here can check its words by ear, or the voice reads it worse than
+        others - the person listens. "" - nothing of these."""
+        now, code = self._sound_model("voice"), self._tongue()
+        if not self.voice or not now or not code:
             return ""
-        able = next((m["name"] for m in self._sound_models("voice") if code in (m.get("languages") or ())), "")
-        return tr("{now} не знает этого языка. Его знает {able} — её можно поставить и выбрать в «Модели фильма…».",
-                  now=now["name"], able=able) if able else ""  # fmt: skip
+        if code not in (now.get("languages") or (code,)):
+            able = next((m["name"] for m in self._sound_models("voice") if code in (m.get("languages") or ())), "")
+            return tr("{now} не знает этого языка. Его знает {able} — её можно поставить и выбрать в «Модели фильма…».",
+                      now=now["name"], able=able) if able else ""  # fmt: skip
+        if code in (now.get("weak") or ()):
+            return tr("На этом языке {now} читает хуже, чем на других: программа перечитает неудачные реплики, но "
+                      "прослушайте ролик сами.", now=now["name"])  # fmt: skip
+        if self._sounds.get("tongues") and not self._hears():
+            return tr("Слова на этом языке программа не может проверить на слух: прослушайте ролик сами.")
+        return ""
 
     @Property(str, notify=formChanged)
     def bedWords(self) -> str:
@@ -896,10 +1170,13 @@ class FilmView(QObject):
     def _sound_model(self, part: str, named: str | None = None) -> dict[str, Any]:
         """The model that makes a part of the film's sound, as the hub takes it (hub/sound.py, `makes`): the person's
         choice - or `named`, were it chosen -, else the one «Авто» took, while it is here, else the first that is; none
-        is - the one on its way, else the part's first: what «Скачать» fetches. {} - the hub has not said yet."""
+        is - the one on its way, else the part's first: what «Скачать» fetches. (64.12) Of the voices, one that knows
+        the narrator's language goes before one that does not, as the hub has it. {} - the hub has not said yet."""
         models, named = self._sound_models(part), self._chosen(part) if named is None else named
         if named:
             return next((m for m in models if m["id"] == named), {})
+        if part == "voice" and (tongue := self._tongue()):
+            models = sorted(models, key=lambda m: tongue not in (m.get("languages") or (tongue,)))
         here = [m for m in models if m["state"] == "ready"]
         going = [m for m in models if m["state"] == "loading"]
         return next((m for m in here if m["id"] == self._took(part)), None) or next(iter([*here, *going, *models]), {})
@@ -1092,6 +1369,8 @@ class FilmView(QObject):
                 return tr("режиссёр выбирает модели…")
             if film.get("putting"):  # (64.11)
                 return tr("режиссёр переводит слова диктора…")
+            if film.get("advising"):  # (64.12)
+                return tr("режиссёр обдумывает ролик…")
             return tr("режиссёр пишет сценарий…")
         if status == "joining":
             if film.get("waits") == "chat":  # («доделки», after П11) its sound waits for a chat's answer to end
@@ -1394,7 +1673,8 @@ class FilmView(QObject):
         """A film on the screen - or {}: a new one; its own values in the fields."""
         self._film, self._photo, self._no_photo, self._shown, self._run = film, {}, False, 0, set()
         self._idea = film.get("idea", "")
-        self._length = str(film.get("seconds", 15))
+        self._length = str(film.get("seconds") or "")
+        self._answered, self._unheard, self._held = False, {}, False
         self._shape = film.get("shape", "wide")
         self._joint = "fade" if film.get("fade") else "cut"
         self._checks = bool(film.get("checks", True))
@@ -1436,6 +1716,8 @@ class FilmView(QObject):
         was, self._film = self._film, film
         if not self._typed(was):  # (64.0д) written by the director just now; what the person is typing stays
             self._appearance = film.get("appearance") or ""
+        if self._length == str(was.get("seconds") or ""):  # (64.12) the length the director has said, the same way
+            self._length = str(film.get("seconds") or "")
         for scene in film["scenes"]:  # a scene just filmed is shown; the film just joined - instead of any
             if scene["status"] == "done" and before.get(scene["n"], "done") != "done":
                 self._shown = scene["n"]
@@ -1487,14 +1769,17 @@ class FilmView(QObject):
     @Slot(str)
     def setIdea(self, idea: str) -> None:
         """The film's idea, at each letter typed: the form's own (Д9.7) - the rest of «Режиссёр» does not read it."""
-        if idea != self._idea:
-            self._idea = idea
-            self.formChanged.emit()
-
-    @Slot(str)
-    def setLength(self, length: str) -> None:
-        self._length = length if length in {k for k, _n in LENGTHS} else "15"
-        self.changed.emit()
+        if idea == self._idea:
+            return
+        was, self._idea = self._idea, idea
+        self.formChanged.emit()
+        if bool(was.strip()) != bool(idea.strip()):
+            self.needChanged.emit()
+        if self._film.get("advice"):
+            self.adviceChanged.emit()  # the idea advised may be this one, or no more
+        # (64.12) the narrator of a film not begun speaks the idea's language: what it needs here, what is said of it
+        if not self._film and self._voice and not self._language and tongues.one(was) != tongues.one(idea):
+            self.changed.emit()
 
     @Slot(str)
     def setShape(self, shape: str) -> None:
@@ -1548,8 +1833,13 @@ class FilmView(QObject):
     def setSound(self, on: bool) -> None:
         """«Со звуком» (52.6): a film begun is told at once - the scenes filmed stay as they are, the next ones are
         filmed so; one not begun keeps it for «Собрать сценарий»."""
-        if on == self.sound:
-            return
+        if on != self.sound:
+            self._ask_sound(on, {})
+
+    def _ask_sound(self, on: bool, more: dict[str, Any]) -> None:
+        """The film's scenes with sound or without; `more` - what else of its sound changes with it (64.12): the film's
+        first question is answered anew."""
+        self._hold(more)
         # (63.1ж; DirectorIssues, problem 13) scenes filmed by a model that films sound are of the film as it
         # sounded: the person says whether they are filmed anew - the switch acted on the next ones without a word
         if self.hasFilm and self._films_sound() and any(s["status"] == "done" for s in self._scenes()):
@@ -1558,12 +1848,12 @@ class FilmView(QObject):
                        "будут только сцены, снятые после этого.") if on else
                     tr("Сцены сняты со звуком. Переснять их все без звука — или оставить как есть: тогда без звука "
                        "будут только сцены, снятые после этого."))  # fmt: skip
-            self.app._ask(title, text, tr("Переснять все"), lambda choice: self._set_sound(on, choice),
+            self.app._ask(title, text, tr("Переснять все"), lambda choice: self._set_sound(on, choice, more),
                           other=tr("Оставить как есть"))  # fmt: skip
             return
-        self._set_sound(on, None)
+        self._set_sound(on, None, more)
 
-    def _set_sound(self, on: bool, reshoot: bool | None) -> None:
+    def _set_sound(self, on: bool, reshoot: bool | None, more: dict[str, Any]) -> None:
         """«Со звуком» as the person answered: True - the scenes filmed are to be filmed anew, None - they stay,
         False - «Отмена»: the switch is as it was."""
         if reshoot is False:
@@ -1572,7 +1862,7 @@ class FilmView(QObject):
         self._sound = on
         if self.hasFilm:
             film_id = self._film["id"]
-            fields = {"sound": on} | ({"reshoot": True} if reshoot else {})
+            fields = {"sound": on} | ({"reshoot": True} if reshoot else {}) | more
             self._request(lambda: self.app.client.update_film(film_id, fields),
                           N_("Звук не переключить: {error}"))  # fmt: skip
         else:
@@ -1594,7 +1884,9 @@ class FilmView(QObject):
         """«Диктор»: a voice, or "" - no narrator."""
         if voice == self.voice or self.busy:
             return
+        self._hold()
         self._voice = voice
+        self._answered = True  # (64.12) chosen in «Звук фильма…»: the film is heard
         self._added({"voice": voice}, N_("Диктора не выбрать: {error}"))
 
     @Slot(str)
@@ -1605,6 +1897,7 @@ class FilmView(QObject):
             return
         if music == "file" and not self.hasMusicFile:
             return
+        self._hold()
         self._music = music
         self._added({"music": music}, N_("Музыку не переключить: {error}"))
 
@@ -1686,6 +1979,7 @@ class FilmView(QObject):
         if said := too_long(tr("Описание фона"), words, SOUND_WORDS):
             self.app.flash(said, error=True, ms=6000)
             return
+        self._hold()
         self._bed_words = words
         if not self.hasFilm:  # kept for «Собрать сценарий»: the form's own, as the music's words
             self.formChanged.emit()
@@ -1818,8 +2112,13 @@ class FilmView(QObject):
             self._write()
 
     def _write(self) -> None:
+        self._send(lambda client, film_id: client.write_film(film_id), N_("Сценарий не собрать: {error}"))
+
+    def _send(self, work: Callable[[HubClient, str], dict[str, Any]], failed: str) -> None:
+        """The form sent to the hub - a film begun with it, or its own changed -, then the `work` asked of the film: the
+        storyboard, (64.12) the director's advice. `failed` - what is said when that did not begin."""
         client, film = self.app.client, self._film
-        fields: dict[str, Any] = {"idea": self._idea.strip(), "seconds": int(self._length), "shape": self._shape,
+        fields: dict[str, Any] = {"idea": self._idea.strip(), "seconds": self._seconds() or 0, "shape": self._shape,
                                   "checks": self.checks, "sound": self.sound, "director": self.director}  # fmt: skip
         if not film and not self.retakes:  # (63.1г) a film begun so: its look only marks the scenes
             fields["retakes"] = False
@@ -1863,19 +2162,19 @@ class FilmView(QObject):
                 new = {k: v for k, v in fields.items() if k in ("photo_png", "photo") or v != film.get(k)}
                 made = client.update_film(film["id"], new)["film"] if new else film
             try:  # the film is there whatever the director says: the next «Собрать сценарий» is about it
-                return {"film": client.write_film(made["id"])["film"]}
+                return {"film": work(client, made["id"])["film"]}
             except HubError as exc:
                 return {"film": made, "error": exc}
 
         def then(result: dict[str, Any]) -> None:
             if not self.hasFilm:  # begun just now: as the hub has it by now
                 self._film = next((f for f in self._films if f["id"] == result["film"]["id"]), result["film"])
+                self._length = self._length or str(self._film.get("seconds") or "")  # (64.12) said by the director
             self._photo, self._no_photo = {}, False
             if result.get("error"):
-                said = result.get("said") or N_("Сценарий не собрать: {error}")
-                self.app.show_error(tr(said, error=result["error"]))
+                self.app.show_error(tr(result.get("said") or failed, error=result["error"]))
 
-        self._request(ask, N_("Сценарий не собрать: {error}"), then)
+        self._request(ask, failed, then)
 
     @Slot()
     def shoot(self) -> None:

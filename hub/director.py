@@ -42,6 +42,11 @@ line is mixed in with the others. The clip so made is the scene's (`lips`) while
 «Авто» (64.2; hub/film_models.py): which models make the film - where the person has not said and more than one on this
 computer can, the director's model chooses before the storyboard is written, with a word why; it does not answer - the
 hub's rule does. What is taken is kept with the film (`chosen`) until the storyboard is written anew.
+
+Advised (64.12; hub/film_advice.py): before the storyboard the director may be asked how it would make the film - how
+long, in what frame, with what voice and music, the idea told fuller -, and the person takes what they like of it
+(`advise`, films.advice). A film's length is any number of seconds; 0 - the director says it when the storyboard is
+written, and the scenes are made to come to the length exactly (`stretched`).
 """
 
 from __future__ import annotations
@@ -70,9 +75,18 @@ from typing import Any
 from common import figures as numerals
 from common import spoken, tongues
 from common.i18n import N_, decimal, language, tr
-from common.picture_sizes import SECONDS, can_film, clip_of, film_model, frames_for, scene_modes, video_size
+from common.picture_sizes import (
+    FILM_SECONDS,
+    SECONDS,
+    can_film,
+    clip_of,
+    film_model,
+    frames_for,
+    scene_modes,
+    video_size,
+)
 
-from . import audio_cpp, enhance, ffmpeg, film_models, film_prompts, hearing, model_settings, paces, visual
+from . import audio_cpp, enhance, ffmpeg, film_advice, film_models, film_prompts, hearing, model_settings, paces, visual
 from .db import Database, utc_now
 from .events import EventBus
 from .gpu_card import MAC
@@ -82,12 +96,13 @@ from .sound import Ask, Sound, SoundError, not_here, seconds_of
 log = logging.getLogger(__name__)
 
 ROLE = "director"  # the role of the model that writes storyboards (model_settings.ROLES)
-SCENES = (1, 16)  # a film's scenes, at least and at most
 SCENE_S = (1.0, SECONDS[1])  # a scene's length, seconds
-FILM_S = (5, int(SCENES[1] * SCENE_S[1]))  # a film's length, seconds
+FILM_S = FILM_SECONDS  # a film's length, seconds
+SCENES = (1, int(FILM_S[1] / SCENE_S[1]) + 12)  # a film's scenes, at least and at most: the longest in short ones too
 FADE_S = (0.0, 1.0)  # a cross-fade at each joint of the joined film
 NEAR = 0.2  # a storyboard this far from the length asked is asked again, once
-WRITE_TIMEOUT_S = 180.0  # one answer of the director's
+WRITE_TIMEOUT_S = 180.0  # one answer of the director's: the storyboard of a minute, a longer one's as much longer
+ADVICE_TIMEOUT_S = 120.0  # (64.12) its advice: a model on this computer is loaded first
 PICK_TIMEOUT_S = 120.0  # (64.2) its word on which models make the film: a model on this computer is loaded first
 TEXT_CHARS = {"prompt": 2000, "words": 400, "say": 400, "appearance": 800}
 # a film on a Mac's chip (M3.1): many scenes, each tens of minutes (visual.MAC_VIDEO_S) - refused in words
@@ -329,7 +344,7 @@ FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "sta
                "music_file",
                "music_db", "effects_db", "voice_tempo", "subtitles", "bed_words", "appearance",
                "voice_model", "music_model", "effects_model", "chosen", "fps", "voice_tone",
-               "voice_language")  # fmt: skip
+               "voice_language", "advice")  # fmt: skip
 SOUNDS = ("voice", "music", "effects")  # (64.1) a film's parts of sound: each has a model of its own choice
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
                 "reason", "sound_words", "say", "heard", "speaks", "lips", "before",
@@ -436,6 +451,30 @@ def made_by(part: str, model: str) -> tuple[str, ...]:
     return () if model == audio_cpp.first_of(part) else (model,)
 
 
+def told_s(lines: list[str], tongue: str, pace: float) -> float:
+    """(64.12) How many seconds the narrator's lines of a film take: their letters, the figures as they are said, at
+    the voices' own speed in this language and the narrator's `pace`, and the gap after each."""
+    read = [spoken.in_words(line, tongue) for line in lines if line]
+    cps = audio_cpp.SPEECH_CPS * spoken.rate(tongue) * pace
+    return sum(map(len, read)) / cps + SAY_GAP_S[1] * len(read)
+
+
+def stretched(frames: list[int], seconds: float, fps: int, step: int) -> list[int]:
+    """(64.12) Scenes of so many `frames` made to come to `seconds` together, as near as their frames go: each as many
+    times longer or shorter as the others, none past a scene's own length. Scenes too few or too many for it come as
+    near as they can."""
+    least, most = ((frames_for(s, fps, step) - 1) // step for s in SCENE_S)
+    have = [(n - 1) // step for n in frames]
+    whole = min(most * len(have), max(least * len(have), round(seconds * fps / step)))
+    want = [steps * whole / sum(have) for steps in have]
+    made = [min(most, max(least, round(w))) for w in want]
+    while (off := whole - sum(made)) != 0:
+        go = 1 if off > 0 else -1
+        able = [k for k, steps in enumerate(made) if (steps < most if off > 0 else steps > least)]
+        made[max(able, key=lambda k: go * (want[k] - made[k]))] += go
+    return [steps * step + 1 for steps in made]
+
+
 def beginning(can: list[str], asked: str, first: bool) -> str:
     """How a scene begins: as it is asked, if the film's video model and its photo let it (`can`: `scene_modes`), else
     the nearest way they do; the `first` scene has nothing to go on from."""
@@ -528,6 +567,7 @@ def _film(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
             "retakes": bool(row["retakes"]),  # (63.1г) the look films a bad take anew, or only marks it
             "after": heard_of(row["after"]),  # (63.1к) {size, motion}: improved so by itself once it is joined
             "chosen": heard_of(row["chosen"]),  # (64.1) {part: {model}}: what «Авто» took
+            "advice": heard_of(row["advice"]),  # (64.12) {of, length, shape, ...}: what the director advised
             "improved": improved}  # fmt: skip
 
 
@@ -665,20 +705,35 @@ def question(idea: str, seconds: int, shape: str, modes: list[str], photo: bool,
     frame = {"wide": "wide (landscape)", "tall": "tall (portrait, for a phone)", "square": "square"}[shape]
     prompt = (f"<idea>\n{idea}\n</idea>\nThe film: {seconds} seconds, {frame}. "
               + ("The product's photo is attached." if photo else "There is no photo of the product.")
-              + " Write the storyboard. Answer with the JSON only.")  # fmt: skip
+              + " Write the storyboard" + languages_of(idea, tongue if say else "")
+              + ". Answer with the JSON only.")  # fmt: skip
     return system, prompt, form
 
 
+def languages_of(idea: str, tongue: str) -> str:
+    """(64.12) The languages of a storyboard named once more, where it is asked for: the director on this computer read
+    the rules and wrote a Danish film's lines in the idea's Russian, and a Russian film's cards in English (the stand,
+    2026-12-14). '' - neither is known."""
+    seen, read = tongues.called(tongues.one(idea)), tongues.called(tongue)
+    named = [f'every "words" in {seen}'] if seen else []
+    named += [f'every "say" in {read}'] if read else []
+    return ": " + ", ".join([*named, 'every "prompt" in English']) if named else ""
+
+
 def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int, sound: bool = False,
-           say: bool = False, music: bool = False,
-           appearance: bool = False) -> Callable[[str], dict | None]:  # fmt: skip
+           say: bool = False, music: bool = False, appearance: bool = False, idea: str = "", tongue: str = "",
+           told: Callable[[list[str]], float] | None = None) -> Callable[[str], dict | None]:  # fmt: skip
     """What reads the director's answer: {scenes: [{mode, words, prompt, frames, sound_words - what is heard, of a
     film with sound (52.6), else '', say - the narrator's line, of a film with one (53.3), else ''}], music_words -
     of a film whose music is made (53.4), appearance - of one whose scenes are described one by one (64.0), else '',
     notes} - a scene's seconds into
     the frames the family's VAE takes (`clip`: fps, step), its length within a scene's, a mode this film cannot
     film put right; None - no storyboard, asked again: no JSON, no scenes or too many, a scene with no prompt, and -
-    the first time only - a length far from the one asked (the second is taken as it is, and said)."""
+    the first time only - a length far from the one asked. (64.12) The scenes are brought to that length (`stretched`):
+    24 seconds asked are 24, not some 20 to 28; only the narrator's lines may keep the film longer, as long as they are
+    read (`told` - how long that is). What it comes to otherwise is said. The languages are checked too: `idea` - the
+    code of the one the person wrote in, its cards are in it, `tongue` - the one chosen for the narrator, '' - none. In
+    others, the first answer is asked again, and of the second `foreign` says that its lines are not in that one yet."""
     can, fps, step, tries = scene_modes(modes, photo), int(clip["fps"]), int(clip["step"]), [0]
 
     def read(answer: str) -> dict[str, Any] | None:
@@ -710,13 +765,22 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
                            "frames": frames_for(length, fps, step), "sound_words": heard, "say": line})  # fmt: skip
         got = sum(s["frames"] - 1 for s in scenes) / fps
         notes = []
-        if abs(got - seconds) > seconds * NEAR:
-            if tries[0] == 1:
-                return None
+        # none chosen: the idea itself may ask for another («ролик на немецком»), and the lines tell it (`tongue_of`)
+        foreign = bool(say and tongue) and tongues.is_other(" ".join(s["say"] for s in scenes), tongue, idea)
+        # a scene without its card has its prompt there: English, whatever the person reads
+        unseen = any(tongues.is_other(s["words"], idea) for s in scenes)
+        if tries[0] == 1 and (abs(got - seconds) > seconds * NEAR or foreign or unseen):
+            return None
+        lines = told([s["say"] for s in scenes]) if told is not None and say else 0.0
+        asked = max(seconds, min(got, lines))  # never longer than the director wrote it
+        for scene, frames in zip(scenes, stretched([s["frames"] for s in scenes], asked, fps, step), strict=True):
+            scene["frames"] = frames
+        got = sum(s["frames"] - 1 for s in scenes) / fps
+        if round(got) != seconds:
             notes.append(tr("сценарий вышел на {got} с вместо {asked} с", got=round(got), asked=seconds))
         tune = " ".join(str(data.get("music") or "").split())[: visual.SOUND_WORDS] if music else ""
         looks = film_prompts.fitted(str(data.get("appearance") or ""), TEXT_CHARS["appearance"]) if appearance else ""
-        return {"scenes": scenes, "notes": notes, "music_words": tune, "appearance": looks}
+        return {"scenes": scenes, "notes": notes, "music_words": tune, "appearance": looks, "foreign": foreign}
 
     return read
 
@@ -1112,6 +1176,7 @@ class Director:
         self._telling: dict[str, int] = {}  # (64.0) films a scene of which is being described: its number
         self._picking: set[str] = set()  # (64.2) films whose models the director is choosing
         self._putting: set[str] = set()  # (64.11) films whose lines are being put into another language
+        self._advising: set[str] = set()  # (64.12) films the director is giving its advice of
         # (64.2) this computer's memory as a model may have it (Installer.space): «Авто» takes no video model that does
         # not fit; None - not known
         self.space: Callable[[], dict[str, Any]] | None = None
@@ -1122,11 +1187,13 @@ class Director:
         звук и склеиваю ролик…» all the while. (63.2б) `making` - "music" while its music alone is made to be heard
         (`tune`): the film is «joining» then, and nothing is joined. (64.0) `telling` - the scene the director writes
         the full description of now, 0 - none. (64.2) `picking` - the director is choosing the film's models.
-        (64.11) `putting` - the narrator's lines are being put into another language."""
+        (64.11) `putting` - the narrator's lines are being put into another language. (64.12) `advising` - the
+        director is saying how it would make the film."""
         film_id = found.get("id")
         return found | {"waits": "chat" if film_id in self._waits_chat else "",
                         "making": self._making.get(film_id, ""), "telling": self._telling.get(film_id, 0),
-                        "picking": film_id in self._picking, "putting": film_id in self._putting}  # fmt: skip
+                        "picking": film_id in self._picking, "putting": film_id in self._putting,
+                        "advising": film_id in self._advising}  # fmt: skip
 
     async def start(self) -> int:
         """Films a stopped hub left being written, shot or joined are ready again - the scenes not filmed are
@@ -1252,7 +1319,8 @@ class Director:
         kept = await self._keep_photo(film_id, photo) if photo is not None else ""
         try:
             made = await self._db.acall(lambda conn: new_film(
-                conn, idea=idea, seconds=int(spec.get("seconds") or 15), shape=str(spec.get("shape") or "wide"),
+                conn, idea=idea, shape=str(spec.get("shape") or "wide"),
+                seconds=int(spec["seconds"] if spec.get("seconds") is not None else film_advice.USUAL_S),
                 photo=kept, director=str(spec.get("director") or ""), model_id=str(spec.get("model") or ""),
                 checks=spec.get("checks") is not False, sound=spec.get("sound") is not False, film_id=film_id,
                 **added))  # fmt: skip
@@ -1472,6 +1540,30 @@ class Director:
             raise DirectorError(tr("выберите модель для роли «Режиссёр»: «Модели» → «Роли»"), 422)
         return chosen
 
+    async def _put(self, film: dict[str, Any], own: list[str], into: str, reads: str, seconds: float, voice: str,
+                   chosen: str, stop: asyncio.Event) -> dict[str, Any]:  # fmt: skip
+        """(64.11) The narrator's lines (`own`) asked of the director's model in the language `into` ('' - the idea's,
+        `reads` - its code) for a film of so many `seconds`, read by this `voice`: {lines, tokens, cost_usd}; they did
+        not come - no lines, and `failed` says why."""
+        # the whole film: a line may begin before its scene (64.9); the rest is each line's breath and its edges
+        letters = SAY_CPS * narrated(film, voice) * spoken.rate(reads)
+        room, kept = letters * (seconds - SAY_BREATH_S * len(own)), []
+        most = says_room(own, reads, letters=room, figures=in_figures(voice, reads))
+        system, prompt, form = says_question(film["idea"], list(zip(own, most, strict=True)), into,
+                                             in_figures(voice, reads))  # fmt: skip
+        # (М4) a model on this computer thinks over a few lines for minutes, or without an end
+        shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if self._judge.local(chosen) else {}
+        try:
+            return await self._judge.complete(
+                chosen, system, prompt, says_reader(own, into, in_figures(voice, reads), room, kept),
+                conversation_id=None, meta={"purpose": "director", "film_id": film["id"], "choice": "language"},
+                form=form, timeout_s=WRITE_TIMEOUT_S, cancel=stop, **shorter)  # fmt: skip
+        except JudgeError as exc:
+            got = {"tokens": exc.tokens, "cost_usd": exc.cost_usd}
+            if kept and not stop.is_set():  # it was asked for shorter lines only
+                return got | {"lines": kept[0]}
+            return got | {"failed": exc}
+
     async def _put_into(self, film_id: str, into: str) -> dict[str, Any]:
         """(64.11) The narrator's lines put into another language by the director's model, in the background; the film
         as it begins. Those a scene has in it already (`says`) are not asked for again. Once they are there the film
@@ -1487,32 +1579,17 @@ class Director:
             "voice", await self._sound.here("voice"), self._text(found), found["voice_tone"], into)), "")  # fmt: skip
         # the film's own lines are put into it, not those that were put into another language before it
         own = [says_of(found, s).get("") or s["say"] for s in lines]
-        # the whole film: a line may begin before its scene (64.9); the rest is each line's breath and its edges
-        read_in = sum(s["frames"] - 1 for s in found["scenes"]) / fps - SAY_BREATH_S * len(lines)
-        room, kept = SAY_CPS * narrated(now, voice) * spoken.rate(reads) * read_in, []
-        most = says_room(own, reads, letters=room, figures=in_figures(voice, reads))
-        system, prompt, form = says_question(found["idea"], list(zip(own, most, strict=True)), into,
-                                             in_figures(voice, reads))  # fmt: skip
-        # (М4) a model on this computer thinks over a few lines for minutes, or without an end
-        shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if self._judge.local(chosen) else {}
+        seconds = sum(s["frames"] - 1 for s in found["scenes"]) / fps
         stop = self._stops[film_id] = asyncio.Event()
         self._putting.add(film_id)
         began = await self._changed(film_id, status="writing", error="", checking=0)
 
         async def ask() -> None:
-            got, error = None, ""
+            error = ""
             try:
-                got = await self._judge.complete(
-                    chosen, system, prompt, says_reader(own, into, in_figures(voice, reads), room, kept),
-                    conversation_id=None,
-                    meta={"purpose": "director", "film_id": film_id, "choice": "language"}, form=form,
-                    timeout_s=WRITE_TIMEOUT_S, cancel=stop, **shorter)  # fmt: skip
-            except JudgeError as exc:
-                got = {"tokens": exc.tokens, "cost_usd": exc.cost_usd}
-                if kept and not stop.is_set():  # it was asked for shorter lines only
-                    got["lines"] = kept[0]
-                elif not stop.is_set():
-                    error = tr("реплики не переведены: {error}", error=exc)
+                got = await self._put(now, own, into, reads, seconds, voice, chosen, stop)
+                if (failed := got.get("failed")) is not None and not stop.is_set():
+                    error = tr("реплики не переведены: {error}", error=failed)
             finally:
                 self._stops.pop(film_id, None)
                 self._putting.discard(film_id)
@@ -1692,13 +1769,99 @@ class Director:
                 photo["data"] = base64.b64encode(left).decode("ascii")
         return images
 
+    async def _advised(self, found: dict[str, Any], chosen: str, images: list[dict[str, str]],
+                       stop: asyncio.Event) -> dict[str, Any]:  # fmt: skip
+        """(64.12) The director's model asked how it would make this film (hub/film_advice.py): {advice: {of - the idea
+        it was asked of, aspect: {value, why}}, tokens, cost_usd}; JudgeError - no such answer. Meanwhile the film is
+        `advising`."""
+        film_id, tongue = found["id"], tongue_of(found)
+        voice = await self._makes(found, "voice") if found["voice"] else ""
+        cps = SAY_CPS * narrated(found, voice) * spoken.rate(tongue)
+
+        def paced(conn: sqlite3.Connection) -> float | None:
+            """Seconds of filming a second of this film takes here; None - not filmed by its model yet."""
+            model = film_model(visual.installed(conn, "video"), bool(found["photo"]), found["model_id"],
+                               took(found, "video"))  # fmt: skip
+            pace = film_models.history(conn).get(model["model_id"], {}).get("pace") if model else None
+            width, height = video_size(found["shape"], False, model["clip"]) if model else (0, 0)
+            return pace * width * height / 1e6 if pace else None
+
+        pace = await self._db.acall(paced)
+        system, prompt, form = film_advice.question(found, tongue=tongue, cps=cps, pace=pace, photo=bool(images))
+        read = film_advice.reader(found, shortest=film_advice.least(found, tongue, cps))
+        shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if self._judge.local(chosen) else {}
+        self._advising.add(film_id)
+        await self._changed(film_id)
+        try:
+            got = await self._judge.complete(chosen, system, prompt, read, conversation_id=None,
+                                             meta={"purpose": "director", "film_id": film_id, "choice": "advice"},
+                                             form=form, images=images or None, timeout_s=ADVICE_TIMEOUT_S, cancel=stop,
+                                             **shorter)  # fmt: skip
+        finally:
+            self._advising.discard(film_id)
+        return got | {"advice": {"of": found["idea"]} | got["advice"]}
+
+    async def advise(self, film_id: str, *, background: bool = False) -> dict[str, Any]:
+        """(64.12) «Совет режиссёра»: how the director would make the film - its length, its frame, its voice and
+        music, the idea told fuller -, kept with the film (`advice`): the person takes what they like of it, nothing is
+        changed by itself. The film as it is then - or, in the `background`, as it begins to be advised; what did not
+        come out is the film's `error`, and the advice before stays."""
+        async with self._locks.setdefault(film_id, asyncio.Lock()):
+            found = await self._film(film_id)
+            chosen = await self._asked_model(found)
+            images = await self._photo(found)
+            stop = self._stops[film_id] = asyncio.Event()
+            self._advising.add(film_id)
+            began = await self._changed(film_id, status="writing", error="", checking=0)
+
+        async def ask() -> dict[str, Any]:
+            fields, spent = {}, (0, 0.0)
+            try:
+                got = await self._advised(found, chosen, images, stop)
+                fields["advice"] = json.dumps(got["advice"], ensure_ascii=False)
+                spent = (got["tokens"], got["cost_usd"])
+            except JudgeError as exc:
+                spent = (getattr(exc, "tokens", 0), getattr(exc, "cost_usd", 0.0))
+                fields["error"] = "" if stop.is_set() else tr("совет не получился: {error}", error=exc)
+            finally:
+                self._stops.pop(film_id, None)
+                self._advising.discard(film_id)
+            await self._paid(film_id, {"spent": 0.0}, *spent)
+            return await self._changed(film_id, status="ready" if found["scenes"] else "draft", **fields)
+
+        if not background:
+            return await ask()
+        self._tasks[film_id] = asyncio.create_task(self._background(film_id, ask()))
+        return began
+
+    async def _long(self, found: dict[str, Any], chosen: str, images: list[dict[str, str]],
+                    stop: asyncio.Event) -> int:  # fmt: skip
+        """(64.12) How long a film is whose length is left to the director, in seconds: by the advice given of this idea
+        already, else it is asked now, and its advice is the film's; it did not answer - as long as a film usually is,
+        and no shorter than its narrator needs."""
+        if known := film_advice.length_of(found["advice"], found["idea"]):
+            return known
+        try:
+            got = await self._advised(found, chosen, images, stop)
+        except JudgeError as exc:
+            await self._paid(found["id"], {"spent": 0.0}, getattr(exc, "tokens", 0), getattr(exc, "cost_usd", 0.0))
+            log.info("film %s: its length is the hub's: %s", found["id"], exc)
+            tongue = tongue_of(found)
+            voice = await self._makes(found, "voice") if found["voice"] else ""
+            cps = SAY_CPS * narrated(found, voice) * spoken.rate(tongue)
+            return film_advice.usual(film_advice.least(found, tongue, cps))
+        await self._paid(found["id"], {"spent": 0.0}, got["tokens"], got["cost_usd"])
+        await self._changed(found["id"], advice=json.dumps(got["advice"], ensure_ascii=False))
+        return int(got["advice"]["length"]["value"])
+
     async def write(self, film_id: str, *, timeout_s: float = WRITE_TIMEOUT_S,
                     background: bool = False) -> dict[str, Any]:  # fmt: skip
         """«Собрать сценарий» (50.6): the director's model - the film's, else the role's - is asked for the scenes
         with the idea, the length and the photo; they replace the film's scenes. The film as it is then - or, in the
         `background` (50.8: the window's), as it begins: what could not be asked is refused at once, what the
         director did not answer is the film's `error`. (64.2) First, where «Авто» has more than one model to take for a
-        part of the film, the director chooses: the storyboard is written for the video model taken."""
+        part of the film, the director chooses: the storyboard is written for the video model taken. (64.12) And before
+        that, of a film with no length named, it says how long the film is."""
         # (the Studio's audit, Б19) one at a time from the look at the film to «writing» - not while the director
         # is asked: another change in that time is refused at once, «фильм занят», not kept waiting for the answer
         async with self._locks.setdefault(film_id, asyncio.Lock()):
@@ -1719,6 +1882,8 @@ class Director:
             """(64.2) The models taken, then the storyboard asked for them: (whether the scenes are described one by
             one after it, what `reader` read)."""
             nonlocal model, images
+            if not found["seconds"]:
+                found["seconds"] = await self._long(found, chosen, images, stop)
             if any(len(listed) > 1 for listed in offers.values()):
                 picks = await self._pick(found, chosen, offers, stop)
                 for part, pick in picks.items():  # the hub's word why stays only of the model the hub took too
@@ -1738,17 +1903,30 @@ class Director:
             full = any(recipe.words(m) for m in scene_modes(model["modes"], bool(images)))
             asks = {"sound": loud, "say": bool(found["voice"]), "music": tune, "appearance": full}
             voice = await self._makes(found, "voice") if found["voice"] else ""
+            tongue, pace = tongue_of(found), narrated(found, voice)
             system, prompt, form = question(
                 found["idea"], found["seconds"], found["shape"], model["modes"], bool(images), **asks,
-                pace=narrated(found, voice) * spoken.rate(tongue_of(found)), tongue=found["voice_language"],
-                figures=in_figures(voice, tongue_of(found)))  # fmt: skip
+                pace=pace * spoken.rate(tongue), tongue=found["voice_language"],
+                figures=in_figures(voice, tongue))  # fmt: skip
             read = reader(clip=model["clip"], modes=model["modes"], photo=bool(images), seconds=found["seconds"],
-                          **asks)  # fmt: skip
+                          told=lambda lines: told_s(lines, tongue, pace), idea=tongues.one(found["idea"]),
+                          tongue=found["voice_language"], **asks)  # fmt: skip
             if stop.is_set():
                 raise JudgeError("stopped")
             got = await self._judge.complete(chosen, system, prompt, read, conversation_id=None,
                                              meta={"purpose": "director", "film_id": film_id}, form=form,
-                                             images=images or None, timeout_s=timeout_s, cancel=stop)  # fmt: skip
+                                             images=images or None, cancel=stop,
+                                             timeout_s=timeout_s * max(1.0, found["seconds"] / 60))  # fmt: skip
+            spoke = [s for s in got["scenes"] if s["say"]]
+            if got["foreign"] and spoke:  # (64.12) twice in another language: put into the narrator's, as a film's are
+                put = await self._put(found, [s["say"] for s in spoke], found["voice_language"], tongue,
+                                      sum(s["frames"] - 1 for s in got["scenes"]) / int(model["clip"]["fps"]), voice,
+                                      chosen, stop)  # fmt: skip
+                got |= {k: got[k] + put[k] for k in ("tokens", "cost_usd")}
+                for scene, line in zip(spoke, put.get("lines") or (), strict=False):
+                    scene["say"] = line
+                if put.get("failed") is not None and not stop.is_set():
+                    got["notes"].append(tr("реплики не переведены: {error}", error=put["failed"]))
             return full, got
 
         async def ask() -> dict[str, Any]:
@@ -1782,6 +1960,7 @@ class Director:
                     fps=int(model["clip"]["fps"]),
                     tokens=spent["tokens"] + got["tokens"],
                     cost_usd=round(spent["cost_usd"] + got["cost_usd"], 6),
+                    seconds=found["seconds"],  # (64.12) the director's own, when nobody else had said it
                     **({"music_words": got["music_words"]} if got.get("music_words") else {}),
                 )
 

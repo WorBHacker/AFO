@@ -136,6 +136,18 @@ def may_be(text: str, language: str) -> bool:
     return language in found if language in written else not found
 
 
+def is_other(text: str, language: str, idea: str = "") -> bool:
+    """(64.12) Whether a text asked for in this language is surely not in it: its letters are another's, or - Latin both
+    - its words are of the language `idea`, the one the person wrote in and a model slips into. Not known - False."""
+    if not any(ch.isalpha() for ch in text):
+        return False
+    if not may_be(text, language):
+        return True
+    if not language or not idea or idea == language or any({idea, language} <= set(kin) for kin in KIN):
+        return False
+    return not of(text) and guess(text) == idea
+
+
 def name(code: str) -> str:
     """A language in the window's words; its code, when it is not one of these."""
     return tr(NAMES[code][1]) if code in NAMES else code

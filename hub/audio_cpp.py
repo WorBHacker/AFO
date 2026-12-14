@@ -104,6 +104,9 @@ MODELS: dict[str, dict[str, Any]] = {
         "size": 2955007488, "sha256": "8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72",
         "family": "voxcpm2", "licence": "Apache-2.0",
         "languages": THIRTY,
+        # (64.12) the stand, 12 lines by two voices each, read as the hub reads them: Swedish, Norwegian, Greek and
+        # Swahili came clear whole, Danish - seven at once and eleven after six readings
+        "weak": ("da",),
         "knows": "reads thirty languages; the clearest sound of them, 48 kHz; misreads years and units",
     },
     "cosyvoice3": {
@@ -178,14 +181,19 @@ MODELS: dict[str, dict[str, Any]] = {
     # one lost the beginnings and the ends of short lines
     "qwen3-asr-0.6b": {
         "part": "words_all", "name": "Qwen3-ASR 0.6B", "about":
-            N_("то же для 23 других языков: английского, испанского, китайского…"),
+            N_("то же для 26 других языков: английского, испанского, китайского…"),
         "path": "Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf",
         "size": 1151279968, "sha256": "5c53bbb9a6b2ade85c16c290c560658ca18b78a23c323378528f1f945683fcbe",
         "family": "qwen3_asr", "licence": "Apache-2.0",
         "languages": ("en", "zh", "es", "de", "fr", "pt", "it", "ja", "ko", "ar", "da", "el", "fi", "hi", "id", "ms",
-                      "nl", "pl", "sv", "th", "tl", "tr", "vi"),
+                      "nl", "pl", "sv", "th", "tl", "tr", "vi",
+                      # (64.12) its authors do not name these, and it hears them, told which: 17 readings of 20 in
+                      # Norwegian and 7 of 8 in Swahili came back as their lines; Lao it writes in Thai letters
+                      # (common/spoken.py, `_by_ear`). Hebrew, Burmese and Khmer it does not hear
+                      "no", "sw", "lo"),
     },
 }  # fmt: skip
+HEARD_AS = {"lo": "th"}  # the language the recogniser is told instead of a line's own
 
 
 def models_of(part: str) -> list[str]:
@@ -241,10 +249,16 @@ QUIET_STEP_S = 0.05  # the end of a piece's sound is found to this
 SAY_EDGES = (0.05, 0.15)  # (64.11) seconds of quiet left before a reading's first word and after its last
 SEED = 7  # the same words give the same sound: a piece made is kept and not made twice
 SAY_TAKES = 3  # a line that came in another voice, or far too long, is read again - by the next seed
+# (64.12) ...and so many times more while a word of it is spoilt in every one: a language the voice reads worse than
+# others - Danish, Greek - comes clear seven times of twelve, and three readings of a hard line may all be spoilt. Their
+# seeds are far from the others', which every next «Прочитать» takes by threes
+SAY_MORE = 3
+MORE_SEEDS = 100_000
 PITCH_OFF = 0.25  # how far a line's pitch may be from its voice's clip
 # (64.10) a reading is clear when what the recogniser heard of it is this like the line (spoken.alike). The stand, 204
 # lines of three voices' models: right ones come at 0.9 and more, «Гляди ближе» read «К лети ближе» at 0.7
 CLEAR = 0.85
+CLEAR_OF = {"lo": 0.75}  # (64.12) heard by the spelling of another language: right ones at 0.76 and more, 0.7 is spoilt
 FULL = 0.97  # (64.10) the loudest a piece may be, of the full scale: one that is louder is brought down whole
 SAY_LONG = (3.0, 1.5)  # a line is too long past this many times its text's time, and these seconds more
 CODEC_HZ = 12.5  # the voice model's speech tokens a second
@@ -746,7 +760,8 @@ def words_args(models: Path, *, audio: Path, tongue: str = "ru") -> list[str]:
     """(64.10) What words are heard in a line read (a WAV) - on the processor, as the listener (`listen_args`). (64.11)
     `tongue` - its language: the recogniser of many is told it."""
     part = hears(tongue) or "words_all"
-    named = ["--request-option", f"language={tongues.called(tongue)}"] if part == "words_all" and tongue else []
+    told = tongues.called(HEARD_AS.get(tongue, tongue))
+    named = ["--request-option", f"language={told}"] if part == "words_all" and tongue else []
     return ["--task", "asr", *_model(models, first_of(part), "cpu"), "--audio", str(audio), *named, "--threads",
             str(min(8, os.cpu_count() or 4))]  # fmt: skip
 

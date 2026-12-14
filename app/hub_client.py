@@ -365,6 +365,11 @@ class HubClient:
         """«Собрать сценарий»: the film as it begins to be written - the scenes come with film.changed."""
         return self._call("POST", f"/v1/films/{film_id}/storyboard")
 
+    def advise_film(self, film_id: str) -> dict:
+        """(64.12) «Совет режиссёра»: the film as the director begins to think of it - its `advice` comes with
+        film.changed."""
+        return self._call("POST", f"/v1/films/{film_id}/advice")
+
     def update_scene(self, film_id: str, n: int, fields: dict) -> dict:
         """A scene changed by hand - only what is named: words, prompt, mode, seconds, seed, sound_words, say."""
         return self._call("PUT", f"/v1/films/{film_id}/scenes/{n}", fields)

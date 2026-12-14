@@ -43,8 +43,11 @@ def _number(found: re.Match[str]) -> str:
 LONGER = (("\u4e00-\u9fff", 2.4), ("\u3040-\u30ff", 1.6), ("\uac00-\ud7a3", 1.75), ("\u0600-\u06ff", 1.15),
           ("\u0e00-\u0e7f", 1.4), ("\u0900-\u097f\u0590-\u05ff", 1.25), ("\u0e80-\u0eff", 1.2))  # fmt: skip
 # ...and so many letters a second a language has, of Russian's
+# (64.12) measured of the twelve only VoxCPM2 reads, 6 to 24 clear readings each: Danish is a third quicker than
+# Russian, Swedish, Finnish, Greek and Filipino a quarter - their lines were kept shorter than need be
 RATE = {"zh": 0.42, "ja": 0.55, "ko": 0.57, "ar": 0.87, "en": 1.15, "de": 1.15, "es": 1.2, "fr": 1.2, "it": 1.1,
-        "pt": 1.2, "th": 0.7, "hi": 0.8, "he": 0.8, "lo": 0.85, "id": 1.1, "ms": 1.1, "no": 1.1, "tl": 1.1}  # fmt: skip
+        "pt": 1.2, "th": 0.7, "hi": 0.8, "he": 0.8, "lo": 0.85, "id": 1.1, "ms": 1.1, "no": 1.1, "tl": 1.15,
+        "da": 1.2, "sv": 1.15, "fi": 1.2, "el": 1.15, "my": 1.15, "km": 1.1}  # fmt: skip
 
 
 def rate(language: str) -> float:
@@ -218,8 +221,23 @@ def in_words(text: str, language: str) -> str:
     return said(text) if language == "ru" else figures.said(text, language)
 
 
-def _bare(words: str) -> str:
+# (64.12) Lao is heard as Thai: no recogniser here writes it, and the two are one to the ear - their letters stand for
+# the same sounds, 0x80 apart in Unicode. What Thai has two or three letters for is one in Lao, and «ຊ», «ch» by its
+# place, is said «s»
+_LAO = str.maketrans({"ໜ": "หน", "ໝ": "หม", "ຼ": "ล", "ຽ": "ย", "ຢ": "ย", "ຍ": "ย", "ໃ": "ไ", "ຊ": "ส"}
+                     | dict(zip("ฆฅฃซชฌญฎฏฐฑฒณธภรฬศษใ", "คคขสสสยดตถททนทพลลสสไ", strict=True)))  # fmt: skip
+
+
+def _by_ear(words: str) -> str:
+    """Lao words, or Thai ones heard for them, in the letters both are compared by."""
+    words = words.translate(_LAO)
+    return "".join(chr(ord(ch) - 0x80) if "\u0e80" <= ch <= "\u0eff" else ch for ch in words).translate(_LAO)
+
+
+def _bare(words: str, language: str = "") -> str:
     """The letters of words alone, as any recogniser writes them: no marks over them, no case, no stops, no spaces."""
+    if language == "lo":
+        words = _by_ear(words)
     return "".join(ch for ch in unicodedata.normalize("NFKD", words.casefold()) if ch.isalpha())
 
 
@@ -254,7 +272,7 @@ def _another(text: str, other: str, language: str, like: float) -> bool:
             continue
         for number in _otherwise(digits):
             line = text[: match.start()] + (number.zfill(minutes) if number else "") + text[match.end() :]
-            near.set_seq2(_bare(figures.said(line, language)))
+            near.set_seq2(_bare(figures.said(line, language), language))
             if near.real_quick_ratio() > like and near.quick_ratio() > like and near.ratio() > like:
                 return True
     return False
@@ -271,7 +289,7 @@ def _alike(text: str, heard: str, language: str) -> float:
         want, got, *numbers = (re.sub(said_or_not, "", words) for words in (want, got, *numbers))
     if language in counting.NUMBER:  # «1 kop»: «en» or «et», the voice knows; here it is any of them
         want, got = (re.sub(r"\d{1,6}", lambda m: counting.NUMBER[language](int(m[0])), words) for words in (want, got))
-    one, other = _bare(want), _bare(got)
+    one, other = _bare(want, language), _bare(got, language)
     if not one:
         return 1.0
     near = difflib.SequenceMatcher(None, one, other, autojunk=False)
@@ -287,7 +305,7 @@ def _alike(text: str, heard: str, language: str) -> float:
         return min(near.ratio(), WRONG_FIGURE)
     if language in counting.NUMBER:
         at = 0
-        for number in map(_bare, numbers):
+        for number in (_bare(number, language) for number in numbers):
             at = one.find(number, at)
             end = at + len(number)
             if sum(max(0, min(end, b.a + b.size) - max(at, b.a)) for b in alike) < HEARD * len(number):

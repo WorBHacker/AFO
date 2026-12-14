@@ -113,6 +113,7 @@ class Sound:
                 "tones": list(spec.get("tones") or ()),  # (64.7) a voice's: what it reads in, asked to
                 "toned": list(spec.get("toned") or ()),  # (64.11) ...in which languages, and those it knows
                 "languages": list(spec.get("languages") or ()),
+                "weak": list(spec.get("weak") or ()),  # (64.12) ...and reads worse than the others
                 "state": "loading" if going else "ready" if ready else "missing",
                 "got": load.get("got", 0) if going else 0, "total": load.get("total", spec["size"]),
                 "speed": round(load.get("speed", 0)) if going else 0,
@@ -136,7 +137,9 @@ class Sound:
                 "voices": [{"id": k, "name": tr(v)} for k, v in audio_cpp.VOICES.items()],
                 "tones": [{"id": k, "name": tr(name), "longer": longer}
                           for k, (name, longer) in audio_cpp.TONES.items()],
-                "tongues": [{"id": k, "name": tongues.name(k)} for k in tongues.NAMES]}  # fmt: skip
+                # (64.12) `hears` - the part that checks a line's words by ear in this language; '' - none does
+                "tongues": [{"id": k, "name": tongues.name(k), "hears": audio_cpp.hears(k)}
+                            for k in tongues.NAMES]}  # fmt: skip
 
     async def here(self, part: str) -> list[str]:
         """(64.2) The models of a part on this computer, in the part's order; [] - the engine is not here."""
@@ -492,7 +495,8 @@ class Sound:
         (64.11) - the language chosen for the line, '' - as its letters tell.
         (64.10; DirectorIssues, problem 280) With the recogniser here each reading is read back: one with a word
         spoilt is not the line either. Asked for a tone and spoilt by every seed, it is read with none: a tone spoils
-        short lines most. `told` - what was heard of the reading kept, when even that one is not clear; '' - it is."""
+        short lines most; (64.12) asked for none - `SAY_MORE` seeds more, while none is clear. `told` - what was heard
+        of the reading kept, when even that one is not clear; '' - it is."""
         takes: list[tuple[tuple[bool, bool, float, float], Path, str]] = []
         model = model or audio_cpp.first_of("voice")
         seeds = take * audio_cpp.SAY_TAKES  # this reading's first: `take` below is a try's file
@@ -500,10 +504,12 @@ class Sound:
         tongue = audio_cpp.language_of(text, tongue)
         if audio_cpp.tone_of(model, tone, tongue):
             reads += [("", seeds + n) for n in range(audio_cpp.SAY_TAKES)]
+        else:
+            reads += [(tone, audio_cpp.MORE_SEEDS + take * audio_cpp.SAY_MORE + n) for n in range(audio_cpp.SAY_MORE)]
         try:
             for n, (how, seed) in enumerate(reads):
-                if how != tone and not all(mark[1] for mark, *_rest in takes):
-                    break  # with its tone the line is clear: only its pitch is off, and the nearest of them is kept
+                if n >= audio_cpp.SAY_TAKES and not all(mark[1] for mark, *_rest in takes):
+                    break  # the line is clear in one of them: only its pitch is off, and the nearest of them is kept
                 take = target.with_name(f"{target.stem}.take{n}{target.suffix}")
                 args = lambda b, s=seed, t=how: audio_cpp.speak_args(  # noqa: E731
                     self.models, b, text=text, voice=voice, take=s, model=model, tone=t, tongue=tongue)  # fmt: skip
@@ -511,7 +517,7 @@ class Sound:
                 far = await asyncio.to_thread(audio_cpp.amiss, take, text=text, voice=voice)
                 heard = await self._words(take, text, cancel, tongue)
                 like = 1.0 if heard is None else spoken.alike(text, heard, tongue)
-                unclear = like < audio_cpp.CLEAR
+                unclear = like < audio_cpp.CLEAR_OF.get(tongue, audio_cpp.CLEAR)
                 # no voice at all is the worst, then a word spoilt, then a voice that is another's
                 takes.append(((far >= 1, unclear, -like if unclear else 0.0, far), take, heard or ""))
                 if far <= audio_cpp.PITCH_OFF and not unclear:

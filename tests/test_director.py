@@ -97,7 +97,7 @@ def test_a_storyboard_is_read_made_to_fit_or_asked_again():
                       {"mode": "frames", "seconds": 2.6, "prompt": "it glows"}]}  # fmt: skip
     fit = bare(json.dumps(odd))
     assert [(s["mode"], s["frames"], s["words"]) for s in fit["scenes"]] == [
-        ("text", 121, "a lamp"), ("text", 65, "it glows")]  # fmt: skip
+        ("text", 121, "a lamp"), ("text", 73, "it glows")]  # 7.6 s written, 8 asked: 8 (64.12)  # fmt: skip
 
     def strict():
         return director.reader(clip=CLIP, modes=["text", "picture", "frames"], photo=True, seconds=30)
@@ -106,8 +106,8 @@ def test_a_storyboard_is_read_made_to_fit_or_asked_again():
         assert strict()(wrong) is None, wrong
     strict = strict()
     assert strict(json.dumps(BOARD)) is None  # 15 s where 30 were asked: once more
-    late = strict(json.dumps(BOARD))  # the second answer is taken as it is, and said
-    assert len(late["scenes"]) == 4 and "15" in late["notes"][0] and "30" in late["notes"][0]
+    late = strict(json.dumps(BOARD))  # the second answer is taken, (64.12) as long as four scenes go, and said
+    assert len(late["scenes"]) == 4 and "20" in late["notes"][0] and "30" in late["notes"][0]
 
 
 def test_the_director_is_told_to_come_back_to_the_photo_after_a_chain_of_scenes():
