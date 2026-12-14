@@ -286,6 +286,51 @@ def test_a_run_stops_before_a_step_that_may_cost_more_than_is_left(api):
     assert spent == 0.01  # one step went, the second was not sent
 
 
+def test_an_answer_let_over_a_budget_goes_on_to_its_end(api):
+    """Ч31 (the «Чаты» audit of 2026-12-14): «Отправить всё равно» let only the answer's first request go over the
+    budget - the second, after the model's first tool call, was held back, the call already run. What the person let
+    go over holds for the whole answer; a budget they were not asked about, reached on the way, still stops it."""
+    call = [{"id": "c1", "name": "nothing", "input": {}}]
+    asks = StreamEvent("end", usage={"input_tokens": 5, "output_tokens": 3, "cost_microusd": 10_000},
+                       stop_reason="tool_use", tool_calls=call)  # fmt: skip
+    answers = StreamEvent("end", usage={"input_tokens": 5, "output_tokens": 3, "cost_microusd": 10_000},
+                          stop_reason="end_turn")  # fmt: skip
+
+    class TwoSteps:
+        name, models = "fake", SMALL
+
+        def __init__(self):
+            self.ends = [asks, answers]
+
+        async def list_models(self):
+            return self.models
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            end = self.ends.pop(0)
+            yield StreamEvent("content", "Смотрю. " if end is asks else "Готово")
+            yield end
+
+    def answer(budget: dict) -> dict:
+        api.app.state.gateway.register(TwoSteps())
+        api.portal.call(api.app.state.gateway.sync_catalog)
+        put_budget(api, **budget)
+        conv = api.post("/v1/conversations", headers=auth(api), json={}).json()["id"]
+        with api.websocket_connect("/v1/events", headers={**auth(api), **WS_HOST}) as ws:
+            ws.receive_json()
+            body = {"content": "делай", "model_id": "fake/echo", "confirm_over_budget": True}
+            assert api.post(f"/v1/conversations/{conv}/messages", headers=auth(api), json=body).status_code == 202
+            while (event := ws.receive_json())["type"] not in ("chat.done", "chat.error"):
+                pass
+        return event
+
+    ended = answer({"scope": "total", "period": "month", "hard_usd": 0.005})
+    assert ended["type"] == "chat.done", ended["payload"]  # on the old code: held back after the tool call
+    assert ended["payload"]["steps"] == 2
+    # another budget, not reached when the person said «всё равно» ($0.02 spent so far), is reached by this answer
+    ended = answer({"scope": "provider", "provider": "fake", "period": "month", "hard_usd": 0.035})
+    assert ended["type"] == "chat.error" and "fake per month" in ended["payload"]["detail"]
+
+
 def test_a_goals_turn_an_agents_run_and_the_judge_are_held_back_the_same(api):
     register_fake(api, models=SMALL)
     put_budget(api, scope="total", period="month", hard_usd=0.005)

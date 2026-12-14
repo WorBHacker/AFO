@@ -360,9 +360,10 @@ class ChatService:
                 await self._check_cloud(conversation_id)
             sent = await self._attached_files(model, files or [])  # kept once by their content: a resend reuses them
             user_blocks = [*([{"type": "text", "text": text}] if text.strip() or not sent else []), *sent]
+            allowed: frozenset[int] = frozenset()
             if model["prices"]:  # local models are free and never held back
                 estimate = await self._upper_cost(conversation_id, model, user_blocks)
-                await self._check_budgets(model_id, confirm_over_budget, client_id, estimate)
+                allowed = await self._check_budgets(model_id, confirm_over_budget, client_id, estimate)
 
             def write(conn):
                 title = None
@@ -401,7 +402,8 @@ class ChatService:
             self._launch(conversation_id, self._run_agent(conversation_id, model, text, cancel, client_id,
                                                           effort=effort))  # fmt: skip
         else:
-            self._launch(conversation_id, self._run(conversation_id, model, effort, cancel, client_id, asker=CHAT))
+            self._launch(conversation_id, self._run(conversation_id, model, effort, cancel, client_id, asker=CHAT,
+                                                    allowed=allowed))  # fmt: skip
         return user_msg.to_json()
 
     async def resume(self, conversation_id: str, *, effort: str = DEFAULT_EFFORT, client_id: str | None = None) -> dict:
@@ -500,16 +502,19 @@ class ChatService:
         listed = "\n".join(f"- {p}" for p in paths)
         return (f"{text}\n\n" if text.strip() else "") + f"Files sent with this message (read them):\n{listed}"
 
-    async def _check_budgets(self, model_id: str, confirmed: bool, client_id: str | None, estimate: float) -> None:
+    async def _check_budgets(self, model_id: str, confirmed: bool, client_id: str | None, estimate: float
+                             ) -> frozenset[int]:  # fmt: skip
         """A used-up budget, or one with less left than the request may cost (`estimate`, stage 20.2), holds a paid
-        request back: BudgetReached - unless the user confirmed and every such budget allows asking."""
+        request back: BudgetReached - unless the user confirmed and every such budget allows asking. Returns the
+        budgets the user let it go over: they hold back no later step of the same answer (Ч31)."""
         over = await self._db.acall(lambda conn: budgets.too_dear(conn, model_id, estimate))
         if not over:
-            return
+            return frozenset()
         can_confirm = all(b["hard_action"] == "ask" for b in over)
         if not (confirmed and can_confirm):
             raise BudgetReached(over, can_confirm)
         await self._bus.publish("budget.overridden", {"model_id": model_id, "client_id": client_id, "budgets": over})
+        return frozenset(b["id"] for b in over)
 
     async def _upper_cost(self, conversation_id: str, model: dict, adding: list[dict[str, Any]] | str) -> float:
         """The most this chat's next request to a paid `model` may cost (stage 20.2): the conversation so far with its
@@ -692,9 +697,11 @@ class ChatService:
         on_end: Callable[[Outcome], Awaitable[None]] | None = None,
         asker: str = AGENT,
         resume: store.MessageRow | None = None,
+        allowed: frozenset[int] = frozenset(),
     ):
         """A turn - the person's message (`asker` CHAT) or a run's, a goal's (AGENT); `resume`: the broken-off answer
-        it writes on (`resume()`). Its local requests are its asker's; with a local model it counts on the card from
+        it writes on (`resume()`); `allowed`: the budgets the person said it may go over. Its local requests are its
+        asker's; with a local model it counts on the card from
         start to end (48.9а): between its requests - a tool running - its model stays loaded for the next, and tuning
         or a trial must not take the card meanwhile."""
         outcome = outcome or Outcome()
@@ -706,7 +713,7 @@ class ChatService:
         try:
             with named(asker), self.card.turn(asker, local) as on_card:
                 await self._steps(conversation_id, model, effort, cancel, client_id, limits or Limits(), outcome,
-                                  resume, on_card)  # fmt: skip
+                                  resume, on_card, allowed)  # fmt: skip
             if outcome.status == "running":
                 outcome.status = "done"
         except GatewayError as exc:
@@ -825,10 +832,13 @@ class ChatService:
                     log.exception("the goal of %s did not take the turn's end", conversation_id)
 
     async def _steps(self, conversation_id, model: dict, effort: str, cancel, client_id, limits: Limits, outcome,
-                     going_on: store.MessageRow | None = None, on_card: Turn | None = None):  # fmt: skip
+                     going_on: store.MessageRow | None = None, on_card: Turn | None = None,
+                     allowed: frozenset[int] = frozenset()):  # fmt: skip
         """`going_on`: the broken-off answer this turn writes on (Э2) - till its first answer is stored; a local
         model's server continues it from the request's end (`prefill`), unless it refused that once. `on_card`: the
-        turn on the video card, which follows the model that answers (A7)."""
+        turn on the video card, which follows the model that answers (A7). `allowed`: the budgets the person let this
+        answer go over («Отправить всё равно») - for all of it, not its first request alone: a model at work with
+        tools was cut off after its first call, the call already run (the «Чаты» audit of 2026-12-14, Ч31)."""
         self._no_project.discard(conversation_id)  # «Без проекта» holds for one answer (31.2)
         prefill = True
 
@@ -942,6 +952,7 @@ class ChatService:
             if step and model["prices"]:  # the run's first request was weighed before it started (stage 20.2)
                 estimate = budgets.upper_cost(model, int(fit.estimate(prompt, tools) * scale), params)
                 over = await self._db.acall(lambda conn, m=model["id"], e=estimate: budgets.too_dear(conn, m, e))
+                over = [b for b in over if b["id"] not in allowed or b["hard_action"] != "ask"]
                 if over and all(b["state"] == "hard" for b in over):
                     raise GatewayError("the budget ran out while the model was working; send again to go on")
                 if over:
