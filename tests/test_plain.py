@@ -1,6 +1,8 @@
 """The window's plain words (stage 10.6, D37): error cards that say what to do, «Быстрее ↔ Качественнее» for a local
 model's launch and for a model's variants, «Проверить систему» as rows."""
 
+import pytest
+
 from app.ui import check_view, install_view, model_setup, rows
 from hub import model_install as mi
 
@@ -20,6 +22,73 @@ def test_an_error_card_says_what_to_do():
     role = rows.error_row("e3", f"vertex: {NO_ROLE}")  # stage 30: Google Cloud's role, not a wrong key
     assert role["title"] == "У аккаунта Google Cloud нет роли" and "Vertex AI User" in role["hint"]
     assert "IAM" in role["hint"]
+
+
+def test_a_services_refusal_in_plain_words_and_its_own():
+    """Ч49 (the «Чаты» audit of 2026-12-14). Each refusal comes from the real adapter, the service's answer made: the
+    card names what happened, and the service's own words - dropped before - stand under it."""
+    import asyncio
+
+    import anthropic
+    import httpx
+    import httpx2
+
+    from hub.gateway import ProviderError
+    from hub.gateway.anthropic_provider import _describe
+    from hub.gateway.cloud_openai import DeepSeekProvider
+    from hub.gateway.gemini_provider import GeminiProvider
+    from hub.gateway.openai_responses import OpenAIProvider
+
+    ask = [{"role": "user", "content": "x"}]
+
+    def card(make, model, answer):
+        def service(request):
+            if isinstance(answer, Exception):
+                raise answer
+            return httpx.Response(answer[0], json=answer[1])
+
+        async def go():
+            async for _ in make(lambda: "k" * 20, transport=httpx.MockTransport(service)).stream_chat(
+                model, ask, "low", asyncio.Event()
+            ):
+                pass
+
+        with pytest.raises(ProviderError) as told:
+            asyncio.run(go())
+        return rows.error_row("e", str(told.value))
+
+    def said(code_, message, **more):
+        return code_, {"error": {"message": message, **more}}
+
+    quota = "You exceeded your current quota, please check your plan and billing details."
+    empty = card(OpenAIProvider, "gpt-5.5", said(429, quota, code="insufficient_quota"))
+    assert empty["title"] == "Закончились деньги на счёте" and quota in empty["text"]  # it said: wait a minute
+    busy = card(OpenAIProvider, "gpt-5.5", said(429, "Rate limit reached for gpt-5.5", code="rate_limit_exceeded"))
+    assert busy["title"] == "Поставщик просит подождать"
+    minute = card(GeminiProvider, "gemini-3.8-flash", said(429, quota, status="RESOURCE_EXHAUSTED"))
+    assert minute["title"] == "Поставщик просит подождать"  # Google says the same words of the minute's limit
+    abroad = "Country, region, or territory not supported"
+    closed = card(OpenAIProvider, "gpt-5.5", said(403, abroad, code="unsupported_country_region_territory"))
+    assert closed["title"] == "Сервис не работает в вашей стране" and abroad in closed["text"]
+    there = card(GeminiProvider, "gemini-3.8-flash", said(400, "User location is not supported for the API use."))
+    assert there["title"] == "Сервис не работает в вашей стране"
+    renamed = card(DeepSeekProvider, "deepseek-v4-pro", said(404, "The model was retired on 2026-12-01"))
+    assert renamed["title"] == "У сервиса нет такой модели" and "retired" in renamed["text"]
+    wrong = said(400, "API key not valid. Please pass a valid API key.", details=[{"reason": "API_KEY_INVALID"}])
+    assert card(GeminiProvider, "gemini-3.8-flash", wrong)["title"] == "Ключ не подошёл"  # it was «Ошибка»
+    leaked = card(DeepSeekProvider, "deepseek-v4-pro", said(401, "Your api key: sk-ant-api03-" + "z" * 40))
+    assert leaked["title"] == "Ключ не подошёл" and "zzzz" not in leaked["text"]
+    offline = card(OpenAIProvider, "gpt-5.5", httpx.ConnectTimeout("slow"))
+    assert offline["title"] == "Нет связи с интернетом"  # it was: a big model loads slowly, take an SSD
+
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")  # Claude's errors are its SDK's
+    timeout = _describe(anthropic.APITimeoutError(request=request))
+    assert rows.error_row("e", f"anthropic: {timeout}")["title"] == "Нет связи с интернетом"
+    body = {"type": "error", "error": {"type": "rate_limit_error", "message": "Number of input tokens has exceeded"}}
+    limited = anthropic.RateLimitError("x", response=httpx2.Response(429, request=request), body=body)
+    assert "Number of input tokens has exceeded" in _describe(limited)
+    slow = rows.error_row("e", "llama-swap: ReadTimeout: no answer in 600 s")
+    assert slow["title"] == "Модель отвечает слишком долго"  # a local model's own wait, as before
 
 
 def test_why_a_local_model_did_not_start_in_plain_words(monkeypatch):

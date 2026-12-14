@@ -38,11 +38,13 @@ from common.efforts import own_efforts
 from .base import (
     BROKE_OFF,
     INVALID_JSON,
+    NO_CREDIT,
     Model,
     ProviderError,
     StreamEvent,
     long_tier,
     own_raw,
+    refused,
     scheduled,
     stream_lines,
 )
@@ -321,16 +323,14 @@ def _stats(output_tokens: int, started: float, first_at: float | None) -> dict[s
 
 def _describe(status: int, detail: str) -> str:
     """A short, safe description of a refusal: OpenAI's message, never the request or the key."""
-    try:
-        message = (json.loads(detail).get("error") or {}).get("message") or ""
-    except ValueError, AttributeError:
-        message = detail
     if status == 401:
-        return "the API key was rejected (401)"
+        return refused("the API key was rejected (401)", detail)
     if status == 403:
-        return "this key may not use that (403)"
+        return refused("this key may not use that (403)", detail)
     if status == 404:
-        return "no such model (404)"
+        return refused("no such model (404)", detail)
+    if status == 429 and "insufficient_quota" in detail:  # its way to say the money has run out, not «wait a minute»
+        return refused(f"{NO_CREDIT} (insufficient_quota)", detail)
     if status == 429:
-        return "rate limit or quota reached (429), try again later"
-    return f"HTTP {status}: {' '.join(str(message).split())[:300]}"
+        return refused("rate limit reached (429), try again later", detail)
+    return refused(f"HTTP {status}", detail)

@@ -40,11 +40,13 @@ import httpx
 
 from .base import (
     BROKE_OFF,
+    NO_CREDIT,
     Model,
     ProviderError,
     StreamEvent,
     long_tier,
     own_raw,
+    refused,
     scheduled,
     stray_error,
     stream_lines,
@@ -95,7 +97,7 @@ CHARS_PER_TOKEN_ESTIMATE = 3  # only for a run stopped before Google reported it
 
 class GeminiProvider:
     service = "the Gemini API"  # what is out of reach when the network fails
-    rejected = "the API key was rejected"  # a 401
+    rejected = "the API key was rejected (401)"  # Google answers 400 to a wrong key, by its reason
     forbidden = "this key may not use that (403)"
 
     def __init__(
@@ -408,15 +410,15 @@ def _describe(response: httpx.Response, rejected: str, forbidden: str) -> str:
         error = {"message": error}
     reasons = {d.get("reason") for d in error.get("details") or [] if isinstance(d, dict)}
     code = response.status_code
+    said = str(error.get("message") or "")
     if "API_KEY_INVALID" in reasons or code == 401:
-        return rejected
+        return refused(rejected, said)
     if code == 403:
-        return forbidden
+        return refused(forbidden, said)
     if code == 404:
-        return "no such model (404)"
+        return refused("no such model (404)", said)
     if code == 429:
-        return "rate limit or quota reached (429), try again later"
+        return refused("rate limit or quota reached (429), try again later", said)
     if code == 402:
-        return "the prepaid credit has run out (402)"
-    message = str(error.get("message") or response.text[:200]).strip()
-    return f"HTTP {code}: {message[:300]}"
+        return refused(f"{NO_CREDIT} (402)", said)
+    return refused(f"HTTP {code}", said or response.text[:200])

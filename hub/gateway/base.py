@@ -14,12 +14,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
 
 from .. import cancelling
+from ..secret_filter import clean
 
 
 class GatewayError(Exception):
@@ -304,6 +306,34 @@ async def stream_lines(response: Any) -> AsyncIterator[str]:
             yield line.removesuffix("\r")
     if held:
         yield held.removesuffix("\r")
+
+
+SAID_CHARS = 300  # of a service's own words about its refusal
+NO_CREDIT = "no credit left on the account"
+
+
+def refused(short: str, detail: Any) -> str:
+    """What the hub makes of a service's refusal, then the service's own words: `detail` is its answer - JSON, whole
+    or cut, or the message itself (the «Чаты» audit of 2026-12-14, Ч49: at 401, 403, 404 and 429 they were dropped -
+    a country it does not serve, a model's new name, a quota that is the account's and not the minute's). Never the
+    request or the key: what looks like a secret is masked."""
+    said = clean(" ".join(service_words(detail).split()))
+    if len(said) > SAID_CHARS:
+        said = said[: SAID_CHARS - 1] + "…"
+    return f"{short}: {said}" if said else short
+
+
+def service_words(detail: Any) -> str:
+    text = detail if isinstance(detail, str) else json.dumps(detail or "", ensure_ascii=False)
+    try:
+        found = json.loads(text)
+    except ValueError:  # cut short (the hub reads so much of it), or no JSON at all: a page of a proxy says nothing
+        cut = re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)', text)
+        return cut.group(1).replace('\\"', '"') if cut else "" if text.lstrip()[:1] in "<{[" else text
+    found = found[0] if isinstance(found, list) and found else found
+    error = (found.get("error") or found) if isinstance(found, dict) else found
+    said = error.get("message") if isinstance(error, dict) else error
+    return said if isinstance(said, str) else ""
 
 
 def stray_error(lines: list[str]) -> dict[str, Any] | None:

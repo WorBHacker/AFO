@@ -103,6 +103,15 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
             "помещается в память. Переустановите модель или обновите движок в «Первом запуске»."
         ),
     ),
+    (  # before the next: «cannot reach … (ConnectTimeout)» is no slow model (Ч49)
+        re.compile(
+            r"(?i)name resolution|getaddrinfo|Network is unreachable|no route to host|SSL|certificate|"
+            r"connection attempts failed|connection refused|ConnectError|ConnectTimeout|"
+            r"cannot reach|\(network"
+        ),
+        N_("Нет связи с интернетом"),
+        N_("Облачная модель недоступна: проверьте интернет. Локальные модели работают и без него."),
+    ),
     (
         re.compile(r"(?i)timed? ?out|ReadTimeout|no answer in"),
         N_("Модель отвечает слишком долго"),
@@ -120,16 +129,29 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
             "«Подключениях»."
         ),
     ),
+    (  # before the key: a service says it with 403 or 400 (Ч49)
+        re.compile(r"(?i)(country|region|territory|location)[^.]{0,40}not supported|unsupported_country"),
+        N_("Сервис не работает в вашей стране"),
+        N_(
+            "Поставщик этой модели не обслуживает страну, из которой идёт запрос. Выберите модель другого поставщика "
+            "или локальную."
+        ),
+    ),
     (
         re.compile(
             r"(?i)\b401\b|invalid[_ ]api[_ ]key|authentication|unauthori[sz]ed|incorrect api key|"
-            r"API key not valid|permission[_ ]denied"
+            r"API key not valid|permission[_ ]denied|did not accept the service account"
         ),
         N_("Ключ не подошёл"),
         N_(
             "Поставщик не принял ключ API: он неверный, отозван или без нужных прав. Замените его в «Подключениях» и "
             "нажмите «Проверить»."
         ),
+    ),
+    (
+        re.compile(r"(?i)\b429\b|rate[_ ]limit|too many requests|overloaded|\b529\b|resource[_ ]exhausted"),
+        N_("Поставщик просит подождать"),
+        N_("Слишком много запросов или серверы перегружены. Подождите минуту и спросите ещё раз."),
     ),
     (
         re.compile(
@@ -139,10 +161,18 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
         N_("Закончились деньги на счёте"),
         N_("У поставщика кончился баланс или лимит. Пополните счёт на его сайте или выберите локальную модель."),
     ),
+    (  # a service's 403 and 404 (the «Чаты» audit of 2026-12-14, Ч49): its own words say why, below
+        re.compile(r"(?i)may not use that( model)? \(403\)"),
+        N_("Сервис не разрешил это ключу"),
+        N_(
+            "Ключ верный, но того, о чём его просят, сервис ему не даёт: доступ к этой модели или к услуге не "
+            "включён в его настройках. Слова самого сервиса — ниже; поправить это можно на его сайте."
+        ),
+    ),
     (
-        re.compile(r"(?i)\b429\b|rate[_ ]limit|too many requests|overloaded|\b529\b|resource[_ ]exhausted"),
-        N_("Поставщик просит подождать"),
-        N_("Слишком много запросов или серверы перегружены. Подождите минуту и спросите ещё раз."),
+        re.compile(r"(?i)no such model \(404\)"),
+        N_("У сервиса нет такой модели"),
+        N_("Модель убрали, переименовали или не открыли этому ключу. Выберите другую модель рядом с полем ввода."),
     ),
     (
         re.compile(r"(?i)budget|бюджет"),  # i18n: keep - the hub's own refusal, in Russian too
@@ -165,14 +195,6 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
             "С этим репозиторием сейчас работает другая программа — терминал, VS Code или git в фоне. Подождите "
             "минуту и повторите. Если это повторяется, а git нигде не запущен, удалите файл .git/index.lock."
         ),
-    ),
-    (
-        re.compile(
-            r"(?i)name resolution|getaddrinfo|Network is unreachable|no route to host|SSL|certificate|"
-            r"connection attempts failed|connection refused|ConnectError|ConnectTimeout"
-        ),
-        N_("Нет связи с интернетом"),
-        N_("Облачная модель недоступна: проверьте интернет. Локальные модели работают и без него."),
     ),
     (  # («доделки», the live check of Claude Code) a cloud model over a project only local ones may see (D10)
         re.compile(r"(?i)only local models may see"),

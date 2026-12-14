@@ -32,7 +32,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from .base import BROKE_OFF, Model, ProviderError, StreamEvent, long_tier, own_raw
+from .base import BROKE_OFF, Model, ProviderError, StreamEvent, long_tier, own_raw, refused
 
 log = logging.getLogger("hub.gateway.anthropic")
 
@@ -383,14 +383,15 @@ def _describe(exc: Exception) -> str:
     """A short, safe description of an SDK error: never the request body, never the key."""
     import anthropic  # loaded by now: the error came from its client
 
+    body = getattr(exc, "body", None)
     if isinstance(exc, anthropic.AuthenticationError):
-        return "the API key was rejected (401)"
+        return refused("the API key was rejected (401)", body)
     if isinstance(exc, anthropic.PermissionDeniedError):
-        return "this key may not use that model (403)"
+        return refused("this key may not use that model (403)", body)
     if isinstance(exc, anthropic.NotFoundError):
-        return "no such model (404)"
+        return refused("no such model (404)", body)
     if isinstance(exc, anthropic.RateLimitError):
-        return "rate limit reached (429), try again later"
+        return refused("rate limit reached (429), try again later", body)
     if isinstance(exc, anthropic.APIStatusError):
         return f"HTTP {exc.status_code}: {_short(exc.message)}"
     if isinstance(exc, anthropic.APIConnectionError):

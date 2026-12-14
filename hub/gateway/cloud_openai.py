@@ -23,7 +23,7 @@ import httpx
 
 from common.efforts import nearest_effort, own_efforts
 
-from .base import Model, ProviderError
+from .base import NO_CREDIT, Model, ProviderError, refused
 from .openai_compat import OpenAICompatProvider, wire_messages
 
 log = logging.getLogger("hub.gateway.cloud")
@@ -85,15 +85,15 @@ class CloudOpenAIProvider(OpenAICompatProvider):
 
     def describe(self, status: int, detail: str) -> str:
         if status == 401:
-            return "the API key was rejected (401)"
+            return refused("the API key was rejected (401)", detail)
         if status == 402:
-            return "no credit left on the account (402)"
+            return refused(f"{NO_CREDIT} (402)", detail)
         if status == 403:
-            return "this key may not use that (403)"
+            return refused("this key may not use that (403)", detail)
         if status == 404:
-            return "no such model (404)"
+            return refused("no such model (404)", detail)
         if status == 429:
-            return "rate limit reached (429), try again later"
+            return refused("rate limit reached (429), try again later", detail)
         return f"HTTP {status}: {' '.join(detail.split())[:300]}"
 
 
@@ -221,12 +221,7 @@ class OpenRouterProvider(CloudOpenAIProvider):
             except httpx.HTTPError as exc:
                 raise ProviderError(f"{self.name}: the key was not checked (network: {type(exc).__name__})") from exc
         if response.status_code != 200:
-            try:
-                said = str((response.json().get("error") or {}).get("message") or "").strip()
-            except ValueError, AttributeError:
-                said = ""
-            told = self.describe(response.status_code, response.text)
-            raise ProviderError(f"{self.name}: {told}" + (f": {said[:200]}" if said and said not in told else ""))
+            raise ProviderError(f"{self.name}: {self.describe(response.status_code, response.text)}")
 
     def request_body(self, model_ref, messages, effort, tools, params=None):
         body = super().request_body(model_ref, messages, effort, tools, params)

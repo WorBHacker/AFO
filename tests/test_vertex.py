@@ -138,7 +138,7 @@ def test_without_the_role_it_says_what_to_give():
     google = Google(role=False)
     with pytest.raises(ProviderError) as listing:
         asyncio.run(vertex(google).list_models())
-    assert listing.value.detail == f"vertex: {NO_ROLE}" and "Vertex AI User" in NO_ROLE
+    assert listing.value.detail.startswith(f"vertex: {NO_ROLE}") and "Vertex AI User" in NO_ROLE
     with pytest.raises(ProviderError, match="Vertex AI User"):
         collect(vertex(google).stream_chat("gemini-2.5-flash", [{"role": "user", "content": "Привет"}], "low",
                                            asyncio.Event()))  # fmt: skip
