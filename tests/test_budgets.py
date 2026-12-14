@@ -1,6 +1,8 @@
 """Budgets (D12): periods, spending per scope, limits; refusing and confirming paid requests; threshold events; a
 request's most estimated before it goes (stage 20.2) - a chat's, a run's next step, a goal's turn, the judge."""
 
+import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 from functools import partial
 
@@ -281,7 +283,8 @@ def test_a_run_stops_before_a_step_that_may_cost_more_than_is_left(api):
             error = ws.receive_json()
             if error["type"] == "chat.error":
                 break
-    assert "the next request may cost up to $0.0100" in error["payload"]["detail"]
+    assert "может стоить до $0.0100, а в бюджете осталось $0.0050" in error["payload"]["detail"]
+    assert "«Все платные модели за месяц»" in error["payload"]["detail"]
     spent = api.get("/v1/budgets", headers=auth(api)).json()["budgets"][0]["spent_usd"]
     assert spent == 0.01  # one step went, the second was not sent
 
@@ -328,7 +331,50 @@ def test_an_answer_let_over_a_budget_goes_on_to_its_end(api):
     assert ended["payload"]["steps"] == 2
     # another budget, not reached when the person said «всё равно» ($0.02 spent so far), is reached by this answer
     ended = answer({"scope": "provider", "provider": "fake", "period": "month", "hard_usd": 0.035})
-    assert ended["type"] == "chat.error" and "fake per month" in ended["payload"]["detail"]
+    assert ended["type"] == "chat.error" and "«fake за месяц»" in ended["payload"]["detail"]
+
+
+def test_a_refused_message_is_said_in_the_persons_language(api):
+    """Ч50 (the «Чаты» audit of 2026-12-14): a message the hub does not take - a model gone from its provider's list, a
+    chat already answering, nothing to go on with, a budget in the way of «Продолжить» - was refused in the hub's
+    English, and the window's flash showed it as it is: its plain words know only the engines' refusals."""
+    app = api.app.state
+    register_fake(api, models=PAID)
+
+    def refused(path: str, body: dict) -> object:
+        answer = api.post(f"/v1/conversations/{conv}{path}", headers=auth(api), json=body)
+        assert answer.status_code == 409, answer.text
+        return answer.json()["detail"]
+
+    conv = api.post("/v1/conversations", headers=auth(api), json={}).json()["id"]
+    words = [refused("/messages", {"content": "?", "model_id": "nobody/m"}), refused("/continue", {})]
+    app.chat._runs[conv] = asyncio.Event()
+    words.append(refused("/messages", {"content": "?", "model_id": "fake/echo"}))
+    del app.chat._runs[conv]
+    app.chat.stopping = True
+    words.append(refused("/messages", {"content": "?", "model_id": "fake/echo"}))
+    app.chat.stopping = False
+    app.db.call(lambda conn: conn.execute("UPDATE models SET enabled = 0 WHERE id = 'fake/echo'"))
+    words.append(refused("/messages", {"content": "?", "model_id": "fake/echo"}))
+    app.db.call(lambda conn: conn.execute("UPDATE models SET enabled = 1 WHERE id = 'fake/echo'"))
+    for said in words:
+        assert re.match("[А-Я]", said) and not re.search("run in progress|unknown|available|stopping", said), said
+
+    def broke_off(conn):
+        store.add_message(conn, conv, "user", [{"type": "text", "text": "?"}])
+        half = store.add_message(conn, conv, "assistant", [{"type": "text", "text": "Пер"}], model_id="fake/echo")
+        store.record_usage(conn, client_id=None, conversation_id=conv, message_id=half.id, model_id="fake/echo",
+                           usage={"input_tokens": 5, "output_tokens": 1}, cost_usd=0.0,
+                           meta={"stop_reason": "broken_off"})  # fmt: skip
+
+    app.db.call(broke_off)
+    put_budget(api, scope="total", period="month", hard_usd=0.01)
+    spend_now(api, 1.0)
+    over = refused("/continue", {})
+    assert over["code"] == "budget_exceeded" and over["can_confirm"] is False
+    from app import presenter
+
+    assert presenter.budget_refusal(over["budgets"]).startswith("Бюджет исчерпан")
 
 
 def test_a_goals_turn_an_agents_run_and_the_judge_are_held_back_the_same(api):

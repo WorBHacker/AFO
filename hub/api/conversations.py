@@ -321,7 +321,10 @@ async def continue_answer(
         raise HTTPException(status_code=404, detail="no such conversation")
     try:
         broken = await request.app.state.chat.resume(conversation_id, effort=body.effort, client_id=client.id)
-    except GatewayError as exc:  # a budget's refusal too: no «send anyway» here - the next message may
+    except BudgetReached as exc:  # no «send anyway» here - the next message may; the window says which budget (Ч50)
+        detail = {"code": "budget_exceeded", "message": str(exc), "budgets": exc.budgets, "can_confirm": False}
+        raise HTTPException(status_code=409, detail=detail) from exc
+    except GatewayError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"goes_on": broken["id"]}
 

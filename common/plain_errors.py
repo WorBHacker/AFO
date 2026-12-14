@@ -197,7 +197,7 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
         ),
     ),
     (  # («доделки», the live check of Claude Code) a cloud model over a project only local ones may see (D10)
-        re.compile(r"(?i)only local models may see"),
+        re.compile(r"(?i)only local models may see|только локальным моделям"),  # i18n: keep - the hub's, in both
         N_("Проект только для локальных моделей"),
         N_(
             "Облачные модели и Claude Code не видят этот проект. Разрешите облако в настройках проекта: «Какие модели "

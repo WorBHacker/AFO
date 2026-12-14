@@ -2555,7 +2555,8 @@ class Controller(QObject):
             self._sending.discard(conversation_id)
             self._going_on.pop(conversation_id, None)
             self.busyChanged.emit()
-            self.show_error(str(error))
+            over = getattr(error, "code", None) == "budget_exceeded"  # which budget, as for a message (Ч50)
+            self.show_error(presenter.budget_refusal(error.data.get("budgets", [])) if over else str(error))
             if conversation_id == self.current:
                 self._read_chat(conversation_id)  # its row as it was
 

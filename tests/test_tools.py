@@ -651,7 +651,7 @@ def test_a_cloud_model_may_not_take_over_a_chat_with_local_only_data(hub, repo):
     hub.app.state.gateway.register(cloud)
     hub.portal.call(hub.app.state.gateway.sync_catalog)
     refused = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "дальше", "model_id": "fake/echo"})
-    assert refused.status_code >= 400 and "only local models may see" in refused.text and cloud.calls == []
+    assert refused.status_code >= 400 and "только локальным моделям" in refused.text and cloud.calls == []
     hub.patch(f"/v1/projects/{pid}", json={"cloud_ok": True})  # the user allows the cloud: it may go on
     allowed = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "дальше", "model_id": "fake/echo"})
     assert allowed.status_code == 202

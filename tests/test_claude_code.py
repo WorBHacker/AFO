@@ -880,7 +880,7 @@ def test_projects_only_for_local_models_stay_closed(hub, tmp_path):
     hub.wait_idle(cid)
     errors = [e["payload"]["detail"] for e in
               hub.http.get("/v1/feed", params={"types": "chat.error"}).json()["events"]]  # fmt: skip
-    assert any("only local models may see it (D10)" in e for e in errors)
+    assert any("открыт только локальным моделям" in e and "настройках проекта" in e for e in errors)
     assert len(runs(hub)) == 1  # with the local-only project Claude Code was not started
     refused = hub.http.post(f"/v1/projects/{hub.pid}/claude-code/terminal", json={})
     assert refused.status_code == 409 and "local models only" in refused.json()["detail"]

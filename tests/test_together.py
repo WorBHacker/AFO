@@ -675,7 +675,7 @@ def test_a_broken_off_answer_goes_on_in_the_same_answer(served, broke_off, serve
     assert [r["markdown"] for r in answers] == ["Привет!"]
     assert not answers[0]["broken"] and "оборван" not in answers[0]["footer"]
     nothing = served.http.post(f"/v1/conversations/{cid}/continue", json={})
-    assert nothing.status_code == 409 and "did not break off" in nothing.text
+    assert nothing.status_code == 409 and "Продолжать нечего" in nothing.json()["detail"]
 
     body = {"content": "Ещё", "model_id": "cut/coder"}
     assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
@@ -1384,7 +1384,7 @@ def test_two_messages_at_once_into_one_chat_start_one_answer(served):
 
     first, second = asyncio.run_coroutine_threadsafe(both(), served.server.servers[0].get_loop()).result(10)
     assert first["role"] == "user", first
-    assert isinstance(second, GatewayError) and "already has a run" in str(second), second
+    assert isinstance(second, GatewayError) and "уже идёт ответ" in str(second), second  # (Ч50) in their words
     assert [m["role"] for m in served.wait_idle(cid)["messages"]] == ["user", "assistant"]
 
 
@@ -1408,7 +1408,7 @@ def test_a_run_and_a_message_at_once_into_one_chat_start_one_answer(served):
 
     first, second = asyncio.run_coroutine_threadsafe(both(), served.server.servers[0].get_loop()).result(10)
     assert first is None, first
-    assert isinstance(second, GatewayError) and "already has a run" in str(second), second
+    assert isinstance(second, GatewayError) and "уже идёт ответ" in str(second), second
     assert [m["role"] for m in served.wait_idle(cid)["messages"]] == ["user", "assistant"]
     wait(lambda: ended)
     assert ended == ["done"]

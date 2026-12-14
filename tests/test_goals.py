@@ -1668,7 +1668,7 @@ def test_the_persons_own_message_waits_while_the_goal_works(hub, repo):  # noqa:
     wait(lambda: len(hub.app.state.goals._later) == 1)  # its first turn waits for the card: the chat is not busy
     sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "привет", "model_id": "talk/m"})
     assert sent.status_code == 409, sent.text  # the old code: 202, a turn of the person's began
-    assert "goal" in sent.json()["detail"] and "steer" in sent.json()["detail"]
+    assert "работает цель" in sent.json()["detail"] and "на паузу" in sent.json()["detail"]  # in their words (Ч50)
     assert talk.prompts == []
     assert hub.post(f"/v1/conversations/{conv}/goal/pause").status_code == 202
     sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "привет", "model_id": "talk/m"})

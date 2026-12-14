@@ -15,11 +15,14 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from common.i18n import N_, tr
+
 from .db import utc_now
 from .gateway.base import tier
 
 SCOPES = ("total", "provider")
 PERIODS = ("day", "week", "month")
+PERIOD_WORDS = {"day": N_("за день"), "week": N_("за неделю"), "month": N_("за месяц")}
 ACTIONS = ("ask", "block")
 ANSWER_CAP = 64_000  # an answer's tokens an estimate counts at most: the hub asks Claude for no longer one (20.2)
 
@@ -178,6 +181,17 @@ def held_back(over: list[dict], what: str) -> str:
         return f"budget reached: {names}"
     estimate, left = max(b["estimate_usd"] for b in over), min(b["left_usd"] for b in over)
     return f"{what} may cost up to ${estimate:.4f}, more than the budget has left (${left:.4f}): {names}"
+
+
+def said(over: list[dict]) -> str:
+    """The same of the next step of an answer at work, as the person reads it in their chat (Ч50)."""
+    again = tr("Отправьте сообщение ещё раз, чтобы продолжить")
+    names = ", ".join(f"«{b['scope_ref'] or tr('Все платные модели')} {tr(PERIOD_WORDS[b['period']])}»" for b in over)
+    if all(b["state"] == "hard" for b in over):
+        return tr("Бюджет кончился, пока модель работала: {names}", names=names) + f". {again}"
+    estimate, left = max(b["estimate_usd"] for b in over), min(b["left_usd"] for b in over)
+    return tr("Следующий шаг может стоить до {estimate}, а в бюджете осталось {left}: {names}",
+              estimate=f"${estimate:.4f}", left=f"${left:.4f}", names=names) + f". {again}"  # fmt: skip
 
 
 def crossed(conn: sqlite3.Connection, model_id: str, cost_usd: float) -> list[tuple[str, dict]]:

@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from common import samepath, task_words
-from common.i18n import tr
+from common.i18n import N_, tr
 from common.logging_setup import log_task_exception
 
 from . import (
@@ -135,8 +135,10 @@ DEFAULT_EFFORT = "medium"
 TITLE_LENGTH = 60
 MAX_TOOL_STEPS = 30  # 31.3: coder makes one call a step - 12 did not hold an app of a few files with its tests
 NOT_RUN = "not run: the run stopped before this call"
-GOAL_AT_WORK = ("the chat's goal is at work: send these words to it (POST /v1/conversations/{id}/goal/steer - read "
-                "at the start of its next turn), or pause the goal first")  # fmt: skip
+# what a person reads when a message is not taken: in their language, as the window shows it (the «Чаты» audit of
+# 2026-12-14, Ч50: they were the hub's English, and the window's plain words know only the engines')
+GOAL_AT_WORK = N_("В этом чате работает цель: отдайте эти слова ей — она прочтёт их в начале следующего хода — или "
+                  "сначала поставьте цель на паузу")  # fmt: skip
 NOT_JSON = "not done: this call's arguments are not valid JSON ({why}): {sent} - call it again with one JSON object"
 READ_ONLY = "not done: this chat is read-only - the user did not allow changes. Say what you would change instead."
 CHAT_TOOLS = [
@@ -350,12 +352,13 @@ class ChatService:
             if await self._db.acall(lambda conn: conn.execute(
                     "SELECT 1 FROM goals WHERE conversation_id = ? AND status = 'active'",
                     (conversation_id,)).fetchone()):  # fmt: skip
-                raise GatewayError(GOAL_AT_WORK)
+                raise GatewayError(tr(GOAL_AT_WORK))
             model = await self._db.acall(lambda conn: store.get_model(conn, model_id))
             if model is None:
-                raise GatewayError(f"unknown model {model_id!r}")
+                raise GatewayError(tr("Хаб не знает модель «{model}» — выберите другую рядом с полем ввода",
+                                      model=model_id))  # fmt: skip
             if not model["enabled"]:
-                raise GatewayError(f"model {model_id!r} is not available now (its provider no longer lists it)")
+                raise GatewayError(_gone(model))
             if model["locality"] == "cloud":
                 await self._check_cloud(conversation_id)
             sent = await self._attached_files(model, files or [])  # kept once by their content: a resend reuses them
@@ -394,7 +397,8 @@ class ChatService:
                 try:
                     text = await asyncio.to_thread(self._files_for_agent, conversation_id, user_msg.id, text, sent)
                 except OSError as exc:  # a full disk, a folder another program holds
-                    raise GatewayError(f"the files were not put where Claude Code reads them: {exc}") from exc
+                    raise GatewayError(tr("Файлы не удалось положить туда, где их читает Claude Code: {error}",
+                                          error=exc)) from exc  # fmt: skip
         except BaseException:  # nothing began: the chat is free again
             self._runs.pop(conversation_id, None)
             raise
@@ -424,10 +428,10 @@ class ChatService:
             broken, usage = await self._db.acall(last)
             if broken is None or broken.role != "assistant" or usage.get("stop_reason") != BROKE_OFF \
                     or usage.get("cancelled"):  # fmt: skip
-                raise GatewayError("nothing to continue: the chat's last answer did not break off")
+                raise GatewayError(tr("Продолжать нечего: последний ответ этого чата не оборван"))
             model = await self._db.acall(lambda conn: store.get_model(conn, broken.model_id or ""))
             if model is None or not model["enabled"] or model["provider"] == CLAUDE_CODE:
-                raise GatewayError(f"model {broken.model_id!r} is not available now")
+                raise GatewayError(_gone(model or {"name": broken.model_id}))
             if model["locality"] == "cloud":
                 await self._check_cloud(conversation_id)
             if model["prices"]:
@@ -444,9 +448,9 @@ class ChatService:
     def _check_free(self, conversation_id: str) -> None:
         """Nothing starts in a chat with an answer going on, nor in any while the hub stops."""
         if self.stopping:
-            raise GatewayError("the hub is stopping: send it again once the hub is back")
+            raise GatewayError(tr("Хаб останавливается — отправьте это ещё раз, когда он запустится"))
         if conversation_id in self._runs:
-            raise GatewayError("this conversation already has a run in progress")
+            raise GatewayError(tr("В этом чате уже идёт ответ — дождитесь его или нажмите «Стоп»"))
 
     def _launch(self, conversation_id: str, run: Coroutine[Any, Any, None]) -> None:
         """An answer under way: kept till it ends, so that the hub stopping waits for it (stop), and deleting its
@@ -478,7 +482,7 @@ class ChatService:
         if not files:
             return []
         if self.blobs is None:
-            raise GatewayError("files are not kept in this hub")
+            raise GatewayError(tr("Этот хаб не хранит файлы: отправьте сообщение без них"))
         try:
             found = await asyncio.to_thread(attachments.blocks, self.blobs, files, attachments.takes(model))
         except attachments.AttachmentError as exc:
@@ -780,15 +784,14 @@ class ChatService:
         began = time.monotonic()
         try:
             if self.claude_code is None:
-                raise GatewayError("Claude Code is not set up in this hub")
+                raise GatewayError(tr("Claude Code в этом хабе не настроен"))
             attached = await self._db.acall(lambda conn: _attached(conn, conversation_id))
             usable = [p for p in attached if p.cloud_ok]
             if attached and not usable:
                 names = ", ".join(f"«{p.name}»" for p in attached)
-                raise GatewayError(
-                    f"{names}: only local models may see it (D10), and Claude Code is a cloud model. "
-                    "Allow the cloud in the project's settings to work on it with Claude Code."
-                )
+                raise GatewayError(tr("{names}: проект открыт только локальным моделям, а Claude Code — облачная. "
+                                      "Чтобы он работал с проектом, разрешите облако в настройках проекта",
+                                      names=names))  # fmt: skip
             await self._bus.publish(
                 "chat.run_started", {"conversation_id": conversation_id, "model_id": model["id"]}, persist=False
             )
@@ -964,10 +967,9 @@ class ChatService:
                 estimate = budgets.upper_cost(model, int(fit.estimate(prompt, tools) * scale), params)
                 over = await self._db.acall(lambda conn, m=model["id"], e=estimate: budgets.too_dear(conn, m, e))
                 over = [b for b in over if b["id"] not in allowed or b["hard_action"] != "ask"]
-                if over and all(b["state"] == "hard" for b in over):
-                    raise GatewayError("the budget ran out while the model was working; send again to go on")
                 if over:
-                    raise GatewayError(f"{budgets.held_back(over, 'the next request')}; send again to go on")
+                    log.info("conversation %s: %s", conversation_id, budgets.held_back(over, "the next request"))
+                    raise GatewayError(budgets.said(over))
             try:
                 draft = (model["id"], going_on.id if going_on is not None else None)  # (П4) kept as it comes
                 completion = await self._consume(conversation_id, provider, model_ref, prompt, effort, cancel, tools,
@@ -1288,10 +1290,9 @@ class ChatService:
         found = await self._db.acall(check)
         if found:
             names = ", ".join(f"«{n}»" for n in found)
-            raise GatewayError(
-                f"this chat already holds data of {names}, which only local models may see (D10): a cloud model "
-                "may not get it. Start a new chat, or allow the cloud in the project's settings."
-            )
+            raise GatewayError(tr("В этом чате уже есть данные проекта, открытого только локальным моделям: {names}. "
+                                  "Облачной модели их отдать нельзя — начните новый чат или разрешите облако в "
+                                  "настройках проекта", names=names))  # fmt: skip
 
     async def _answer_tools(
         self,
@@ -2237,6 +2238,11 @@ class ChatService:
             )
         await self._publish_crossings(model["id"], crossings)
         return cost
+
+
+def _gone(model: dict) -> str:
+    return tr("Модель «{model}» сейчас недоступна: её больше нет в списке поставщика — выберите другую рядом с полем "
+              "ввода", model=model["name"])  # fmt: skip
 
 
 class BudgetReached(GatewayError):

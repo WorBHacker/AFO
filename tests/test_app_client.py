@@ -48,7 +48,7 @@ def test_calls_through_the_api(client):
 
 def test_errors_carry_the_hubs_detail(client):
     cid = client.create_conversation()
-    with pytest.raises(HubError, match="unknown model"):
+    with pytest.raises(HubError, match="Хаб не знает модель «nope/model»"):  # in the person's language (Ч50)
         client.send(cid, "x", "nope/model", "low")
     with pytest.raises(HubError, match="no such conversation"):
         client.conversation("ghost")

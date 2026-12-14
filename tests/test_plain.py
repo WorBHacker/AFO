@@ -272,11 +272,10 @@ def test_a_project_only_local_models_may_see_says_what_to_do():
     from hub import chat
 
     assert chat  # the hub's own words, as it says them
-    cc = ("«Сайт»: only local models may see it (D10), and Claude Code is a cloud model. Allow the cloud in the "
-          "project's settings to work on it with Claude Code.")  # fmt: skip
-    held = ("this chat already holds data of «Сайт», which only local models may see (D10): a cloud model may not "
-            "get it. Start a new chat, or allow the cloud in the project's settings.")  # fmt: skip
-    cc, held = rows.error_row("e1", cc), rows.error_row("e2", held)
+    cc = ("«Сайт»: проект открыт только локальным моделям, а Claude Code — облачная. Чтобы он работал с проектом, "
+          "разрешите облако в настройках проекта")  # fmt: skip
+    held = "this chat already holds data of «Сайт», which only local models may see (D10): a cloud model may not get it"
+    cc, held = rows.error_row("e1", cc), rows.error_row("e2", held)  # a hub's Russian and its English
     for said in (cc, held):
         assert said["title"] == "Проект только для локальных моделей"  # the old code: «Ошибка»
         assert "«Локальные и облачные»" in said["hint"] and "новый чат" in said["hint"]
