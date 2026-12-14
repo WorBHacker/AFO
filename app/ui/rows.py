@@ -267,7 +267,8 @@ TOOL_ICONS = {
     "Agent": "agent",
 }
 HUB_MCP = "mcp__localchat__"  # the hub's tools as Claude Code calls them
-TOOL_OUTPUT_SHOWN = 6000  # characters of a result shown when opened
+TOOL_OUTPUT_SHOWN = 16_000  # characters of a result shown when opened: as many as the model got (hub/tools.py; Ч57)
+SUB_STEPS_SHOWN = 8_000  # of them a helper's steps, before its answer
 
 
 def short_path(path: str) -> str:
@@ -415,6 +416,9 @@ def tools_of(message: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         {
             "id": b["id"],
+            "name": b["name"].removeprefix(HUB_MCP),
+            "input": b.get("input") if isinstance(b.get("input"), dict) else {},
+            "waits": False,  # for the person: a request in the queue, its question (`waiting`, Ч57)
             "icon": TOOL_ICONS.get(b["name"].removeprefix(HUB_MCP), "dots"),
             "label": tool_label(b["name"], b.get("input")),
             "project": (b.get("input") or {}).get("project", "") if isinstance(b.get("input"), dict) else "",
@@ -444,18 +448,40 @@ def with_results(tools: list[dict[str, Any]], results: list[dict[str, Any]]) -> 
         picture = f"image://pictures/blob/{result['blob']}" if kind.startswith("image/") and not video else ""
         if result.get("sub"):  # what a subagent did (21.3), then what it answered
             steps = [line for line in map(sub_line, result["sub"]) if line.strip()]
-            output = "\n".join(steps) + "\n\n" + output
+            said = "\n".join(steps)
+            output = (f"{said[:SUB_STEPS_SHOWN]}\n…" if len(said) > SUB_STEPS_SHOWN else said) + "\n\n" + output
+        more = len(output) - TOOL_OUTPUT_SHOWN
         out.append(
             {
                 **tool,
                 "state": "error" if result.get("error") else "ok",
                 "summary": first if len(first) <= 120 else first[:119] + "…",
-                "output": output[:TOOL_OUTPUT_SHOWN] + ("\n…" if len(output) > TOOL_OUTPUT_SHOWN else ""),
+                "waits": False,
+                "output": output
+                if more <= 0
+                else f"{output[:TOOL_OUTPUT_SHOWN]}\n… " + tr("и ещё {count} знаков", count=more),
                 "picture": picture,
                 "video": video,
             }
         )
     return out
+
+
+ASKING = ("ask_user", "AskUserQuestion")  # the calls that are a question to the person
+
+
+def waiting(tools: list[dict[str, Any]], asked: list[dict[str, Any]], question: bool) -> list[dict[str, Any]]:
+    """The calls with those that wait for the person marked (Ч57 of the «Чаты» audit, 2026-12-14: such a call was drawn
+    as one at work). `asked`: the chat's requests in the queue - a request names its call by the tool and what it was
+    given, or it is the only call of that tool at work; `question`: the model's question stands over the input."""
+    going = [t for t in tools if t["state"] == "running"]
+    held = {t["id"] for t in going if question and t["name"] in ASKING}
+    for request in asked:
+        same = [t for t in going if t["name"] == request.get("tool") and t["id"] not in held]
+        exact = [t for t in same if t["input"] == request.get("input")]
+        if exact or len(same) == 1:
+            held.add((exact or same)[0]["id"])
+    return [t if t.get("waits", False) == (t["id"] in held) else {**t, "waits": t["id"] in held} for t in tools]
 
 
 def sub_line(step: dict[str, Any]) -> str:

@@ -399,6 +399,8 @@ class Controller(QObject):
         self.projects.projectChanged.connect(lambda: self.feed.set_project(self.projects.currentId))
         self.mentions = Mentions(self)
         self.approvals = Approvals(self)
+        self.approvals.changed.connect(self._mark_waiting)
+        self.chatQuestionChanged.connect(self._mark_waiting)
         self.agents = Agents(self)  # the hub's own agents (stage 5, D16)
         self.connections = Connections(self)  # keys and tokens behind the password (D13)
         self.programs = Programs(self)  # which programs the autonomous agent may control (D43)
@@ -1922,6 +1924,7 @@ class Controller(QObject):
             shown = {row.get("key"): row for row in self.messages.rows}  # (step О3 г) what the reader opened stays
             made = [kept_open(row, shown.get(row.get("key"))) for row in made]
             self.messages.sync([*made, *([self.messages.rows[live]] if going else [])])
+        self._mark_waiting()
         if not late:
             self._shown = conversation_id
             if dead:
@@ -2759,6 +2762,7 @@ class Controller(QObject):
             run = self.live.pop(cid, None) if message["role"] == "assistant" else None
             if cid == self.current:
                 self._message_arrived(message, run)
+                self._mark_waiting()  # its call's request may have come before it
         elif kind == "chat.subagent":  # a step of Claude Code's subagent, under the call that started it (21.3)
             if cid == self.current:
                 parent, step = payload.get("parent", ""), payload.get("step") or {}
@@ -3025,6 +3029,16 @@ class Controller(QObject):
             return
         row = rows.message_row(message, self.models)
         self.messages.append(rows.joined(went, row) if went else row)
+
+    def _mark_waiting(self) -> None:
+        """(Ч57) The open chat's calls that wait for the person: its requests or its question came, or went."""
+        asked, question = self.approvals.asked_by(self.current), bool(self._chat_ask)
+        for index, row in enumerate(self.messages.rows):
+            tools = row.get("tools") or []
+            if any(t["state"] == "running" for t in tools):
+                marked = rows.waiting(tools, asked, question)
+                if marked != tools:
+                    self.messages.update(index, tools=marked)
 
     def _ensure_live_row(self) -> None:
         if self.messages.find("live") < 0:

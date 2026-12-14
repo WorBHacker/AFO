@@ -366,6 +366,10 @@ class Approvals(QObject):
         """Those the person may still let through: the shield shows while there are any."""
         return sum(1 for a in self._blocked if not a.get("never") and not a.get("pass"))
 
+    def asked_by(self, conversation_id: str | None) -> list[dict[str, Any]]:
+        """The requests of this chat's own model that wait for an answer."""
+        return [a for a in self._pending if conversation_id and a.get("conversation_id") == conversation_id]
+
     @Property("QVariantMap", notify=hereChanged)
     def card(self) -> dict:
         return self._card

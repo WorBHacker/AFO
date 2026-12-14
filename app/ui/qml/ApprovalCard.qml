@@ -26,6 +26,13 @@ FocusScope {
                       || card.lines.find(l => l.mark !== "file" && l.mark !== "hunk" && said(l))
         return found ? found.text : ""
     }
+    // how much more there is than that line: a command of several lines was shown by its first one alone (Ч57)
+    readonly property int moreLines: {
+        const marked = card.lines.filter(l => l.mark === "add" || l.mark === "del")
+        const whole = (marked.length ? marked : card.lines.filter(l => l.mark !== "file" && l.mark !== "hunk"))
+                      .filter(l => (l.text || "").trim() !== "")
+        return Math.max(0, whole.length - 1)
+    }
     readonly property string requestId: request && request.id ? request.id : ""
     readonly property var lines: request && request.lines ? request.lines : []
     readonly property bool destructive: !!(request && request.destructive)
@@ -200,7 +207,7 @@ FocusScope {
                 objectName: "approvalFirst"
                 x: 8
                 y: 6
-                width: parent.width - 16
+                width: parent.width - 16 - (rest.visible ? rest.width + 10 : 0)
                 text: card.firstLine
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
@@ -208,6 +215,24 @@ FocusScope {
                 color: Theme.p.text_soft
                 font.family: Theme.monoFont
                 font.pixelSize: Theme.font.sm
+            }
+            Text {
+                id: rest
+                objectName: "approvalMore"
+                visible: card.moreLines > 0
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                y: first.y
+                text: qsTr("и ещё строк: %1").arg(card.moreLines)
+                textFormat: Text.PlainText
+                color: Theme.p.warn
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+            }
+            MouseArea {  // the line itself opens the whole of it, as «Подробнее» does
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: card.details = true
             }
         }
 

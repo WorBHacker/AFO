@@ -7558,6 +7558,84 @@ def test_a_subagents_steps_under_its_call():
     assert done["output"] == "Ищу тесты.\n→ Читаю tests/test_x.py\n  ошибка: нет файла\n\nТестов нет"
 
 
+def test_a_call_at_work_says_what_goes_on_in_it(qapp):
+    """The «Чаты» audit of 2026-12-14, real QML. Ч57: a call that waits for the person's word was drawn as one at work -
+    the fire in the hearth, «…» -, the request's closed card gave a command's first line alone, as if it were all of
+    it, and an opened result was cut at 6000 characters of the model's 16 000. Ч52: a helper's steps came while its
+    call was at work, and such a call neither opened nor said them. Ч51: a video filmed while the chat was open did
+    not play in it until the chat was opened anew."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    def call(call_id, name, **given):
+        return {"type": "tool_call", "id": call_id, "name": name, "input": given}
+
+    def result(call_id, output, **more):
+        return {"id": 91, "role": "tool", "content": [
+            {"type": "tool_result", "id": call_id, "name": "x", "output": output, "error": False, **more}]}  # fmt: skip
+
+    script = "cd hub\npip install x\n\nrm -r build"
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client, window = quick.controller, FakeClient(), quick.window
+        client.approvals = list  # nothing waits yet
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.modelId)
+        window.show()
+        opened(app)
+        send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "claude-code/default"})
+        calls = [call("w1", "Bash", command=script), call("w2", "Bash", command="pytest"),
+                 call("v1", "generate_video", prompt="лиса"),
+                 call("h1", "Task", description="найти тесты")]  # fmt: skip
+        send(app, "chat.message", {"conversation_id": "c1", "message": {
+            "id": 90, "role": "assistant", "model_id": "claude-code/default", "content": calls}})  # fmt: skip
+
+        def lines(name):
+            for _ in range(5):
+                QApplication.processEvents()
+            return [i for i in items_below(window.contentItem()) if i.objectName() == name]
+
+        def said():  # the words after each call's own
+            return [label.parentItem().childItems()[-2].property("text") for label in lines("toolLabel")]
+
+        wait_until(lambda: len(lines("toolLabel")) == 4)
+        assert said() == ["…"] * 4
+        request = {**APPROVAL, "id": "ap7", "tool": "Bash", "kind": "command", "input": {"command": script},
+                   "preview": {"kind": "command", "text": script, "note": ""}}  # fmt: skip
+        send(app, "approval.requested", {"approval": request})
+        assert said() == ["ждёт вашего ответа", "…", "…", "…"]  # on the old code: «…», at work
+        assert [i.property("visible") for i in lines("toolScene")] == [False, True, False, False]
+        card = window.findChild(QObject, "chatApprovalCard")
+        wait_until(lambda: item_named(card, "approvalFirst").isVisible())
+        assert item_named(card, "approvalFirst").property("text") == "cd hub"
+        more = item_named(card, "approvalMore")
+        assert more.isVisible() and more.property("text") == "и ещё строк: 2"  # the old code: not a word of them
+        click(window, item_named(card, "approvalFirst"))
+        assert card.property("details")
+        send(app, "approval.decided", {"approval": {**request, "status": "allowed"}})
+        assert said()[0] == "…"
+
+        step = {"type": "call", "name": "Read", "input": {"file_path": "tests/test_x.py"}}
+        send(app, "chat.subagent", {"conversation_id": "c1", "parent": "h1", "step": step})
+        assert said()[3] == "→ Читаю tests/test_x.py"  # the old code: «…»
+        click(window, lines("toolLabel")[3])
+        at = app.messages.find("m90")
+        assert app.messages.rows[at]["tools"][3]["open"]  # the old code: the line did not take a click
+
+        send(app, "chat.message", {"conversation_id": "c1", "message": result("w2", "x" * 15_000 + "конец")})
+        assert app.messages.rows[at]["tools"][1]["output"].endswith("xконец")
+        send(app, "chat.message", {"conversation_id": "c1", "message": result("w1", "x" * 20_000)})
+        assert app.messages.rows[at]["tools"][0]["output"].endswith("x\n… и ещё 4000 знаков")
+        film = "ef" * 32
+        send(app, "chat.message", {"conversation_id": "c1", "message": result("v1", "Filmed", blob=film,
+                                                                              media_type="image/webp")})  # fmt: skip
+        wait_until(lambda: film in app.visual_view.chatVideos)  # the old code: never
+        assert [w for w in quick.warnings if film not in w] == []  # there is no such film to play
+    finally:
+        quick.close()
+
+
 def test_how_long_a_request_waits_and_who_waits():
     from app.ui.approvals import age, waiting_rows
 

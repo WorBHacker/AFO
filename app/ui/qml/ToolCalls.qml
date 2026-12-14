@@ -1,8 +1,8 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// What an answer looked at with the hub's tools: one line per call ("Читаю hub/chat.py"), its state (running, done,
-// failed) and, on a click, what the tool returned; a picture a call drew (29.6) or a video it filmed (29.8б, on the
+// What an answer looked at with the hub's tools: one line per call ("Читаю hub/chat.py"), its state (running, waiting
+// for the person, done, failed) and, on a click, what the tool returned - a helper's steps as they go; a picture a call drew (29.6) or a video it filmed (29.8б, on the
 // Studio's player since 48.12) - under it, always.
 Column {
     id: calls
@@ -17,12 +17,12 @@ Column {
     Component.onCompleted: syncCalls()
     function syncCalls() {
         const list = calls.tools
-        const roles = ["id", "icon", "label", "project", "status", "summary", "output", "open", "picture", "video"]
+        const roles = ["id", "icon", "label", "project", "status", "summary", "output", "open", "picture", "video", "waits"]
         for (let i = 0; i < list.length; ++i) {
             const entry = {}
             for (const role of roles) {
                 const value = list[i][role === "status" ? "state" : role]  // `state` is every Item's own property
-                entry[role] = role === "open" ? !!value : String(value ?? "")
+                entry[role] = role === "open" || role === "waits" ? !!value : String(value ?? "")
             }
             if (i >= entries.count) {
                 entries.append(entry)
@@ -63,6 +63,8 @@ Column {
             required property bool open
             required property string picture
             required property string video
+            required property bool waits
+            readonly property bool going: status === "running"
             width: calls.width
             spacing: Theme.gap.xs
 
@@ -71,21 +73,22 @@ Column {
                 width: parent.width
                 height: 28
                 hoverEnabled: true
-                enabled: call.status !== "running"
+                // one at work opens once it has something to show: a helper's steps come as it takes them (Ч52)
+                enabled: !call.going || call.output !== ""
                 onClicked: App.toggleTool(calls.rowIndex, call.index)
                 background: Rectangle { radius: Theme.radius.md; color: line.hovered ? Theme.p.item_hover : "transparent" }
                 contentItem: Item {
                     // a search going - the flashlight, a command - the fire in the hearth (Design.md, Д5.2)
-                    readonly property string scene: call.status !== "running" ? ""
+                    readonly property string scene: !call.going || call.waits ? ""
                                                     : call.icon === "search" ? "flashlight"
                                                     : call.icon === "terminal" ? "fireplace" : ""
                     Icon {
                         x: 6
                         visible: parent.scene === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        name: call.icon
+                        name: call.waits ? "shield" : call.icon
                         size: 14
-                        tint: Theme.p.muted
+                        tint: call.waits ? Theme.p.warn : Theme.p.muted
                     }
                     Scene {
                         objectName: "toolScene"
@@ -114,10 +117,10 @@ Column {
                         x: label.x + label.width + 8
                         width: Math.max(0, parent.width - x - 40)
                         anchors.verticalCenter: parent.verticalCenter
-                        text: call.status === "running" ? "…" : call.summary
+                        text: call.waits ? qsTr("ждёт вашего ответа") : call.going ? (call.summary || "…") : call.summary
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        color: call.status === "error" ? Theme.p.error : Theme.p.faint
+                        color: call.status === "error" ? Theme.p.error : call.waits ? Theme.p.warn : Theme.p.faint
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.sm
                     }
@@ -125,10 +128,10 @@ Column {
                         anchors.right: parent.right
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
-                        visible: call.status !== "running"
-                        name: call.status === "error" ? "close" : (call.open ? "chevron-down" : "check")
+                        visible: line.enabled
+                        name: call.status === "error" ? "close" : call.open ? "chevron-down" : call.going ? "chevron-right" : "check"
                         size: 13
-                        tint: call.status === "error" ? Theme.p.error : Theme.p.ok
+                        tint: call.status === "error" ? Theme.p.error : call.going ? Theme.p.faint : Theme.p.ok
                     }
                 }
                 ToolTip.visible: hovered && call.project !== ""
@@ -167,7 +170,10 @@ Column {
                 width: Math.min(420, parent.width - 28)
                 height: visible ? clipPlayer.height + 4 + clipControls.height : 0
                 readonly property var made: call.video !== "" ? (Visual.chatVideos[call.video] || ({})) : ({})
-                Component.onCompleted: if (call.video !== "") Visual.showVideo(call.video)
+                // as it comes, too: a call drawn while it worked has its video only once it is filmed (Ч51)
+                readonly property string film: call.video
+                onFilmChanged: if (film !== "") Visual.showVideo(film)
+                Component.onCompleted: if (film !== "") Visual.showVideo(film)
                 VideoPlayer {
                     id: clipPlayer
                     objectName: "toolVideoPlayer"
@@ -215,6 +221,7 @@ Column {
                         text: call.open ? call.output : ""  // a folded result is not laid out at all
                         color: Theme.p.text_soft
                         selectionColor: Theme.p.selection
+                        selectedTextColor: Theme.p.text
                         font.family: Theme.monoFont
                         font.pixelSize: Theme.font.sm
                     }
