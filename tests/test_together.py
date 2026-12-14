@@ -1475,7 +1475,7 @@ def test_a_message_whose_files_were_not_put_leaves_the_chat_free(live):
     blocker.unlink()
     again = live.http.post(url, json={"content": "Ещё раз", "model_id": "claude-code/default"})
     assert again.status_code == 202, again.text  # the chat was not left busy
-    assert failed.status_code == 409 and "Claude Code reads them" in failed.json()["detail"], failed.text
+    assert failed.status_code == 409 and "их читает Claude Code" in failed.json()["detail"], failed.text
     live.wait_idle(cid)
 
 
