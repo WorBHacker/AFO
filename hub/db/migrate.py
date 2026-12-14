@@ -66,12 +66,13 @@ def check(conn: sqlite3.Connection) -> None:
 
 def migrate(conn: sqlite3.Connection) -> list[int]:
     """Applies the migrations the database does not have yet; returns their versions. A database that is not this
-    program's is refused first (`check`)."""
+    program's is refused first (`check`). Not only those past its last one: two branches may number theirs at the same
+    time, and a database that had the later number first (a trial copy's) would never get the earlier ones."""
     check(conn)
-    start = current_version(conn)
+    has = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
     applied = []
     for version, name, sql in available_migrations():
-        if version <= start:
+        if version in has:
             continue
         # name matches [a-z0-9_]+, so it is safe inside the script
         record = f"INSERT INTO schema_migrations (version, name) VALUES ({version}, '{name}');"

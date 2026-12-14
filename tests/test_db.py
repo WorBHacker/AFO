@@ -22,9 +22,9 @@ def db():
 
 
 def test_fresh_database_gets_every_migration(db):
-    latest = available_migrations()[-1][0]
-    assert db.call(migrate) == list(range(1, latest + 1))
-    assert db.call(current_version) == latest
+    versions = [version for version, _name, _sql in available_migrations()]
+    assert db.call(migrate) == versions and len(versions) == len(set(versions))
+    assert db.call(current_version) == versions[-1]
     tables = {
         r[0] for r in db.call(lambda c: c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall())
     }
@@ -63,6 +63,48 @@ def test_deleting_a_conversation_keeps_its_usage(db):
     assert db.call(lambda c: c.execute("SELECT COUNT(*) FROM messages").fetchone()[0]) == 0
     row = db.call(lambda c: c.execute("SELECT conversation_id, message_id, model_id FROM usage").fetchone())
     assert tuple(row) == (None, None, "llama-swap/coder")
+
+
+def test_a_chat_is_read_and_deleted_without_reading_all_the_usage(db):
+    """Ч48 (the «Чаты» audit of 2026-12-14): `usage` keeps a row for each request forever and had no index by chat or
+    message: deleting a chat read all of it once for each message, the database's only lock held, and each opening of
+    a chat read it twice. Counted in the steps of SQLite's own machine, not in seconds."""
+    from hub import store
+
+    def check(conn):
+        old, mine = (store.create_conversation(conn, title="t") for _ in range(2))
+        other = store.add_message(conn, old, "assistant", [{"type": "text", "text": "?"}]).id
+        row = "INSERT INTO usage (conversation_id, message_id, model_id, input_tokens) VALUES (?, ?, 'm', 5)"
+        conn.executemany(row, [(old, other)] * 20_000)
+        for _ in range(50):
+            conn.execute(row, (mine, store.add_message(conn, mine, "assistant", [{"type": "text", "text": "!"}]).id))
+        steps = []
+        conn.set_progress_handler(lambda: steps.append(1), 1000)  # called at every thousand of its steps
+        try:
+            assert len(store.usage_by_message(conn, mine)) == 50 and store.context_fill(conn, mine)["used"] == 5
+            reading = len(steps)
+            assert store.delete_conversation(conn, mine)
+            deleting = len(steps) - reading
+        finally:
+            conn.set_progress_handler(None, 0)
+        assert reading < 10 and deleting < 50, (reading, deleting)  # thousands; on the old code: hundreds, thousands
+        left = conn.execute("SELECT COUNT(*) FROM usage WHERE message_id IS NULL AND conversation_id IS NULL")
+        assert left.fetchone()[0] == 50  # what was spent stays counted
+
+    db.call(migrate)
+    db.call(check)
+
+
+def test_a_database_that_had_a_later_number_first_gets_the_earlier_ones(db, monkeypatch):
+    """Found with Ч48: two branches number their migrations at the same time, and a database a trial copy had brought to
+    the later number never got the earlier ones - «past the last one» was all that was asked."""
+    real = available_migrations()
+    early, late = (900, "early", "CREATE TABLE early (x);"), (901, "late", "CREATE TABLE late (x);")
+    monkeypatch.setattr(migrate_module, "available_migrations", lambda: [*real, late])
+    assert db.call(migrate)[-1] == 901
+    monkeypatch.setattr(migrate_module, "available_migrations", lambda: [*real, early, late])
+    assert db.call(migrate) == [900] and db.call(migrate) == []
+    assert db.call(lambda c: c.execute("SELECT COUNT(*) FROM early").fetchone()[0]) == 0
 
 
 def test_events_cannot_be_edited(db):
@@ -141,7 +183,7 @@ def test_a_database_not_this_programs_is_refused_in_words(db, monkeypatch):
     assert done.returncode == 2 and "старше" in done.stderr, (done.returncode, done.stderr)  # old: 0, brought up
     reopened = Database(paths.db)
     try:
-        assert reopened.call(current_version) == top - 1
+        assert reopened.call(current_version) == every[-2][0]
     finally:
         reopened.close()
     paths.db.unlink()

@@ -340,6 +340,7 @@
 - `hub/db/migrations/081_film_narrator_pace.sql` — темп диктора и номер чтения реплики сцены (63.2в)
 - `hub/db/migrations/082_film_subtitles_and_bed.sql` — субтитры фильма и общий фон (63.2з, 63.2ж)
 - `hub/db/migrations/083_film_after.sql` — чем улучшить ролик самому после сборки (63.1к)
+- `hub/db/migrations/090_usage_indexes.sql` — указатели расхода по чату и сообщению (Ч48; 084–089 — у ветки «Режиссёра»)
 
 ### hub/gateway/ — шлюз моделей
 
