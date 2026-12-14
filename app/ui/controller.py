@@ -33,7 +33,7 @@ from .. import palette, presenter
 from ..events import EventThread
 from ..hub_client import HubClient, HubError, connect, wanted_port
 from ..tasks import Background
-from . import commands, graphics, mentions, rows
+from . import commands, graphics, mentions, pictures, rows
 from .activity import Activity
 from .agent_keys_view import AgentKeys
 from .agents import Agents
@@ -185,11 +185,15 @@ def file_size(size: int) -> str:
 
 
 def read_files(files: list[dict[str, Any]]) -> list[dict[str, str]] | None:
-    """The files for the hub: {name, data (base64)} (blocking: off the window's thread)."""
+    """The files for the hub: {name, data (base64)} (blocking: off the window's thread). A picture goes the size a
+    model's service takes (app/ui/pictures.py): a phone's photograph as it is would be refused by a cloud service."""
     if not files:
         return None
-    return [{"name": f["name"], "data": base64.b64encode(Path(f["path"]).read_bytes()).decode("ascii")}
-            for f in files]  # fmt: skip
+    out = []
+    for f in files:
+        data, name = pictures.fitted(Path(f["path"]).read_bytes(), f["name"])
+        out.append({"name": name, "data": base64.b64encode(data).decode("ascii")})
+    return out
 
 
 def kept_open(row: dict[str, Any], shown: dict[str, Any] | None) -> dict[str, Any]:

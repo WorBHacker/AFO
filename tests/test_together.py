@@ -54,7 +54,7 @@ from tests import test_claude_code as cc
 from tests import test_commands as tc
 from tests import test_entry_points as ep
 from tests.test_agents import delegate, ended, profile, register, run_of
-from tests.test_attachments import b64
+from tests.test_attachments import b64, drawn
 from tests.test_autonomous import PLAN, Scripted, use
 from tests.test_changes import edit, wait
 from tests.test_fetched import REPORT, left
@@ -729,8 +729,9 @@ def test_a_message_after_one_that_got_no_answer_goes_as_one_turn(served, broke_o
 class StrictClaude(an.FakeClient):
     """Anthropic's SDK client that keeps the service's rule of a system message inside the conversation (the Claude
     API reference, «Mid-conversation system messages»): it follows a user turn, and it is the last entry or has an
-    assistant turn after it - a request that breaks the rule is refused with 400. The first `fail` requests end in
-    the service's own error; the rest answer «Привет»."""
+    assistant turn after it - a request that breaks the rule is refused with 400. So is one with a picture over
+    10 MB as it is sent, in base64 (the reference's «Vision»). The first `fail` requests end in the service's own
+    error; the rest answer «Привет»."""
 
     def __init__(self, fail=0):
         opus = SimpleNamespace(id="claude-opus-5-5", display_name="Claude Opus 5.5", max_input_tokens=1_000_000,
@@ -745,6 +746,9 @@ class StrictClaude(an.FakeClient):
             after = roles[at + 1 : at + 2]
             if role == "system" and (at == 0 or roles[at - 1] != "user" or after not in ([], ["assistant"])):
                 raise an.http_error(anthropic.BadRequestError, 400)
+        blocks = [b for turn in request["messages"] if turn["role"] != "system" for b in turn["content"]]
+        if any(b["type"] == "image" and len(b["source"]["data"]) > 10 * 1024 * 1024 for b in blocks):
+            raise an.http_error(anthropic.BadRequestError, 400)
         if self.fail:
             self.fail -= 1
             raise an.http_error(anthropic.InternalServerError, 500)
@@ -795,6 +799,31 @@ def test_claude_answers_a_projects_chat_after_an_answer_that_left_nothing(hub, r
                 {"role": "user", "content": "Два"}, {"role": "system", "content": "к2"}]  # fmt: skip
     _system, haiku = an.to_wire(messages, "anthropic", mid_system=False)
     assert [t["role"] for t in haiku] == ["user"] and len(haiku[0]["content"]) == 4
+
+
+def test_a_phones_photograph_reaches_claude_the_size_it_takes(hub, qapp, tmp_path):  # noqa: F811
+    """Ч23 of the same audit, the window and the hub together: a phone's photograph - 12 MB here, 4000 dots wide -
+    went from the window to the hub and on to Claude as it was, and Claude refuses a picture over 10 MB as it is
+    sent: that message and every later one of the chat. The window now reads it for the message at the size a
+    service takes (app/ui/pictures.py); the hub, which passes on nothing a service refuses, takes it, and Claude's
+    request carries it."""
+    from app.ui.controller import read_files
+
+    (tmp_path / "снимок.jpg").write_bytes(drawn(4000, 3000, grain=4000, quality=100))
+    assert (tmp_path / "снимок.jpg").stat().st_size > 10_000_000
+    claude = StrictClaude()
+    hub.app.state.gateway.register(an.provider(claude))
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    files = read_files([{"path": str(tmp_path / "снимок.jpg"), "name": "снимок.jpg"}])  # as the window's message does
+    body = {"content": "Что на снимке?", "model_id": "anthropic/claude-opus-5-5", "files": files}
+    sent = hub.post(f"/v1/conversations/{conv}/messages", json=body)
+    assert sent.status_code == 202, sent.json()  # the old window: the photograph as it is, which the hub refuses
+    wait(lambda: claude.requests and not hub.get(f"/v1/conversations/{conv}").json()["busy"])
+    assert [m["role"] for m in hub.get(f"/v1/conversations/{conv}").json()["messages"]] == ["user", "assistant"]
+    picture = claude.requests[0]["messages"][0]["content"][0]
+    assert picture["type"] == "image" and picture["source"]["media_type"] == "image/jpeg"
+    assert len(picture["source"]["data"]) < 5 * 1024 * 1024  # what Claude takes on every platform
 
 
 def test_the_last_answer_a_goal_and_a_run_read_is_whole_after_continue(hub):  # noqa: F811

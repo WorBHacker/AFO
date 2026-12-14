@@ -360,6 +360,102 @@ def test_a_pictures_side_is_read_from_its_start(qapp):
     assert attachments.picture_side(b"\xff\xd8\xff\xe0 not a picture after all") is None
 
 
+def drawn(width, height, kind="JPEG", *, grain=0, quality=-1, clear=False, turned=False) -> bytes:
+    """A picture's file as Qt writes it. `grain`: so many dots of each row, from the left, hold a camera's fine
+    noise - they weigh as a photograph's do (a megabyte a million dots), the rest is one colour; `clear`: a
+    transparent corner; `turned`: the camera's record says the picture is shown turned a quarter."""
+    import random
+    import struct
+
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage, QImageWriter
+
+    if grain:
+        fine = bytes(120 + (b & 15) for b in range(256))
+        rows = (random.Random(row).randbytes(grain * 3).translate(fine) + b"\x7f" * (3 * (width - grain))
+                for row in range(height))  # fmt: skip
+        image = QImage(b"".join(rows), width, height, width * 3, QImage.Format.Format_RGB888).copy()
+    else:
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        image.fill(0xFF336699)
+    if clear:
+        image = image.convertToFormat(QImage.Format.Format_ARGB32)
+        for x in range(64):
+            for y in range(64):
+                image.setPixelColor(x, y, QColor(0, 0, 0, 0))
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    writer = QImageWriter(buffer, kind.encode())
+    writer.setQuality(quality)
+    assert writer.write(image), writer.errorString()
+    data = bytes(buffer.data())
+    if turned:  # the camera's record (Exif) after the file's first marker: orientation 6, a quarter turn
+        record = b"II*\x00" + struct.pack("<IH", 8, 1) + struct.pack("<HHII", 0x0112, 3, 1, 6) + struct.pack("<I", 0)
+        body = b"Exif\x00\x00" + record
+        data = data[:2] + b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body + data[2:]
+    return data
+
+
+def looked_at(data: bytes):
+    """A picture's file as it lies there - drawn by one who does not read the camera's record of a turn."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QImageReader
+
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer)
+    reader.setAutoTransform(False)
+    image = reader.read()
+    assert not image.isNull(), reader.errorString()
+    return image
+
+
+def test_the_window_sends_a_picture_the_size_a_service_takes(qapp, tmp_path):
+    """Ч23, the window's part: a phone's photograph - megabytes, 4000 dots wide - went to the hub as it was, and a
+    cloud service refuses one that large. The window makes it smaller as it reads it for the message: a photograph to
+    the side a model looks at, upright as its camera recorded; any heavy picture until it fits - a screenshot as PNG
+    while that fits, else as JPEG on white. A picture already within a service's limits goes byte for byte."""
+    from app.ui import pictures
+    from app.ui.controller import read_files
+
+    photo = drawn(4000, 3000, grain=4000, quality=100)
+    assert len(photo) > 8_000_000, f"the test's photograph weighs {len(photo)}: lighter than a camera's"
+    (tmp_path / "снимок.JPG").write_bytes(photo)
+    (tmp_path / "точка.png").write_bytes(PNG)
+    (tmp_path / "notes.md").write_bytes(b"# Notes")
+    sent = read_files([{"path": str(tmp_path / n), "name": n} for n in ("снимок.JPG", "точка.png", "notes.md")])
+    assert [f["name"] for f in sent] == ["снимок.JPG", "точка.png", "notes.md"]
+    small = base64.b64decode(sent[0]["data"])
+    assert len(small) <= pictures.BYTES, f"the photograph went {len(small)} bytes large"
+    assert pictures.kind_of(small) == "jpeg" and looked_at(small).size().toTuple() == (2576, 1932)
+    assert base64.b64decode(sent[1]["data"]) == PNG and base64.b64decode(sent[2]["data"]) == b"# Notes"
+
+    light = drawn(4000, 2000, quality=80)  # a photograph that weighs little is still wider than a model looks at
+    data, name = pictures.fitted(light, "небо.jpeg")
+    assert len(light) < pictures.BYTES and looked_at(data).size().toTuple() == (2576, 1288) and name == "небо.jpeg"
+    turned = drawn(3000, 2000, quality=80, turned=True)
+    assert looked_at(turned).size().toTuple() == (3000, 2000)  # as it lies in the file: on its side
+    assert looked_at(pictures.fitted(turned, "стоя.jpg")[0]).size().toTuple() == (1717, 2576)  # upright
+
+    screen = drawn(3000, 2000, "PNG")  # a screenshot within the limits: not a byte of it changes
+    assert pictures.fitted(screen, "экран.png") == (screen, "экран.png")
+    heavy = drawn(6000, 1000, "PNG", grain=4000)
+    data, name = pictures.fitted(heavy, "лента.png")
+    assert len(heavy) > pictures.BYTES >= len(data) and pictures.kind_of(data) == "png" and name == "лента.png"
+    assert looked_at(data).size().toTuple() == (2576, 429)
+    grainy = drawn(2000, 1500, "PNG", grain=2000, clear=True)  # no smaller as PNG: JPEG, white where it was clear
+    data, name = pictures.fitted(grainy, "зерно.png")
+    assert len(grainy) > pictures.BYTES >= len(data) and pictures.kind_of(data) == "jpeg" and name == "зерно.jpg"
+    corner = looked_at(data).pixelColor(10, 10)
+    assert looked_at(data).size().toTuple() == (2000, 1500) and min(corner.red(), corner.green(), corner.blue()) > 240
+    long = drawn(9000, 40, "PNG")
+    assert looked_at(pictures.fitted(long, "полоса.png")[0]).size().toTuple() == (8000, 35)
+    broken = wide(1200, 9000)  # its start says a picture, Qt reads none: as it is - the hub says what is wrong
+    assert pictures.fitted(broken, "битая.png") == (broken, "битая.png")
+    assert pictures.fitted(b"plain text", "a.txt") == (b"plain text", "a.txt")
+
+
 def test_claude_code_gets_the_files_paths(tmp_path):
     from hub.chat import ChatService
 
