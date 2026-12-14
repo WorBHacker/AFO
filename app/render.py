@@ -178,6 +178,61 @@ def _chunks(tokens: list, paragraphs: bool) -> list[list]:
     return chunks
 
 
+_LIST_TAG = re.compile(r"<(/?)(ol|ul|li)\b([^>]*)>")
+
+
+def _whole_lists(parts: list[str]) -> list[str]:
+    """The pieces of a chunk's HTML between its code blocks (every other one is a code's number), each with lists of its
+    own (the «Чаты» audit of 2026-12-14, Ч53). A code block inside a list's item cut the list in two: the piece after
+    it had no list at all, and its items lost their numbers and marks. The list goes on in that piece from the number
+    it stopped at, as deep as it was; what is left of the cut item stands under it, with no number."""
+    lists: list[dict[str, Any]] = []  # open at this place: the tag, its item's number, whether this piece opened it
+    out = []
+    for i, part in enumerate(parts):
+        if i % 2:
+            out.append(part)
+            continue
+        for one in lists:
+            one["here"] = one["item"] = False
+        said, at = [], 0
+
+        def words(text: str, said: list[str] = said) -> None:
+            if lists and not lists[-1]["item"] and text.strip():  # the rest of an item the code has cut
+                indent = f'<p style="-qt-block-indent:{len(lists)};">'
+                text = text.replace("<p>", indent) if "<p>" in text else f"{indent}{text.strip()}</p>"
+            said.append(text)
+
+        for tag in _LIST_TAG.finditer(part):
+            words(part[at : tag.start()])
+            at = tag.end()
+            closing, name, own = tag.groups()
+            if name != "li" and not closing:
+                start = re.search(r'start="(\d+)"', own)
+                cut = any(not one["here"] for one in lists)  # Qt counts the depth by the lists of this piece alone
+                lists.append({"tag": name, "number": int(start[1]) - 1 if start else 0, "here": True, "item": False})
+                said.append(f'<{name}{own} style="-qt-list-indent:{len(lists)};">' if cut else tag[0])
+            elif name != "li":
+                said.append(tag[0] if lists.pop()["here"] else "")
+            elif closing:
+                said.append(tag[0] if lists[-1]["item"] else "")
+                lists[-1]["item"] = False
+            else:
+                one = lists[-1]
+                one["number"] += 1
+                if not one["here"]:
+                    number = f' start="{one["number"]}"' if one["tag"] == "ol" else ""
+                    said.append(f'<{one["tag"]}{number} style="-qt-list-indent:{len(lists)};">')
+                one["here"] = one["item"] = True
+                said.append(tag[0])
+        words(part[at:])
+        if said and "".join(said).rstrip().endswith("<li>"):  # an item that begins with code: Qt draws the number of
+            said.append("&nbsp;")  # no empty one
+        for one in reversed(lists):  # cut here by a code block: this piece's lists end with it
+            said.append(("</li>" if one["item"] else "") + (f"</{one['tag']}>" if one["here"] else ""))
+        out.append("".join(said).lstrip())
+    return out
+
+
 def render_segments(markdown_text: str, *, paragraphs: bool = False) -> list[Prose | Code]:
     """The message in reading order: prose HTML between code blocks. Raw HTML from the model is escaped.
     `paragraphs` (Д9.3, an answer as it streams): prose is cut at its paragraphs too, each a piece - one piece of a
@@ -187,6 +242,8 @@ def render_segments(markdown_text: str, *, paragraphs: bool = False) -> list[Pro
     segments: list[Prose | Code] = []
     for chunk in _chunks(tokens, paragraphs):
         parts = _md.renderer.render(chunk, _md.options, env).split(_MARK)
+        if len(parts) > 1:
+            parts = _whole_lists(parts)
         for i, part in enumerate(parts):
             if i % 2:
                 segments.append(env["codes"][int(part)])

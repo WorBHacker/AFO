@@ -1,4 +1,49 @@
 from app.render import Code, Prose, highlight_code, language_label, page, render_plain, render_segments
+from tests.test_ui import qapp  # noqa: F401 - the qapp fixture
+
+
+def drawn(html: str) -> list[tuple[str, str, int]]:
+    """The lines of a piece as Qt's rich text draws them: the number or mark, the words, how deep."""
+    from PySide6.QtGui import QTextDocument
+
+    doc, lines = QTextDocument(), []
+    doc.setHtml(html)
+    block = doc.begin()
+    while block.isValid():
+        kept = block.textList()
+        mark = kept.itemText(block).strip() if kept else ""
+        mark = "•" if kept and not mark.rstrip(".").isalnum() else mark
+        lines.append((mark, block.text().strip(), kept.format().indent() if kept else block.blockFormat().indent()))
+        block = block.next()
+    return lines
+
+
+def test_a_numbered_list_with_code_in_its_items_keeps_its_numbers(qapp):  # noqa: F811
+    """Ч53 (the «Чаты» audit of 2026-12-14): steps with commands in them - «1. … ```bash … ``` 2. …» - lost their
+    numbers after the first block of code: the prose is cut there, and the piece after had no list."""
+    text = (
+        "Как поставить:\n\n1. Первый шаг\n\n   ```bash\n   pip install x\n   ```\n\n   и проверьте\n2. Второй\n"
+        "   - одно\n\n     ```python\n     print(1)\n     ```\n   - другое\n"
+        "3. ```\n   z\n   ```\n4. Четвёртый\n5. Пятый\n\nКонец\n"
+    )
+    for paragraphs in (False, True):  # an answer that is there, and one being written
+        found = render_segments(text, paragraphs=paragraphs)
+        pieces = [s.code if isinstance(s, Code) else drawn(s.html) for s in found]
+        if paragraphs:  # the words before the list are a piece of their own then
+            pieces[0:2] = [pieces[0] + pieces[1]]
+        assert pieces == [
+            [("", "Как поставить:", 0), ("1.", "Первый шаг", 1)],
+            "pip install x",
+            [("", "и проверьте", 1), ("2.", "Второй", 1), ("•", "одно", 2)],  # on the old code no «2.»
+            "print(1)",
+            [("•", "другое", 2), ("3.", "", 1)],
+            "z",
+            [("4.", "Четвёртый", 1), ("5.", "Пятый", 1), ("", "Конец", 0)],
+        ]
+    (one, _, two) = render_segments("1. a\n   ```\n   x\n   ```\n   b\n2. c\n")  # a tight list: no paragraphs in it
+    assert (drawn(one.html), drawn(two.html)) == ([("1.", "a", 1)], [("", "b", 1), ("2.", "c", 1)])
+    (whole,) = render_segments("3. a\n4. b\n")  # with no code in it - as it was
+    assert whole.html == '<ol start="3">\n<li>a</li>\n<li>b</li>\n</ol>\n'
 
 
 def test_code_blocks_become_their_own_segments():
@@ -111,7 +156,7 @@ def test_a_streamed_answers_prose_is_cut_between_its_blocks_only():
     assert [type(s) for s in whole] == [Prose, Code, Prose, Code, Prose]
     assert [type(s) for s in cut] == [Prose] * 5 + [Code, Prose, Code, Prose, Prose]
     starts = ["<p>Первый", "<p>Второй", "<ul>\n<li>\n<p>один", "<blockquote>", "<ul>\n<li>\n<p>в списке",
-              "</li>\n</ul>\n<p>После списка", "<p>После кода", "<p>Конец"]  # fmt: skip
+              "<p>После списка", "<p>После кода", "<p>Конец"]  # fmt: skip
     prose = [s for s in cut if isinstance(s, Prose)]
     assert [s.html[: len(start)] for s, start in zip(prose, starts, strict=True)] == starts
     assert "<h2>" in cut[0].html and "<table" in cut[1].html  # with the piece before them
