@@ -786,11 +786,9 @@ def picker_items(
                 elif "tools" in caps:  # (portion 6) as its chat template says, the probe found, or the person set it
                     note += tr(" · с инструментами") if caps["tools"] else tr(" · без инструментов")
             elif caps.get("subscription") and m.get("provider") == "chatgpt":
-                note = tr("подписка ChatGPT")
+                note = tr("подписка ChatGPT") + (f" · {chatgpt}" if chatgpt else "")  # first: the line's end is cut
                 if caps.get("context"):
                     note += tr(" · контекст {size}K", size=caps["context"] // 1000)
-                if chatgpt:
-                    note += " · " + chatgpt
             elif caps.get("subscription"):
                 note = tr("подписка Claude Code · работает в папке проекта чата")
                 if subscription:

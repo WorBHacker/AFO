@@ -26294,7 +26294,7 @@ def test_the_persons_chatgpt_subscription_in_the_window(qapp):
         assert not item_named(row, "getProgram_chatgpt").property("visible")
 
         (listed,) = [i for i in app.pickerItems if i.get("id") == "chatgpt/gpt-6-luna"]
-        assert listed["note"] == "подписка ChatGPT · контекст 258K · 5 часов — 12 %" and listed["enabled"]
+        assert listed["note"] == "подписка ChatGPT · 5 часов — 12 % · контекст 258K" and listed["enabled"]
         send(app, "chatgpt.limits", {"limits": [{**five, "used": 0.9, "status": "allowed_warning"}]})
         wait_until(lambda: "90 %" in row.property("hint"))
         (said,) = [r for r in app.activity._rows if r["key"] == "chatgpt"]
