@@ -471,14 +471,14 @@ class ChatService:
         return not await self._db.acall(lambda conn: store.conversation_exists(conn, conversation_id))
 
     async def _attached_files(self, model: dict, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """The blocks of the files sent with a message - refused (GatewayError) when one cannot be read, or when
-        the model, as its settings say, does not see pictures."""
+        """The blocks of the files sent with a message - refused (GatewayError) when one cannot be read, when the
+        model, as its settings say, does not see pictures, or when its cloud service would refuse a picture."""
         if not files:
             return []
         if self.blobs is None:
             raise GatewayError("files are not kept in this hub")
         try:
-            found = await asyncio.to_thread(attachments.blocks, self.blobs, files)
+            found = await asyncio.to_thread(attachments.blocks, self.blobs, files, attachments.takes(model))
         except attachments.AttachmentError as exc:
             raise GatewayError(str(exc)) from None
         sees = (model.get("capabilities") or {}).get("vision")
@@ -2529,20 +2529,27 @@ def _request(model: dict, history: list[store.MessageRow], cloud: bool, blobs: P
     """The conversation as it goes to `model`, its pictures read from the disk and encoded - which is why it is made
     in a worker thread (the «Чаты» audit, Ч19): in the hub's loop, a chat with big photographs held everyone else at
     every step of its answers. `history` is the caller's own list; a kept picture never changes (it is named by its
-    hash), and one pruned meanwhile is left out."""
-    return _pictures_for(model, _to_prompt(history, cloud=cloud, blobs=blobs))
+    hash), and one pruned meanwhile is left out. A cloud model's request holds the pictures its service takes
+    (hub/attachments.py, `within`: Ч23 of the «Чаты» audit of 2026-12-14)."""
+    prompt = _pictures_for(model, _to_prompt(history, cloud=cloud, blobs=blobs))
+    return attachments.within(attachments.takes(model), prompt)
 
 
 def _task_at(prompt: list[dict[str, Any]], history: list[store.MessageRow]) -> int | None:
     """Where in `prompt` the person's last own message stands - the task the model is at work on, which hub/fit.py
     does not cut while anything else can give way (the «Чаты» audit, Ч15). Not a word of the hub's between the
-    model's steps: those are user turns too. None when there is none, or it is not in the prompt as it was sent."""
+    model's steps: those are user turns too. None when there is none, or it is not in the prompt as it was sent
+    (the hub's word of pictures left out of the request may stand after its text)."""
     own = next((m for m in reversed(history) if m.role == "user" and not any(b.get("hub") for b in m.content)), None)
     if own is None:
         return None
     text = attachments.prompt_text(own.content)
-    return next((at for at in range(len(prompt) - 1, -1, -1)
-                 if prompt[at]["role"] == "user" and prompt[at].get("content") == text), None)  # fmt: skip
+
+    def its(entry: dict[str, Any]) -> bool:
+        said = entry.get("content") or ""
+        return entry["role"] == "user" and (said == text or said.startswith(text + "\n\n(not shown to you"))
+
+    return next((at for at in range(len(prompt) - 1, -1, -1) if its(prompt[at])), None)
 
 
 def _going_on(blocks: list[dict[str, Any]], of: int) -> list[dict[str, Any]]:

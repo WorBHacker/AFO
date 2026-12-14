@@ -243,6 +243,123 @@ def test_a_model_that_sees_no_pictures_is_not_sent_those_in_the_chat(hub):  # no
     assert chat_module._pictures_for({"capabilities": {}}, shown) == shown
 
 
+def sized(megabytes: float, mark: int = 0) -> bytes:
+    """A picture's file of that size: the one-dot PNG and bytes after its end (the hub knows a picture by its start
+    and never draws it); `mark` tells two of one size apart."""
+    return PNG + bytes([mark]) * (int(megabytes * 1_000_000) - len(PNG))
+
+
+def wide(width: int, height: int, mark: int = 0) -> bytes:
+    """The start of a PNG file that says it is `width` by `height` dots."""
+    header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"\x08\x06\x00\x00\x00"
+    return b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR" + header + bytes(4) + bytes([mark])
+
+
+def far_model(hub, provider="far"):  # noqa: F811
+    """A scripted model of a cloud service that sees pictures."""
+    far = Scripted(provider, [])
+    far.models = [Model(f"{provider}/m", provider, "m", "Far", "cloud", {"vision": True}, {})]
+    return use(hub, far)
+
+
+def told(hub, conv, model, text, files=()):  # noqa: F811
+    """A message sent and answered; the hub's reply to the sending."""
+    body = {"content": text, "model_id": model, "files": [{"name": n, "data": b64(d)} for n, d in files]}
+    sent = hub.post(f"/v1/conversations/{conv}/messages", json=body)
+    if sent.status_code == 202:
+        wait(lambda: conv not in hub.get("/v1/conversations").json()["busy"])
+    return sent
+
+
+def test_a_cloud_model_is_not_sent_a_picture_its_service_refuses(hub):  # noqa: F811
+    """The «Чаты» audit of 2026-12-14, Ч23: a picture went to a model as it was sent - up to 20 MB - with every
+    request of its chat. A cloud service takes a picture up to a size of its own (the Claude API 10 MB as it is
+    sent, in base64; Claude on Amazon Bedrock 5 MB) and refuses the whole request for one larger: that message and
+    every later one, the picture being a part of the chat for good. Now a cloud model is refused such a picture
+    when it is sent, in words that say what to do; one already in the chat - sent to a local model, or before this
+    was so - stays out of a cloud model's request, a word to the model in its place. A local model gets it as
+    before, and the Claude API what it takes."""
+    near = use(hub, Scripted("near", []))
+    far, claude = far_model(hub), far_model(hub, "anthropic")
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    photo, small = sized(6), sized(0.2)
+    assert told(hub, conv, "near/m", "Что на снимке?", [("фото.png", photo)]).status_code == 202
+    assert near.prompts[0][0]["images"] == [{"media_type": "image/png", "data": b64(photo)}]  # a local model: as is
+
+    assert told(hub, conv, "far/m", "А ты что видишь?", [("малый.png", small)]).status_code == 202
+    first, _answer, second = far.prompts[0]
+    assert "images" not in first, f"a cloud model was sent a picture of {len(photo)} bytes"
+    assert first["content"].startswith("Что на снимке?\n\n[pictures attached: фото.png]\n\n(not shown to you")
+    assert "too large" in first["content"] and "smaller" in first["content"]
+    assert second["images"] == [{"media_type": "image/png", "data": b64(small)}]  # one the service takes goes
+    assert second["content"] == "А ты что видишь?\n\n[pictures attached: малый.png]"
+
+    assert told(hub, conv, "anthropic/m", "А ты?").status_code == 202
+    assert claude.prompts[0][0]["images"]  # 6 MB is 8 MB as it is sent: within the Claude API's 10
+    assert told(hub, conv, "near/m", "Ещё снимок", [("большой.png", sized(9))]).status_code == 202
+    assert told(hub, conv, "anthropic/m", "А этот?").status_code == 202
+    shown = [bool(m.get("images")) for m in claude.prompts[1] if m["role"] == "user"]
+    assert shown == [True, True, False, False, False]  # the 9 MB one is 12 MB as it is sent: not for the Claude API
+
+    before = len(hub.get(f"/v1/conversations/{conv}").json()["messages"])
+    refused = told(hub, conv, "far/m", "И это", [("огромное.png", photo)])
+    assert refused.status_code == 409 and "огромное.png" in refused.json()["detail"]
+    assert "слишком большая" in refused.json()["detail"], refused.json()["detail"]
+    long = told(hub, conv, "far/m", "И это", [("лента.png", wide(1200, 9000))])
+    assert long.status_code == 409 and "8000" in long.json()["detail"], long.text
+    assert len(hub.get(f"/v1/conversations/{conv}").json()["messages"]) == before  # a refused one stores nothing
+
+
+def test_a_cloud_models_request_holds_the_pictures_its_service_takes_together(hub):  # noqa: F811
+    """Ч23, the other limits of a service: a request's size (Gemini's 20 MB, base64 and all, is the least known) and
+    the pictures' sides once a request holds more than twenty of them (Claude). Past either the service refuses
+    every later message too. A cloud model's request holds the chat's latest pictures that fit together, a word
+    to the model where the earlier ones stood; nothing is left out while the service takes them all."""
+    near, far = use(hub, Scripted("near", [])), far_model(hub)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    for n in range(5):  # 17 MB of pictures, each one within a service's own limit
+        assert told(hub, conv, "near/m", f"Снимок {n}", [(f"{n}.png", sized(3.4, n))]).status_code == 202
+    assert sum(len(m.get("images", ())) for m in near.prompts[-1]) == 5  # a local model: all of them
+    assert told(hub, conv, "far/m", "Что на них?").status_code == 202
+    asked = [m for m in far.prompts[0] if m["role"] == "user"]
+    assert [len(m.get("images", ())) for m in asked] == [0, 1, 1, 1, 1, 0], "the request is larger than a service takes"
+    assert "(not shown to you" in asked[0]["content"] and "earlier in the chat" in asked[0]["content"]
+    assert asked[1]["content"] == "Снимок 1\n\n[pictures attached: 1.png]"
+    together = told(hub, conv, "far/m", "Все сразу", [(f"вместе{n}.png", sized(3.4, 10 + n)) for n in range(5)])
+    assert together.status_code == 409 and "вместе" in together.json()["detail"], together.text
+
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    dots = [(f"{n}.png", PNG + bytes([n])) for n in range(21)]
+    for at in (0, 10, 20):
+        assert told(hub, conv, "far/m", "Точки", dots[at : at + 10]).status_code == 202
+    assert sum(len(m.get("images", ())) for m in far.prompts[-1]) == 21  # small ones: any number of them
+    assert told(hub, conv, "far/m", "И снимок экрана", [("экран.png", wide(2560, 1440))]).status_code == 202
+    counts = [len(m.get("images", ())) for m in far.prompts[-1] if m["role"] == "user"]
+    assert counts == [8, 10, 1, 1], f"over twenty pictures with a wide one among them: {counts}"
+    assert "earlier in the chat" in far.prompts[-1][0]["content"]
+
+
+def test_a_pictures_side_is_read_from_its_start(qapp):
+    """What the hub knows of a picture without drawing it: its longer side, as the file's own start says it."""
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QImage
+
+    def file(kind, width, height):
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        image.fill(0xFF336699)
+        assert image.save(buffer, kind), kind
+        return bytes(buffer.data())
+
+    assert attachments.picture_side(file("PNG", 640, 480)) == 640
+    assert attachments.picture_side(file("JPEG", 300, 2100)) == 2100
+    assert attachments.picture_side(file("WEBP", 1200, 90)) == 1200
+    assert attachments.picture_side(b"GIF89a" + (320).to_bytes(2, "little") + (200).to_bytes(2, "little")) == 320
+    assert attachments.picture_side(wide(1200, 9000)) == 9000
+    assert attachments.picture_side(b"\xff\xd8\xff\xe0 not a picture after all") is None
+
+
 def test_claude_code_gets_the_files_paths(tmp_path):
     from hub.chat import ChatService
 

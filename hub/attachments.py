@@ -10,6 +10,10 @@ every request sends it the way the model takes it.
 - a Word document (.docx): the text of its paragraphs (the file is a zip of XML: no library needed).
 - a PDF: its text, when the pypdf package is installed; else refused with why.
 Anything else is refused with why. Claude Code is given the files' paths instead: it reads them itself.
+
+A cloud service takes pictures up to limits of its own (`Takes`, `takes`) and refuses the whole request past them:
+a picture over them is refused when it is sent (`blocks`), and a request holds only what the service takes
+(`within`) - the chat's pictures go with every request of it.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ import ntpath
 import os
 import re
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -42,6 +47,27 @@ PICTURES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg")
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
+@dataclass(frozen=True)
+class Takes:
+    """What a cloud service takes of pictures, in bytes of their files (as sent, in base64, they are a third more):
+    one picture, and the pictures of one request together."""
+
+    picture: int
+    request: int
+
+
+# Past these a service refuses the whole request (the «Чаты» audit of 2026-12-14, Ч23). A service not named here
+# gets the least that is known of any: 5 MB a picture as it is sent - Claude on Amazon Bedrock, which a router may
+# answer with - and 20 MB a request, Gemini's with its inline data. The Claude API's own, by its documentation
+# (read 2026-12-14): 10 MB a picture as it is sent, 128 MB a request.
+OTHER_SERVICE = Takes(picture=3_750_000, request=14_000_000)
+SERVICES = {"anthropic": Takes(picture=7_500_000, request=90_000_000)}
+SIDE = 8000  # dots: no picture with a longer side (Claude's)
+MANY, MANY_SIDE = 20, 2000  # a request of more pictures than that holds each to a smaller side (Claude's: the
+# documentation said 2000 dots, then 3000, and that the service's error names «the current limit»)
+HEAD = 393_216  # bytes of a JPEG file read for its size: it stands after the camera's own records
+
+
 class AttachmentError(ValueError):
     """What is wrong with a file, in the user's words."""
 
@@ -50,6 +76,51 @@ def picture_type(data: bytes) -> str | None:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     return next((kind for magic, kind in PICTURES if data.startswith(magic)), None)
+
+
+def picture_side(data: bytes) -> int | None:
+    """A picture's longer side in dots, as the start of its file says it (the file is not drawn: the hub has
+    nothing to draw with); None when it does not say."""
+    width = height = 0
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR":
+        width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    elif data[:6] in (b"GIF87a", b"GIF89a"):
+        width, height = int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        kind = data[12:16]
+        if kind == b"VP8X":  # the canvas: each side less one, in three bytes
+            width, height = int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1
+        elif kind == b"VP8L" and data[20:21] == b"\x2f":  # lossless: fourteen bits a side, less one
+            bits = int.from_bytes(data[21:25], "little")
+            width, height = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        elif kind == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+            width = int.from_bytes(data[26:28], "little") & 0x3FFF
+            height = int.from_bytes(data[28:30], "little") & 0x3FFF
+    elif data.startswith(b"\xff\xd8"):
+        at = 2
+        while at + 9 <= len(data) and data[at] == 0xFF:
+            marker = data[at + 1]
+            if marker == 0xFF:  # a fill byte before a marker
+                at += 1
+            elif marker == 0xD8 or 0xD0 <= marker <= 0xD7 or marker == 0x01:  # markers with nothing after them
+                at += 2
+            elif 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):  # the frame's own record
+                height = int.from_bytes(data[at + 5 : at + 7], "big")
+                width = int.from_bytes(data[at + 7 : at + 9], "big")
+                break
+            elif marker == 0xDA:  # the picture's data begins: no size was said before it
+                break
+            else:
+                at += 2 + int.from_bytes(data[at + 2 : at + 4], "big")
+    return max(width, height) or None
+
+
+def takes(model: dict[str, Any]) -> Takes | None:
+    """What `model`'s service takes of pictures; None for a model with no such limits - a local one, whose server
+    reads any picture, and Claude Code, which reads the files itself."""
+    if model.get("locality") != "cloud" or model.get("provider") == "claude-code":
+        return None
+    return SERVICES.get(str(model.get("provider")), OTHER_SERVICE)
 
 
 def keep(folder: Path, data: bytes) -> str:
@@ -151,9 +222,10 @@ def _controls(text: str) -> int:
     return sum(1 for ch in text[:8192] if ord(ch) < 32 and ch not in "\r\n\t\f")
 
 
-def blocks(folder: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = None) -> list[dict[str, Any]]:
     """The message's blocks for the files sent with it ({name, data (base64)}): pictures by reference, text read
-    out. Raises AttachmentError with what is wrong, before anything is kept."""
+    out. Raises AttachmentError with what is wrong, before anything is kept. `service`: what the model's cloud
+    service takes of pictures - one it would refuse is refused here, in words that say what to do."""
     if len(items) > MAX_FILES:
         raise AttachmentError(tr("не больше {count} файлов в одном сообщении", count=MAX_FILES))
     decoded = []
@@ -173,6 +245,20 @@ def blocks(folder: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         decoded.append((name, data))
     if total > MAX_TOTAL:
         raise AttachmentError(tr("вместе файлы больше {size} МБ", size=MAX_TOTAL // (1024 * 1024)))
+    if service is not None:
+        pictures = [(name, data) for name, data in decoded if picture_type(data)]
+        for name, data in pictures:
+            if len(data) > service.picture:
+                raise AttachmentError(tr("«{name}»: картинка слишком большая для облачной модели — уменьшите её до "
+                                         "{size} МБ или отправьте локальной модели", name=name,
+                                         size=service.picture // 1_000_000))  # fmt: skip
+            if (picture_side(data) or 0) > SIDE:
+                raise AttachmentError(tr("«{name}»: сторона картинки длиннее {side} точек — облачная модель такую не "
+                                         "примет, уменьшите её", name=name, side=SIDE))  # fmt: skip
+        if sum(len(data) for _name, data in pictures) > service.request:
+            raise AttachmentError(tr("картинки этого сообщения вместе больше {size} МБ — облачная модель столько не "
+                                     "примет: отправьте их по частям или уменьшите",
+                                     size=service.request // 1_000_000))  # fmt: skip
     out = []
     for name, data in decoded:
         kind = picture_type(data)
@@ -227,3 +313,65 @@ def images(folder: Path | None, content: list[dict[str, Any]]) -> list[dict[str,
 
 def has_images(content: list[dict[str, Any]]) -> bool:
     return any(b.get("type") == "image" for b in content)
+
+
+LARGE = ("(not shown to you - {count} of the {of} pictures sent with this message: too large for this model's "
+         "service; the user can send a smaller copy)")  # fmt: skip
+EARLIER = ("(not shown to you any more - {count} of the {of} pictures sent with this message: they are from earlier "
+           "in the chat, and a request holds only its latest pictures)")  # fmt: skip
+
+
+def within(service: Takes | None, prompt: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`prompt` with the pictures `service` takes: none larger than it takes one, none with a side over SIDE, and
+    of the others the chat's latest - as many as a request holds together, and no more than MANY once one of them
+    is wider than MANY_SIDE. Nothing is left out while the service takes them all: a request that changes loses the
+    service's cache of it. A word to the model stands where pictures are left out. An entry that loses a picture is
+    copied, not changed."""
+    if service is None:
+        return prompt
+    every = [picture for entry in prompt for picture in entry.get("images") or ()]
+    facts = {id(picture): _facts(picture) for picture in every}  # the bytes of its file, its longer side
+    large = {key for key, (size, side) in facts.items() if size > service.picture or side > SIDE}
+    latest, room = [], service.request
+    for picture in reversed(every):  # from the chat's end: once one does not fit, nothing before it goes either
+        if id(picture) in large:
+            continue
+        size = facts[id(picture)][0]
+        if size > room:
+            break
+        room -= size
+        latest.append(picture)
+    if len(latest) > MANY and any(facts[id(picture)][1] > MANY_SIDE for picture in latest):
+        latest = latest[:MANY]
+    if len(latest) == len(every):
+        return prompt
+    shown = {id(picture) for picture in latest}
+    out = []
+    for entry in prompt:
+        pictures = entry.get("images") or []
+        kept = [p for p in pictures if id(p) in shown]
+        if len(kept) < len(pictures):
+            too_large = sum(id(p) in large for p in pictures)
+            notes = [LARGE.format(count=too_large, of=len(pictures)) if too_large else "",
+                     EARLIER.format(count=len(pictures) - len(kept) - too_large, of=len(pictures))
+                     if len(pictures) - len(kept) > too_large else ""]  # fmt: skip
+            entry = {k: v for k, v in entry.items() if k != "images"}
+            entry["content"] = "\n\n".join(filter(None, [entry.get("content") or "", *notes]))
+            if kept:
+                entry["images"] = kept
+        out.append(entry)
+    return out
+
+
+def _facts(picture: dict[str, str]) -> tuple[int, int]:
+    """Of a request's picture ({media_type, data (base64)}): the bytes of its file and its longer side in dots - 0
+    when the file's start does not say it."""
+    data = picture["data"]
+    size = len(data) * 3 // 4 - data[-2:].count("=")
+    try:
+        head = base64.b64decode(data[:64])
+        if head.startswith(b"\xff\xd8"):  # a JPEG says its size after the camera's own records
+            head = base64.b64decode(data[: HEAD // 3 * 4])
+    except binascii.Error, ValueError:
+        return size, 0
+    return size, picture_side(head) or 0

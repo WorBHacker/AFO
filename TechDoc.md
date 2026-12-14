@@ -64,7 +64,7 @@
 - `hub/api_reference.py` — справка по API из кода, по запросу: `python -m hub.api_reference`
 - `hub/appcontainer.py` — скрипты агента в Windows AppContainer
 - `hub/approvals.py` — очередь разрешений
-- `hub/attachments.py` — файлы и картинки, отправленные с сообщением
+- `hub/attachments.py` — файлы и картинки, отправленные с сообщением; что из картинок берёт облачный сервис
 - `hub/audioset_ru.json` — названия звуков AudioSet по-русски: что услышал «слушатель», когда модель-режиссёр
   звук не назвала (63.2е)
 - `hub/audio_cpp.py` — audio.cpp, движок добавленного звука фильма: сборка (на Mac — Metal, tar.gz), модели, один
