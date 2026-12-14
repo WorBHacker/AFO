@@ -2326,7 +2326,8 @@ def test_a_streamed_answer(app):
     on(event("chat.done", message_id=3, usage=usage, stats={"tok_s": 99.0}, cost_usd=0.0, cancelled=False))
     assert app.messages.find("live") == -1 and app.messages.find("m3") == 2
     assert app.messages.rows[2]["footer"] == "99.0 т/с · 2 ток."
-    assert app.currentMeta == "3 сообщения · Coder · $0.0003"  # the subtitle follows the conversation
+    # the subtitle follows the conversation: one question and what answered it, however many steps that took (Ч61)
+    assert app.currentMeta == "2 сообщения · Coder · $0.0003"
     assert not app.busyNow
     assert app.sessionText == "Сессия: 42 ток. · $0"
 
@@ -2488,7 +2489,11 @@ def test_a_chat_read_while_its_answer_ended_is_read_again(app):
     ends_while_read(4)  # the open chat is read anew (a click on it, a reconnect) as its next answer ends
 
     # the list of chats, read as the answer ended, said the chat was answering: the chat's own read says it is free
-    app._set_conversations({"conversations": app.conversations, "busy": ["c1"]})
+    listed = {"conversations": app.conversations, "busy": ["c1"]}
+    app._set_conversations(listed)
+    assert not app.busyNow  # the window has seen this answer end (Ч58)
+    app._over.clear()  # an end it has not seen - the link was down -: the list is believed till the chat is read
+    app._set_conversations(listed)
     assert app.busyNow
     app.openChat("c1")
     wait_until(lambda: not app.bg.busy)
@@ -6479,7 +6484,7 @@ def test_chat_projects_and_tool_calls(app):
     # a chat with tool calls: they show under the answer that made them, results joined
     app.openChat("ct")
     wait_until(lambda: len(app.messages.rows) == 3)
-    assert app.chatProjects[0]["id"] == "p1" and app.currentMeta.startswith("3 сообщения")
+    assert app.chatProjects[0]["id"] == "p1" and app.currentMeta.startswith("2 сообщения")  # its steps - one answer
     tools = app.messages.rows[1]["tools"]
     assert [t["state"] for t in tools] == ["ok", "error"]
     app.toggleTool(1, 0)
