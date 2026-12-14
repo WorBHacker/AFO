@@ -5063,6 +5063,103 @@ def test_enter_in_the_rename_dialog_does_not_save_an_empty_title(qapp):
         quick.close()
 
 
+def test_the_questions_and_the_menus_take_the_keyboard(qapp):
+    """Ч45 (the «Чаты» audit of 2026-12-14): the window's questions, its menus, «Параметры» and the panels on the right
+    did not take the keyboard - it stayed in the input under them: Esc did not close them, and Enter sent the
+    unfinished message. Now it is theirs while they stand, and the input's again after."""
+    from PySide6.QtCore import QEvent, QMetaObject, QObject
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client, window = quick.controller, FakeClient(), quick.window
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.modelId)
+        window.show()
+        window.requestActivate()
+        opened(app)
+        area = item_named(window.contentItem(), "composerInput")
+        area.forceActiveFocus()
+        area.setProperty("text", "черновик")
+        question = window.findChild(QObject, "confirmDialog")
+
+        def closed(popup) -> None:
+            wait_until(lambda: not popup.property("visible"))
+            wait_until(lambda: area.property("activeFocus"), message="the input did not get the keyboard back")
+
+        app.askDeleteChat("c1")
+        wait_until(lambda: question.property("opened"))
+        QTest.keyClick(window, Qt.Key.Key_Escape)  # the old code: nothing, the question stands
+        closed(question)
+        assert client.deleted == [] and not app.question
+        app.askDeleteChat("c1")
+        wait_until(lambda: question.property("visible"))
+        wait_until(lambda: question.property("opened"))
+        held = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "", True)
+        QApplication.sendEvent(window, held)  # held down since before the question: no answer to it
+        assert app.question and client.deleted == []
+        QTest.keyClick(window, Qt.Key.Key_Tab)  # to «Отмена»: Enter presses that one, and in this question alone
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        closed(question)
+        assert client.deleted == []
+        app.askDeleteChat("c0")
+        wait_until(lambda: question.property("opened"))
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        closed(question)
+        wait_until(lambda: client.deleted == ["c0"] and not app.bg.busy)
+        assert client.sent == [] and area.property("text") == "черновик"  # the old code: sent
+
+        params = window.findChild(QObject, "chatParamsPanel")
+        QMetaObject.invokeMethod(params, "open")
+        wait_until(lambda: params.property("opened"))
+        chip = window.findChild(QObject, "chatModeChip")
+        QMetaObject.invokeMethod(chip, "click")
+        menu = window.findChild(QObject, "chatModeMenu")
+        wait_until(lambda: menu.property("opened"))
+        rights = [i["id"] for i in app.chatModeItems]
+        assert app.contextSettings["mode"] == "ask" and menu.property("at_row") == rights.index("ask")
+        QTest.keyClick(window, Qt.Key.Key_Up)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        wait_until(lambda: not menu.property("visible"))
+        assert app.contextSettings["mode"] == rights[rights.index("ask") - 1]
+        wait_until(lambda: not app.bg.busy)
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        closed(params)
+        sheet = window.findChild(QObject, "contextSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        closed(sheet)
+        assert client.sent == [] and quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_whatever_esc_closes_takes_the_keyboard():
+    """Ч45 again, for those to come: a popup that Esc is to close does not hear it unless it takes the keyboard."""
+    from app.ui.main import QML_DIR
+
+    def depth(line: str) -> int:
+        return len(line) - len(line.lstrip()) if line.strip() else 999
+
+    deaf = []
+    for path in sorted(QML_DIR.glob("*.qml")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for n, line in enumerate(lines):
+            if not re.search(r"closePolicy: .*CloseOnEscape", line):
+                continue
+            at = depth(line)  # the popup's own lines: as deep as this one, from its opening to its end
+            start = next(k for k in range(n, -1, -1) if depth(lines[k]) < at)
+            end = next(k for k in range(n, len(lines)) if depth(lines[k]) < at)
+            if not any(x.strip().startswith("focus: true") for x in lines[start:end] if depth(x) == at):
+                deaf.append(f"{path.name}:{n + 1}")
+    assert deaf == []
+
+
 def test_f2_renames_a_chat_made_by_its_first_message(qapp):
     """The «Чаты» audit, step 19 (finding Ч20): a new chat becomes a chat with its first message, and the window took
     its number without a word to the QML (`currentId` is told by `currentChanged`, and that is the sign of another
@@ -16284,7 +16381,7 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
     «Стоп» as soon as the model answers: the answer was stopped by the first space of the next message. The same after
     a click on any other button of the input - a file's cross, a chip. The input's buttons take the keyboard from it
     by Tab alone now, and a message sent leaves the cursor in the input."""
-    from PySide6.QtCore import QMetaObject
+    from PySide6.QtCore import QMetaObject, QObject
     from PySide6.QtTest import QTest
 
     from app.ui.main import QuickApp
@@ -16325,9 +16422,12 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
 
         app.on_event(event("chat.done", cancelled=False, usage={}, cost_usd=0.0, message_id=None))
         wait_until(lambda: not app.busyNow)
-        chip = item_named(composer, "chatParams")  # a chip of the input: its panel opens, the input keeps the keys
-        click(window, chip)
-        assert area.property("activeFocus")
+        chip = item_named(composer, "chatParams")  # a chip of the input: its panel has the keys while it is open (Ч45),
+        click(window, chip)  # and the input - not the chip - has them again after
+        params = window.findChild(QObject, "chatParamsPanel")
+        wait_until(lambda: params.property("opened"))
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait_until(lambda: not params.property("visible") and area.property("activeFocus"))
         assert quick.warnings == []
     finally:
         quick.close()

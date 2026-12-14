@@ -1401,6 +1401,7 @@ Item {
         Popup {
             id: outlinePopup
             objectName: "outlinePopup"
+            focus: true  // (Ч45)
             parent: Overlay.overlay
             property real room: 520  // down to the window's bottom edge, set on opening
             width: 380
@@ -1619,6 +1620,7 @@ Item {
         Popup {
             id: compareSheet
             objectName: "compareSheet"
+            focus: true  // (Ч45)
             parent: Overlay.overlay
             anchors.centerIn: parent
             width: Math.min(900, (parent ? parent.width : 900) - 48)

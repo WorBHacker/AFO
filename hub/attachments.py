@@ -223,8 +223,8 @@ def decode_text(data: bytes) -> str | None:
     return data.decode(_old_encoding(data), errors="replace")
 
 
-OFTEN = frozenset("оеаинтсрвлОЕАИНТСРВЛ")  # two letters of three in Russian
-RUSSIAN = frozenset("абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")
+OFTEN = frozenset("оеаинтсрвлОЕАИНТСРВЛ")  # i18n: keep - two letters of three in Russian
+RUSSIAN = frozenset("абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")  # i18n: keep
 
 
 def _old_encoding(data: bytes) -> str:

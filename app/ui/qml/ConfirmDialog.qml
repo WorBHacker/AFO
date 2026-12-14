@@ -3,6 +3,9 @@ import QtQuick.Controls.Basic
 
 // A question the controller asks (App.question): a title, the text, cancel / confirm - and a third answer between
 // them when it has one («Не сохранять»: App.answerOther()). Answers go to App.answer().
+// The keyboard is the question's while it stands (Ч45 of the «Чаты» audit, 2026-12-14: it stayed in the input under
+// it - Esc did not close the question, Enter sent the unfinished message): Enter - the main answer, or the button Tab
+// was moved to; Esc - «Отмена».
 Popup {
     id: dialog
     objectName: "confirmDialog"
@@ -10,9 +13,21 @@ Popup {
     anchors.centerIn: parent
     width: 460
     modal: true
+    focus: true
     padding: 20
     closePolicy: Popup.CloseOnEscape
+    onAboutToShow: confirm.focus = true  // each question begins at its main answer, wherever Tab stood in the last one
     onClosed: if (App.question.title) App.answer(false)
+
+    // only once the question is there to be read, and never by a key held down since before it - the very Enter that
+    // sent the message asked about
+    function takeEnter(event) {
+        event.accepted = true
+        if (!dialog.opened || event.isAutoRepeat) return
+        if (cancel.activeFocus) App.answer(false)
+        else if (other.activeFocus) App.answerOther()
+        else App.answer(true)
+    }
 
     Overlay.modal: Rectangle { color: Theme.p.scrim }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
@@ -28,6 +43,8 @@ Popup {
     background: Frosted { popup: dialog }
 
     contentItem: Column {
+        Keys.onReturnPressed: (event) => dialog.takeEnter(event)
+        Keys.onEnterPressed: (event) => dialog.takeEnter(event)
         spacing: Theme.gap.xl2
         Text {
             width: dialog.availableWidth

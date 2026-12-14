@@ -7,6 +7,7 @@ import QtQuick.Controls.Basic
 CapsulePopup {  // under the capsule (Д3.5)
     id: list
     objectName: "activityList"
+    focus: true  // the keyboard is its own while it is open (Ч45)
 
     function go(action) { list.close(); Activity.run(action) }
 

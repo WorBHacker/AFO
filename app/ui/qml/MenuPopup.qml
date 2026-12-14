@@ -6,9 +6,29 @@ import QtQuick.Controls.Basic
 // On a Mac with Liquid Glass (Design.md, Д15.18) it is drawn in the menus' picture over the window's own
 // (mac_layer.py) and its ground is macOS's own glass - a plate under that picture - under the side panel's tint, the
 // slider's share of it showing through; a press beside it closes it and does no more, as a Mac's own menus do.
+// The keyboard is the menu's while it is open (Ч45): the arrows go over its rows, Enter takes the one they stand at,
+// Esc closes it. (On a Mac's glass the menus' picture takes no keyboard, mac_layer.py: there it is the mouse's.)
 Popup {
     id: menu
+    focus: true
     property var items: []
+    property int at_row: -1  // the row the arrows stand at
+    function step(by) {
+        const all = menu.items || []
+        for (let i = at_row < 0 && by < 0 ? all.length - 1 : at_row + by; i >= 0 && i < all.length; i += by) {
+            if (!all[i].section && all[i].enabled !== false) {
+                at_row = i
+                rows.positionViewAtIndex(i, ListView.Contain)
+                return
+            }
+        }
+    }
+    function take(index) {
+        const one = (menu.items || [])[index]
+        if (!one || one.section || one.enabled === false) return
+        menu.chosen(one.id)
+        menu.close()
+    }
     property Item anchor
     property point at: Qt.point(-1, -1)  // open at a point (a right click) instead of above `anchor`
     property bool below: false  // under `anchor` rather than above it
@@ -54,6 +74,7 @@ Popup {
         return false
     }
     onAboutToShow: {
+        at_row = (menu.items || []).findIndex(one => one && one.selected)
         overPopup = !onGlass && at.x < 0 && inPopup(anchor)
         place()
         if (onGlass)
@@ -111,6 +132,15 @@ Popup {
     contentItem: ListView {
         id: rows
         objectName: "menuList"
+        focus: true
+        Keys.onPressed: (event) => {
+            if (event.key === Qt.Key_Down) menu.step(1)
+            else if (event.key === Qt.Key_Up) menu.step(-1)
+            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                if (!event.isAutoRepeat) menu.take(menu.at_row)
+            } else return
+            event.accepted = true
+        }
         model: menu.visible ? menu.items : []
         implicitHeight: Math.min(contentHeight, (menu.parent ? menu.parent.height : 800) - 16 - menu.topPadding
                                                 - menu.bottomPadding)
@@ -121,9 +151,13 @@ Popup {
         ScrollBar.vertical: ThinScrollBar {}
         delegate: Loader {
             required property var modelData
+            required property int index
             width: menu.availableWidth
             sourceComponent: modelData.section ? sectionRow : itemRow
-            onLoaded: item.info = modelData
+            onLoaded: {
+                item.info = modelData
+                if (!modelData.section) item.place = index
+            }
         }
         onCountChanged: if (count > 0) Qt.callLater(menu.showSelected)
     }
@@ -161,14 +195,18 @@ Popup {
             id: entry
             objectName: "menuItem_" + (info.id || "")
             property var info: ({})
+            property int place: -1
+            readonly property bool pointed: place >= 0 && place === menu.at_row
             height: info.note ? (menu.wrapNotes ? body.implicitHeight + 16 : 46) : 36
             hoverEnabled: true
             enabled: info.enabled !== false
             opacity: enabled ? 1 : 0.5
-            onClicked: { menu.chosen(info.id); menu.close() }
+            onClicked: menu.take(place)
             background: Rectangle {
                 radius: Theme.radius.md
-                color: entry.info.selected ? Theme.p.item_selected : (entry.hovered ? Theme.p.item_hover : "transparent")
+                color: entry.info.selected ? Theme.p.item_selected
+                       : (entry.hovered || entry.pointed ? Theme.p.item_hover : "transparent")
+                border.color: entry.pointed ? Theme.p.hairline_strong : "transparent"
             }
             contentItem: Item {
                 Icon {

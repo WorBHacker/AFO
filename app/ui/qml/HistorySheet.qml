@@ -7,6 +7,7 @@ import QtQuick.Controls.Basic
 Popup {
     id: sheet
     objectName: "historySheet"
+    focus: true  // the keyboard is its own while it is open (Ч45)
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(Theme.window.wide, (parent ? parent.width : 1000) - 48)  // the wide window (Д3.4)

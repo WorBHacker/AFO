@@ -67,7 +67,8 @@ AbstractButton {
                                        : button.hovered || button.down ? upper : Theme.p.glass_button_low
         fill: glass ? upper : "transparent"
         low: glass ? lower : "transparent"
-        edge: button.primary || button.kind === "quiet" ? "transparent"
+        edge: button.visualFocus ? (button.primary ? Theme.p.text : Theme.p.accent)  // where Tab stands (Ч45)
+              : button.primary || button.kind === "quiet" ? "transparent"
               : button.kind === "danger" ? Theme.p.error_line : Theme.p.hairline_strong
         light: button.kind === "danger" ? Theme.p.error : "#ffffff"
         lit: button.hovered

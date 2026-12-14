@@ -11,6 +11,7 @@ import QtQuick.Controls.Basic
 // width is the panel's and the margin.
 Drawer {
     id: sheet
+    focus: true  // the keyboard is its own while it is open (Ч45)
     property string title
     property string iconName
     property var backTo: null

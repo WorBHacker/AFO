@@ -10,6 +10,7 @@ import QtQuick.Controls.Basic
 // `pressed()` on its press and `toggle()` on its click.
 Popup {
     id: panel
+    focus: true  // the keyboard is its own while it is open (Ч45)
     property Item card: null
     default property alias rows: column.data
     property real room: 600

@@ -96,6 +96,7 @@ Item {
     Popup {
         id: limits
         objectName: "agentLimitsPanel"
+        focus: true  // (Ч45)
         // above the card, no taller than the room up to the window's top: a low window scrolls its content
         // (2026-11-05: in a window 600 high it went 236 px past the top)
         property real room: 600

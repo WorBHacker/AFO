@@ -8,6 +8,7 @@ import QtQuick.Controls.Basic
 CapsulePopup {
     id: popup
     objectName: "approvalsList"
+    focus: true  // the keyboard is its own while it is open (Ч45)
     padding: 8
     height: Math.min(implicitHeight, (parent ? parent.height : 800) - y - 40)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
