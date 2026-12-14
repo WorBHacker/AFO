@@ -1705,8 +1705,13 @@ class Director:
             return named if named in here else ""
         if (kept := took(found, part)) in here:
             return kept
-        return next((m["id"] for m in film_models.sounds(part, here, self._text(found), found["voice_tone"],
-                                                     found["voice_language"])), "")
+        return next(
+            (
+                m["id"]
+                for m in film_models.sounds(part, here, self._text(found), found["voice_tone"], found["voice_language"])
+            ),
+            "",
+        )
 
     @staticmethod
     def _text(found: dict[str, Any]) -> str:

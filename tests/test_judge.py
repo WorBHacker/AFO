@@ -246,7 +246,8 @@ class SeeingCloud:
                                                    else json.dumps(cloud.count)}}]}  # fmt: skip
                     used = {"choices": [], "usage": {"prompt_tokens": 300, "completion_tokens": 20}}
                     self.wfile.write(
-                        f"data: {json.dumps(said)}\n\ndata: {json.dumps(used)}\n\ndata: [DONE]\n\n".encode())
+                        f"data: {json.dumps(said)}\n\ndata: {json.dumps(used)}\n\ndata: [DONE]\n\n".encode()
+                    )
                     return
                 if not cloud.answers or cloud.answers[0] is None:
                     if cloud.answers:

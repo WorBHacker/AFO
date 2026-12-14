@@ -137,7 +137,7 @@ def _windows_speller(language, rules):
     """Windows' own speller of numbers (ICU): it knows nothing of the tables here. None - this Windows has it not."""
     try:
         icu = ctypes.WinDLL("icu.dll")
-    except (AttributeError, OSError):
+    except AttributeError, OSError:
         return None
     icu.unum_open.restype = ctypes.c_void_p
     icu.unum_open.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int32, ctypes.c_char_p, ctypes.c_void_p,
