@@ -121,7 +121,7 @@ if sys.platform == "darwin":
     RENDER_ABSENT["integrated"] = N_("Metal на этом Mac не отвечает: рисует процессор")
 MODES = ("chats", "projects", "agent", "studio")  # «Студия» (48.7а): pictures and videos on a screen of their own
 DRAFTS_KEY = "chat/drafts"  # app.ini: what was typed in each chat and not sent - kept across switches and crashes
-NEW_CHAT = "new"  # the drafts' key of a chat not made yet
+NEW_CHAT = "new"  # the drafts' key of a chat not made yet; a project's session not made yet: "new:<project>" (Ч46)
 # the events that change what a chat's history says - its rows, whether it answers: a history read before one of them
 # reached the window is older than what the window shows (Ч3)
 CHAT_TURNS = ("chat.run_started", "chat.message", "chat.done", "chat.error")
@@ -338,9 +338,9 @@ class Controller(QObject):
         self._drafts = _read_drafts(settings)  # chat id (NEW_CHAT for one not made yet) -> its unsent text
         self._drafts_timer = self._timer(DRAFT_SAVE_MS, self._save_drafts, single=True)
         # (Ч11) the chats a message is on its way to the hub from, by the drafts' keys - NEW_CHAT: the chat is being
-        # made, for its first message or for `ensure_chat`; and those who wait for that chat: (done, failed)
+        # made, for its first message or for `ensure_chat`; and those who wait for that chat: (done, failed), by its key
         self._sending: set[str] = set()
-        self._chat_waiters: list[tuple[Callable[[str], None], Callable[[Exception], None]]] = []
+        self._chat_waiters: dict[str, list[tuple[Callable[[str], None], Callable[[Exception], None]]]] = {}
         self._chosen = 0  # (step О3 е) the models chosen so far: one chosen while a chat is read stays
         # (step О2 а) the chats' turns ended so far, and each chat's last end by that count: a message whose turn ended
         # before the hub's answer to its POST came does not make the chat busy again
@@ -600,10 +600,7 @@ class Controller(QObject):
         pid = self.projects.currentId
         if not pid:
             return
-        self.newChat()
-        self._set_chat_projects([pid], push=False)
-        self._new_home, self._project_chat = pid, True
-        self.projectChatChanged.emit()
+        self._new_chat(pid)
 
     @Slot(str)
     def openProjectChat(self, conversation_id: str) -> None:
@@ -715,7 +712,7 @@ class Controller(QObject):
     def sendingNow(self) -> bool:
         """(Ч11) A message of the open chat is on its way to the hub - for a new chat, the chat is being made: the
         next message waits in the input till the hub has answered."""
-        return (self.current or NEW_CHAT) in self._sending
+        return self._here() in self._sending
 
     @Property(str, notify=hubChanged)
     def hubState(self) -> str:
@@ -1647,11 +1644,22 @@ class Controller(QObject):
 
     @Slot()
     def newChat(self) -> None:
-        # an ordinary chat, and no session of a project: newProjectChat sets both after this. A new chat that stayed
-        # «a session» with no project stood in «Проекты» as an empty «Новый сеанс» that was nobody's (Ч25)
-        self._new_home, self._project_chat = "", False
-        if self.current is not None:
+        self._new_chat("")
+
+    def _here(self) -> str:
+        """The open chat's key, of its draft and its files: its id, or that of the new one - the ordinary one's, or the
+        project's whose session it is to be (Ч46: they shared one, and what was typed in one stood in the other)."""
+        return self.current or self._new_key()
+
+    def _new_key(self) -> str:
+        return f"{NEW_CHAT}:{self._new_home}" if self._new_home else NEW_CHAT
+
+    def _new_chat(self, home: str) -> None:
+        """A chat not made yet: an ordinary one (`home` ""), or a project's session. A new chat that stayed «a session»
+        with no project stood in «Проекты» as an empty «Новый сеанс» that was nobody's (Ч25)."""
+        if self.current is not None or self._new_home != home:
             self._hold_files()  # (Ч24) the chat's files stay with it; a new chat's own come back below
+        self._new_home, self._project_chat = home, bool(home)
         self.current = self._shown = None
         self._new_chosen = self._chosen
         self._settle_model()  # the model the user chose for new chats (D39), else the one they chose last (Ч40)
@@ -1659,7 +1667,7 @@ class Controller(QObject):
         self._count, self._spent, self._last_author = 0, 0.0, ""
         self.messages.reset([])
         self._think_timer.stop()
-        self._set_chat_projects([], push=False)
+        self._set_chat_projects([home] if home else [], push=False)
         self._set_context([], None)
         self._set_fill(None)
         self._set_chat_question(None)
@@ -1667,6 +1675,7 @@ class Controller(QObject):
         self.currentChanged.emit()
         self.headerChanged.emit()
         self.busyChanged.emit()
+        self.projectChatChanged.emit()
 
     @Slot(str)
     def newChatAbout(self, project_id: str) -> None:
@@ -1823,9 +1832,13 @@ class Controller(QObject):
                 self.projects.openProject(home)
             self._project_chat = True
             self.setMode("projects")
-        elif self._mode == "projects":  # an ordinary chat opened from «Проекты» (a card, the palette): «Чаты»
-            self._project_chat = False
+        elif self._mode != "chats":  # an ordinary chat opened from «Проекты» (a card, the palette) - or from «Агент»,
+            self._project_chat = False  # from «Студия» (Ч47: it opened behind them, unseen): «Чаты»
             self.setMode("chats")
+        self._show_chat(conversation_id)
+
+    def _show_chat(self, conversation_id: str) -> None:
+        """The chat in the chats' view; the window stays in the mode it is in."""
         if conversation_id != self.current:
             self._hold_files()  # (Ч24) the files chosen in the chat that is left are that chat's
             self.current, self._shown = conversation_id, None
@@ -1992,18 +2005,21 @@ class Controller(QObject):
     @Slot(str)
     def keepDraft(self, text: str) -> None:
         """The composer's text, on every change: the open chat's draft, in app.ini a moment after the last key."""
-        self._set_draft(self.current or NEW_CHAT, text)
+        self._set_draft(self._here(), text)
 
-    def keep_new_draft(self, text: str) -> None:
-        """The input's text for the next new chat (the editor's «Спросить в чате», 14.7)."""
-        self._set_draft(NEW_CHAT, text)
+    def add_to_new_session(self, project_id: str, text: str) -> None:
+        """Text for the input of the project's next new session (the editor's «Спросить в чате», 14.7) - after what is
+        typed there and not sent yet (Ч46: that was lost)."""
+        key = f"{NEW_CHAT}:{project_id}"
+        typed = self._drafts.get(key, "").rstrip()
+        self._set_draft(key, f"{typed}\n\n{text}" if typed else text)
 
     @Slot(str, result=str)
     def draftFor(self, conversation_id: str) -> str:
-        return self._drafts.get(conversation_id or NEW_CHAT, "")
+        return self._drafts.get(conversation_id or self._new_key(), "")
 
     def restore_draft(self, key: str, text: str) -> None:
-        """(Ч11) A message that did not go out comes back to the chat it was written in (`key`: its id, NEW_CHAT),
+        """(Ч11) A message that did not go out comes back to the chat it was written in (`key`: see `_here`),
         before what was typed there since: into the input when that chat is the open one, else into its draft, for
         when it is opened."""
         if not text:
@@ -2011,7 +2027,7 @@ class Controller(QObject):
         typed = self._drafts.get(key, "")
         whole = f"{text}\n{typed}" if typed else text
         self._set_draft(key, whole)
-        if key == (self.current or NEW_CHAT):
+        if key == self._here():
             self.draftRestored.emit(whole)
 
     def _set_draft(self, key: str, text: str) -> None:
@@ -2234,7 +2250,7 @@ class Controller(QObject):
     def _give_files_back(self) -> None:
         """The open chat's own files, back in the composer: those of its message that did not go out (step О2 в) and
         those chosen for its next message before another chat was opened (Ч24) - before those chosen since."""
-        held = self._held_files.pop(self.current or NEW_CHAT, None)
+        held = self._held_files.pop(self._here(), None)
         if held:
             known = {f["path"] or f.get("link") for f in held}
             self._set_files([*held, *(f for f in self._files if (f["path"] or f.get("link")) not in known)])
@@ -2250,7 +2266,7 @@ class Controller(QObject):
         the hub fetches by its link goes on coming (`_link_fetched` finds it here)."""
         if not self._files:
             return
-        key = self.current or NEW_CHAT
+        key = self._here()
         for f in self._files:
             if f.get("state") == "reading":
                 self._reader.stop(f.get("key", ""))
@@ -2429,7 +2445,7 @@ class Controller(QObject):
         if self.busyNow:
             self.stop()
             return
-        here = self.current or NEW_CHAT
+        here = self._here()
         if self.sendingNow:  # (Ч11) the message before this one is still on its way: these words wait in the input
             if text.strip() and self._drafts.get(here, "") != text:  # not the input's own (it keeps them itself)
                 self.restore_draft(here, text)
@@ -2455,7 +2471,7 @@ class Controller(QObject):
         after the budget's question, to the chat already made for it (`target`), and is the new chat's all the same.
         `fresh`: that chat, made for this message - removed when the message does not go out this time either."""
         client = self.client
-        origin = origin or target or NEW_CHAT
+        origin = origin or target or self._here()
         ends = self._ends
         self._sending.add(origin)
         self.busyChanged.emit()
@@ -2514,18 +2530,14 @@ class Controller(QObject):
                 known = {f["path"] or f.get("link") for f in sending}
                 since = [f for f in self._held_files.get(origin, []) if (f["path"] or f.get("link")) not in known]
                 self._held_files[origin] = [*sending, *since]
-                if origin == (self.current or NEW_CHAT):
+                if origin == self._here():
                     self._give_files_back()
 
         def settled(conversation_id: str | None, error: Exception | None = None) -> None:
-            if origin == NEW_CHAT:
-                self._new_chat_settled(conversation_id, error)
-            else:
-                self._sending.discard(origin)
-                self.busyChanged.emit()
+            self._chat_settled(origin, conversation_id, error)
 
         def sent(conversation_id: str) -> None:
-            self._sent(conversation_id, ends)
+            self._sent(conversation_id, ends, origin)
             settled(conversation_id)
             for f in sending:  # (63.5) the hub keeps what went with the message: a fetched file's copy may go
                 self._unlink(f)
@@ -2555,28 +2567,29 @@ class Controller(QObject):
 
         self.bg.run(send, sent, failed)
 
-    def _sent(self, conversation_id: str, ends: int | None = None) -> None:
+    def _sent(self, conversation_id: str, ends: int | None, origin: str) -> None:
         """The hub took the message. `ends`: the chats' turns ended when it went out - the turn's own end may have
-        come over the events' link before this answer did (step О2 а): then the chat is not busy."""
+        come over the events' link before this answer did (step О2 а): then the chat is not busy. `origin`: the key of
+        the chat it was written in."""
         if ends is None or self._ended_at.get(conversation_id, 0) <= ends:
             self.busy.add(conversation_id)
         if conversation_id == self.current:
             self._chat_seen += 1  # a history read before the hub took the message says the chat is free
-        self._adopt(conversation_id)
+        self._adopt(conversation_id, origin)
         self.busyChanged.emit()
         self.chatsChanged.emit()
 
-    def _adopt(self, conversation_id: str) -> None:
-        if self.current is None:  # a new chat was made for this message (or goal)
-            self.current = conversation_id
+    def _adopt(self, conversation_id: str, origin: str) -> None:
+        if self.current is None and origin == self._here():  # a new chat was made for this message (or goal) - the one
+            self.current = conversation_id  # that is open, not a project's session opened since (Ч46)
             self.currentIdChanged.emit()  # F2, the context chip: all in QML that asks whether a chat is open
             # what was typed while it was being made (the sent text left the composer before): this chat's now
-            self._set_draft(conversation_id, self._drafts.pop(NEW_CHAT, ""))
+            self._set_draft(conversation_id, self._drafts.pop(origin, ""))
             if self._new_home and self._project_chat:  # a project's session: known as such before the list comes
                 self.conversations = [{"id": conversation_id, "kind": "chat", "title": "", "home_project":
                                        self._new_home}, *self.conversations]  # fmt: skip
             self.load_conversations()
-            self.openChat(conversation_id)
+            self._show_chat(conversation_id)  # the person may have gone to another mode since: they stay in it
 
     def ensure_chat(self, done, failed) -> None:
         """The open chat to `done` - made now, with the projects, rights and refusal choice picked for it, when it is
@@ -2584,10 +2597,11 @@ class Controller(QObject):
         if self.current:
             done(self.current)
             return
-        self._chat_waiters.append((done, failed))
-        if NEW_CHAT in self._sending:  # (Ч11) it is being made - for a message, or for who asked before: that chat
+        key = self._here()
+        self._chat_waiters.setdefault(key, []).append((done, failed))
+        if key in self._sending:  # (Ч11) it is being made - for a message, or for who asked before: that chat
             return
-        self._sending.add(NEW_CHAT)
+        self._sending.add(key)
         self.busyChanged.emit()
         client = self.client
         attach = list(self._chat_projects)
@@ -2603,19 +2617,18 @@ class Controller(QObject):
             return conversation_id
 
         def made(conversation_id: str) -> None:
-            self._adopt(conversation_id)
+            self._adopt(conversation_id, key)
             self.chatsChanged.emit()
-            self._new_chat_settled(conversation_id)
+            self._chat_settled(key, conversation_id)
 
-        self.call_or_fail(make, made, lambda error: self._new_chat_settled(None, error))
+        self.call_or_fail(make, made, lambda error: self._chat_settled(key, None, error))
 
-    def _new_chat_settled(self, conversation_id: str | None, error: Exception | None = None) -> None:
-        """(Ч11) The chat that the new chat's first message or `ensure_chat` had made is there, or was not made: the
-        new chat takes messages again, and those who waited for the chat hear of it."""
-        self._sending.discard(NEW_CHAT)
-        waiters, self._chat_waiters = self._chat_waiters, []
+    def _chat_settled(self, key: str, conversation_id: str | None, error: Exception | None = None) -> None:
+        """The chat takes messages again: its message went to the hub, or did not. (Ч11) Of a new chat (`key`) - the one
+        that its first message or `ensure_chat` had made is there, or was not made: those who waited for it hear."""
+        self._sending.discard(key)
         self.busyChanged.emit()
-        for done, failed in waiters:
+        for done, failed in self._chat_waiters.pop(key, []):
             if conversation_id:
                 done(conversation_id)
             else:
@@ -2639,7 +2652,7 @@ class Controller(QObject):
 
         def asked(_result: Any) -> None:
             self._sending.discard(conversation_id)
-            self._sent(conversation_id, ends)
+            self._sent(conversation_id, ends, conversation_id)
 
         def failed(error: Exception) -> None:
             self._sending.discard(conversation_id)

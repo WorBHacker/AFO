@@ -203,5 +203,5 @@ class Rewriter(QObject):
         quoted = self._quoted(key, start, end)
         if quoted is not None:
             self.close()
-            self.app.keep_new_draft(tr("Про код из {quoted}\n\n", quoted=quoted))
+            self.app.add_to_new_session(self.app.projects.currentId, tr("Про код из {quoted}\n\n", quoted=quoted))
             self.app.newProjectChat()

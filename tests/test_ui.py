@@ -3409,6 +3409,44 @@ def test_a_chat_with_no_project_has_its_instructions_too(qapp):
         quick.close()
 
 
+def test_a_chat_chosen_in_the_palette_comes_from_behind_the_agent_and_the_studio(app):
+    """Ч47 (the «Чаты» audit of 2026-12-14): a chat opened from «Проекты» brought «Чаты» with it, one opened from
+    «Агент» or «Студия» - by the palette - opened behind them, unseen. A chat that the window itself opens - the one
+    just made for a message - takes the person nowhere."""
+    for mode in ("agent", "studio", "projects"):
+        app.setMode(mode)
+        app.runCommand("chat:c1")
+        assert app.mode == "chats" and app.current == "c1"  # the old code: «Агент»
+        app.newChat()
+    app.send("привет")
+    app.setMode("studio")  # gone to the Studio while the hub takes the message
+    wait_until(lambda: app.current == "c2" and not app.bg.busy)
+    assert app.mode == "studio"
+
+
+def test_a_message_of_a_new_chat_does_not_take_the_session_opened_since(app):
+    """Ч46: a new chat and each «Новый сеанс» were one and the same to the window - by the key of their unsent text,
+    files and message on its way. The chat made for a message became the session opened meanwhile, with what was
+    typed there; now each of them has its own."""
+    import threading
+
+    client = app.client
+    client.own_ids, client.making = True, threading.Event()
+    wait_until(lambda: app.projects.items)
+    app.projects.openProject("p1")
+    app.send("первое")
+    wait_until(lambda: client.created == 1)
+    app.setMode("projects")
+    app.newProjectChat()
+    assert not app.sendingNow  # the session waits for no one
+    app.keepDraft("о проекте")
+    client.making.set()
+    wait_until(lambda: not app.bg.busy and client.sent)
+    assert app.current is None and app.draftFor("") == "о проекте"  # the old code: the session became that chat
+    app.setMode("chats")
+    assert app.draftFor("") == ""
+
+
 def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
     """The «Чаты» audit, step 17 (finding Ч11): the window had no «is being sent». In a new chat a second Enter before
     the hub answered the first (with files that is seconds) made a second chat; so did a goal's card asking for the
@@ -16428,6 +16466,8 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
         wait_until(lambda: params.property("opened"))
         QTest.keyClick(window, Qt.Key.Key_Escape)
         wait_until(lambda: not params.property("visible") and area.property("activeFocus"))
+        app.restore_draft("c1", "не ушло")  # words put into the input by the window: the cursor goes on after them
+        assert area.property("text") == "не ушло\na b" and area.property("cursorPosition") == len("не ушло\na b")
         assert quick.warnings == []
     finally:
         quick.close()

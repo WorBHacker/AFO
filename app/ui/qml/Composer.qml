@@ -67,14 +67,17 @@ Item {
     Connections {
         target: App
         // a message that did not go out: its words, and after them what was typed here since - the window joined them
-        function onDraftRestored(text) { area.text = text }
+        function onDraftRestored(text) { composer.put(text) }
         // each chat has its own draft: another chat opened, its text in the input
-        function onCurrentChanged() {
-            const kept = App.draftFor(App.currentId)
-            if (area.text !== kept) area.text = kept
-        }
+        function onCurrentChanged() { composer.put(App.draftFor(App.currentId)) }
     }
-    Component.onCompleted: area.text = App.draftFor(App.currentId)  // typed before the window closed or crashed
+    Component.onCompleted: put(App.draftFor(App.currentId))  // typed before the window closed or crashed
+    // a text that is not typed here: the cursor after it, where it goes on (it stood at the text's start: Ч46)
+    function put(text) {
+        if (area.text === text) return
+        area.text = text
+        area.cursorPosition = area.length
+    }
 
     // the model asks (its ask_user, Claude Code's question): the answers it offers, or one's own in the input
     Rectangle {
