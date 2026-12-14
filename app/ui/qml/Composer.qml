@@ -40,9 +40,9 @@ Item {
     }
     function submit() {
         const message = area.text
-        if (App.chatQuestion.id && message.trim() !== "") {  // the model asked: the input answers it
-            area.text = ""
-            App.answerChat(message)
+        if (App.chatQuestion.id && message.trim() !== "") {  // the model asked: the input answers it -
+            area.text = ""                                   // its words come back if the hub does not take them
+            App.send(message)
             return
         }
         if (Goal.steering && message.trim() !== "") {  // the goal works: a word to it, read at its next turn

@@ -873,14 +873,30 @@ class Controller(QObject):
 
     @Slot(str)
     def answerChat(self, text: str) -> None:
-        """The answer to the open chat's question: an option picked, or the user's own words from the input."""
-        cid, qid, text = self.current, self._chat_ask.get("id"), text.strip()
+        """The answer to the open chat's question by one of its buttons."""
+        self._answer_chat(text, typed=False)
+
+    def _answer_chat(self, text: str, *, typed: bool) -> None:
+        """The answer to the open chat's question: an option picked, or the person's own words from the input
+        (`typed`). The card goes at once. When the hub does not take the answer (the «Чаты» audit of 2026-12-14,
+        Ч27) nothing is lost: typed words come back to the input of their chat, and the card stands again - unless
+        the hub says the question waits no more, and then the words can go as a message."""
+        cid, asked, text = self.current, dict(self._chat_ask), text.strip()
+        qid = asked.get("id")
         if not (cid and qid and text):
             return
         self._set_chat_question(None)
+
+        def refused(error: Exception) -> None:
+            self.show_error(tr("Ответ не принят: {error}", error=error))
+            if typed:
+                self.restore_draft(cid, text)
+            if cid == self.current and not self._chat_ask.get("id"):  # no later question has come meanwhile
+                self._set_chat_question(asked)
+                self._load_chat_question(cid)  # the hub's word: it waits still, or it is over
+
         self._call(lambda: self.client.answer_question(cid, qid, text),
-                   lambda _r: self.flash(tr("Ответ передан модели")),
-                   lambda e: self.show_error(tr("Ответ не принят: {error}", error=e)))  # fmt: skip
+                   lambda _r: self.flash(tr("Ответ передан модели")), refused)  # fmt: skip
 
     def _load_chat_question(self, cid: str) -> None:
         def show(data: dict[str, Any]) -> None:
@@ -2306,7 +2322,7 @@ class Controller(QObject):
     @Slot(str)
     def send(self, text: str) -> None:
         if self._chat_ask.get("id") and text.strip():  # the model asked: these words are the answer
-            self.answerChat(text)
+            self._answer_chat(text, typed=True)
             return
         wish = GOAL_COMMAND.match(text.strip())
         if wish:  # «/цель …»: the goal's contract card, with these words (D44)

@@ -16059,6 +16059,75 @@ def test_what_draws_the_window_is_a_setting_of_the_look_and_another_way_opens_it
         quick.close()
 
 
+def test_an_answer_to_the_model_that_the_hub_did_not_take_is_not_lost(qapp):
+    """The «Чаты» audit of 2026-12-14, Ч27: the model asks, the person writes the answer in the input and sends it -
+    the input was emptied and the question's card taken away before the hub answered. When the hub did not take the
+    answer (too long, no link to the hub) the words were gone, and so was the card: nothing left to answer, the
+    model waiting. Now the words come back into the input and the card stands again; when the question itself is
+    over at the hub, only the words come back - they can go as a message. A button's answer that was not taken
+    brings the card back and puts nothing into the input."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        files = [{"label": "README.md"}, {"label": "notes.txt"}]
+        waiting = [{"id": "q7", "question": "Какой файл?", "options": files, "status": "pending"}]
+        client.chat_questions = lambda cid: {"questions": list(waiting)}
+        took = client.answer_question
+
+        def refusing(run_id, question_id, answer):
+            raise HubError("the hub did not take the answer")
+
+        client.answer_question = refusing
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("chats")
+        opened(app)
+        composer = item_named(quick.window.contentItem(), "composer")
+        area, card = item_named(composer, "composerInput"), quick.window.findChild(QObject, "chatQuestion")
+
+        def refused():
+            wait_until(lambda: app.flashText.startswith("Ответ не принят"))
+            wait_until(lambda: not app.bg.busy)
+            for _ in range(5):
+                QApplication.processEvents()
+
+        send(app, "run.question", {"run_id": "c1", "id": "q7", "question": "Какой файл?", "options": files})
+        area.setProperty("text", "тот, что в папке docs")
+        QMetaObject.invokeMethod(composer, "submit")
+        refused()
+        assert area.property("text") == "тот, что в папке docs"  # the old code: an empty input
+        assert app.chatQuestion.get("id") == "q7" and card.property("visible")  # the old code: no card to answer in
+        client.answer_question = took  # sent again: taken this time
+        QMetaObject.invokeMethod(composer, "submit")
+        wait_until(lambda: not app.bg.busy and ("answer", "c1", "q7", "тот, что в папке docs") in client.auto_calls)
+        assert area.property("text") == "" and app.chatQuestion == {} and app.flashText == "Ответ передан модели"
+
+        # the question is over at the hub - the answer was stopped meanwhile: no card, the words stay to be sent
+        waiting.clear()
+        client.answer_question = refusing
+        send(app, "run.question", {"run_id": "c1", "id": "q8", "question": "А дальше?", "options": []})
+        area.setProperty("text", "дальше тесты")
+        QMetaObject.invokeMethod(composer, "submit")
+        refused()
+        assert area.property("text") == "дальше тесты" and app.chatQuestion == {} and not card.property("visible")
+
+        # a button's answer: the card with its buttons is back, the input as it was
+        area.setProperty("text", "")
+        waiting.append({"id": "q9", "question": "Какой файл?", "options": files, "status": "pending"})
+        send(app, "run.question", {"run_id": "c1", "id": "q9", "question": "Какой файл?", "options": files})
+        app.flash("")
+        app.answerChat("README.md")
+        refused()
+        assert app.chatQuestion.get("id") == "q9" and card.property("visible") and area.property("text") == ""
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_models_question_in_a_chat_and_the_chats_rights_chip(qapp):
     """2026-10-28 (the user's word): a chat's model asks with answers to pick - the card over the input has them as
     buttons, the input answers it too; the chat's rights are a chip of the input, each explained; an agent's question
