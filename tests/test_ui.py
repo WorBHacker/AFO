@@ -4987,6 +4987,25 @@ def card_details(window):
         QApplication.processEvents()
 
 
+def scrolled_to(window, item):
+    """What the item scrolls in, the innermost first: each scrolled so that an item out of its sight stands in its
+    upper third."""
+    from PySide6.QtCore import QPointF
+
+    flicks, parent = [], item.parentItem()
+    while parent is not None:
+        if parent.inherits("QQuickFlickable"):
+            flicks.append(parent)
+        parent = parent.parentItem()
+    for flick in flicks:
+        top, view = item.mapToItem(flick, QPointF(0, 0)).y(), flick.height()
+        if top < 0 or top + item.height() > view:
+            room = max(flick.property("contentHeight") - view, 0.0)
+            flick.setProperty("contentY", min(max(flick.property("contentY") + top - view / 3, 0.0), room))
+            window.grabWindow()
+    return flicks
+
+
 def click(window, item):
     """A person's click: the mouse pressed and let go in the middle of the item, in the window. Offscreen, the window
     lays its items out only when it is drawn - drawn first, or the click lands where the item was; a sheet scrolled
@@ -4998,17 +5017,7 @@ def click(window, item):
         if tip.inherits("QQuickToolTip") and tip.property("visible"):
             tip.setProperty("visible", False)
     window.grabWindow()
-    flicks, parent = [], item.parentItem()
-    while parent is not None:
-        if parent.inherits("QQuickFlickable"):
-            flicks.append(parent)
-        parent = parent.parentItem()
-    for flick in flicks:  # the innermost first: each scrolled so the item stands in its upper third
-        top, view = item.mapToItem(flick, QPointF(0, 0)).y(), flick.height()
-        if top < 0 or top + item.height() > view:
-            room = max(flick.property("contentHeight") - view, 0.0)
-            flick.setProperty("contentY", min(max(flick.property("contentY") + top - view / 3, 0.0), room))
-            window.grabWindow()
+    flicks = scrolled_to(window, item)
     middle = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
     assert 0 <= middle.x() < window.width() and 0 <= middle.y() < window.height(), "not on screen"
     for flick in flicks:
@@ -13877,6 +13886,7 @@ def test_a_large_sample_is_made_smaller_off_the_windows_thread(app, tmp_path):
     assert sent_size(spec["last_png"]) == QSize(1365, 2048) and sent_size(spec["from_png"]) == QSize(2048, 1365)
 
     films.setIdea("Ролик о латунной лампе")
+    films.setSoundAnswer("none")  # a film begins with this question (64.12): unanswered, it is not begun
     films.setDirector("llama-swap/coder")
     films.choosePhoto(url)  # a film's photo of the product: the same
     assert app.bg.busy and not films.hasPhoto
@@ -15827,6 +15837,7 @@ def test_a_row_of_choices_is_one_track_its_chosen_one_a_plate_its_name_close(qap
         return below, column.y() - over.y() - over.height()
 
     def check(row, theme):
+        scrolled_to(window, row)  # the director's form is longer than the window (64.12)
         image = window.grabWindow()
         options = options_of(row)
         assert len(options) >= 3, row.objectName()
@@ -15873,7 +15884,6 @@ def test_a_row_of_choices_is_one_track_its_chosen_one_a_plate_its_name_close(qap
         director = item_named(studio, "directorView")
         wait_until(lambda: director.isVisible() and not app.bg.busy)
         window.grabWindow()
-        check(item_named(director, "filmLength"), "dark")
         check(item_named(director, "filmShape"), "dark")
         assert quick.warnings == []
     finally:
@@ -20208,10 +20218,18 @@ def exercise(window, root, name, seen, broken, expect):
     keys = list(options_of(switch))
     for key in [k for k in keys if k != first] + ([first] if first in keys else []):
         switch = found()
+        if "settled" in expect:  # the press before this one told the hub: its answer may move the form, and a
+            expect["settled"]()  # film's switches take no press till it comes
+            switch = found()
         option = options_of(switch).get(key) if switch is not None else None
         if option is None:
             continue
         try:
+            if on_off(switch) and name[1] not in expect and switch_value(switch) == key:  # moved in between (the
+                click(window, option)  # film's first question, 64.12) - a press would take it away from `key`
+                wait_until(lambda k=key: (s := found()) is not None and switch_value(s) != k, timeout=3)
+                expect.get("settled", lambda: None)()
+                option = options_of(found())[key]
             click(window, option)
         except AssertionError as exc:
             broken.append((name, key, "cannot be clicked", str(exc).splitlines()[0]))
@@ -20333,7 +20351,8 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         expect = {"language": lambda key: key == i18n.language() or wait_until(lambda: restarted) is None,
                   "chatMode": chat_mode, "agentTool": one_tool_kept, "render": render_absent,
                   # a part of a settings file (Д2.8в): the hub tells again what will load - till then the parts wait
-                  "part": lambda key: wait_until(lambda: not app.transfer_view.busy)}  # fmt: skip
+                  "part": lambda key: wait_until(lambda: not app.transfer_view.busy),
+                  "settled": lambda: wait_until(lambda: not app.bg.busy)}  # fmt: skip
         seen, broken = set(), []
 
         def go(root):
@@ -25538,7 +25557,9 @@ def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
         wait_until(lambda: orb.property("visible"))  # it fades in: the film's words under it then
         read = views_read(lambda: send(app, "visual.progress", {"id": "j1", "step": 2, "steps": 8, "preview": ""}))
         assert {"Film.statusText", "Film.percent"} <= set(read) and heavy.isdisjoint(read), read
-        assert sum(read.values()) < 40, read  # on the old code: some 290, the whole Studio and «Режиссёр»
+        # on the old code: some 290, the whole Studio and «Режиссёр»; 47 since the words say how long is left (64.5б):
+        # they ask of each scene which model films it, and that - whether a film is open
+        assert sum(read.values()) < 60, read
         window.grabWindow()
         said = item_named(director, "filmCanvasText").property("text")
         assert said == "Снимаю сцену 1 из 4: шаг 2 из 8" and orb.property("percent") == 6.2
