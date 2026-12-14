@@ -150,6 +150,20 @@ def test_catalog_is_the_priced_models_the_key_can_use():
     assert opus.capabilities["context"] == 1_000_000
 
 
+def test_the_newest_claude_is_offered_and_a_cache_read_costs_what_the_page_says():
+    """Ч39 (the «Чаты» audit of 2026-12-14): Claude Fable 5.2 was not in the table, so a key that had it was not
+    offered it; Sonnet 5.5's cache read stood at twice its price - a long chat reads most of its prompt from the cache,
+    and its cost, its budgets too, were counted high. The pricing page, read 2026-12-14."""
+    listed = [SimpleNamespace(id=ref, display_name=None, max_input_tokens=1_000_000, max_tokens=128_000)
+              for ref in ("claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5")]  # fmt: skip
+    models = {m.model_ref: m for m in asyncio.run(provider(FakeClient(models=listed)).list_models())}
+    assert models["claude-fable-5-2"].name == "Claude Fable 5.2"
+    assert models["claude-fable-5-2"].prices == {"input": 8.0, "output": 40.0, "cache_read": 0.20, "cache_write": 10.0}
+    long_chat = {"input_tokens": 1_000_000, "cached_input_tokens": 1_000_000, "output_tokens": 0}
+    assert cost_usd(long_chat, models["claude-sonnet-5-5"].prices) == 0.10
+    assert cost_usd(long_chat, models["claude-fable-5-1"].prices) == 0.25
+
+
 def test_rejected_key_is_a_clean_provider_error():
     client = FakeClient(list_error=http_error(anthropic.AuthenticationError, 401))
     with pytest.raises(ProviderError, match="key was rejected"):

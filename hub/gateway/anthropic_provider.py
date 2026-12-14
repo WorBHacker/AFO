@@ -34,19 +34,23 @@ from .base import Model, ProviderError, StreamEvent, long_tier, own_raw
 
 log = logging.getLogger("hub.gateway.anthropic")
 
-PRICES_ASOF = "2026-11-06"
-# USD per 1M tokens. Cache reads for Opus / Sonnet / Fable are the published ones; the rest follow the usual
-# multipliers (read 0.1x, write 1.25x of input for the 5-minute cache).
+PRICES_ASOF = "2026-12-14"
+# USD per 1M tokens, all four as the pricing page gives them (read 2026-12-14): a cache read is 0.025 of the input for
+# Fable, 0.05 for Opus and Sonnet, 0.1 for Haiku; a write to the 5-minute cache is 1.25 of it.
 _CATALOG: dict[str, tuple[str, dict[str, float]]] = {
     "claude-opus-5-5": ("Claude Opus 5.5", {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 5.0}),
     "claude-sonnet-5-5": (
         "Claude Sonnet 5.5",
-        {"input": 2.0, "output": 10.0, "cache_read": 0.20, "cache_write": 2.5},
+        {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.5},
     ),
     # two rate cards: a prompt over 100K tokens costs $0.50 / $2.50, the whole request (stage 20.1)
     "claude-haiku-5-5": (
         "Claude Haiku 5.5",
         long_tier({"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125}, 100_000, 5, 5),
+    ),
+    "claude-fable-5-2": (
+        "Claude Fable 5.2",
+        {"input": 8.0, "output": 40.0, "cache_read": 0.20, "cache_write": 10.0},
     ),
     "claude-fable-5-1": (
         "Claude Fable 5.1",
