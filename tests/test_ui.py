@@ -3210,6 +3210,57 @@ def test_files_of_a_message_that_did_not_go_out_go_back_to_its_own_chat(app, tmp
     assert [f["name"] for f in app.attachments] == ["отчёт.txt"]
 
 
+def test_files_chosen_for_a_message_stay_with_the_chat_they_were_chosen_in(app, tmp_path):
+    """The «Чаты» audit of 2026-12-14, Ч24: the window held one list of the files chosen for the next message,
+    whichever chat was open - a file attached in one chat went with the message of the chat opened after it: into
+    another conversation, to another model. The files are their chat's now, as its unsent text is: they wait for it
+    while another chat is open, come back when it is opened, and go with its message alone. A file the hub fetches by
+    its link goes on coming to the chat it was asked for in; a deleted chat's files are let go."""
+    paper, table = tmp_path / "отчёт.txt", tmp_path / "таблица.csv"
+    paper.write_bytes(b"x")
+    table.write_bytes(b"a,b")
+
+    def names():
+        return [f["name"] for f in app.attachments]
+
+    opened(app)
+    app.attachFiles([str(paper)])
+    app.openChat("c0")
+    wait_until(lambda: not app.bg.busy)
+    assert names() == []  # the old code: «отчёт.txt» in «Старый»'s composer
+    app.attachFiles([str(table)])
+    app.chooseModel("llama-swap/coder")
+    app.send("вопрос про таблицу")
+    wait_until(lambda: not app.bg.busy and app.client.sent)
+    assert app.client.sent[-1][:2] == ("c0", "вопрос про таблицу")
+    assert [f["name"] for f in app.client.files_sent] == ["таблица.csv"]  # the old code: the report went along
+    app.openChat("c1")
+    assert names() == ["отчёт.txt"]
+    wait_until(lambda: app.attachments[0]["phase"] == "ready")  # read again: its row does not stay «читается»
+
+    app.newChat()  # a chat not made yet keeps its files as it keeps its text
+    assert names() == []
+    app.attachFiles([str(table)])
+    app.attachLink("https://cloud.example/s/scan")
+    key = app._files[1]["key"]
+    wait_until(lambda: not app.bg.busy)
+    app.openChat("c1")
+    assert names() == ["отчёт.txt"]
+    scan = tmp_path / "скан.png"
+    scan.write_bytes(b"\x89PNG")
+    send(app, "fetch.changed", {"fetch": fetching(key, "done", name="скан.png", path=str(scan), got=4, picture=True)})
+    assert names() == ["отчёт.txt"]  # the fetched file is the new chat's, not the open one's
+    app.newChat()
+    assert names() == ["таблица.csv", "скан.png"]
+    assert [a["phase"] for a in app.attachments][1] == "ready" and app.attachments[1]["picture"]
+
+    app.openChat("c1")
+    app.askDeleteChat("c1")
+    app.answer(True)
+    wait_until(lambda: app.client.deleted == ["c1"] and app.current is None)
+    assert names() == ["таблица.csv", "скан.png"] and "c1" not in app._held_files  # the deleted chat's file is gone
+
+
 def test_blocks_opened_by_hand_stay_open_when_the_chat_is_read_anew(app):
     """«План исправлений мелочей», step О3 г: the open chat read anew (the link back, a click on it in the list) put
     each row's thinking and tool calls back as the history makes them - closed: what the reader had opened shut."""

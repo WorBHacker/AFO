@@ -1572,6 +1572,8 @@ class Controller(QObject):
         self._new_home = ""  # an ordinary chat (newProjectChat sets its project after this)
         if self.role_model("chat"):  # the model the user chose for new chats (D39)
             self.chooseModel(self.role_model("chat"))
+        if self.current is not None:
+            self._hold_files()  # (Ч24) the chat's files stay with it; a new chat's own come back below
         self.current = self._shown = None
         self._title, self._meta = tr("Новый чат"), ""
         self._count, self._spent, self._last_author = 0, 0.0, ""
@@ -1734,6 +1736,7 @@ class Controller(QObject):
             self._project_chat = False
             self.setMode("chats")
         if conversation_id != self.current:
+            self._hold_files()  # (Ч24) the files chosen in the chat that is left are that chat's
             self.current, self._shown = conversation_id, None
             self.messages.reset([])
             self._set_fill(None)  # the other chat's figure until this one's comes
@@ -1880,6 +1883,7 @@ class Controller(QObject):
                 if self.current == cid:
                     self.newChat()
                 self._set_draft(cid, "")
+                self._drop_files_of(cid)
                 self.load_conversations()
 
             self._call(lambda: self.client.delete_conversation(cid), done)
@@ -2129,15 +2133,35 @@ class Controller(QObject):
         return [f for f in self._files if f.get("state", "ready") in ("ready", "reading")]
 
     def _give_files_back(self) -> None:
-        """(step О2 в) The files of the open chat's message that did not go out, before those chosen since."""
+        """The open chat's own files, back in the composer: those of its message that did not go out (step О2 в) and
+        those chosen for its next message before another chat was opened (Ч24) - before those chosen since."""
         held = self._held_files.pop(self.current or NEW_CHAT, None)
         if held:
-            paths = {f["path"] for f in held}
-            self._set_files([*held, *(f for f in self._files if f["path"] not in paths)])
-            for f in held:  # one still being read when the message went: read on
+            known = {f["path"] or f.get("link") for f in held}
+            self._set_files([*held, *(f for f in self._files if (f["path"] or f.get("link")) not in known)])
+            for f in held:  # one still being read when the message went, or when the chat was left: read on
                 if f.get("state") == "reading":
                     f.update(got=0, began=time.monotonic())
                     self._reader.start(f["key"], f["path"])
+
+    def _hold_files(self) -> None:
+        """(the «Чаты» audit of 2026-12-14, Ч24) The open chat is left: the files chosen for its next message stay
+        with it - there was one list of them for the window, and they went with the message of whichever chat was
+        open - and come back when it is opened again (`_give_files_back`). One being read is read again then; one
+        the hub fetches by its link goes on coming (`_link_fetched` finds it here)."""
+        if not self._files:
+            return
+        key = self.current or NEW_CHAT
+        for f in self._files:
+            if f.get("state") == "reading":
+                self._reader.stop(f.get("key", ""))
+        self._held_files[key] = [*self._held_files.get(key, []), *self._files]
+        self._set_files([])
+
+    def _drop_files_of(self, conversation_id: str) -> None:
+        """A chat is deleted: the files that waited for it wait for nothing (the hub lets go of those it fetched)."""
+        for f in self._held_files.pop(conversation_id, []):
+            self._unlink(f)
 
     @Slot(list)
     def attachFiles(self, urls: list) -> None:
@@ -2181,22 +2205,25 @@ class Controller(QObject):
         self.links.start(entry["key"], link, "file", self._link_fetched)
 
     def _link_fetched(self, fetch: dict[str, Any]) -> None:
-        """The hub's word of a file it fetches by its link: how far, that it has come (where it lies), or why not."""
-        for index, f in enumerate(self._files):
-            if f.get("key") != fetch.get("id") or f.get("state") != "loading":
-                continue
-            if fetch.get("state") == "done":
-                picture = bool(fetch.get("picture")) or Path(fetch["path"]).suffix.lower() in PICTURE_SUFFIXES
-                f = {**f, "path": fetch["path"], "name": fetch["name"], "size": fetch["got"], "got": fetch["got"],
-                     "picture": picture, "state": "ready"}  # fmt: skip
-            elif fetch.get("state") == "failed":
-                f = {**f, "state": "failed", "why": fetch.get("error", "")}
-            else:
-                f = {**f, "name": fetch.get("name") or f["name"], "got": fetch.get("got", 0),
-                     "size": fetch.get("total", 0)}  # fmt: skip
-            self._files[index] = f
-            self.attachmentsChanged.emit()
-            return
+        """The hub's word of a file it fetches by its link: how far, that it has come (where it lies), or why not.
+        The file may be one of a chat that is not open now (Ч24): it comes to that chat all the same."""
+        for files in (self._files, *self._held_files.values()):
+            for index, f in enumerate(files):
+                if f.get("key") != fetch.get("id") or f.get("state") != "loading":
+                    continue
+                if fetch.get("state") == "done":
+                    picture = bool(fetch.get("picture")) or Path(fetch["path"]).suffix.lower() in PICTURE_SUFFIXES
+                    f = {**f, "path": fetch["path"], "name": fetch["name"], "size": fetch["got"], "got": fetch["got"],
+                         "picture": picture, "state": "ready"}  # fmt: skip
+                elif fetch.get("state") == "failed":
+                    f = {**f, "state": "failed", "why": fetch.get("error", "")}
+                else:
+                    f = {**f, "name": fetch.get("name") or f["name"], "got": fetch.get("got", 0),
+                         "size": fetch.get("total", 0)}  # fmt: skip
+                files[index] = f
+                if files is self._files:
+                    self.attachmentsChanged.emit()
+                return
 
     def _file_read(self, key: str, got: int, why: str) -> None:
         """A file's reader says how far it has come, that it is all read, or why it is not."""
@@ -2372,8 +2399,11 @@ class Controller(QObject):
             if made:  # the chat made for a message that did not go out stays empty: remove it
                 self.bg.run(lambda: client.delete_conversation(made))
             self.restore_draft(origin, text)
-            if sending:  # (step О2 в) its files go back to the chat it was written in, not to whichever is open
-                self._held_files[origin] = sending
+            if sending:  # (step О2 в) its files go back to the chat it was written in, not to whichever is open -
+                # before those chosen there since, which wait for it too when it was left meanwhile (Ч24)
+                known = {f["path"] or f.get("link") for f in sending}
+                since = [f for f in self._held_files.get(origin, []) if (f["path"] or f.get("link")) not in known]
+                self._held_files[origin] = [*sending, *since]
                 if origin == (self.current or NEW_CHAT):
                     self._give_files_back()
 
