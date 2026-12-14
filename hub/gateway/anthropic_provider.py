@@ -236,6 +236,11 @@ def to_wire(
     A system message inside the conversation (the hub's context, D22) stays where it is: a mid-conversation
     system message on the models that take one (`mid_system`), else a text block at the end of the user turn
     before it. Only system messages before the first user turn become the top-level `system`.
+
+    The service takes a mid-conversation system message only as the last entry or with Claude's turn after it.
+    One that got no answer - the request failed, the answer was stopped before its first word - has the person's
+    next turn after it instead: it goes on as a text block of the user turn before it, and the two user turns
+    are one (the «Чаты» audit of 2026-12-14, Ч22: `user, system, user` was refused on every later message).
     """
     system_parts: list[str] = []
     turns: list[dict[str, Any]] = []
@@ -252,10 +257,9 @@ def to_wire(
             elif turns[-1]["role"] == "system":
                 turns[-1]["content"] += "\n\n" + text
             elif turns[-1]["role"] == "user":
-                turns[-1]["content"].append({"type": "text", "text": f"<system-reminder>\n{text}\n</system-reminder>"})
+                turns[-1]["content"].append(_reminder(text))
             else:
-                turns.append({"role": "user", "content": [{"type": "text", "text": f"<system-reminder>\n{text}\n"
-                                                                                   "</system-reminder>"}]})  # fmt: skip
+                turns.append({"role": "user", "content": [_reminder(text)]})
             continue
         blocks: list[dict[str, Any]] = []
         if role == "tool":  # the hub's answer to a tool call goes back as the user's turn
@@ -282,11 +286,19 @@ def to_wire(
                        for c in message["tool_calls"]]  # fmt: skip
         if not blocks:
             continue
+        if role == "user" and turns and turns[-1]["role"] == "system":
+            unanswered = turns.pop()  # a system turn is only ever put after a user turn: that one is the last now
+            turns[-1]["content"].append(_reminder(unanswered["content"]))
         if turns and turns[-1]["role"] == role:
             turns[-1]["content"].extend(blocks)
         else:
             turns.append({"role": role, "content": blocks})
     return "\n\n".join(system_parts), turns
+
+
+def _reminder(text: str) -> dict[str, Any]:
+    """The hub's own words inside a user turn, where they cannot be a system message."""
+    return {"type": "text", "text": f"<system-reminder>\n{text}\n</system-reminder>"}
 
 
 def _raw_calls(raw: dict[str, Any]) -> list[str]:

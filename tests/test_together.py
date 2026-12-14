@@ -23,7 +23,9 @@ from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
+import anthropic
 import httpx
 import psutil
 import pytest
@@ -46,6 +48,7 @@ from hub.projects import get_project
 from hub.settings import LLAMA_SWAP_URL_ENV, PORT_ENV
 from hub.singleton import InstanceLock
 from tests import fake_claude
+from tests import test_anthropic as an
 from tests import test_changes as ch
 from tests import test_claude_code as cc
 from tests import test_commands as tc
@@ -721,6 +724,77 @@ def test_a_message_after_one_that_got_no_answer_goes_as_one_turn(served, broke_o
     assert [p.get("text") or p["type"] for p in joined[1]["content"]] == [
         "Что на снимке?", "image_url", "<context>\nProjects: none\n</context>", "И ещё вопрос"]  # fmt: skip
     assert [p.get("text") or p["type"] for p in joined[3]["content"]] == ["Третий", "image_url"]
+
+
+class StrictClaude(an.FakeClient):
+    """Anthropic's SDK client that keeps the service's rule of a system message inside the conversation (the Claude
+    API reference, «Mid-conversation system messages»): it follows a user turn, and it is the last entry or has an
+    assistant turn after it - a request that breaks the rule is refused with 400. The first `fail` requests end in
+    the service's own error; the rest answer «Привет»."""
+
+    def __init__(self, fail=0):
+        opus = SimpleNamespace(id="claude-opus-5-5", display_name="Claude Opus 5.5", max_input_tokens=1_000_000,
+                               max_tokens=128_000)  # fmt: skip
+        super().__init__(models=[opus])
+        self.fail = fail
+
+    def _open_stream(self, **request):
+        self.requests.append(request)
+        roles = [turn["role"] for turn in request["messages"]]
+        for at, role in enumerate(roles):
+            after = roles[at + 1 : at + 2]
+            if role == "system" and (at == 0 or roles[at - 1] != "user" or after not in ([], ["assistant"])):
+                raise an.http_error(anthropic.BadRequestError, 400)
+        if self.fail:
+            self.fail -= 1
+            raise an.http_error(anthropic.InternalServerError, 500)
+        return an.FakeStream(an.default_events(), an.message([an.SIGNED, {"type": "text", "text": "Привет"}]))
+
+
+def test_claude_answers_a_projects_chat_after_an_answer_that_left_nothing(hub, repo):  # noqa: F811
+    """The «Чаты» audit of 2026-12-14, Ч22: in a chat with a project the hub's context follows each message of the
+    person as a system message of its own. An answer that left nothing - the service failed, «Стоп» before the first
+    word - and the next request went to Claude as `user, system, user, system`: a system message with a user turn
+    after it, which the service refuses, and so every later message of the chat. Now the context of the turn that got
+    no answer goes on inside the person's turn, in the words a model without such messages gets it in; what Claude
+    was sent once stays the start of every later request (its cache reads it)."""
+    claude = StrictClaude(fail=1)
+    hub.app.state.gateway.register(an.provider(claude))
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    assert hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]}).status_code == 200
+
+    def say(text):
+        asked = len(claude.requests)
+        body = {"content": text, "model_id": "anthropic/claude-opus-5-5"}
+        assert hub.post(f"/v1/conversations/{conv}/messages", json=body).status_code == 202
+        wait(lambda: len(claude.requests) > asked and not hub.get(f"/v1/conversations/{conv}").json()["busy"])
+        return hub.get(f"/v1/conversations/{conv}").json()["messages"]
+
+    assert [m["role"] for m in say("Раз")] == ["user", "system"]  # the service failed: no answer is stored
+    saved = say("Два")
+    assert [m["role"] for m in saved] == ["user", "system", "user", "system", "assistant"], (
+        "Claude refused the message after the one that got no answer",
+        [[t["role"] for t in r["messages"]] for r in claude.requests],
+    )
+    turns = claude.requests[1]["messages"]
+    assert [t["role"] for t in turns] == ["user", "system"]
+    first, context, second = (b["text"] for b in turns[0]["content"])
+    assert (first, second) == ("Раз", "Два")
+    assert context.startswith("<system-reminder>\n") and context.endswith("\n</system-reminder>")
+    assert "proj" in context and "proj" in turns[1]["content"]  # each message's own context, in its place
+
+    say("Три")
+    later = claude.requests[2]["messages"]
+    assert [t["role"] for t in later] == ["user", "system", "assistant", "user", "system"]
+    assert later[:2] == turns  # the request only grew
+
+    # the same on the wire of a model that takes no system messages inside the conversation (Haiku): one user turn
+    messages = [{"role": "user", "content": "Раз"}, {"role": "system", "content": "к"},
+                {"role": "user", "content": "Два"}, {"role": "system", "content": "к2"}]  # fmt: skip
+    _system, haiku = an.to_wire(messages, "anthropic", mid_system=False)
+    assert [t["role"] for t in haiku] == ["user"] and len(haiku[0]["content"]) == 4
 
 
 def test_the_last_answer_a_goal_and_a_run_read_is_whole_after_continue(hub):  # noqa: F811
