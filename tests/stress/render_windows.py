@@ -45,7 +45,8 @@ PANE = """
 """
 SQUARE = """
     Rectangle {
-        id: square; objectName: "measuredSquare"; z: 1000; width: 12; height: 12; y: 30; color: "#b1a3d4"; visible: false
+        id: square; objectName: "measuredSquare"; z: 1000; visible: false
+        width: 12; height: 12; y: 30; color: "#b1a3d4"
         NumberAnimation on x { from: 0; to: 400; duration: 2000; loops: Animation.Infinite; running: square.visible }
     }
 """  # fmt: skip

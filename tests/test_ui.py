@@ -22020,7 +22020,8 @@ def test_the_narrators_language_is_chosen_beside_the_films_first_question(qapp):
         wait_until(lambda: menu.property("opened"))
         window.grabWindow()
         click(window, item_saying(menu.property("contentItem"), "Немецкий"))
-        wait_until(lambda: client.film_calls[-1] == ("update", "f1", {"voice_language": "de"}) and not s.app.bg.busy)
+        told = [("update", "f1", {"voice_language": "de"})]  # the first the hub is told of: none is there at once
+        wait_until(lambda: client.film_calls[-1:] == told and not s.app.bg.busy)
         window.grabWindow()
         assert films.narratorLanguage == "de" and chip.property("text") == "Немецкий" and films.languageNote == ""
         film = copy.deepcopy(client.films_list[0]) | {"status": "writing", "putting": True}
