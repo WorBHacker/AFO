@@ -144,6 +144,10 @@ Window {
             // the bars over a chat's composer: what the conversation and the approval card leave them
             readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
                                          + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
+            // The window's one tooltip (every `ToolTip.text` shows in it) reads its words as words (the «Чаты» audit
+            // of 2026-12-14, Ч30): a name, a description the model gave with a tag in it was read as rich text there,
+            // and Qt fetches the picture such a text names
+            Component.onCompleted: ToolTip.toolTip.contentItem.textFormat = Text.PlainText
 
             // the work area (Д1.2): a solid colour under the chat, the agent, the Studio and the project - no spot
             // there. A sheet under the title bar, beside the floating panel, rounded as the panel is, a hairline

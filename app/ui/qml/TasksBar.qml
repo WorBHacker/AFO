@@ -24,6 +24,7 @@ Rectangle {
             width: parent.width - board.width - 40
             elide: Text.ElideRight
             text: Tasks.summary
+            textFormat: Text.PlainText
             color: Theme.p.text_soft
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm

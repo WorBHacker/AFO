@@ -112,9 +112,25 @@ def _fence(self, tokens, idx, options, env):
     return f"{_MARK}{len(codes) - 1}{_MARK}"
 
 
+def _image(self, tokens, idx, options, env):
+    """A picture in the model's text is not drawn (the «Чаты» audit of 2026-12-14, Ч30): Qt's rich text fetches what
+    an <img> names by itself, the moment the answer is laid out - from the web (a request the person did not make,
+    to an address the model or a page it read chose, with whatever was put into it), from another computer's shared
+    folder (Windows signs in there), from this disk. In its place stand its words: a link to a web address, which
+    only a click opens, and plain words for any other address."""
+    token = tokens[idx]
+    address = str(token.attrGet("src") or "")
+    words = self.renderInlineAsText(token.children or [], options, env).strip()
+    label = html.escape(tr("картинка: {words}", words=words or address), quote=False)
+    if address.lower().startswith(("http://", "https://")):
+        return f'<a href="{html.escape(address)}">{label}</a>'
+    return label if not words or words == address else f"{label} ({html.escape(address, quote=False)})"
+
+
 _md = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable(["table", "strikethrough"])
 _md.add_render_rule("fence", _fence)
 _md.add_render_rule("code_block", _fence)
+_md.add_render_rule("image", _image)
 
 
 _HEAD = re.compile(r'<th(?: style="([^"]*)")?>')

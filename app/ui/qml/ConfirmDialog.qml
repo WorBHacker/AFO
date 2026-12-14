@@ -32,6 +32,7 @@ Popup {
         Text {
             width: dialog.availableWidth
             text: App.question.title || ""
+            textFormat: Text.PlainText
             wrapMode: Text.Wrap
             maximumLineCount: 4
             elide: Text.ElideRight
@@ -43,6 +44,7 @@ Popup {
         Text {
             width: dialog.availableWidth
             text: App.question.text || ""
+            textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.p.text_soft
             font.family: Theme.uiFont

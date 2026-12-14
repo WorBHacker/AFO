@@ -105,6 +105,7 @@ Column {
                         elide: Text.ElideRight
                         anchors.verticalCenter: parent.verticalCenter
                         text: call.label
+                        textFormat: Text.PlainText
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.md
@@ -114,6 +115,7 @@ Column {
                         width: Math.max(0, parent.width - x - 40)
                         anchors.verticalCenter: parent.verticalCenter
                         text: call.status === "running" ? "…" : call.summary
+                        textFormat: Text.PlainText
                         elide: Text.ElideRight
                         color: call.status === "error" ? Theme.p.error : Theme.p.faint
                         font.family: Theme.uiFont

@@ -31,6 +31,7 @@ CapsulePopup {
                 bottomPadding: 5
                 verticalAlignment: Text.AlignBottom
                 text: Approvals.count > 0 ? qsTr("Ждут ответа: %1").arg(Approvals.count) : qsTr("Подтверждения")
+                textFormat: Text.PlainText
                 color: Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
@@ -76,6 +77,7 @@ CapsulePopup {
                             Text {
                                 width: parent.width
                                 text: entry.modelData.chat + (entry.modelData.here ? qsTr(" · открыт") : "")
+                                textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
@@ -85,6 +87,7 @@ CapsulePopup {
                             Text {
                                 width: parent.width
                                 text: [entry.modelData.what, entry.modelData.more].filter(s => s !== "").join(" · ")
+                                textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 color: Theme.p.muted
                                 font.family: Theme.uiFont
@@ -97,6 +100,7 @@ CapsulePopup {
                             anchors.rightMargin: 10
                             anchors.verticalCenter: parent.verticalCenter
                             text: entry.modelData.age
+                            textFormat: Text.PlainText
                             color: Theme.p.faint
                             font.family: Theme.uiFont
                             font.pixelSize: Theme.font.sm
@@ -151,6 +155,7 @@ CapsulePopup {
                         Text {
                             width: parent.width
                             text: refusal.modelData.what
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: Theme.p.text
                             font.family: Theme.monoFont
@@ -160,6 +165,7 @@ CapsulePopup {
                             objectName: "blockedState"
                             width: parent.width
                             text: [refusal.modelData.chat, refusal.modelData.age, refusal.modelData.stateText].filter(s => s !== "").join(" · ")
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: Theme.p.muted
                             font.family: Theme.uiFont

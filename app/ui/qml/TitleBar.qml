@@ -33,6 +33,7 @@ Item {
                   : App.mode === "projects" ? (Projects.currentName || qsTr("Проекты"))
                   : App.mode === "agent" ? (Autonomy.task.goal || qsTr("Автономный агент"))
                   : App.mode === "studio" ? qsTr("Студия") : App.currentTitle
+            textFormat: Text.PlainText
             elide: Text.ElideRight
             color: Theme.p.text
             font.family: Theme.uiFont
@@ -49,6 +50,7 @@ Item {
                   // the overview says git and the processes itself (Д4.3: the line repeated them); a file - its path
                   : !Projects.currentId ? "" : Projects.file.path ? [Projects.file.path, Projects.git.summary].filter(s => !!s).join(" · ")
                   : qsTr("обзор проекта")
+            textFormat: Text.PlainText
             elide: Text.ElideRight
             color: Theme.p.faint
             font.family: Theme.uiFont

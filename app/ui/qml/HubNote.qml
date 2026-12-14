@@ -31,6 +31,7 @@ Item {
                 width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
                 elide: Text.ElideRight
                 text: note.row?.title || ""
+                textFormat: Text.PlainText
                 color: line.hovered ? Theme.p.text_soft : Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
@@ -41,6 +42,7 @@ Item {
                 width: Math.max(0, Math.min(implicitWidth, parent.width - noteTitle.width - 60))
                 elide: Text.ElideRight
                 text: "· " + (note.row?.note || "")
+                textFormat: Text.PlainText
                 color: Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm

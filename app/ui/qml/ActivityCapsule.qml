@@ -53,6 +53,7 @@ AbstractButton {
             anchors.verticalCenter: parent.verticalCenter
             elide: Text.ElideRight
             text: capsule.text
+            textFormat: Text.PlainText
             color: capsule.now.tone === "" ? Theme.p.text_soft : capsule.tone
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.md
@@ -69,6 +70,7 @@ AbstractButton {
                 objectName: "activityMore"
                 visible: capsule.now.more > 0
                 text: qsTr("ещё %1").arg(capsule.now.more)
+                textFormat: Text.PlainText
                 color: Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
@@ -87,6 +89,7 @@ AbstractButton {
                     id: number
                     anchors.centerIn: parent
                     text: Activity.waiting
+                    textFormat: Text.PlainText
                     color: Theme.p.on_accent
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.xs

@@ -104,6 +104,7 @@ AbstractButton {
                 width: Math.max(0, implicitWidth <= button.width - button.around + 20 ? implicitWidth : button.width - button.around)
                 elide: Text.ElideRight
                 text: button.text
+                textFormat: Text.PlainText
                 color: button.ink
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.md

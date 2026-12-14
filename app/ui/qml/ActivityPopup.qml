@@ -48,6 +48,7 @@ CapsulePopup {  // under the capsule (Д3.5)
                     width: parent.width
                     elide: Text.ElideRight
                     text: line.text
+                    textFormat: Text.PlainText
                     color: line.tone === "warn" ? Theme.p.warn : line.tone === "error" ? Theme.p.error : Theme.p.text
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.md
@@ -57,6 +58,7 @@ CapsulePopup {  // under the capsule (Д3.5)
                     width: parent.width
                     elide: Text.ElideRight
                     text: line.note
+                    textFormat: Text.PlainText
                     color: Theme.p.muted
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
@@ -87,6 +89,7 @@ CapsulePopup {  // under the capsule (Д3.5)
                     id: act
                     visible: line.act !== ""
                     text: line.act
+                    textFormat: Text.PlainText
                     color: Theme.p.accent
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
@@ -131,6 +134,7 @@ CapsulePopup {  // under the capsule (Д3.5)
                         topPadding: entry.index === 0 ? 4 : 10
                         bottomPadding: 4
                         text: entry.section
+                        textFormat: Text.PlainText
                         color: Theme.p.faint
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.sm

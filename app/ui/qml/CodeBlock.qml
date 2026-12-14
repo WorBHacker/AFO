@@ -30,6 +30,7 @@ Rectangle {
             x: 14
             anchors.verticalCenter: parent.verticalCenter
             text: block.info.lang || ""
+            textFormat: Text.PlainText
             color: Theme.p.muted
             font.family: Theme.monoFont
             font.pixelSize: Theme.font.sm
@@ -58,6 +59,7 @@ Rectangle {
                     }
                     Text {
                         text: copy.done ? qsTr("Скопировано") : qsTr("Копировать")
+                        textFormat: Text.PlainText
                         color: copy.done ? Theme.p.ok : (copy.hovered ? Theme.p.text : Theme.p.muted)
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.sm

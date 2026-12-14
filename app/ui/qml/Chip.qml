@@ -38,6 +38,7 @@ AbstractButton {
                 width: Math.max(0, Math.min(implicitWidth, chip.width - chip.around))
                 elide: Text.ElideRight
                 text: chip.text
+                textFormat: Text.PlainText
                 color: Theme.p.text_soft
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.md

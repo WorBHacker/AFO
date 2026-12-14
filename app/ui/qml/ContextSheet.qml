@@ -22,6 +22,7 @@ Sheet {
 
     Text {
         text: App.contextTokens > 0 ? qsTr("В беседе ≈ %1 токенов контекста").arg(App.contextTokens) : qsTr("Контекста пока нет: он появится с первым сообщением")
+        textFormat: Text.PlainText
         color: Theme.p.text
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.md
@@ -56,6 +57,7 @@ Sheet {
             lineHeight: 1.3
             text: App.contextSettings.map_chosen ? qsTr("На карте — проекты, которые вы отметили.")
                   : qsTr("На карте — проекты этого чата и связанные с ними. Отметьте другие, если они касаются чата.")
+            textFormat: Text.PlainText
             color: Theme.p.muted
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
@@ -96,6 +98,7 @@ Sheet {
               : App.contextSettings.mode === "trusted" ? qsTr("Модель правит файлы и запускает команды в прикреплённых проектах без вопроса. Удаление и необратимое не делает, пока вы не разрешите. Каждую правку можно откатить в обзоре проекта.")
               : App.contextSettings.mode === "sandbox" ? qsTr("Модель правит без вопроса, но не сам проект, а его копию (git worktree от последнего коммита, своя ветка). Потом вы смотрите изменения и применяете их к проекту или отбрасываете. Нужен git-проект.")
               : qsTr("Каждую правку файла модель показывает карточкой над чатом с diff и ждёт ответа.")
+        textFormat: Text.PlainText
         color: Theme.p.muted
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm
@@ -172,6 +175,7 @@ Sheet {
                 width: Math.max(0, parent.width - x - 36)
                 elide: Text.ElideMiddle
                 text: pin.modelData.name
+                textFormat: Text.PlainText
                 color: Theme.p.text_soft
                 font.family: Theme.monoFont
                 font.pixelSize: Theme.font.sm
@@ -218,6 +222,7 @@ Sheet {
                         elide: Text.ElideRight
                         anchors.verticalCenter: parent.verticalCenter
                         text: block.modelData.label + (block.modelData.local ? qsTr("  · только локальным моделям") : "")
+                        textFormat: Text.PlainText
                         color: Theme.p.text
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.md
@@ -227,6 +232,7 @@ Sheet {
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
                         text: qsTr("≈ %1 ток.").arg(block.modelData.tokens) + (block.modelData.sent > 1 ? " · ×" + block.modelData.sent : "")
+                        textFormat: Text.PlainText
                         color: Theme.p.faint
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.sm

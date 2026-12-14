@@ -52,6 +52,7 @@ Item {
         width: Math.min(implicitWidth, note.width - (note.longer ? more.width + Theme.gap.md : 0))
         elide: Text.ElideRight  // a first word longer than the room itself
         text: note.longer ? note.shortened() : note.text
+        textFormat: Text.PlainText
         color: note.color
         font.family: Theme.uiFont
         font.pixelSize: note.pixelSize
@@ -63,6 +64,7 @@ Item {
         width: note.width
         wrapMode: Text.Wrap
         text: note.text
+        textFormat: Text.PlainText
         color: note.color
         font.family: Theme.uiFont
         font.pixelSize: note.pixelSize
@@ -75,6 +77,7 @@ Item {
         x: note.open ? 0 : line.width + Theme.gap.md
         y: note.open ? body.height + Theme.gap.xs : 0
         text: note.open ? qsTr("Скрыть") : qsTr("Подробнее")
+        textFormat: Text.PlainText
         color: moreMouse.containsMouse ? Theme.p.accent_hover : Theme.p.link
         font.family: Theme.uiFont
         font.pixelSize: note.pixelSize

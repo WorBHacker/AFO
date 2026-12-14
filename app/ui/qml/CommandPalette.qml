@@ -123,6 +123,7 @@ Popup {
             bottomPadding: 5
             verticalAlignment: Text.AlignBottom
             text: info.section || ""
+            textFormat: Text.PlainText
             color: Theme.p.faint
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
@@ -167,6 +168,7 @@ Popup {
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
                     text: entry.info.note || ""
+                    textFormat: Text.PlainText
                     color: Theme.p.faint
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm

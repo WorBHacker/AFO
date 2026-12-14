@@ -74,6 +74,7 @@ Column {
             Text {
                 text: think.info.running ? qsTr("Думает… %1").arg(think.info.seconds || "")
                       : think.info.seconds ? qsTr("Размышления · %1").arg(think.info.seconds) : qsTr("Размышления")
+                textFormat: Text.PlainText
                 color: hover.hovered ? Theme.p.text_soft : Theme.p.muted
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.md

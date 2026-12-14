@@ -110,6 +110,7 @@ Item {
                 width: parent.width
                 wrapMode: Text.Wrap
                 text: App.chatQuestion.question || ""
+                textFormat: Text.PlainText
                 color: Theme.p.text
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.lg
@@ -138,6 +139,7 @@ Item {
                 wrapMode: Text.Wrap
                 text: (App.chatQuestion.options || []).length ? qsTr("Или напишите свой ответ в поле ниже — Enter отправит его")
                                                               : qsTr("Ответьте в поле ниже — Enter отправит ответ")
+                textFormat: Text.PlainText
                 color: Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
@@ -172,6 +174,7 @@ Item {
             text: (Mentions.suggestions.length === 1 ? qsTr("В сообщении упомянут проект «%1» — подключить к чату?")
                                                      : qsTr("В сообщении упомянуты проекты «%1» — подключить к чату?"))
                   .arg(Mentions.suggestions.map(p => p.name).join(App.language === "ru" ? "», «" : "”, “"))
+            textFormat: Text.PlainText
             elide: Text.ElideRight
             color: Theme.p.text_soft
             font.family: Theme.uiFont
@@ -250,6 +253,7 @@ Item {
                             width: Math.min(implicitWidth, parent.width - x - 8)
                             anchors.verticalCenter: parent.verticalCenter
                             text: choice.modelData.name
+                            textFormat: Text.PlainText
                             elide: Text.ElideMiddle
                             color: Theme.p.text
                             font.family: choice.modelData.kind === "file" ? Theme.monoFont : Theme.uiFont
@@ -260,6 +264,7 @@ Item {
                             width: Math.max(0, parent.width - x - 8)
                             anchors.verticalCenter: parent.verticalCenter
                             text: choice.modelData.note || ""
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: Theme.p.faint
                             font.family: Theme.uiFont
@@ -274,6 +279,7 @@ Item {
                 leftPadding: 8
                 text: Mentions.items.length && Mentions.items[0].kind === "project" ? qsTr("Enter — выбрать, Tab — файл проекта, Esc — закрыть")
                                                                                  : qsTr("Enter — выбрать, Esc — закрыть")
+                textFormat: Text.PlainText
                 color: Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.xs
@@ -291,6 +297,7 @@ Item {
         anchors.right: card.right
         anchors.rightMargin: 10
         text: App.contextFill.text || ""
+        textFormat: Text.PlainText
         color: App.contextFill.tone === "error" ? Theme.p.error
                : App.contextFill.tone === "warn" ? Theme.p.warn : (fillMouse.hovered ? Theme.p.muted : Theme.p.faint)
         font.family: Theme.uiFont
@@ -335,6 +342,7 @@ Item {
         width: composer.column - 20
         wrapMode: Text.Wrap
         text: App.projectWarning
+        textFormat: Text.PlainText
         color: Theme.p.warn
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm
@@ -581,6 +589,7 @@ Item {
                             spacing: Theme.gap.xs
                             Text {
                                 text: row.name
+                                textFormat: Text.PlainText
                                 width: Math.min(implicitWidth, parent.width - 20)
                                 elide: Text.ElideMiddle
                                 color: Theme.p.text
@@ -603,6 +612,7 @@ Item {
                             width: parent.width
                             elide: Text.ElideRight
                             text: row.note || row.size
+                            textFormat: Text.PlainText
                             color: row.failed || row.big ? Theme.p.error : Theme.p.faint
                             font.family: Theme.uiFont
                             font.pixelSize: Theme.font.sm
@@ -688,6 +698,7 @@ Item {
                     Text {
                         objectName: "attachSummary"
                         text: App.attachSummary
+                        textFormat: Text.PlainText
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.sm
@@ -713,6 +724,7 @@ Item {
                 width: parent.width
                 wrapMode: Text.Wrap
                 text: App.attachWarning
+                textFormat: Text.PlainText
                 color: Theme.p.warn
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
@@ -785,6 +797,7 @@ Item {
                     objectName: "dropWords"
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: dropHere.coming > 0 ? qsTr("Отпустите — файлов: %1").arg(dropHere.coming) : qsTr("Отпустите здесь")
+                    textFormat: Text.PlainText
                     color: Theme.p.text
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.md
@@ -793,6 +806,7 @@ Item {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: qsTr("Любые файлы · до %1 МБ каждый").arg(App.attachLimitMb)
+                    textFormat: Text.PlainText
                     color: Theme.p.faint
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.xs

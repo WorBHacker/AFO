@@ -64,6 +64,7 @@ Item {
                             }
                             Text {
                                 text: modelData.name
+                                textFormat: Text.PlainText
                                 color: Theme.p.text_soft
                                 font.family: Theme.uiFont
                                 font.pixelSize: Theme.font.sm

@@ -38,6 +38,7 @@ Rectangle {
             width: Math.max(0, Math.min(implicitWidth, parent.width - x - state.width - buttons.width - 24))
             anchors.verticalCenter: parent.verticalCenter
             text: qsTr("Цель: %1").arg(Goal.objective)
+            textFormat: Text.PlainText
             elide: Text.ElideRight
             color: Theme.p.text
             font.family: Theme.uiFont
@@ -58,6 +59,7 @@ Rectangle {
                 id: stateText
                 anchors.centerIn: parent
                 text: Goal.statusText
+                textFormat: Text.PlainText
                 color: bar.tone
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.xs
@@ -137,6 +139,7 @@ Rectangle {
                 wrapMode: Text.Wrap
                 text: Goal.progress + "  ·  " + Goal.lastCheck + (Goal.detail ? " — " + Goal.detail : "")
                       + (Goal.waitingWords ? qsTr("  ·  уточнений ждут: %1").arg(Goal.waitingWords) : "")
+                textFormat: Text.PlainText
                 color: Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
@@ -151,6 +154,7 @@ Rectangle {
                     width: parent.width
                     wrapMode: Text.Wrap
                     text: qsTr("Проверка считает тесты потерянными: %1").arg(Goal.testsLost.join("; "))
+                    textFormat: Text.PlainText
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
@@ -188,6 +192,7 @@ Rectangle {
                             width: parent.width - 24
                             wrapMode: Text.Wrap
                             text: modelData.text + (modelData.summary ? " — " + modelData.summary : "")
+                            textFormat: Text.PlainText
                             color: modelData.current ? Theme.p.text : Theme.p.text_soft
                             font.family: Theme.uiFont
                             font.pixelSize: Theme.font.sm
@@ -265,6 +270,7 @@ Rectangle {
                             width: parent.width - 24
                             wrapMode: Text.Wrap
                             text: modelData.words ? qsTr("словами: %1").arg(modelData.text) : modelData.text
+                            textFormat: Text.PlainText
                             color: Theme.p.text_soft
                             font.family: modelData.words ? Theme.uiFont : Theme.monoFont
                             font.pixelSize: Theme.font.sm
@@ -277,6 +283,7 @@ Rectangle {
                     wrapMode: Text.Wrap
                     topPadding: 4
                     text: qsTr("Не хватает:\n%1").arg(Goal.missing.map(m => "• " + m).join("\n"))
+                    textFormat: Text.PlainText
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
@@ -286,6 +293,7 @@ Rectangle {
                     width: parent.width
                     wrapMode: Text.Wrap
                     text: qsTr("Проверяющая модель: «%1»").arg(Goal.judgeWord)
+                    textFormat: Text.PlainText
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm

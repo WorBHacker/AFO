@@ -35,6 +35,7 @@ Column {
             width: Math.max(0, Math.min(implicitWidth, answer.width - 30 - (answering.visible ? answering.implicitWidth + 8 : 0)))
             elide: Text.ElideRight
             text: answer.row?.author || ""
+            textFormat: Text.PlainText
             color: Theme.p.text
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.md
@@ -68,6 +69,7 @@ Column {
             width: parent.width - (kettle.visible ? kettle.width + parent.spacing : 0)
             wrapMode: Text.Wrap
             text: answer.row?.notice || ""
+            textFormat: Text.PlainText
             color: Theme.p.faint
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
@@ -136,6 +138,7 @@ Column {
             width: Math.max(0, Math.min(implicitWidth, answer.width - 60 - (goOn.visible ? goOn.width + 8 : 0)))
             elide: Text.ElideRight
             text: answer.row?.footer || ""
+            textFormat: Text.PlainText
             color: Theme.p.faint
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm

@@ -3524,6 +3524,7 @@
  "картинка вышла пустой, одного цвета: движку здесь не хватило памяти или он не работает с этой видеокартой": "the picture came out blank, one colour: the engine ran out of memory here or does not work with this graphics card",
  "картинка-{time}.png": "picture-{time}.png",
  "картинка-образец не читается": "the source picture cannot be read",
+ "картинка: {words}": "picture: {words}",
  "картинки": "pictures",
  "картинки ещё нет": "there is no picture yet",
  "картинки и видео — локальными моделями": "pictures and videos - with local models",

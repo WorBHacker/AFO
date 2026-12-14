@@ -21,6 +21,7 @@ Rectangle {
             width: parent.width - buttons.width - 40
             elide: Text.ElideRight
             text: ChatFolder.summary
+            textFormat: Text.PlainText
             color: Theme.p.text_soft
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm

@@ -35,6 +35,7 @@ Popup {
         spacing: Theme.gap.xl
         Text {
             text: dialog.heading
+            textFormat: Text.PlainText
             color: Theme.p.text
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.xl

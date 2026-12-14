@@ -21,6 +21,7 @@ Rectangle {
             width: parent.width - review.width - 40
             elide: Text.ElideRight
             text: Sandbox.summary
+            textFormat: Text.PlainText
             color: Theme.p.text_soft
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm

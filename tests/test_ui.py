@@ -16230,6 +16230,182 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
         quick.close()
 
 
+def test_nothing_a_model_writes_makes_the_window_fetch_a_picture(qapp):
+    """The «Чаты» audit of 2026-12-14, Ч30: Qt fetches the picture an <img> names the moment a rich text is laid out,
+    and the window gave it two ways in. A picture in the answer's Markdown came out as an <img>. And every line of the
+    chat that states no format of its text reads a string with a tag in it as rich text: a tool call's words, the
+    model's question and its answers, an error, a request's card, a file's name, the chat's title, a tooltip. So a
+    model - or a page, a file it had read - could make this computer ask any address for a picture, with whatever it
+    put into that address, without a click of the person's. Nothing of the chat fetches now: a site that would be
+    asked hears nothing, while a text that is rich on purpose still reaches it."""
+    import base64
+    import json
+    import threading
+    from datetime import UTC, datetime
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from PySide6.QtQml import QQmlExpression, qmlContext
+
+    from app.ui.main import QuickApp
+
+    dot = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    asked: list[str] = []
+
+    class Pictures(BaseHTTPRequestHandler):
+        def log_message(self, *_args) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            asked.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(dot)))
+            self.end_headers()
+            self.wfile.write(dot)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Pictures)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    site = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def tag(name: str) -> str:
+        return f'<img src="{site}/{name}.png">'
+
+    answer = (f"Вот ![схема]({site}/markdown.png), ![по ссылке][1] и {tag('raw')}.\n\n[1]: {site}/reference.png\n\n"
+              f"```{tag('fence')}\nкод\n```")  # fmt: skip
+    history = {"id": "c1", "title": tag("title"), "busy": False, "messages": [
+        {"id": 1, "role": "user", "model_id": None, "usage": None, "content": [
+            {"type": "text", "text": f"вопрос {tag('user')}"},
+            {"type": "file", "name": f"{tag('file')}.txt", "size": 3, "source": "text", "text": "abc"}]},
+        {"id": 2, "role": "assistant", "model_id": "llama-swap/coder", "usage": None, "content": [
+            {"type": "reasoning", "text": f"думаю {tag('thinking')}"},
+            {"type": "text", "text": answer},
+            {"type": "tool_call", "id": "t1", "name": "read_file",
+             "input": {"project": tag("project"), "path": tag("path")}},
+            {"type": "tool_call", "id": "t2", "name": tag("tool"), "input": {"query": tag("query")}}]},
+        {"id": 3, "role": "tool", "model_id": None, "usage": None, "content": [
+            {"type": "tool_result", "id": "t1", "name": "read_file", "output": f"{tag('output')}\nвторая строка"},
+            {"type": "tool_result", "id": "t2", "name": tag("tool"), "output": tag("failed"), "error": True}]},
+        {"id": 4, "role": "assistant", "model_id": "llama-swap/coder", "usage": None,
+         "content": [{"type": "text", "text": "Готово."}]},
+    ]}  # fmt: skip
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        client.histories["c1"] = history
+        client.chat_list = [{"id": "c1", "title": tag("title"), "updated_at": now,
+                             "last_model_id": "llama-swap/coder"}]  # fmt: skip
+        client.chat_questions = lambda cid: {"questions": []}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("chats")
+        app.openChat("c1")
+        wait_until(lambda: len(app.messages.rows) >= 3 and not app.bg.busy)
+        for row, shown in enumerate(app.messages.rows):  # each call's result open, the thinking too
+            for index in range(len(shown.get("tools") or [])):
+                app.toggleTool(row, index)
+            app.toggleThinking(row)
+        options = [{"label": tag("option"), "description": tag("described")}]
+        send(app, "run.question", {"run_id": "c1", "id": "q1", "question": tag("question"), "options": options})
+        window = quick.window
+        for _ in range(10):
+            QApplication.processEvents()
+        assert item_saying(window.contentItem(), tag("question")) is not None  # its words as they were written
+        assert item_saying(window.contentItem(), tag("option")) is not None  # and its answer's, on the button
+        command = {"command": tag("command")}
+        card = {**APPROVAL, "id": "ap-img", "conversation_id": "c1", "tool": "PowerShell", "kind": "command",
+                "input": command, "preview": {"kind": "command", "text": command["command"]}}  # fmt: skip
+        app.approvals.on_event("approval.requested", {"approval": card})
+        app.on_event(event("chat.error", detail=f"llama-swap: 502 {tag('error')}", model_id="llama-swap/coder"))
+        app.flash(tag("flash"))
+        app.show_error(tag("refusal"))
+        composer = item_named(window.contentItem(), "composer")
+
+        def said(script: str):
+            asking = QQmlExpression(qmlContext(composer), composer, script)
+            value = asking.evaluate()
+            assert not asking.hasError(), asking.error().toString()
+            return value
+
+        said(f"ToolTip.show({json.dumps(tag('tooltip'))}, 5000)")  # the window's one tooltip, shown with these words
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            window.grabWindow()
+            time.sleep(0.02)
+        assert asked == [], f"the window fetched {sorted(set(asked))}"
+        # a text that is rich on purpose still fetches here: the site would have heard the others
+        said('Qt.createQmlObject("import QtQuick; Text { textFormat: Text.StyledText; text: \\"<img src=\\\\\\"'
+             f'{site}/control.png\\\\\\">\\" }}", composer)')  # fmt: skip
+        wait_until(lambda: "/control.png" in asked)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+        server.shutdown()
+        server.server_close()
+
+
+# the screens of the chat, its input, its lists and what stands over them - and the buttons, chips and menus they use
+CHAT_SCREENS = (
+    "ActivityCapsule", "ActivityPopup", "ApprovalBanner", "ApprovalCard", "AssistantMessage", "ChatFolderBar",
+    "ChatView", "Chip", "CodeBlock", "CommandPalette", "Composer", "ComposerPanel", "ConfirmDialog", "ContextSheet",
+    "ErrorMessage", "FoldNote", "GoalBar", "HubNote", "LinkDialog", "MenuPopup", "PictureViewer", "PlainButton",
+    "RenameDialog", "SandboxBar", "Sidebar", "TasksBar", "Thinking", "TitleBar", "ToolCalls", "UserMessage",
+    "WaitingPopup",
+)  # fmt: skip
+_QML_TEXT = re.compile(r"^(\s*)(?:[A-Za-z_][A-Za-z_0-9.]*: )?(?:Text|Label) \{\s*(?://.*)?$")
+_OWN_WORDS = re.compile(r'^(?:qsTr\("(?:[^"\\]|\\.)*"\)|"(?:[^"\\]|\\.)*")$')
+
+
+def unformatted_texts(source: str) -> list[tuple[int, str]]:
+    """The Text and Label items of a QML file that show data - their `text` is not the window's own words (a string,
+    a qsTr of one) - and state no `textFormat`: (the line of the binding, the binding). An item's own properties
+    stand four spaces deeper than its opening line."""
+
+    def depth(line: str) -> int:
+        return len(line) - len(line.lstrip(" "))
+
+    lines, found = source.split("\n"), []
+    for at, line in enumerate(lines):
+        item = _QML_TEXT.match(line)
+        if not item:
+            continue
+        own = len(item.group(1)) + 4
+        end = at + 1
+        while end < len(lines) and not (lines[end].strip() == "}" and depth(lines[end]) == own - 4):
+            end += 1
+        mine = [n for n in range(at + 1, end) if depth(lines[n]) == own]
+        text_at = next((n for n in mine if lines[n].strip().startswith("text:")), None)
+        if text_at is None or any(lines[n].strip().startswith("textFormat:") for n in mine):
+            continue
+        binding = lines[text_at].strip()[5:].strip()
+        runs_on = text_at + 1 < end and lines[text_at + 1].strip() and depth(lines[text_at + 1]) > own
+        if runs_on or not _OWN_WORDS.match(binding):
+            found.append((text_at + 1, binding))
+    return found
+
+
+def test_every_text_of_the_chat_that_shows_data_says_how_it_reads():
+    """Ч30, kept so. A Text that states no format reads a string with a tag in it as rich text, and Qt fetches the
+    picture such a text names. On the chat's screens every Text that shows data - not the window's own words - says
+    how its words read: plain, or rich where that is meant. A new one without it fails here."""
+    from pathlib import Path
+
+    sample = ('Item {\n    Text {\n        text: row.name\n        color: "red"\n    }\n    Text {\n'
+              '        text: qsTr("Готово")\n    }\n    Text {\n        text: row.note\n'
+              "        textFormat: Text.PlainText\n    }\n    Label {\n        text: row.ok ? qsTr(\"да\")\n"
+              '              : row.why\n        elide: Text.ElideRight\n    }\n}\n')  # fmt: skip
+    assert unformatted_texts(sample) == [(3, "row.name"), (14, 'row.ok ? qsTr("да")')]  # the rule itself
+    qml = Path(__file__).parent.parent / "app" / "ui" / "qml"
+    found = [f"{name}.qml:{line}: {binding}" for name in CHAT_SCREENS
+             for line, binding in unformatted_texts((qml / f"{name}.qml").read_text(encoding="utf-8"))]  # fmt: skip
+    assert found == [], "a text of the chat shows data and does not say how it reads:\n" + "\n".join(found)
+    # the window's one tooltip is made to read its words as words (Main.qml): every `ToolTip.text` shows in it
+    assert "ToolTip.toolTip.contentItem.textFormat = Text.PlainText" in (qml / "Main.qml").read_text(encoding="utf-8")
+
+
 def test_the_models_question_in_a_chat_and_the_chats_rights_chip(qapp):
     """2026-10-28 (the user's word): a chat's model asks with answers to pick - the card over the input has them as
     buttons, the input answers it too; the chat's rights are a chip of the input, each explained; an agent's question

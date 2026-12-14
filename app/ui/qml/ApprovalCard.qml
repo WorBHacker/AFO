@@ -88,6 +88,7 @@ FocusScope {
                     objectName: "approvalTitle"
                     width: parent.width
                     text: (card.request.who || "") + ": " + (card.request.title || "")
+                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     maximumLineCount: card.details ? 3 : 1
                     elide: Text.ElideRight
@@ -100,6 +101,7 @@ FocusScope {
                     width: parent.width
                     visible: text !== ""
                     text: card.request.where || ""
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: Theme.p.faint
                     font.family: Theme.uiFont
@@ -111,6 +113,7 @@ FocusScope {
                 objectName: "approvalPosition"
                 anchors.right: parent.right
                 text: [card.position, card.request.time || ""].filter(s => s !== "").join(" · ")
+                textFormat: Text.PlainText
                 color: Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
@@ -140,6 +143,7 @@ FocusScope {
                   : card.request.alwaysAsk === "opaque"
                   ? qsTr("Из текста команды не видно, что она запустит: имя в переменной, псевдоним или код из строки. Спрашивается каждый раз, разрешить можно только этот раз и только кнопкой.")
                   : qsTr("Разрушительное действие: спрашивается каждый раз, разрешить можно только этот раз и только кнопкой.")
+            textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.p.error
             font.family: Theme.uiFont
@@ -163,6 +167,7 @@ FocusScope {
             width: parent.width
             visible: text !== ""
             text: card.request.hidden ? "⚠ " + card.request.hidden : ""
+            textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.p.error
             font.family: Theme.uiFont
@@ -173,6 +178,7 @@ FocusScope {
             width: parent.width
             visible: card.details && text !== ""
             text: card.request.note || ""
+            textFormat: Text.PlainText
             wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
@@ -362,6 +368,7 @@ FocusScope {
                   : card.destructive ? qsTr("Esc — комментарий к отказу")
                   : card.hunks.length ? Theme.keys(qsTr("Ctrl+Enter — разрешить отмеченное · 1–9 — галочка у фрагмента · Esc — комментарий"))
                   : Theme.keys(qsTr("Ctrl+Enter — разрешить один раз · Esc — комментарий к отказу"))
+            textFormat: Text.PlainText
             visible: card.activeFocus
             elide: Text.ElideRight
             color: Theme.p.faint

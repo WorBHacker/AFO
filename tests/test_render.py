@@ -20,6 +20,26 @@ def test_raw_html_from_the_model_is_escaped():
     assert "&lt;script&gt;" in prose.html
 
 
+def test_a_picture_in_the_models_text_is_a_link_not_a_picture():
+    """The «Чаты» audit of 2026-12-14, Ч30: `![](address)` came out as an <img>, and Qt's rich text fetches what an
+    <img> names by itself, the moment the answer is laid out - from the web, from another computer's shared folder,
+    from this disk: a request the person did not make, to an address the model (or a page it read) chose. A picture
+    is its words as a link to a web address - opened only by a click - and plain words for any other address."""
+    (prose,) = render_segments("Смотрите: ![схема](https://example.com/a.png?q=1&z=2) и ![](http://example.com/b.png)")
+    assert "<img" not in prose.html
+    assert '<a href="https://example.com/a.png?q=1&amp;z=2">картинка: схема</a>' in prose.html
+    assert '<a href="http://example.com/b.png">картинка: http://example.com/b.png</a>' in prose.html
+    for address in ("//host/share/x.png", "\\\\\\\\host\\\\share\\\\x.png", "C:/Users/me/x.png", "x.png",
+                    "file:///C:/x.png", "ftp://host/x.png"):  # fmt: skip
+        (prose,) = render_segments(f"![снимок]({address})")
+        assert "<img" not in prose.html and "<a " not in prose.html, (address, prose.html)
+        assert "снимок" in prose.html
+    (prose,) = render_segments("![по ссылке][1]\n\n[1]: https://example.com/c.png")  # a picture by its reference
+    assert "<img" not in prose.html and '<a href="https://example.com/c.png">картинка: по ссылке</a>' in prose.html
+    (prose,) = render_segments('![<b>жирно</b> & "кавычки"](https://example.com/d.png)')
+    assert 'картинка: &lt;b&gt;жирно&lt;/b&gt; &amp; "кавычки"' in prose.html  # its words stay words
+
+
 def test_a_nul_in_the_text_cannot_fake_a_code_block():
     segments = render_segments("a\x000\x00b")
     assert all(isinstance(s, Prose) for s in segments)

@@ -148,6 +148,7 @@ Popup {
             bottomPadding: 5
             verticalAlignment: Text.AlignBottom
             text: info.section || ""
+            textFormat: Text.PlainText
             color: Theme.p.faint
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
@@ -186,6 +187,7 @@ Popup {
                     Text {
                         width: parent.width
                         text: entry.info.name || ""
+                        textFormat: Text.PlainText
                         elide: Text.ElideRight
                         color: Theme.p.text
                         font.family: Theme.uiFont
@@ -195,6 +197,7 @@ Popup {
                         width: parent.width
                         visible: !!entry.info.note
                         text: entry.info.note || ""
+                        textFormat: Text.PlainText
                         elide: menu.wrapNotes ? Text.ElideNone : Text.ElideRight
                         wrapMode: menu.wrapNotes ? Text.Wrap : Text.NoWrap
                         lineHeight: 1.15

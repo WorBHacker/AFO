@@ -19,6 +19,7 @@ Rectangle {
             width: parent.width
             wrapMode: Text.Wrap
             text: card.row?.title || qsTr("Ошибка")
+            textFormat: Text.PlainText
             color: Theme.p.error
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.md
@@ -29,6 +30,7 @@ Rectangle {
             width: parent.width
             wrapMode: Text.Wrap
             text: card.row?.hint || ""
+            textFormat: Text.PlainText
             color: Theme.p.text
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.lg

@@ -132,6 +132,7 @@ Glass {
                                 objectName: "tabName"
                                 visible: tab.chosen
                                 text: tab.text
+                                textFormat: Text.PlainText
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: Theme.font.md
@@ -184,6 +185,7 @@ Glass {
                 width: parent.width - 40
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.text
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: row.chosen ? Theme.p.text : Theme.p.text_soft
                 font.family: Theme.uiFont
@@ -426,6 +428,7 @@ Glass {
             bottomPadding: 6
             verticalAlignment: Text.AlignBottom
             text: section
+            textFormat: Text.PlainText
             color: Theme.p.faint
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
@@ -461,6 +464,7 @@ Glass {
                     Text {
                         width: parent.width
                         text: taskRow.modelData.title
+                        textFormat: Text.PlainText
                         elide: Text.ElideRight
                         color: taskRow.modelData.selected ? Theme.p.text : Theme.p.text_soft
                         font.family: Theme.uiFont
@@ -468,6 +472,7 @@ Glass {
                     }
                     Text {
                         text: taskRow.modelData.statusLabel
+                        textFormat: Text.PlainText
                         color: taskRow.modelData.waiting ? Theme.p.warn : Theme.p.faint
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.xs
@@ -502,6 +507,7 @@ Glass {
             bottomPadding: 6
             verticalAlignment: Text.AlignBottom
             text: section
+            textFormat: Text.PlainText
             color: Theme.p.faint
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
@@ -536,6 +542,7 @@ Glass {
                     width: parent.width - 54
                     anchors.verticalCenter: parent.verticalCenter
                     text: chatRow.title
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: chatRow.selected ? Theme.p.text : Theme.p.text_soft
                     font.family: Theme.uiFont
@@ -605,6 +612,7 @@ Glass {
                 width: parent.width - x - (unloadButton.visible ? unloadButton.width + 12 : 10)
                 elide: Text.ElideRight
                 text: App.status.local || ""
+                textFormat: Text.PlainText
                 color: modelCard.loaded ? Theme.p.text_soft : Theme.p.muted
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
@@ -630,6 +638,7 @@ Glass {
                 width: parent.width - x - 10
                 elide: Text.ElideRight
                 text: parts.join(oneLine.advanceWidth <= width ? " · " : "\n")
+                textFormat: Text.PlainText
                 color: App.status.commitWarn ? Theme.p.warn : Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.xs
@@ -676,6 +685,7 @@ Glass {
                 Text {
                     objectName: "hubLine"
                     text: qsTr("Хаб · %1").arg(App.modelCountText)
+                    textFormat: Text.PlainText
                     color: Theme.p.muted
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
