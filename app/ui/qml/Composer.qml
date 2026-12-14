@@ -805,7 +805,7 @@ Item {
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: qsTr("Любые файлы · до %1 МБ каждый").arg(App.attachLimitMb)
+                    text: qsTr("Картинки, текст и код, Word, PDF · до %1 МБ каждый").arg(App.attachLimitMb)
                     textFormat: Text.PlainText
                     color: Theme.p.faint
                     font.family: Theme.uiFont

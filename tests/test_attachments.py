@@ -85,6 +85,35 @@ def test_a_text_file_in_utf16_is_taken(tmp_path):
             attachments.blocks(tmp_path, [{"name": "app.bin", "data": b64(junk)}])
 
 
+def test_a_text_of_before_utf8_is_read_by_its_letters(tmp_path):
+    """Ч43 (the «Чаты» audit of 2026-12-14): a text that is not UTF-8 was always read as Windows-1251, so what a
+    console's program writes (cp866) or a German table (cp1252) went to the model as letters of no language."""
+    rows = {"cp1251": "Отчёт по продажам за март", "cp866": "Проверка диска: ошибок не найдено",
+            "koi8-r": "Письмо из старого архива", "cp1252": "Größe;Maß\nMüller;café"}  # fmt: skip
+    loud = {"cp1251": "ОТЧЁТ ПО ПРОДАЖАМ", "cp866": "ИТОГИ ПРОВЕРКИ ДИСКА"}  # in capitals only
+    for encoding, said in [*rows.items(), *loud.items(), ("cp1251", "int x;  // счётчик")]:
+        (found,) = attachments.blocks(tmp_path, [{"name": "a.txt", "data": b64(said.encode(encoding))}])
+        assert found["text"] == said, encoding
+
+
+def test_the_hubs_look_at_a_file_before_it_goes(tmp_path):
+    """Ч43: what the hub takes of a file, said of it alone, for the window's row: the same as `blocks` does."""
+    long = "слово " * 40_000
+    photo = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic"
+    files = {"notes.md": (b"# Notes", ""), "лог.txt": (long.encode(), "cut"), "кадр.png": (PNG, ""),
+             "пусто.txt": (b"", "empty"), "пробелы.txt": (b" \n\n", "blank"), "IMG_1.HEIC": (photo, "photo"),
+             "таблица.xlsx": (b"PK\x03\x04\x14\x00\x00\x00", "unknown"),
+             "письмо.docx": (b"PK\x03\x04\x14\x00\x00\x00", "word")}  # fmt: skip
+    for name, (data, verdict) in files.items():
+        assert attachments.look(name, data) == verdict, name
+        item = [{"name": name, "data": b64(data)}]
+        if verdict in ("", "cut"):
+            assert attachments.blocks(tmp_path, item)[0].get("cut", False) is (verdict == "cut")
+        else:
+            with pytest.raises(attachments.AttachmentError):
+                attachments.blocks(tmp_path, item)
+
+
 def pdf(pages: list[str]) -> bytes:
     """A PDF with a line of text on each page, made without libraries."""
     objects = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
@@ -456,6 +485,51 @@ def test_the_window_sends_a_picture_the_size_a_service_takes(qapp, tmp_path):
     assert pictures.fitted(b"plain text", "a.txt") == (b"plain text", "a.txt")
 
 
+def test_a_row_says_at_once_what_the_hub_would_refuse(qapp, tmp_path):
+    """Ч43, the window's part: a table of Excel, an empty file, an iPhone's photograph stood in the composer as «готов»
+    - the message went, the hub refused it, and it came back. Each row says it as the file is read, such a file stays
+    out of the message; a long text says how much of it the model reads; files too many together are warned of. A
+    picture in BMP is written as PNG, as the hub takes it."""
+    from app.ui import pictures
+    from app.ui.main import QuickApp
+    from common.paths import data_paths
+    from tests.test_ui import FakeClient, item_named, opened, wait_until
+
+    made = {"таблица.xlsx": b"PK\x03\x04\x14\x00\x00\x00", "пусто.txt": b"",
+            "IMG_1.HEIC": b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic",
+            "лог.txt": ("слово " * 40_000).encode(), "рисунок.bmp": drawn(60, 40, "BMP")}  # fmt: skip
+    for name, data in made.items():
+        (tmp_path / name).write_bytes(data)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        app.attachFiles([str(tmp_path / name) for name in made])
+        wait_until(lambda: not any(a["phase"] == "reading" for a in app.attachments))
+        assert [a["phase"] for a in app.attachments] == ["big", "big", "big", "ready", "ready"]
+        notes = [a["note"] for a in app.attachments]
+        assert notes[:3] == ["не текст и не картинка — не отправится", "пустой файл — не отправится",
+                             "снимок HEIC или AVIF — сохраните его как JPEG"]  # fmt: skip
+        assert notes[3].endswith("модель прочтёт первые 200\u00a0000 знаков") and notes[4] == ""
+        assert app.attachSummary == "2 из 5 готовы"
+        assert item_named(quick.window.contentItem(), "attachmentNote_3").property("text") == notes[3]
+        app.send("посмотри")
+        wait_until(lambda: not app.bg.busy and client.sent)
+        assert [f["name"] for f in client.files_sent] == ["лог.txt", "рисунок.png"]
+        drawing = base64.b64decode(client.files_sent[1]["data"])
+        assert pictures.kind_of(drawing) == "png" and looked_at(drawing).size().toTuple() == (60, 40)
+        assert pictures.fitted(b"BMW is a car", "a.txt") == (b"BMW is a car", "a.txt")  # a text, not a bitmap
+
+        paper = {"path": "", "name": "a.txt", "size": 15 * 1024 * 1024, "picture": False, "state": "ready", "key": "k"}
+        app._set_files([{**paper, "key": str(n)} for n in range(3)])
+        assert app.attachWarning == "Вместе файлы больше 40 МБ — отправьте их по частям"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_claude_code_gets_the_files_paths(tmp_path):
     from hub.chat import ChatService
 
@@ -473,6 +547,7 @@ class Clipboard:
     def __init__(self, image):
         self.held = image
         self.copied: list[str] = []
+        self.said = ""
 
     def image(self):
         return self.held
@@ -483,6 +558,8 @@ class Clipboard:
         data = QMimeData()
         if self.copied:
             data.setUrls([QUrl(u) for u in self.copied])
+        if self.said:
+            data.setText(self.said)
         return data
 
 
@@ -520,6 +597,10 @@ def test_the_composer_takes_files_and_pictures(qapp, tmp_path):
         board = Clipboard(image)  # a stand-in: the user's own clipboard is never touched
         app._clipboard = lambda: board
         assert app.pasteImage() and app.attachments[-1]["name"].startswith("картинка-")
+        before = len(app.attachments)
+        board.said = "Март\t120\nАпрель\t95"  # Ч44: cells copied in Excel - their text, and a picture of them beside it
+        assert app.pasteImage() is False and len(app.attachments) == before  # on the old code: the picture went
+        board.said = ""
         board.held = QImage()  # text only on it
         assert app.pasteImage() is False  # plain text is pasted as usual
         board.held, board.copied = QImage(), [notes.as_uri()]  # files copied in Explorer

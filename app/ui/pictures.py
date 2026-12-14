@@ -9,7 +9,9 @@ such a picture smaller before it goes (the hub has nothing to draw with):
 - any picture heavier than BYTES, or with a side over LONGEST, is scaled down until it fits: as PNG while that
   fits (a screenshot's letters stay sharp), else as JPEG on white.
 
-A picture within all that goes as it is, byte for byte; so does one Qt cannot read - the hub says what is wrong with
+A picture in a format no model's server takes but Windows' programs write - BMP, TIFF - goes as PNG (Ч43 of the same
+audit: it was refused «не текст и не картинка»). Any other within all that goes as it is, byte for byte; so does one
+Qt cannot read - the hub says what is wrong with
 it. Called off the window's thread: a large photograph takes a part of a second.
 """
 
@@ -36,11 +38,18 @@ def kind_of(data: bytes) -> str | None:
     return next((kind for magic, kind in KINDS if data.startswith(magic)), None)
 
 
+def is_other(data: bytes) -> bool:
+    """A picture Qt reads and no service takes as it is: it is written anew (`fitted`). By its first bytes - «BM» and
+    the file's own size after it, so that a text beginning with these letters is not one."""
+    bitmap = data[:2] == b"BM" and int.from_bytes(data[2:6], "little") == len(data)
+    return bitmap or data[:4] in (b"II*\x00", b"MM\x00*")
+
+
 def fitted(data: bytes, name: str) -> tuple[bytes, str]:
     """`data` as it goes to the hub, and the name it goes under: its own while the picture stays in its format,
     with the extension of the format it was written in otherwise."""
-    kind = kind_of(data)
-    if kind is None:
+    kind, other = kind_of(data), is_other(data)
+    if kind is None and not other:
         return data, name
     source = QBuffer()
     source.setData(QByteArray(data))
@@ -50,7 +59,7 @@ def fitted(data: bytes, name: str) -> tuple[bytes, str]:
     size = reader.size()
     longest = max(size.width(), size.height())
     photograph, heavy = kind == "jpeg", len(data) > BYTES
-    if longest <= 0 or (not heavy and longest <= (SIDE if photograph else LONGEST)):
+    if (not other and longest <= 0) or (not heavy and not other and longest <= (SIDE if photograph else LONGEST)):
         return data, name
     if size.width() * size.height() > WHOLE:
         reader.setScaledSize(size.scaled(2 * SIDE, 2 * SIDE, Qt.AspectRatioMode.KeepAspectRatio))

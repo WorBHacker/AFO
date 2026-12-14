@@ -172,7 +172,13 @@ SIDEBAR_WIDTH, SIDEBAR_MIN, SIDEBAR_MAX = 264, 232, 560  # «Проекты» in
 # it was beside the navigator (320, and 280 in a narrow Studio)
 MODE_SIDEBAR = {"studio": (320, 280)}
 MAX_FILES, MAX_FILE_BYTES = 10, 20 * 1024 * 1024  # with one message, as the hub takes them (hub/attachments.py)
-PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+MAX_TOTAL_BYTES, TEXT_CHARS = 40 * 1024 * 1024, 200_000  # of one message's files, and of a file's text (the same)
+PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
+# (Ч43) what the hub would say of a file once the message went, said in its row as it is read (FileReader.looked)
+WONT_GO = {"empty": N_("пустой файл — не отправится"), "blank": N_("в файле нет текста — не отправится"),
+           "unknown": N_("не текст и не картинка — не отправится"),
+           "word": N_("документ Word не читается — не отправится"),
+           "photo": N_("снимок HEIC или AVIF — сохраните его как JPEG")}  # fmt: skip
 
 
 def file_size(size: int) -> str:
@@ -351,13 +357,15 @@ class Controller(QObject):
         # chats whose broken-off answer is written on now (Э2): its row as it was - the run's text starts with it
         self._going_on: dict[str, dict[str, Any]] = {}
         # files for the next message: {path, name, size, picture, key, state, got, why} - the state "reading" (read in
-        # a thread: how far, `got`), "ready", "failed" (`why`; it can be read again), "big" (over MAX_FILE_BYTES: it
-        # stays a row that says so, and does not go) (Design.md, Д10.7)
+        # a thread: how far, `got`), "ready", "failed" (`why`; it can be read again), "big" (over MAX_FILE_BYTES, or
+        # one the hub takes in no chat - `verdict`, Ч43: it stays a row that says so, and does not go) (Design.md,
+        # Д10.7)
         # (63.5) a file by its link is a row too: "loading" while the hub fetches it (`link` - its address, no `path`
         # yet: it does not go with a message), then a file on this computer as the others - "ready", or "failed"
         self._files: list[dict[str, Any]] = []
         self._reader = FileReader(self)
         self._reader.read.connect(self._file_read)
+        self._reader.looked.connect(self._file_looked)
         self.links = LinkFiles(self)  # the files fetched by their links: the composer's, the Studio's, a film's
         self.attached = RowModel(self, ATTACH_ROLES)  # the same rows for the composer, kept in place
         self.attachmentsChanged.connect(lambda: self.attached.sync(self.attachments))
@@ -2078,7 +2086,11 @@ class Controller(QObject):
             fetched = state == "failed" and f.get("link") and not f["path"]  # (63.5) a link's file that did not come
             note = (self._reading_note(f) if state == "reading"
                     else self._loading_note(f) if state == "loading"
+                    else tr(WONT_GO[f["verdict"]]) if state == "big" and f.get("verdict") in WONT_GO
                     else tr("больше {size} МБ — не отправится", size=MAX_FILE_BYTES // (1024 * 1024)) if state == "big"
+                    else tr("{size} · модель прочтёт первые {count} знаков", size=file_size(f["size"]),
+                            count=f"{TEXT_CHARS:,}".replace(",", "\u00a0"))
+                    if state == "ready" and f.get("verdict") == "cut"
                     else tr("не скачался: {why}", why=f.get("why", "")) if fetched
                     else tr("не прочитался: {why}", why=f.get("why", "")) if state == "failed" else "")  # fmt: skip
             # a file being fetched by its link is a file being read, to the row: its line, its words under the name;
@@ -2141,6 +2153,10 @@ class Controller(QObject):
         if any(f["picture"] for f in self._files) and model.get("provider") != "claude-code" and sees is False:
             return tr("«{name}» не видит картинки — выберите модель со зрением",
                       name=model.get("name") or self._model_id)  # fmt: skip
+        # a picture is made smaller as it goes (app/ui/pictures.py): no more than that of its weight counts
+        total = sum(min(f["size"], pictures.BYTES) if f["picture"] else f["size"] for f in self._sendable())
+        if total > MAX_TOTAL_BYTES:
+            return tr("Вместе файлы больше {size} МБ — отправьте их по частям", size=MAX_TOTAL_BYTES // (1024 * 1024))
         return ""
 
     def _set_files(self, files: list[dict[str, Any]]) -> None:
@@ -2231,8 +2247,10 @@ class Controller(QObject):
                     continue
                 if fetch.get("state") == "done":
                     picture = bool(fetch.get("picture")) or Path(fetch["path"]).suffix.lower() in PICTURE_SUFFIXES
-                    f = {**f, "path": fetch["path"], "name": fetch["name"], "size": fetch["got"], "got": fetch["got"],
-                         "picture": picture, "state": "ready"}  # fmt: skip
+                    f = {**f, "path": fetch["path"], "name": fetch["name"], "size": fetch["got"], "got": 0,
+                         "picture": picture, "state": "reading", "began": time.monotonic()}  # fmt: skip
+                    if files is self._files:  # looked at as a file chosen from the disk is (Ч43); another chat's -
+                        self._reader.start(f["key"], f["path"])  # when that chat is opened (`_give_files_back`)
                 elif fetch.get("state") == "failed":
                     f = {**f, "state": "failed", "why": fetch.get("error", "")}
                 else:
@@ -2243,13 +2261,20 @@ class Controller(QObject):
                     self.attachmentsChanged.emit()
                 return
 
+    def _file_looked(self, key: str, verdict: str) -> None:
+        """What the hub will make of a file just read (Ч43): its row says it with the last of the reading."""
+        for f in self._files:
+            if f.get("key") == key and f.get("state") == "reading":
+                f["verdict"] = verdict
+
     def _file_read(self, key: str, got: int, why: str) -> None:
         """A file's reader says how far it has come, that it is all read, or why it is not."""
         for index, f in enumerate(self._files):
             if f.get("key") == key and f.get("state") == "reading":
                 done = got == DONE
+                state = "reading" if not done else "big" if f.get("verdict") in WONT_GO else "ready"
                 self._files[index] = {**f, "got": f["size"] if done else got, "why": why,
-                                      "state": "failed" if why else "ready" if done else "reading"}  # fmt: skip
+                                      "state": "failed" if why else state}  # fmt: skip
                 if done or why:
                     self._reader.stop(key)
                 self.attachmentsChanged.emit()
@@ -2301,12 +2326,17 @@ class Controller(QObject):
     @Slot(result=bool)
     def pasteImage(self) -> bool:
         """Ctrl+V in the composer: a picture on the clipboard (a screenshot) or files copied in Explorer go with
-        the message; plain text is pasted as usual (False)."""
+        the message; plain text is pasted as usual (False) - the text of a program that puts its picture beside it
+        too (Ч44 of the «Чаты» audit of 2026-12-14: cells copied in Excel went as a picture of them). An address
+        alone beside a picture is the picture's own, a browser's."""
         clipboard = self._clipboard()
         mime = clipboard.mimeData()
         if mime is not None and mime.hasUrls() and all(u.isLocalFile() for u in mime.urls()):
             self.attachFiles([u.toLocalFile() for u in mime.urls()])
             return True
+        said = mime.text().strip() if mime is not None and mime.hasText() else ""
+        if said and not re.fullmatch(r"(https?|file|data):\S+", said):
+            return False
         image = clipboard.image()
         if image.isNull():
             return False

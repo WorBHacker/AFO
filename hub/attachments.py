@@ -5,11 +5,14 @@ every request sends it the way the model takes it.
 - a picture (PNG, JPEG, GIF, WebP - known by its bytes, not its name): an image block; a model that sees pictures
   gets it as one (the adapters: image_url for the OpenAI-compatible ones, image blocks for Claude, inline data for
   Gemini, input_image for the Responses API); one the user's settings say does not see them is refused with why.
-- a text file (code, notes, CSV, JSON, HTML - UTF-8, or Windows-1251 as Russian Windows writes it): its text goes
-  with the message in an <attachment> element, through the secret filter, cut at TEXT_CHARS.
+- a text file (code, notes, CSV, JSON, HTML - UTF-8, or one of the encodings older programs write, guessed by its
+  letters: `decode_text`): its text goes with the message in an <attachment> element, through the secret filter, cut
+  at TEXT_CHARS - and the person is told of the cut.
 - a Word document (.docx): the text of its paragraphs (the file is a zip of XML: no library needed).
 - a PDF: its text, when the pypdf package is installed; else refused with why.
-Anything else is refused with why. Claude Code is given the files' paths instead: it reads them itself.
+Anything else is refused with why - by the window already, as it reads the file for its row (`look`; the «Чаты» audit
+of 2026-12-14, Ч43: a table of Excel stood there «готов» and was refused once the message was sent). Claude Code is
+given the files' paths instead: it reads them itself.
 
 A cloud service takes pictures up to limits of its own (`Takes`, `takes`) and refuses the whole request past them:
 a picture over them is refused when it is sent (`blocks`), and a request holds only what the service takes
@@ -44,6 +47,7 @@ EXTENSION_CHARS = 16
 REFUSED = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # what Windows takes in no file's name
 PICTURES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"),
             (b"GIF89a", "image/gif"))  # fmt: skip
+PHOTOS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis")  # HEIC and AVIF
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
@@ -214,8 +218,61 @@ def decode_text(data: bytes) -> str | None:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
-    text = data.decode("cp1251", errors="replace")
-    return None if _controls(text) > 8 else text
+    if _controls(data[:8192].decode("cp1251", errors="replace")) > 8:
+        return None
+    return data.decode(_old_encoding(data), errors="replace")
+
+
+OFTEN = frozenset("оеаинтсрвлОЕАИНТСРВЛ")  # two letters of three in Russian
+RUSSIAN = frozenset("абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")
+
+
+def _old_encoding(data: bytes) -> str:
+    """Which of the encodings before UTF-8 a text is in (Ч43: every one was read as Windows-1251, and what a console's
+    program or a German table writes went to the model as «Їа®ўҐаЄ »). Each is tried on the text's start, and the one
+    whose words look most like words is it: a Russian one is Cyrillic whole, written small, in capitals or with one
+    capital, most of its letters the ones Russian uses most; a Western one holds a letter or two past ASCII among
+    ASCII's. None better than another - Windows-1251."""
+    best, score = "cp1251", 0.0
+    for encoding in ("cp1251", "cp866", "koi8-r", "cp1252"):
+        said = 0.0
+        for word in re.findall(r"[^\W\d_]+", data[:65536].decode(encoding, errors="replace")):
+            past = [ch for ch in word if ord(ch) > 127]
+            if encoding == "cp1252":
+                said += len(past) if len(past) < len(word) else 0
+            elif len(past) == len(word) and (len(word) > 1 or encoding == "cp1251") and RUSSIAN.issuperset(word):
+                usual = word.islower() or word.isupper() or word.istitle()
+                said += sum(1.0 if ch in OFTEN else 0.25 for ch in word) * (1.0 if usual else 0.3)
+        if said > score:
+            best, score = encoding, said
+    return best
+
+
+def is_photo(data: bytes) -> bool:
+    """HEIC (an iPhone's photograph) or AVIF: a picture no service and no model's server takes."""
+    return data[4:8] == b"ftyp" and data[8:12] in PHOTOS
+
+
+def look(name: str, data: bytes) -> str:
+    """What becomes of a file, for the window's row before the message goes: "" - it goes whole, "cut" - its first
+    TEXT_CHARS characters; or why the hub will not take it - "empty", "photo" (HEIC, AVIF), "word" (not read),
+    "unknown" (no text and no picture), "blank" (no text in it). A PDF's pages are read by the hub alone."""
+    if not data:
+        return "empty"
+    if picture_type(data) or data.startswith(b"%PDF"):
+        return ""
+    if is_photo(data):
+        return "photo"
+    if name.lower().endswith(".docx") and data.startswith(b"PK"):
+        try:
+            text: str | None = docx_text(data)
+        except AttachmentError:
+            return "word"
+    else:
+        text = decode_text(data)
+    if text is None:
+        return "unknown"
+    return "blank" if not text.strip() else "cut" if len(text) > TEXT_CHARS else ""
 
 
 def _controls(text: str) -> int:
@@ -267,6 +324,9 @@ def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = No
                 {"type": "image", "name": name, "media_type": kind, "size": len(data), "blob": keep(folder, data)}
             )
             continue
+        if is_photo(data):
+            raise AttachmentError(tr("«{name}»: снимок в формате HEIC или AVIF — модели такой не читают, сохраните его "
+                                     "как JPEG", name=name))  # fmt: skip
         lower = name.lower()
         if data.startswith(b"%PDF"):
             text, source = pdf_text(data), "pdf"

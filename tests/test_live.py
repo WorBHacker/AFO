@@ -1329,7 +1329,7 @@ def test_files_going_with_a_message_are_read_each_in_its_row(qapp, tmp_path):  #
     notes, big, held, film = (tmp_path / n for n in ("notes.md", "фильм.mp4", "таблица.xlsx", "сцена.mov"))
     notes.write_bytes(b"# Notes\n" * 1000)
     held.write_bytes(b"x" * 3000)
-    film.write_bytes(b"\0" * (2 << 20))
+    film.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes((2 << 20) - 8))  # a picture by its start: what is neither says so
     with big.open("wb") as handle:
         handle.truncate(MAX_FILE_BYTES + 1)
     holder = held_open(held)

@@ -3252,7 +3252,8 @@ def test_files_chosen_for_a_message_stay_with_the_chat_they_were_chosen_in(app, 
     assert names() == ["отчёт.txt"]  # the fetched file is the new chat's, not the open one's
     app.newChat()
     assert names() == ["таблица.csv", "скан.png"]
-    assert [a["phase"] for a in app.attachments][1] == "ready" and app.attachments[1]["picture"]
+    wait_until(lambda: app.attachments[1]["phase"] == "ready")  # read as one chosen from the disk is (Ч43)
+    assert app.attachments[1]["picture"]
 
     app.openChat("c1")
     app.askDeleteChat("c1")
