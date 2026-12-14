@@ -5,7 +5,9 @@ What it takes care of (claude-api reference, cache of 2026-10-06; re-check price
   on the current models, and temperature / top_p / top_k are never sent: they are a 400 since 2026-10-21 (D15)
 - the answer is stored as received (`raw`) and Claude's own turns are replayed from it, thinking blocks and
   their signatures unchanged: a thinking block is bound to the conversation before it, so the history is only
-  ever appended to (D7, D14)
+  ever appended to (D7, D14). What stands before one can change all the same - the person edits their instructions,
+  the request is shortened to fit the window: the service is asked to leave such a block out (BINDING) and not to
+  refuse the request (the «Чаты» audit of 2026-12-14, Ч35; its docs' «Preserved thinking», read that day)
 - the conversation is cached automatically (top-level cache_control): everything before the new turn is the
   stable prefix, so a long chat pays the cache-read price for it. The stable parts have points of their own (D46,
   step 13.9; the claude-api reference's advice for agent loops): the last tool - the list is the same in every chat,
@@ -57,6 +59,10 @@ _CATALOG: dict[str, tuple[str, dict[str, float]]] = {
         {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write": 12.5},
     ),
 }
+# a thinking block whose conversation has changed since: left out, not a 400 - on every request, as the setting holds for
+# one request only. Unset, Fable 5.2 refuses and the rest may. The header is what lets the setting be sent
+BINDING = {"prefix_mismatch_behavior": "drop_block"}
+BINDING_HEADER = {"anthropic-beta": "thinking-binding-controls-2026-08-01"}
 CACHE_POINT = {"type": "ephemeral"}  # 5 minutes, as the automatic point: a longer one would have to come first
 DEFAULT_MAX_TOKENS = 64000  # streamed, so a large cap costs nothing until it is used
 CHARS_PER_TOKEN_ESTIMATE = 3  # only for a cancelled run, whose output count Anthropic never reports
@@ -160,7 +166,8 @@ class AnthropicProvider:
             "model": model_ref,
             "max_tokens": params.get("max_tokens", self._max_tokens),
             "messages": turns,
-            "thinking": {"type": "adaptive", "display": "summarized"},
+            "thinking": {"type": "adaptive", "display": "summarized", "block_binding": BINDING},
+            "extra_headers": BINDING_HEADER,
             "output_config": {"effort": effort},
             "cache_control": CACHE_POINT,
         }
@@ -207,6 +214,11 @@ class AnthropicProvider:
         except Exception as exc:
             raise ProviderError(f"{self.name}: {_describe(exc)}") from exc
 
+        dropped = [t for t in getattr(snapshot, "input_transformations", None) or []
+                   if (t.get("type") if isinstance(t, dict) else getattr(t, "type", "")) == "thinking_dropped"]  # fmt: skip
+        if dropped:
+            log.info("%s: %d earlier thinking blocks left out by the service: the conversation before them has changed",
+                     model_ref, len(dropped))  # fmt: skip
         usage = _usage(getattr(snapshot, "usage", None))
         if cancel.is_set():
             # output tokens arrive only with the final message_delta; a cancelled run never gets them

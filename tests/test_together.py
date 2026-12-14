@@ -801,6 +801,130 @@ def test_claude_answers_a_projects_chat_after_an_answer_that_left_nothing(hub, r
     assert [t["role"] for t in haiku] == ["user"] and len(haiku[0]["content"]) == 4
 
 
+class BindingClaude(StrictClaude):
+    """Claude that keeps the rule of «Preserved thinking» (Anthropic's docs, read 2026-12-14) as Fable 5.2 does: a
+    thinking block's signature holds the conversation that stood before it - the system prompt, the tools, every
+    message. Sent back after another one it is refused with 400; with `prefix_mismatch_behavior: "drop_block"` (and
+    the header that allows it) the block is left out and the request answered (`dropped` counts them). `breaks`:
+    the first requests whose answer the connection breaks off after its first word."""
+
+    def __init__(self, breaks=0):
+        super().__init__()
+        self.breaks, self.dropped = breaks, 0
+
+    def _open_stream(self, **request):
+        bound = {}
+        turns = request["messages"]
+        for at, turn in enumerate(turns):
+            for block in turn["content"] if turn["role"] == "assistant" else []:
+                if block["type"] == "thinking":
+                    bound[block["signature"]] = self._before(request, turns[:at])
+        changed = [signature for signature, before in bound.items() if signature != before]
+        drops = (request["thinking"].get("block_binding") or {}).get("prefix_mismatch_behavior") == "drop_block"
+        if changed and not (drops and "thinking-binding-controls" in str(request.get("extra_headers"))):
+            self.requests.append(request)
+            raise an.http_error(anthropic.BadRequestError, 400)
+        self.dropped += len(changed)
+        super()._open_stream(**request)
+        if self.breaks:
+            self.breaks -= 1
+            return BrokenStream([SimpleNamespace(type="message_start"), SimpleNamespace(type="text", text="При")], None)
+        thought = {"type": "thinking", "thinking": "кратко", "signature": self._before(request, turns)}
+        return an.FakeStream(an.default_events(), an.message([thought, {"type": "text", "text": "вет"}]))
+
+    @staticmethod
+    def _before(request, turns) -> str:
+        said = [[t["role"], [b for b in t["content"] if b["type"] != "thinking"] if t["role"] == "assistant"
+                 else t["content"]] for t in turns]  # fmt: skip
+        system = [part["text"] for part in request.get("system") or []]
+        return hashlib.sha256(json.dumps([system, said], ensure_ascii=False).encode()).hexdigest()
+
+
+class BrokenStream(an.FakeStream):
+    """A connection that breaks once its events have come."""
+
+    async def __aiter__(self):
+        for event in self.events:
+            yield event
+        raise anthropic.APIConnectionError(request=None)
+
+
+def claude_chat(hub, claude):
+    """A chat with `claude`: say(text) - a message, or «Продолжить» when there is no text - till its answer ends; the
+    chat's messages."""
+    hub.app.state.gateway.register(an.provider(claude))
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+
+    def say(text):
+        asked = len(claude.requests)
+        body = {"content": text, "model_id": "anthropic/claude-opus-5-5"} if text else {}
+        sent = hub.post(f"/v1/conversations/{conv}/{'messages' if text else 'continue'}", json=body)
+        assert sent.status_code == 202, sent.text
+        wait(lambda: len(claude.requests) > asked and not hub.get(f"/v1/conversations/{conv}").json()["busy"])
+        return hub.get(f"/v1/conversations/{conv}").json()["messages"]
+
+    return say
+
+
+def test_an_answer_claude_wrote_on_goes_back_to_it_whole(hub):  # noqa: F811
+    """Ч34 (the «Чаты» audit of 2026-12-14): after «Продолжить» the service's own blocks of the second half stood for
+    the whole answer - Claude, Gemini and OpenAI were sent «вет» for «Привет», the first half was gone from the
+    request. Now the broken-off half, the hub's word that asked for the rest and the rest go as they went then - so
+    the thinking of the second half is good too: what stood before it stands there still."""
+    from hub.chat import GO_ON_NOTE
+    from hub.gateway import gemini_provider, openai_responses
+
+    claude = BindingClaude(breaks=1)
+    say = claude_chat(hub, claude)
+    assert [m["role"] for m in say("Скажи привет")] == ["user", "assistant"]
+    assert [m["role"] for m in say("")] == ["user", "assistant", "assistant"]
+    assert say("Ещё")[-1]["role"] == "assistant"
+    turns = claude.requests[-1]["messages"]
+    said = [(t["role"], [b.get("text") for b in t["content"] if b["type"] == "text"]) for t in turns]
+    assert said == [
+        ("user", ["Скажи привет"]),
+        ("assistant", ["При"]),
+        ("user", [GO_ON_NOTE]),
+        ("assistant", ["вет"]),
+        ("user", ["Ещё"]),
+    ]  # fmt: skip - on the old code the assistant's turn was «вет» alone
+    assert turns[3]["content"][0]["type"] == "thinking" and claude.dropped == 0
+
+    # the same history on the wires of the other two services that take their own blocks back
+    from hub.chat import _to_prompt
+    from hub.store import MessageRow
+
+    for wire, raw in (
+        (gemini_provider.to_wire, {"content": {"role": "model", "parts": [{"text": "вет"}]}}),
+        (openai_responses.to_input, {"output": [{"type": "message", "content": [{"type": "output_text",
+                                                                               "text": "вет"}]}]}),
+    ):  # fmt: skip
+        rows = [MessageRow(1, 1, "user", None, [{"type": "text", "text": "Скажи привет"}], ""),
+                MessageRow(2, 2, "assistant", "svc/m", [{"type": "text", "text": "При"}], ""),
+                MessageRow(3, 3, "assistant", "svc/m", [{"type": "text", "text": "вет", "goes_on": 2}], "", raw),
+                MessageRow(4, 4, "user", None, [{"type": "text", "text": "Ещё"}], "")]  # fmt: skip
+        sent = json.dumps(wire(_to_prompt(rows, cloud=True), "svc")[1], ensure_ascii=False)
+        assert "При" in sent and "вет" in sent and sent.index('"При"') < sent.index('"вет"')
+
+
+def test_claude_goes_on_after_the_persons_instructions_changed(hub):  # noqa: F811
+    """Ч35 of the same audit: Claude's thinking goes back to it signed, and the signature holds the conversation that
+    stood before it. The person edits the general instructions in the middle of a chat - they stand in front of every
+    request - and Claude refused every later message of the chat. Now the service is asked to leave such a block
+    out: the chat goes on, Claude without its earlier thinking."""
+    claude = BindingClaude()
+    say = claude_chat(hub, claude)
+    say("Раз")
+    say("Два")
+    assert claude.dropped == 0  # nothing changed: its thinking goes back to it
+    changed = hub.put("/v1/model_settings", json={"model_id": "", "settings": {"system_prompt": "Отвечай кратко."}})
+    assert changed.status_code == 200
+    saved = say("Три")
+    assert [m["role"] for m in saved] == ["user", "assistant"] * 3, "Claude refused the message after the edit"
+    assert claude.dropped == 2 and claude.requests[-1]["system"][0]["text"] == "Отвечай кратко."
+
+
 def test_a_phones_photograph_reaches_claude_the_size_it_takes(hub, qapp, tmp_path):  # noqa: F811
     """Ч23 of the same audit, the window and the hub together: a phone's photograph - 12 MB here, 4000 dots wide -
     went from the window to the hub and on to Claude as it was, and Claude refuses a picture over 10 MB as it is

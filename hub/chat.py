@@ -2516,12 +2516,17 @@ def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: P
             text = attachments.prompt_text(message.content)
         before = prompt[-1] if prompt else {}
         if goes_on(message.content) and before.get("role") == "assistant" and not before.get("tool_calls"):
-            before["content"] = (before.get("content") or "") + text  # the broken-off answer and what went on from
-            if calls:  # it: one answer (Э2) - a server takes no two assistant turns in a row
-                before["tool_calls"] = calls
-            if message.provider_raw is not None and message.model_id:
-                before["provider"], before["provider_raw"] = message.model_id.partition("/")[0], message.provider_raw
-            continue
+            if cloud and message.provider_raw is not None:  # a service's own blocks hold what went on alone: it goes as
+                # it was asked for - the broken-off answer, the hub's word, the blocks (Ч34: they took the place of the
+                # whole answer, its first half gone; and what stood before them has to stay as it was, Ч35)
+                prompt.append({"role": "user", "content": GO_ON_NOTE})
+            else:
+                before["content"] = (before.get("content") or "") + text  # the broken-off answer and what went on from
+                if calls:  # it: one answer (Э2) - a server takes no two assistant turns in a row
+                    before["tool_calls"] = calls
+                before.pop("provider", None)  # blocks of one of its halves are not the answer
+                before.pop("provider_raw", None)
+                continue
         if not text and message.role != "user" and not calls:
             continue
         entry: dict[str, Any] = {"role": message.role, "content": text}

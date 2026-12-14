@@ -183,7 +183,8 @@ def test_request_shape_events_usage_and_raw():
     request = client.requests[0]
     assert request["model"] == "claude-opus-5-5"
     assert request["system"] == [{"type": "text", "text": "будь краток", "cache_control": {"type": "ephemeral"}}]
-    assert request["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert request["thinking"] == {"type": "adaptive", "display": "summarized",
+                                   "block_binding": {"prefix_mismatch_behavior": "drop_block"}}  # fmt: skip
     assert request["output_config"] == {"effort": "high"}
     assert request["cache_control"] == {"type": "ephemeral"}
     assert not {"temperature", "top_p", "top_k"} & set(request)  # a 400 on current models (D15)
@@ -288,6 +289,30 @@ def test_one_sdk_client_per_key():
     for _ in range(3):
         asyncio.run(p.list_models())
     assert made == ["k1", "k2"]
+
+
+def test_the_real_sdk_sends_the_setting_of_thinking_blocks_and_its_header():
+    """Ч35: the stand-in client above takes any request; Anthropic's own - the real one here, only the wire under it is
+    made - sends the setting as the docs give it, with the header that allows it."""
+    import json
+
+    asked = []
+
+    def answer(request):
+        asked.append((dict(request.headers), json.loads(request.content)))
+        return httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded_error", "message": "Over"}})
+
+    def factory(key):
+        http = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
+        return anthropic.AsyncAnthropic(api_key=key, http_client=http, max_retries=0)
+
+    real = AnthropicProvider(lambda: "sk-test", client_factory=factory)
+    with pytest.raises(ProviderError, match="529"):
+        asyncio.run(collect(real, [{"role": "user", "content": "x"}]))
+    ((headers, body),) = asked
+    assert headers["anthropic-beta"] == "thinking-binding-controls-2026-08-01"
+    assert body["thinking"] == {"type": "adaptive", "display": "summarized",
+                                "block_binding": {"prefix_mismatch_behavior": "drop_block"}}  # fmt: skip
 
 
 # --- replaying the history (D14) ---
