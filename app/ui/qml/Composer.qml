@@ -841,7 +841,9 @@ Item {
                     if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                             && !(event.modifiers & Qt.ShiftModifier)) {
                         event.accepted = true
-                        if (!App.busyNow || App.chatQuestion.id || (Goal.steering && area.text.trim() !== ""))
+                        // while the model answers Enter takes only words - an answer to its question, a word to
+                        // the goal: with nothing typed it would be a press of the button, which is «Стоп» then (Ч28)
+                        if (!App.busyNow || (area.text.trim() !== "" && (App.chatQuestion.id || Goal.steering)))
                             composer.submit()
                     }
                 }

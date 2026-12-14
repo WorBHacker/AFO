@@ -16128,6 +16128,53 @@ def test_an_answer_to_the_model_that_the_hub_did_not_take_is_not_lost(qapp):
         quick.close()
 
 
+def test_enter_in_an_empty_input_does_not_stop_the_answer_that_asks(qapp):
+    """The «Чаты» audit of 2026-12-14, Ч28: while the model's question stands over the input, Enter was let through
+    whatever the input held - for the answer to it. With nothing typed it was no answer, and went on as a press of
+    the button, which is «Стоп» while the model answers: the whole answer was stopped by a stray Enter, the question
+    with it. Enter in an empty input does nothing now; typed words go as the answer, as before."""
+    from PySide6.QtCore import QMetaObject, QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        client.chat_questions = lambda cid: {"questions": []}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("chats")
+        opened(app)
+        window = quick.window
+        composer = item_named(window.contentItem(), "composer")
+        area, card = item_named(composer, "composerInput"), window.findChild(QObject, "chatQuestion")
+        app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
+        send(app, "run.question", {"run_id": "c1", "id": "q7", "question": "Какой файл?", "options": []})
+        QMetaObject.invokeMethod(composer, "focusInput")
+        wait_until(lambda: area.property("activeFocus") and card.property("visible") and app.busyNow)
+
+        def enter():
+            QTest.keyClick(window, Qt.Key.Key_Return)
+            for _ in range(10):
+                QApplication.processEvents()
+            wait_until(lambda: not app.bg.busy)
+
+        enter()
+        assert client.cancelled == [], "Enter in an empty input stopped the answer"
+        assert app.busyNow and app.chatQuestion.get("id") == "q7" and area.property("text") == ""
+        area.setProperty("text", "   ")  # spaces alone are nothing typed
+        enter()
+        assert client.cancelled == [] and app.chatQuestion.get("id") == "q7"
+        area.setProperty("text", "README.md")
+        enter()
+        wait_until(lambda: ("answer", "c1", "q7", "README.md") in client.auto_calls)
+        assert client.cancelled == [] and area.property("text") == "" and app.chatQuestion == {}
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_models_question_in_a_chat_and_the_chats_rights_chip(qapp):
     """2026-10-28 (the user's word): a chat's model asks with answers to pick - the card over the input has them as
     buttons, the input answers it too; the chat's rights are a chip of the input, each explained; an agent's question
