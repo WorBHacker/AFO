@@ -22,7 +22,7 @@ from common import spoken, tongues
 from common.i18n import language, tr
 from common.picture_sizes import FILM_SECONDS
 
-from . import audio_cpp, hearing
+from . import audio_cpp, film_prompts, hearing
 
 ASPECTS = ("length", "shape", "voice", "music", "subtitles", "idea")
 SHAPES = ("tall", "wide", "square")
@@ -63,11 +63,14 @@ RULES = {
     "idea": '- "idea": the person\'s idea told fuller, for the storyboard to be written from - in the language it is '
             "written in, two to four sentences: who or what is in the frame, where, the light, the mood, what changes "
             "from the beginning to the end. Keep all it says: every name, price, hour and number as it is. Invent no "
-            'price, hour, name or promise. "" when the idea says all this already.',
+            "price, hour, name or promise. Put nothing to be read into the frame, no sign, price tag, board or words "
+            "that appear: {writing}.{told}" ' "" when the idea says all this already.',
 }  # fmt: skip
+TOLD = " The prices, hours and names are what the narrator says: write them so."
 VALUES = {"length": "<whole seconds>", "shape": '"tall" | "wide" | "square"', "voice": '"<one of the ids>"',
           "music": '"...", "said": "..."', "subtitles": "true | false", "idea": '"..."'}  # fmt: skip
-_NUMBER = re.compile(r"\d[\d:., \u00a0]*\d|\d")
+# a number of a text as it is written: 19:30, 2,50, 1 900 - and not «19:30, 3», which are two
+NUMBER = re.compile(r"\d+(?:[:.,]\d+|[ \u00a0]\d{3}(?!\d))*")
 
 
 def aspects(found: dict[str, Any]) -> tuple[str, ...]:
@@ -82,7 +85,7 @@ def said_s(text: str, tongue: str, cps: float) -> float:
     """How many seconds a narrator needs for the numbers of a text - its hours, prices, dates, phones -, in their own
     words of the language `tongue`; `cps` - how many of its characters a second are read."""
     long = 0.0
-    for number in _NUMBER.findall(text):
+    for number in NUMBER.findall(text):
         words = spoken.in_words(number, tongue)
         long += len(words) if words != number else spoken.letters(number) * spoken.rate(tongue)
     return long / cps
@@ -92,7 +95,7 @@ def least(found: dict[str, Any], tongue: str, cps: float) -> int:
     """The shortest the film may be for its narrator to say the idea's numbers to the end; FILM_SECONDS' least without
     a narrator, or without numbers."""
     said = said_s(found["idea"], tongue, cps) if found["voice"] else 0.0
-    around = AROUND_S * len(_NUMBER.findall(found["idea"])) + BEFORE_S
+    around = AROUND_S * len(NUMBER.findall(found["idea"])) + BEFORE_S
     return min(FILM_SECONDS[1], max(FILM_SECONDS[0], math.ceil(said + around) if said else 0))
 
 
@@ -110,7 +113,8 @@ def question(found: dict[str, Any], *, tongue: str, cps: float, pace: float | No
     words = ", no shorter than its line of the narrator is read" if found["voice"] else ""
     window = hearing.TONGUES.get(language(), "English")
     rules = "\n".join(RULES[a].format(low=FILM_SECONDS[0], high=FILM_SECONDS[1], words=words, voices=voices,
-                                      tongue=window) for a in asked)  # fmt: skip
+                                      tongue=window, writing=film_prompts.NO_WRITING,
+                                      told=TOLD if found["voice"] else "") for a in asked)  # fmt: skip
     form = "{" + ", ".join(f'"{a}": {{"value": {VALUES[a]}, "why": "..."}}' for a in asked) + "}"
     if found["voice"]:
         speaks = tongues.called(tongue)

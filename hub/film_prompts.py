@@ -88,6 +88,11 @@ APPEARANCE_RULE = ('\nThe storyboard also says how the whole film looks - "appea
 
 # ---- one scene described in full ----
 
+# (64.12 live; DirectorIssues, problem 295) the director put a shop's sign, a price tag and a board with its hours into
+# the frame: three scenes of scribbles, two of them rejected by its own look. Said wherever a frame is thought up
+NO_WRITING = ("a video model cannot write - the words and figures of a sign, a price tag, a board or a screen come out "
+              "as scribbles")  # fmt: skip
+
 SYSTEM = """You are the director of a short product video. Its storyboard is ready. Now write the full prompt of one \
 of its scenes - the text a video model films that scene from. This video model was taught on long, exact captions: \
 what the prompt leaves out, it makes up by itself.
@@ -104,7 +109,8 @@ what the camera does all the while - one move, or that it holds.
 what is behind the subject, the small things that move by themselves. Only what a viewer could see: no feelings, no \
 meanings, no praise.
 - Name the parts that must keep their number, shape and place, and say that they keep them. Invent no text, logos \
-or labels on the product.
+or labels on the product, and nothing else to be read in the frame: {writing}. A sign the storyboard names stays \
+small, in the background, its words untold.
 - The subject, the place and the light are those of the whole film: call them by the same words{shown}.{end}
 - Write only what is seen, never what is not: a video model films the words "no zoom" as a zoom.
 - No headings, labels, lists, timings or cuts. Do not write "static" or "still" of a subject that moves.{sound}
@@ -137,7 +143,7 @@ def question(film: dict[str, Any], scene: dict[str, Any], seconds: float, room: 
     system = SYSTEM.format(pictures=PICTURES[scene["mode"]], low=low, high=high, seconds=seconds, form=form,
                            opening=TOLD if scene["mode"] == "text" else SHOWN,
                            shown="" if scene["mode"] == "text" else TRUE,
-                           end=END if scene["mode"] == "frames" else "",
+                           end=END if scene["mode"] == "frames" else "", writing=NO_WRITING,
                            sound=SOUND if scene.get("sound_words") else "")  # fmt: skip
     listed = "\n".join(f"{s['n']}. {s['words']}" for s in film["scenes"])
     looks = f"<appearance>\n{film['appearance']}\n</appearance>\n" if film.get("appearance") else ""

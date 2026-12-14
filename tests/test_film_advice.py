@@ -7,7 +7,7 @@ import pytest
 
 from app.hub_client import HubClient, HubError
 from common.picture_sizes import FILM_SECONDS
-from hub import director, film_advice
+from hub import director, film_advice, film_prompts
 from hub.gateway.openai_compat import OpenAICompatProvider
 from tests.test_autonomous import use
 from tests.test_director import BOARD, LTX, _until
@@ -41,6 +41,47 @@ def test_the_director_is_asked_only_of_what_the_film_has():
     assert "thinks of 40 seconds" in prompt and "about 5.0 minutes of filming" in prompt and "begins with it" in prompt
     quiet = film_advice.question(a_film(voice="", sound=False), tongue="ru", cps=13.0, pace=None, photo=False)
     assert "It is silent" in quiet[1] and "no photo" in quiet[1] and '"voice"' not in quiet[0]
+
+
+def test_no_frame_is_thought_up_around_words_a_video_model_cannot_write():
+    """The live film, 2026-12-14 (DirectorIssues, problem 295): the advice itself put a sign, a price tag and the hours
+    into the frame, the storyboard made a scene of each, and they came out as scribbles. All three questions say it
+    now - the advice, the storyboard, a scene's full prompt - and whose the price is: the narrator's, if any."""
+    from tests.test_film_prompts import FILM
+
+    def asked(voice):
+        film = a_film(voice=voice)
+        return (film_advice.question(film, tongue="de", cps=13.0, pace=None, photo=False)[0],
+                director.question(CAFE, 15, "tall", ["text"], False, say=bool(voice), tongue="de")[0])  # fmt: skip
+
+    scene = FILM["scenes"][0] | {"mode": "text", "brief": "a lamp"}
+    written = film_prompts.question(FILM, scene, 5.0, (150, 220), "so")[0]
+    assert all("a video model cannot write" in each for each in (*asked("ryan"), *asked(""), written))
+    assert all("what the narrator says" in each or "the narrator's to say" in each for each in asked("ryan"))
+    assert not any("narrator" in each for each in asked(""))
+
+
+def test_a_storyboard_whose_narrator_leaves_out_the_hours_is_asked_again_and_told_why():
+    """The live film, 2026-12-14 (DirectorIssues, problem 296): «открыто с 9:00 до 19:30» was on a scene's card and in
+    no line of the narrator's. Now such a storyboard is asked again once, the director told what is missing; lost
+    twice, the person is told. The same hours said as a language says them are no loss."""
+    idea = "Букет тюльпанов за 25 евро, открыто с 9:00 до 19:30, 3 вида"
+    lost = ["Ein Tulpenstrauß für nur 25 Euro.", "Kommen Sie vorbei"]
+    assert director.unsaid(idea, lost, "de") == ["9:00", "19:30"]
+    for line in ("Offen von 9:00 bis 19:30.", "Offen von 9 bis 19.30 Uhr", "open from 9 am to 7:30 pm"):
+        assert director.unsaid(idea, ["25 €", line], "de") == []
+    words = "fünfundzwanzig Euro, von neun Uhr bis neunzehn Uhr dreißig"
+    assert director.unsaid(idea, [words], "de") == []
+    assert director.unsaid("за 1 900 рублей", ["Всего 1900 рублей"], "ru") == []
+
+    board = json.loads(json.dumps(BOARD))
+    for n, scene in enumerate(board["scenes"]):
+        scene["say"] = lost[n % 2]
+    read = director.reader(clip=LTX["clip"], modes=["text", "picture", "frames"], photo=True, seconds=15, say=True,
+                           idea="ru", tongue="de", lost=lambda lines: director.unsaid(idea, lines, "de"))  # fmt: skip
+    assert read(json.dumps(board)) is None and "leaves out 9:00, 19:30" in read.why and "seconds" not in read.why
+    assert read(json.dumps(board))["notes"] == [
+        "диктор не называет: 9:00, 19:30 — впишите в реплику сцены, если это важно"]  # fmt: skip
 
 
 def test_an_advice_is_read_and_what_does_not_fit_is_left_out():

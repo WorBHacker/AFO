@@ -138,6 +138,9 @@ alone stays a still picture.
 the camera follows, tracks or holds on the subject.
 - Write only what is seen, never what is not: a video model films the words "no zoom" as a zoom, and "no mark \
 appears" as marks appearing.
+- Build no scene on something to be read and put no words or figures into a prompt: {writing}.{told} Show what they \
+are about - the thing itself, a door that opens, the morning light. A sign the idea wants seen all the same stays \
+small, in the background; lettering on the product's photo stays as the photo has it.
 - "words": one short sentence saying what happens in the scene, in the language of the idea - the user reads it.
 {sound}{say}- Keep the product the same from scene to scene: the same thing, the same colours, the same place \
 unless the idea moves it.
@@ -696,7 +699,8 @@ def question(idea: str, seconds: int, shape: str, modes: list[str], photo: bool,
     if "continue" in can and ("frames" in can or "picture" in can):
         chain = (CHAIN_RULE if "frames" in can else CHAIN_PHOTO).format(count=CHAIN)
     system = SYSTEM.format(modes="\n".join(MODE_WORDS[m] for m in can), low=SCENE_S[0], high=SCENE_S[1], form=form,
-                           chain=chain,
+                           chain=chain, writing=film_prompts.NO_WRITING,
+                           told=" Prices, hours and names are the narrator's to say." if say else "",
                            sound=SOUND_RULE if sound else "",
                            say=SAY_RULE.format(cps=cps, three=3 * cps, tongue=in_tongue(tongue), figures=numbers)
                            if say else "",
@@ -720,8 +724,28 @@ def languages_of(idea: str, tongue: str) -> str:
     return ": " + ", ".join([*named, 'every "prompt" in English']) if named else ""
 
 
+def unsaid(idea: str, lines: list[str], tongue: str) -> list[str]:
+    """(64.12 live; DirectorIssues, problem 296) The hours, prices, dates and phones of the idea that the narrator's
+    lines leave out: a number of two digits or more, looked for in figures - 9:00 may be «9 Uhr», 19:30 «7:30» - and in
+    the words of the narrator's language."""
+    text = " ".join(lines)
+    figures = {int(n) for n in re.findall(r"\d+", text)}
+    whole = {re.sub(r"\D", "", n) for n in film_advice.NUMBER.findall(text)}
+
+    def said(number: str) -> bool:
+        if spoken.in_words(number, tongue).lower() in text.lower() or re.sub(r"\D", "", number) in whole:
+            return True
+        hour = re.fullmatch(r"(\d{1,2})[:.](\d\d)", number)
+        return bool(hour) and {int(hour[1]), int(hour[1]) % 12} & figures != set() and (
+            not int(hour[2]) or int(hour[2]) in figures)  # fmt: skip
+
+    return [n for n in dict.fromkeys(film_advice.NUMBER.findall(idea))
+            if len(re.sub(r"\D", "", n)) > 1 and not said(n)]  # fmt: skip
+
+
 def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int, sound: bool = False,
            say: bool = False, music: bool = False, appearance: bool = False, idea: str = "", tongue: str = "",
+           lost: Callable[[list[str]], list[str]] | None = None,
            told: Callable[[list[str]], float] | None = None) -> Callable[[str], dict | None]:  # fmt: skip
     """What reads the director's answer: {scenes: [{mode, words, prompt, frames, sound_words - what is heard, of a
     film with sound (52.6), else '', say - the narrator's line, of a film with one (53.3), else ''}], music_words -
@@ -733,7 +757,9 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
     24 seconds asked are 24, not some 20 to 28; only the narrator's lines may keep the film longer, as long as they are
     read (`told` - how long that is). What it comes to otherwise is said. The languages are checked too: `idea` - the
     code of the one the person wrote in, its cards are in it, `tongue` - the one chosen for the narrator, '' - none. In
-    others, the first answer is asked again, and of the second `foreign` says that its lines are not in that one yet."""
+    others, the first answer is asked again, and of the second `foreign` says that its lines are not in that one yet.
+    `lost` (`unsaid`) - the idea's numbers its lines leave out: asked again once, then said. What an answer asked again
+    was wrong in is `read.why`, for the director (judge.complete)."""
     can, fps, step, tries = scene_modes(modes, photo), int(clip["fps"]), int(clip["step"]), [0]
 
     def read(answer: str) -> dict[str, Any] | None:
@@ -769,7 +795,14 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
         foreign = bool(say and tongue) and tongues.is_other(" ".join(s["say"] for s in scenes), tongue, idea)
         # a scene without its card has its prompt there: English, whatever the person reads
         unseen = any(tongues.is_other(s["words"], idea) for s in scenes)
-        if tries[0] == 1 and (abs(got - seconds) > seconds * NEAR or foreign or unseen):
+        left = lost([s["say"] for s in scenes]) if lost is not None and say else []
+        wrong = [f"The scenes come to {got:g} seconds, not {seconds}."] if abs(got - seconds) > seconds * NEAR else []
+        wrong += [f'Every "say" has to be in {tongues.called(tongue)}.'] if foreign else []
+        wrong += [f'Every "words" has to be in {tongues.called(idea)}.'] if unseen else []
+        wrong += [f"The narrator leaves out {', '.join(left)}: a price, an hour, a date or a phone number of the idea "
+                  'has to be heard in a "say".'] if left else []  # fmt: skip
+        if tries[0] == 1 and wrong:
+            read.why = " ".join(wrong)
             return None
         lines = told([s["say"] for s in scenes]) if told is not None and say else 0.0
         asked = max(seconds, min(got, lines))  # never longer than the director wrote it
@@ -778,6 +811,9 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
         got = sum(s["frames"] - 1 for s in scenes) / fps
         if round(got) != seconds:
             notes.append(tr("сценарий вышел на {got} с вместо {asked} с", got=round(got), asked=seconds))
+        if left:
+            notes.append(tr("диктор не называет: {numbers} — впишите в реплику сцены, если это важно",
+                            numbers=", ".join(left)))  # fmt: skip
         tune = " ".join(str(data.get("music") or "").split())[: visual.SOUND_WORDS] if music else ""
         looks = film_prompts.fitted(str(data.get("appearance") or ""), TEXT_CHARS["appearance"]) if appearance else ""
         return {"scenes": scenes, "notes": notes, "music_words": tune, "appearance": looks, "foreign": foreign}
@@ -1910,7 +1946,8 @@ class Director:
                 figures=in_figures(voice, tongue))  # fmt: skip
             read = reader(clip=model["clip"], modes=model["modes"], photo=bool(images), seconds=found["seconds"],
                           told=lambda lines: told_s(lines, tongue, pace), idea=tongues.one(found["idea"]),
-                          tongue=found["voice_language"], **asks)  # fmt: skip
+                          tongue=found["voice_language"],
+                          lost=lambda lines: unsaid(found["idea"], lines, tongue), **asks)  # fmt: skip
             if stop.is_set():
                 raise JudgeError("stopped")
             got = await self._judge.complete(chosen, system, prompt, read, conversation_id=None,

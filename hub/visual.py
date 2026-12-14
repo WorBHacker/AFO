@@ -387,10 +387,18 @@ MAC_HD_WORDS = N_("на Mac — без «Качественнее»: графи�
 MAC_LONG_WORDS = N_("на Mac — ролик до {seconds} с: графика чипа снимает его десятки минут")
 
 
-def short_of_card(log: str) -> bool:
-    """Whether an engine's log says the card had no room - since the last video it filmed: an older failure's line
-    is not this one's."""
-    return bool(CARD_SHORT.search(log.rsplit(FILMED, 1)[-1]))
+# (64.12 live; DirectorIssues, problem 294) the computer's own memory ended, not the card's: a model larger than the
+# card waits there in pieces. ggml's words of either end in «failed to allocate» - whose it was stands before them
+RAM_SHORT = re.compile(r"ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate")
+RAM_WORDS = N_("не хватило памяти компьютера — закройте большие программы или выгрузите другие модели и попробуйте "
+               "ещё раз")  # fmt: skip
+
+
+def short_of(log: str) -> str:
+    """Whose memory an engine's log says had no room - "computer", "card" -, '' - neither; since the last video it
+    filmed: an older failure's line is not this one's."""
+    last = log.rsplit(FILMED, 1)[-1]
+    return "computer" if RAM_SHORT.search(last) else "card" if CARD_SHORT.search(last) else ""
 
 
 SOUND_ROLE = "audio-vae"  # the file a model films sound with (52.3): LTX's audio VAE, sd-server's flag of that name
@@ -1989,7 +1997,7 @@ class Visual:
                 said = None if job_id in self._stopping else await http.post(  # the model loads first
                     f"{upstream}/vid_gen", json=body, timeout=600.0)  # fmt: skip
                 if said is not None and said.status_code >= 300:
-                    error = _refused(said)
+                    error = await self._fell(said, model_id)
                 elif said is not None:
                     video_job = said.json().get("id", "")
                     moved, where = start, None  # when it last moved - a step, a pass, its status, its place in line
@@ -1999,7 +2007,7 @@ class Visual:
                             break
                         looked = await http.get(f"{upstream}/jobs/{video_job}")
                         if looked.status_code >= 300:
-                            error = _refused(looked)
+                            error = await self._fell(looked, model_id)
                             break
                         state = looked.json()
                         if state.get("status") == "completed":
@@ -2007,10 +2015,9 @@ class Visual:
                             break
                         if state.get("status") in ("failed", "cancelled"):
                             error = _engine_error(state)
-                            # its log says why, when the card had no room - not «generate_video returned no results»
-                            if state["status"] == "failed" and short_of_card(
-                                    await llama_config.kept_log(self._url, model_id)):  # fmt: skip
-                                error = tr(CARD_WORDS)
+                            # its log says why, when a memory had no room - not «generate_video returned no results»
+                            if state["status"] == "failed":
+                                error = await self._short(model_id) or error
                             break
                         now = time.monotonic()
                         # (M3.4 live) its frames turned by a VAE on the processor (a Mac's chip): after the last step
@@ -2071,6 +2078,16 @@ class Visual:
         # from its start - the clip began twice. The window, asking meanwhile, waits for this one (`_ffmpeg`)
         if not loud:
             await self._mp4_now(self.media / name)
+
+    async def _short(self, model_id: str) -> str:
+        """Whose memory a video's model ran out of, in words, by its log; '' - of none."""
+        whose = short_of(await llama_config.kept_log(self._url, model_id))
+        return tr(RAM_WORDS if whose == "computer" else CARD_WORDS) if whose else ""
+
+    async def _fell(self, response: httpx.Response, model_id: str) -> str:
+        """(64.12 live; DirectorIssues, problem 294) An engine's refusal in words. One that fell while it filmed is
+        llama-swap's 502 with nothing in it: its log says why, when a memory had no room."""
+        return (await self._short(model_id) if response.status_code >= 500 else "") or _refused(response)
 
     async def _run_enhance(self, found: dict[str, Any]) -> None:
         """A video improved (54.5): the models llama-swap holds leave the card first - the programs run past it, and
