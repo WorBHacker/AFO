@@ -8,13 +8,19 @@ the director's model is asked, in the background; PUT /<id>/scenes/<n> - a scene
 the Studio's: /v1/visual/jobs/<job>/mp4. Events: film.changed (the film with its scenes), film.progress (a scene
 begun: id, scene, job), film.deleted (id).
 
+(64.12) POST /<id>/advice - «Совет режиссёра»: how the director's model would make the film; its `advice` comes with
+film.changed: {length, shape, voice, music, subtitles, idea - each {value, why}}. `seconds` - any number of them within
+the hub's limits, 0 - the director says how many.
+
 (Stage 53) The added sound: `voice` - the narrator's voice (GET /v1/sound names them; '' - none), a scene's `say` -
 the line read while it goes; `music` - '' | made | file, `music_words` - what music is made, `music_path` (PATCH) -
 the user's own file. They are made and mixed in when the film is joined; POST /<id>/stop stops their making.
 (57.4) A scene's `speaks` - the person in its frame says its line: the clip goes through «Губы под голос» then.
 (63.2) PATCH /<id>: `music_db`, `effects_db` - how loud the music and the scenes' sounds are in the joined film, dB
-from the usual; `voice_tempo` - the narrator's pace. POST /<id>/scenes/<n>/say - «Озвучить заново»: the scene's line
-gets its next reading (`say_take`) when the film is joined. POST /<id>/music - «Сделать и послушать»: the film's
+from the usual; `voice_tempo` - the narrator's pace, (64.7) `voice_tone` - its tone, (64.11) `voice_language` - the
+language its lines are read in (GET /v1/sound names them).
+POST /<id>/scenes/<n>/say - «Озвучить заново»: the scene's line gets its next reading (`say_take`) when the film is
+joined. POST /<id>/music - «Сделать и послушать»: the film's
 music made before the join ({film, tune: its file}); event film.tune (id, file) - it is made.
 
 (Stage 51) `checks` - the film's switch, at its beginning and in PATCH: each scene filmed is looked at by the
@@ -30,6 +36,17 @@ would film by is the scene's `proposed`; POST /<id>/shoot {scene, proposed: true
 long it took to film.
 (63.1д) POST /<id>/scenes/<n>/rewrite {wish} - the director writes the scene anew by the person's wish, said in
 their own language; the film is «writing» meanwhile, `checking` names the scene.
+(64.0) A video model that wants full descriptions: the film's `appearance` - how it looks as a whole, in English
+(PATCH changes it: the scenes described from then on are described with it); a scene's `brief` - the storyboard's
+short prompt, `told_from` - '' while its full `prompt` is not written yet; `telling` - the scene described now.
+(64.1) What makes the film, at its beginning and in PATCH: `model` - the video model, `voice_model`, `music_model`,
+`effects_model` - its sound's (GET /v1/sound names them); '' - «Авто». `chosen` - what «Авто» took: {video | voice |
+music | effects: {model}}.
+(64.2) `chosen` says more: `why` - what the model was taken for, in the window's language; `better` - {model, why} a
+voice not on this computer that would read this film better. `picking` - the director is choosing the models now.
+(64.5) GET /<id>/wait - {shoot: [least, most], join}: the seconds «Снять всё» and «Собрать ролик» are going to take by
+this computer's own measures; null - not measured here yet. (64.2, more) A
+scene's `heard.made.by` - its sound was made by that model, not by the film's own.
 """
 
 from __future__ import annotations
@@ -38,7 +55,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from common.i18n import tr
 
@@ -50,6 +67,15 @@ from .llama import require_app
 
 router = APIRouter(prefix="/v1/films")
 Shape = Literal["wide", "tall", "square"]
+
+
+def _length(seconds: int) -> int:
+    if seconds and not d.FILM_S[0] <= seconds <= d.FILM_S[1]:
+        raise ValueError(f"a film is {d.FILM_S[0]} to {d.FILM_S[1]} seconds long; 0 - as the director says")
+    return seconds
+
+
+Length = Annotated[int, AfterValidator(_length)]  # (64.12)
 
 
 def _director(request: Request) -> d.Director:
@@ -77,7 +103,7 @@ class Photo(BaseModel):
 
 class New(Photo):
     idea: str = Field(min_length=1, max_length=4000)
-    seconds: int = Field(default=15, ge=d.FILM_S[0], le=d.FILM_S[1])
+    seconds: Length = 15
     shape: Shape = "wide"
     director: str = Field(default="", max_length=200)  # '' - the model of the role «Режиссёр»
     model: str = Field(default="", max_length=120)  # '' - the first video model that can film it
@@ -87,13 +113,16 @@ class New(Photo):
     voice: str = Field(default="", max_length=40)  # (53.3) the narrator's voice; '' - no narrator
     music: Literal["", "made"] = ""  # (53.4) music made by its description
     music_words: str = Field(default="", max_length=SOUND_WORDS)  # («доделки» П7) the hub's limit: it cut a longer one
+    voice_model: str = Field(default="", max_length=60)  # (64.1) which model makes each sound; '' - «Авто»
+    music_model: str = Field(default="", max_length=60)
+    effects_model: str = Field(default="", max_length=60)
 
 
 class Change(Photo):
     """Only what is named changes; `photo: ""` - the photo taken away."""
 
     idea: str | None = Field(default=None, max_length=4000)
-    seconds: int | None = Field(default=None, ge=d.FILM_S[0], le=d.FILM_S[1])
+    seconds: Length | None = None
     shape: Shape | None = None
     director: str | None = Field(default=None, max_length=200)
     model: str | None = Field(default=None, max_length=120)
@@ -112,8 +141,15 @@ class Change(Photo):
     music_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
     effects_db: float | None = Field(default=None, ge=d.LEVEL_DB[0], le=d.LEVEL_DB[1])
     voice_tempo: float | None = Field(default=None, ge=d.TEMPO[0], le=d.TEMPO[1])  # (63.2в) the narrator's pace
+    voice_tone: str | None = Field(default=None, max_length=20)  # (64.7) and tone: audio_cpp.TONES; '' - none
+    # (64.11) and language: tongues.NAMES; '' - the idea's. Lines written already are put into it by the director first
+    voice_language: str | None = Field(default=None, max_length=10)
     subtitles: bool | None = None  # (63.2з) the narrator's lines drawn into the joined film's picture
     bed_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # (63.2ж) the surroundings' sound; '' - none
+    appearance: str | None = Field(default=None, max_length=d.TEXT_CHARS["appearance"])  # (64.0) how the film looks
+    voice_model: str | None = Field(default=None, max_length=60)  # (64.1) as at its beginning
+    music_model: str | None = Field(default=None, max_length=60)
+    effects_model: str | None = Field(default=None, max_length=60)
 
 
 class Scene(BaseModel):
@@ -166,6 +202,14 @@ async def one(request: Request, film_id: str, client: Annotated[Client, Depends(
     return {"film": await _film(request, film_id)}
 
 
+@router.get("/{film_id}/wait")
+async def wait(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)]) -> dict:
+    try:
+        return {"wait": await _director(request).wait(film_id)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
 @router.patch("/{film_id}")
 async def change(request: Request, film_id: str, body: Change,
                  client: Annotated[Client, Depends(require_app)]) -> dict:  # fmt: skip
@@ -189,6 +233,16 @@ async def storyboard(request: Request, film_id: str, client: Annotated[Client, D
     """«Собрать сценарий»: the film as it begins to be written; the scenes come with film.changed."""
     try:
         return {"film": await _director(request).write(film_id, background=True)}
+    except d.DirectorError as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/{film_id}/advice")
+async def advice(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(64.12) «Совет режиссёра»: the film as it begins to be advised; the advice comes with film.changed."""
+    ask_as(STUDIO)  # the person's: a director on this computer answers from the card given away
+    try:
+        return {"film": await _director(request).advise(film_id, background=True)}
     except d.DirectorError as exc:
         raise _refusal(exc) from exc
 

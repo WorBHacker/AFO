@@ -591,7 +591,8 @@ class Judge:
                        timeout_s: float | None = None, cancel: asyncio.Event | None = None, effort: str = EFFORT,
                        max_tokens: int | None = None) -> dict[str, Any]:  # fmt: skip
         """One question to a model, outside any conversation's turns (the judge, the goal's draft, the director):
-        its answer read by `read` (None: not in the form asked - asked once more, with `form`); its use recorded
+        its answer read by `read` (None: not in the form asked - asked once more, with `form`, (64.12) and with what
+        `read` says was wrong with it, when it says so: its `why`); its use recorded
         under `meta` (D12). {**what read gave, model_id, tokens, cost_usd}; JudgeError when there is no such answer.
         (50.2) `images` - pictures sent with the question ([{media_type, data}], as a chat's), for a model that sees;
         `timeout_s` - how long one answer is waited for; `cancel` - set, the wait ends at once. (М4, the live check
@@ -670,6 +671,6 @@ class Judge:
             if found is not None:
                 return {**found, "model_id": model_id, "tokens": tokens, "cost_usd": cost}
             messages += [{"role": "assistant", "content": answer},
-                         {"role": "user", "content": f"That is not the JSON asked for. Answer with the JSON object "
-                          f"only: {form}"}]  # fmt: skip
+                         {"role": "user", "content": f"{getattr(read, 'why', '') or 'That is not the JSON asked for.'} "
+                          f"Answer with the JSON object only: {form}"}]  # fmt: skip
         raise failed(tr("модель ответила не в том виде, что у неё спросили (JSON)"), "form")

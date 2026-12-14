@@ -25,6 +25,7 @@ VIDEO = {"wide": (832, 480), "tall": (480, 832), "square": (640, 640)}
 VIDEO_HD = {"wide": (1280, 704), "tall": (704, 1280), "square": (960, 960)}
 FPS = 24
 SECONDS = (0.5, 5.0)  # (50.4) a director's scene is 5 s at most: LTX's 121 frames
+FILM_SECONDS = (5, 120)  # (64.12) a film of «Режиссёр»: any number of seconds between; 0 - the director says how many
 STEPS = (1, 60)  # a video's own steps and guidance, said with a request (50.4)
 GUIDANCE = (1.0, 15.0)
 TRIAL = (480, 272)  # a video model's trial (29.8а): small and short
@@ -67,6 +68,26 @@ def scene_modes(modes: list[str], photo: bool) -> list[str]:
     out += ["continue"] if "picture" in modes else []
     out += ["frames"] if photo and "frames" in modes else []
     return out + (["text"] if "text" in modes else [])
+
+
+def can_film(modes: list[str], photo: bool) -> bool:
+    """Whether a video model films a film at all: its first scene begins by the product's photo or by words - it has no
+    scene before it to go on from, as `scene_modes` of a model that films only by a picture still offers (64.1)."""
+    return any(mode in ("picture", "text") for mode in scene_modes(modes, photo))
+
+
+def film_model(models: list[dict], photo: bool, named: str = "", kept: str = "") -> dict | None:
+    """The video model that films a film (64.1), of those on this computer - the hub films by it, the window names it:
+    `named` - the person's choice, and no other: None - it is here no more; else `kept` - the one «Авто» took for this
+    film - while it is here and films such a film; else the first that films as the film needs, by its photo or by
+    words (`modes`; a model that does not say - by words, as the Studio takes it)."""
+    if named:
+        return next((m for m in models if m["model_id"] == named), None)
+    films = {m["model_id"]: m.get("modes") or ["text"] for m in models}
+    if kept in films and can_film(films[kept], photo):
+        return next(m for m in models if m["model_id"] == kept)
+    need = "picture" if photo else "text"
+    return next((m for m in models if need in films[m["model_id"]]), models[0] if models else None)
 
 
 def trial_size(clip: dict | None = None) -> tuple[int, int]:

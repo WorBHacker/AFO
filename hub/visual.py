@@ -84,7 +84,7 @@ from common.picture_sizes import (
     video_size,
 )
 
-from . import enhance, ffmpeg, hf, llama_config
+from . import enhance, ffmpeg, film_prompts, hf, llama_config
 from .db import utc_now
 from .engines import EngineError
 from .gpu_card import ASKER, MAC, STUDIO, GpuCard, rank
@@ -387,10 +387,18 @@ MAC_HD_WORDS = N_("на Mac — без «Качественнее»: графи�
 MAC_LONG_WORDS = N_("на Mac — ролик до {seconds} с: графика чипа снимает его десятки минут")
 
 
-def short_of_card(log: str) -> bool:
-    """Whether an engine's log says the card had no room - since the last video it filmed: an older failure's line
-    is not this one's."""
-    return bool(CARD_SHORT.search(log.rsplit(FILMED, 1)[-1]))
+# (64.12 live; DirectorIssues, problem 294) the computer's own memory ended, not the card's: a model larger than the
+# card waits there in pieces. ggml's words of either end in «failed to allocate» - whose it was stands before them
+RAM_SHORT = re.compile(r"ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate")
+RAM_WORDS = N_("не хватило памяти компьютера — закройте большие программы или выгрузите другие модели и попробуйте "
+               "ещё раз")  # fmt: skip
+
+
+def short_of(log: str) -> str:
+    """Whose memory an engine's log says had no room - "computer", "card" -, '' - neither; since the last video it
+    filmed: an older failure's line is not this one's."""
+    last = log.rsplit(FILMED, 1)[-1]
+    return "computer" if RAM_SHORT.search(last) else "card" if CARD_SHORT.search(last) else ""
 
 
 SOUND_ROLE = "audio-vae"  # the file a model films sound with (52.3): LTX's audio VAE, sd-server's flag of that name
@@ -400,11 +408,15 @@ SOUND_WORDS = 600  # the longest «what is heard»
 PICK_SIDE = 960  # (56) a frame shown to click the object on: its longer side at most
 
 
-def engine_prompt(found: dict[str, Any]) -> str:
+def engine_prompt(found: dict[str, Any], model: dict[str, Any]) -> str:
     """What the engine is told to film (52.3): the job's description - and, filmed with sound, what is heard, a
-    sentence of its own after it: LTX takes the sound from the description."""
+    sentence of its own after it: LTX takes the sound from the description. (64.0) Of a film's scene the sentence is
+    in the words its video model was taught on (hub/film_prompts.py); of a video by hand - as it was."""
     words = (found.get("sound_words") or "").strip() if found.get("sound") else ""
-    return f"{found['prompt'].rstrip()} Sound: {words}" if words else found["prompt"]
+    if not words:
+        return found["prompt"]
+    prose = found.get("client") == "film" and film_prompts.recipe(model).prose
+    return film_prompts.with_sound(found["prompt"], words, prose=prose)
 
 
 def clip_type(path: Path) -> str | None:
@@ -655,7 +667,8 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
     it films with sound (52.3): its audio VAE is among its files, vae_cpu - its VAE on the processor (M3.4: a Mac's
     chip, `--backend vae=cpu`), made - the steps and the guidance it is made for (63.4в): those its install's flags
     say, and only those - `steps` and `cfg` are what the engine is asked when the flags say none, not the model's
-    own}."""
+    own, set - its family in the catalog, asks - (64.0) the words a film's scene is described to it in: {shown,
+    told} (`film_prompts.asks`)}."""
     out = []
     for row in conn.execute("SELECT model_id, name, plan, files FROM model_installs WHERE status = 'done' "
                             "ORDER BY name"):  # fmt: skip
@@ -665,7 +678,8 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
         flags = [str(f) for f in plan.get("flags") or []]
         steps, cfg = int(_flag(flags, "--steps", 4)), _flag(flags, "--cfg-scale", 1.0)
         made = ({"steps": steps} if "--steps" in flags else {}) | ({"cfg": cfg} if "--cfg-scale" in flags else {})
-        out.append({"model_id": row["model_id"], "name": row["name"], "tier": plan.get("tier", "main"),
+        named = {"model_id": row["model_id"], "name": row["name"], "set": plan.get("set") or ""}
+        out.append({**named, "asks": film_prompts.asks(named), "tier": plan.get("tier", "main"),
                     "size": int(plan.get("size") or 512), "steps": steps, "cfg": cfg, "made": made,
                     "cpu_id": plan.get("cpu") or "",
                     "sampler": _text_flag(flags, "--sampling-method", "default"),
@@ -1269,6 +1283,25 @@ class Visual:
 
         async with self._ffmpeg:
             return await self._ffmpeg_does(take)
+
+    async def as_filmed(self, picture: bytes, width: int, height: int, *, fetch: bool = False) -> bytes:
+        """(64.0) A photo (PNG) as a `width` x `height` video begins with it: the engine crops what the frame has no
+        room for, and the director has to write of what is left, not of the whole photo. `fetch` - ffmpeg is fetched
+        when it is not here yet. What cannot be cropped is given whole: a description is worth more than this."""
+        size = png_size(picture)
+        if size is None or abs(size[0] * height / (size[1] * width) - 1) < 0.01:
+            return picture
+        try:
+            program = await asyncio.to_thread(ffmpeg.find, self.tools)
+            if program is None and fetch:
+                async with self._ffmpeg:  # held to fetch it only: a film being joined keeps no director waiting
+                    program = await self._ffmpeg_does(lambda found: found)
+            if program is None:
+                return picture
+            return await asyncio.to_thread(ffmpeg.cropped, program, picture, width, height)
+        except (EngineError, VisualError, OSError) as exc:
+            log.warning("the photo is shown to the director whole: %s", exc)
+            return picture
 
     async def source(self, spec: dict[str, Any]) -> bytes | None:
         """«По картинке» (29.6б): the source's PNG - a job's picture, a chat's (by its sha256), one sent - or None.
@@ -1944,7 +1977,7 @@ class Visual:
         # `preview`: sd-server says a job's step only in its preview (48's review; async_jobs.cpp 249) - `proj`, the
         # latents put into colour, no VAE
         loud = bool(found.get("sound"))  # (52.3) with sound the engine's clip is a WebM: a WebP has none
-        body = {"prompt": engine_prompt(found), "negative_prompt": found["negative"], "width": found["width"],
+        body = {"prompt": engine_prompt(found, model), "negative_prompt": found["negative"], "width": found["width"],
                 "height": found["height"], "video_frames": found["frames"], "fps": found["fps"], "seed": found["seed"],
                 "output_format": "webm" if loud else "webp", "sample_params": params, "preview": "proj"}  # fmt: skip
         start, error, result = time.monotonic(), "", None
@@ -1964,7 +1997,7 @@ class Visual:
                 said = None if job_id in self._stopping else await http.post(  # the model loads first
                     f"{upstream}/vid_gen", json=body, timeout=600.0)  # fmt: skip
                 if said is not None and said.status_code >= 300:
-                    error = _refused(said)
+                    error = await self._fell(said, model_id)
                 elif said is not None:
                     video_job = said.json().get("id", "")
                     moved, where = start, None  # when it last moved - a step, a pass, its status, its place in line
@@ -1974,7 +2007,7 @@ class Visual:
                             break
                         looked = await http.get(f"{upstream}/jobs/{video_job}")
                         if looked.status_code >= 300:
-                            error = _refused(looked)
+                            error = await self._fell(looked, model_id)
                             break
                         state = looked.json()
                         if state.get("status") == "completed":
@@ -1982,10 +2015,9 @@ class Visual:
                             break
                         if state.get("status") in ("failed", "cancelled"):
                             error = _engine_error(state)
-                            # its log says why, when the card had no room - not «generate_video returned no results»
-                            if state["status"] == "failed" and short_of_card(
-                                    await llama_config.kept_log(self._url, model_id)):  # fmt: skip
-                                error = tr(CARD_WORDS)
+                            # its log says why, when a memory had no room - not «generate_video returned no results»
+                            if state["status"] == "failed":
+                                error = await self._short(model_id) or error
                             break
                         now = time.monotonic()
                         # (M3.4 live) its frames turned by a VAE on the processor (a Mac's chip): after the last step
@@ -2046,6 +2078,16 @@ class Visual:
         # from its start - the clip began twice. The window, asking meanwhile, waits for this one (`_ffmpeg`)
         if not loud:
             await self._mp4_now(self.media / name)
+
+    async def _short(self, model_id: str) -> str:
+        """Whose memory a video's model ran out of, in words, by its log; '' - of none."""
+        whose = short_of(await llama_config.kept_log(self._url, model_id))
+        return tr(RAM_WORDS if whose == "computer" else CARD_WORDS) if whose else ""
+
+    async def _fell(self, response: httpx.Response, model_id: str) -> str:
+        """(64.12 live; DirectorIssues, problem 294) An engine's refusal in words. One that fell while it filmed is
+        llama-swap's 502 with nothing in it: its log says why, when a memory had no room."""
+        return (await self._short(model_id) if response.status_code >= 500 else "") or _refused(response)
 
     async def _run_enhance(self, found: dict[str, Any]) -> None:
         """A video improved (54.5): the models llama-swap holds leave the card first - the programs run past it, and

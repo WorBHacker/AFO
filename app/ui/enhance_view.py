@@ -495,8 +495,20 @@ class EnhanceView(QObject):
                                 "он звучит заметно хуже."))  # fmt: skip
             else:
                 notes.append(tr("Замедленный ролик — без звука."))
+        if self._draws_letters():
+            notes.append(tr("В ролик вшиты субтитры: их буквы нарисуются заново вместе с картинкой и могут "
+                            "исказиться. Лучше выключить «Субтитры» в «Звуке фильма», собрать ролик и улучшать его "
+                            "без них."))  # fmt: skip
         notes.append(tr("Готовый ролик появится в «Последних» «Студии» рядом с исходным; исходный не меняется."))
         return " ".join(notes)
+
+    def _draws_letters(self) -> bool:
+        """(64.7; DirectorIssues, problem 242) The film's subtitles are in its picture, and the choice draws the picture
+        anew - all of it, all but what was clicked, the edges around it, its detail: the letters with it."""
+        film = self.app.film_view.open_film() if "film" in self._target else {}
+        drawn = self._subject in ("motion", "background") or self._canvas or self._size == "detail"
+        read = film.get("subtitles") and film.get("voice") and film.get("id") == self._target.get("film")
+        return bool(drawn and read)
 
     def _parts_now(self) -> list[dict[str, Any]]:
         """The parts: what each is for, whether it is here, how far its download is, whether the choice needs it."""

@@ -68,7 +68,7 @@ Item {
             readonly property bool plate: option !== null && !segmented.quiet
             property real leftEdge: 0
             property real rightEdge: 0
-            visible: plate
+            visible: option !== null  // nothing chosen: no plate (`plate` here is this item itself, not its property)
             x: leftEdge
             width: Math.max(0, rightEdge - leftEdge)
             fill: Qt.lighter(Theme.p.segment_on, 1.1)

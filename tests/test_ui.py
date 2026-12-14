@@ -32,7 +32,9 @@ from app.ui import commands, editor, install_view, project_rows, rows
 from app.ui.controller import Controller
 from app.ui.models import TREE_ROLES, RowModel
 from app.ui.theme import Theme, qml_colour
+from common import tongues
 from common.paths import data_paths
+from hub import audio_cpp
 from tests.test_visual import PICTURE
 
 QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
@@ -318,6 +320,9 @@ def fetching(fetch_id, state="loading", **said):
             "path": "", "picture": False, **said}  # fmt: skip
 
 
+VOICE, MUSIC = audio_cpp.first_of("voice"), audio_cpp.first_of("music")  # (64.1) the first of each part's models
+
+
 class FakeClient:
     token = "t"
     base_url = "http://127.0.0.1:8765"
@@ -428,6 +433,7 @@ class FakeClient:
         self.card_other = None  # (63.1з) who else holds the graphics card, as the hub says with «Снять»
         self.films_list = []
         self.sound_calls = []  # a film's added sound (53.6): the engine's parts
+        self.sound_models = {}  # (64.1) how the models beside each part's first stand
         self.piece_list = []  # the Studio's «Аудио» (portion 5): its pieces, the newest first
         self.sound_state = {
             "engine": {"tag": "v0.9.5", "build": "cuda-13", "ready": False},
@@ -437,8 +443,16 @@ class FakeClient:
                           ("voice", "Голос диктора", "Qwen3-TTS 1.7B: девять голосов", 2817055200),
                           ("music", "Музыка", "ACE-Step 1.5 turbo: музыка без слов по описанию", 6185468096),
                           ("effects", "Звуки сцен", "MOSS-SoundEffect v2: звук сцены по описанию", 4001175520),
-                          ("listener", "Слушатель", "CED small: узнаёт, что слышно в звуке сцены", 86607904))],
+                          ("listener", "Слушатель", "CED small: узнаёт, что слышно в звуке сцены", 86607904),
+                          ("words", "Проверка голоса: русский",
+                           "GigaAM v3: слышит, те ли слова прочитал диктор, — для русского", 442520704),
+                          ("words_all", "Проверка голоса: другие языки",
+                           "Qwen3-ASR 0.6B: то же для 23 других языков", 1151279968))],
             "voices": [{"id": "ryan", "name": "Райан — мужской"}, {"id": "serena", "name": "Серена — женский"}],
+            "tones": [{"id": "soft", "name": "Мягко", "longer": 1.35}, {"id": "happy", "name": "Радостно",
+                                                                        "longer": 1.06}],
+            "tongues": [{"id": code, "name": name, "hears": audio_cpp.hears(code)}
+                        for code, (_called, name) in tongues.NAMES.items()],
         }  # fmt: skip
         self.enhance_calls = []  # «Улучшить ролик» (54.6): its parts
         self.frame_calls, self.frame = [], PICTURE  # (56) the frames asked to click the object on
@@ -874,6 +888,9 @@ class FakeClient:
     def films(self):
         return {"films": list(self.films_list)}
 
+    def film_wait(self, film_id):  # (64.5) {shoot, join}; a hub that says nothing of it - {}
+        return {"wait": getattr(self, "film_waits", {})}
+
     def _film(self, film_id, **fields):
         at = next(i for i, f in enumerate(self.films_list) if f["id"] == film_id)
         self.films_list[at] = {**self.films_list[at], **fields}
@@ -885,7 +902,8 @@ class FakeClient:
         film = {"id": film_id, "idea": spec["idea"], "seconds": spec["seconds"], "shape": spec.get("shape", "wide"),
                 "photo": f"2026-11/film-{film_id}-photo.png" if spec.get("photo_png") else "",
                 "director": spec.get("director", ""),
-                "model_id": "", "status": "draft", "error": "", "file": "", "fade": 0.0, "tokens": 0,
+                "model_id": spec.get("model", ""), "voice_model": spec.get("voice_model", ""),
+                "status": "draft", "error": "", "file": "", "fade": 0.0, "tokens": 0,
                 "cost_usd": 0.0, "checks": spec.get("checks", True), "checking": 0,
                 "sound": spec.get("sound", True), "voice": spec.get("voice", ""), "music": spec.get("music", ""),
                 "music_words": spec.get("music_words", ""), "music_file": "", "scenes": []}  # fmt: skip
@@ -897,8 +915,11 @@ class FakeClient:
         kept = {k: v for k, v in fields.items() if k in ("idea", "seconds", "shape", "fade", "checks", "sound",
                                                          "voice", "music", "music_words", "director",
                                                          "retakes", "after",
-                                                         "music_db", "effects_db", "voice_tempo",
-                                                         "subtitles", "bed_words")}  # fmt: skip
+                                                         "music_db", "effects_db", "voice_tempo", "voice_tone",
+                                                         "voice_language", "subtitles", "bed_words", "appearance",
+                                                         "voice_model", "music_model", "effects_model")}  # fmt: skip
+        if "model" in fields:  # (64.1) the video model, "" - «Авто»
+            kept["model_id"] = fields["model"]
         if fields.get("music_path"):  # the user's own music: the hub keeps its copy beside the film
             kept |= {"music": "file", "music_file": f"2026-11/film-{film_id}-own-1.mp3"}
         return self._film(film_id, **kept)
@@ -916,11 +937,35 @@ class FakeClient:
         return {"deleted": fetch_id}
 
     def sound(self):
-        return copy.deepcopy(self.sound_state)
+        """As the hub says it (64.1: hub/sound.py, `_part`): each part with its models. A part of `sound_state` is its
+        first model, the one it had alone; the others - as `sound_models` has them, not here till then."""
+        state = copy.deepcopy(self.sound_state)
+        for part in state["parts"]:
+            first, *others = audio_cpp.models_of(part["id"])
+            name, about = part["about"].split(": ", 1)
+            models = [{**part, "id": first, "name": name, "about": about, "terms": "",
+                       "languages": list(audio_cpp.MODELS[first].get("languages") or ())}]  # fmt: skip
+            for model in others:
+                spec = audio_cpp.MODELS[model]
+                blank = {"state": "missing", "got": 0, "total": spec["size"], "error": ""}
+                models.append({"id": model, "name": spec["name"], "about": spec["about"], "size": spec["size"],
+                               "licence": spec["licence"], "terms": spec.get("terms", ""), **blank,
+                               "tones": list(spec.get("tones") or ()), "toned": list(spec.get("toned") or ()),
+                               "languages": list(spec.get("languages") or ()), "weak": list(spec.get("weak") or ()),
+                               **self.sound_models.get(model, {})})  # fmt: skip
+            here = next((m for s in ("ready", "loading") for m in models if m["state"] == s), models[0])
+            part |= {**here, "id": part["id"], "name": part["name"], "model": here["id"],
+                     "about": f"{here['name']}: {here['about']}", "models": models}  # fmt: skip
+        return state
 
-    def _sound_part(self, call, part, **fields):
-        self.sound_calls.append((call, part))
-        next(p for p in self.sound_state["parts"] if p["id"] == part).update(fields)
+    def _sound_part(self, call, model, **fields):
+        self.sound_calls.append((call, model))
+        model = audio_cpp.model_named(model)  # by its id - or by its part's, as the hub takes it
+        part = next(p for p in self.sound_state["parts"] if model in audio_cpp.models_of(p["id"]))
+        if model == audio_cpp.first_of(part["id"]):
+            part.update(fields)
+        else:
+            self.sound_models.setdefault(model, {}).update(fields)
         return self.sound()
 
     def install_sound(self, part, licence_ok=False):
@@ -954,7 +999,7 @@ class FakeClient:
         self.sound_calls.append(("piece", spec))
         made = {"id": f"s{len(self.sound_calls)}", "kind": spec["kind"], "words": spec["words"],
                 "voice": spec.get("voice", ""), "seconds": spec.get("seconds"), "status": "queued", "error": "",
-                "file": ""}  # fmt: skip
+                "file": "", "model": spec.get("model", "")}  # fmt: skip
         self.piece_list.insert(0, made)
         return {"piece": copy.deepcopy(made)}
 
@@ -977,6 +1022,10 @@ class FakeClient:
     def write_film(self, film_id):
         self.film_calls.append(("write", film_id))
         return self._film(film_id, status="writing", error="")
+
+    def advise_film(self, film_id):  # (64.12) the advice itself comes as the hub's event
+        self.film_calls.append(("advise", film_id))
+        return self._film(film_id, status="writing", advising=True, error="")
 
     def update_scene(self, film_id, n, fields):
         self.film_calls.append(("scene", film_id, n, fields))
@@ -13964,6 +14013,7 @@ def test_a_films_photo_and_music_come_by_a_link(qapp, tmp_path):
         assert ("drop", key) not in client.fetch_calls  # the photo shown is that file, until the film keeps its own
 
         # the film's own music: «Музыка по ссылке…» in «Звук фильма» (the button the sheet lacked at first)
+        click(window, item_saying(item_named(root, "filmSoundAnswer"), "Без слов"))  # (64.12) a film that is heard
         click(window, item_named(root, "filmAdded"))
         wait_until(lambda: window.findChild(QObject, "soundSheet").property("opened"))
         by_link(quick, "filmMusicLink", "https://disk.yandex.ru/d/AbCdEf123456/song.mp3")
@@ -14290,10 +14340,10 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         assert not named("visualPrompt").property("visible") and not named("visualDraw").property("visible")
         assert not item_named(studio, "visualPicture").property("visible")  # the picture's stage is not there
         note, make = named("audioPartNote"), named("audioMake")
-        assert note.property("visible") and "«Голос диктора» — 2,6 ГБ" in note.property("text")
+        assert note.property("visible") and "«Qwen3-TTS 1.7B» — 2,6 ГБ" in note.property("text")
         assert not make.property("enabled")
         click(window, named("audioGetPart"))
-        wait_until(lambda: not app.bg.busy and client.part_calls[-1] == ("sound", "voice", False))
+        wait_until(lambda: not app.bg.busy and client.part_calls[-1] == ("sound", VOICE, False))
         client.sound_state["parts"][0].update(state="ready")
         app.on_event({"type": "sound.changed", "payload": client.sound()})
         # nothing to read yet: «Прочитать» waits for the words, bright (Д0.3б), and a click puts the cursor there
@@ -14310,11 +14360,12 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         wait_until(lambda: named("menuItem_serena") is None)  # the menu gone: the next click is the button's
         click(window, make)
         wait_until(lambda: not app.bg.busy and client.sound_calls[-1][0] == "piece")
-        assert client.sound_calls[-1][1] == {"kind": "voice", "words": "Привет, это проверка звука.", "voice": "serena"}
+        assert client.sound_calls[-1][1] == {"kind": "voice", "words": "Привет, это проверка звука.", "model": VOICE,
+                                             "voice": "serena"}  # fmt: skip
 
         click(window, item_saying(named("audioKind"), "Музыка"))  # music: its own words, a length, its own part
         assert named("audioWords").property("text") == "" and named("audioLength").property("visible")
-        assert "«Музыка» — 5,8 ГБ" in note.property("text") and not named("audioVoice").property("visible")
+        assert "«ACE-Step 1.5 turbo» — 5,8 ГБ" in note.property("text") and not named("audioVoice").property("visible")
         click(window, item_saying(named("audioKind"), "Голос"))
         assert named("audioWords").property("text") == "Привет, это проверка звука."
 
@@ -14710,7 +14761,7 @@ def test_a_parts_download_is_in_the_capsule_and_the_parts_here_are_in_installs(q
         app.on_event({"type": "sound.changed", "payload": client.sound()})  # the hub, as the download goes
         wait_until(lambda: "install" in listed(app))  # the old code: nothing at the bottom
         line = app.install_view.status
-        assert line["name"] == "Голос диктора" and line["text"].startswith("скачивается: 50%")
+        assert line["name"] == "Голос диктора — Qwen3-TTS 1.7B" and line["text"].startswith("скачивается: 50%")
         assert line["percent"] == 0.5 and line["short"] == "50 %"
         assert "Звук фильма" in line["tip"]
         click(window, item_named(window.contentItem(), "activityCapsule"))
@@ -14727,14 +14778,14 @@ def test_a_parts_download_is_in_the_capsule_and_the_parts_here_are_in_installs(q
             window.grabWindow()
             return item is not None and item.mapToScene(QPointF(item.width(), 0)).x() <= window.width()
 
-        wait_until(lambda: settled("partRemove_music") and settled("partRemove_smooth"))
+        wait_until(lambda: settled("partRemove_" + MUSIC) and settled("partRemove_smooth"))
         assert [(p["name"], p["where"]) for p in app.install_view.partsHere] == [
-            ("Плавность", "Улучшить ролик"), ("Музыка", "Звук фильма")]  # fmt: skip
-        click(window, named("partRemove_music"))
-        assert app.question["title"] == "Удалить «Музыка»?"
+            ("Плавность", "Улучшить ролик"), ("Музыка — ACE-Step 1.5 turbo", "Звук фильма")]  # fmt: skip
+        click(window, named("partRemove_" + MUSIC))
+        assert app.question["title"] == "Удалить «Музыка — ACE-Step 1.5 turbo»?"
         app.answer(True)
-        wait_until(lambda: not app.bg.busy and client.sound_calls[-1] == ("remove", "music"))
-        wait_until(lambda: named("partHere_music") is None)
+        wait_until(lambda: not app.bg.busy and client.sound_calls[-1] == ("remove", MUSIC))
+        wait_until(lambda: named("partHere_" + MUSIC) is None)
         click(window, named("partRemove_smooth"))
         assert app.question["title"] == "Удалить «Плавность»?"
         app.answer(True)
@@ -20342,6 +20393,12 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         go(added.property("contentItem"))
         QMetaObject.invokeMethod(added, "close")
         wait_until(lambda: not added.property("visible"))
+        click(window, item_named(window.contentItem(), "filmModels"))  # «Модели фильма…» (64.1): whose models are shown
+        models = window.findChild(QObject, "filmModelsSheet")
+        wait_until(lambda: models.property("opened"))
+        go(models.property("contentItem"))
+        QMetaObject.invokeMethod(models, "close")
+        wait_until(lambda: not models.property("visible"))
         app.film_view.setKind("manual")
         app.enhance_view._open({"from_job": "wide"}, "Ролик", wide=True)  # (59) a wide Studio video: «Камера» shown
         (tmp_path / "voice.wav").write_bytes(b"RIFF")  # (57.3) «Губы» «Под файл…» with a voice chosen: no dialog -
@@ -20635,6 +20692,317 @@ FILM_SCENES = [
 ]
 
 
+def test_the_window_says_how_a_scene_is_described_and_changes_the_films_look(qapp):
+    """64.0д (DirectorIssues, problem 265: «сейчас оно пишет очень краткое промт»): the scene's sheet says how many
+    words its description has and how many its video model is best given; of a scene that waits for its first frame -
+    that the full one is still to be written. «Облик ролика», which every scene is described with, is seen and
+    changed: «Сохранить облик» is there once it is changed, what is typed stays when the hub tells of the film, and
+    what the director writes anew comes in. While a scene is described, the film and the scene's card say so."""
+    from PySide6.QtCore import QObject
+
+    looks, full = "A brass lamp on an oak desk.", " ".join(["word"] * 160)
+    more = {"s1": {"prompt": full, "brief": "a lamp", "told_from": "picture|p|1"},
+            "s2": {"prompt": "the lamp lights up", "brief": "the lamp lights up", "told_from": ""}}  # fmt: skip
+    with sound_sheet(qapp, appearance=looks, scenes=film_scenes("done", "new", "new", "new", **more)) as s:
+        films, client, window = s.films, s.client, s.window
+        assert films.promptNote(1, full, "picture") == "Слов: 160."  # a model nobody wrote a rule for
+        client.visual_videos[0] |= {"name": "LTX-2.5", "asks": {"shown": [150, 220], "told": [150, 220]}}
+        s.app.visual_view.load()
+        wait_until(lambda: not s.app.bg.busy and "220" in films.promptNote(1, full, "picture"))
+
+        sheet, note = window.findChild(QObject, "sceneSheet"), window.findChild(QObject, "scenePromptNote")
+        for n, words in ((1, "Слов: 160. LTX-2.5 лучше снимает по подробному описанию: 150–220 слов."),
+                         (2, "Слов: 4. Это краткий набросок")):  # fmt: skip
+            click(window, item_named(s.director, f"filmEdit_{n}"))
+            wait_until(lambda: sheet.property("opened"))
+            window.grabWindow()
+            assert note.property("visible") and note.property("text").startswith(words), note.property("text")
+            if n == 2:  # the person's own words: no draft any more
+                window.findChild(QObject, "scenePrompt").setProperty("text", "my own words of it")
+                assert note.property("text").startswith("Слов: 5. LTX-2.5 лучше")
+            click(window, window.findChild(QObject, "sceneCancel"))
+            wait_until(lambda: not sheet.property("opened"))
+
+        field, save = item_named(s.director, "filmAppearance"), item_named(s.director, "filmAppearanceSave")
+        assert field.property("text") == looks and not save.property("visible")
+        field.setProperty("text", "A steel lamp.")
+        assert save.property("visible") and films.appearance == "A steel lamp."
+        films._take({**client.films_list[0], "fade": 0.25})  # the hub tells of the film meanwhile
+        films.changed.emit()
+        assert field.property("text") == "A steel lamp."
+        films.saveAppearance()
+        saved = ("update", "f1", {"appearance": "A steel lamp."})
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == saved)
+        assert not save.property("visible") and films.appearance == "A steel lamp."
+        films._take({**client.films_list[0], "appearance": "A copper lamp."})  # the storyboard written anew
+        films.changed.emit()
+        assert field.property("text") == "A copper lamp." and not save.property("visible")
+
+        films._take({**client.films_list[0], "status": "filming", "telling": 2})
+        films.changed.emit()
+        assert films.statusText == "режиссёр описывает сцену 2 из 4…"
+        assert films.scenes[1]["statusText"] == "режиссёр описывает…"
+
+
+def test_the_models_that_make_a_film_are_chosen_by_clicks(qapp, tmp_path):
+    """64.1 (the user's word of 2026-12-12: «можно было выбрать модель для всего от звука до видео»): «Модели фильма…»
+    - the video model, the narrator's voice, the music, the scenes' sounds: each «Авто» or one of those there are. One
+    that is not on the computer is not chosen, it has «Скачать»; a video model that films only by a picture - not
+    without the photo. A film not begun keeps the choice for «Собрать сценарий»; one begun tells the hub at once - and
+    another video model asks first, when scenes are filmed: they are filmed anew. The window names the model the hub
+    films by: before, always the first installed. The music heard before the join is of the model that made it. Real
+    QML, mouse clicks, no screen."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window, client = quick.controller, quick.window, FakeClient()
+        clip = {"tier": "video", "size": 768, "steps": 8, "cfg": 1.0}
+        client.visual_videos = [
+            {"model_id": "wan", "name": "A Wan 2.2", "modes": ["picture"], **clip, "clip": {"fps": 16, "step": 4}},
+            {"model_id": "ltx", "name": "LTX-2.5", "modes": ["text", "picture", "frames"], **clip, "sound": True,
+             "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        client.model_saved[""] = [{"roles": {"director": "llama-swap/coder"}}]
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        window.resize(1400, 1000)
+        window.show()
+        wait_until(lambda: not app.bg.busy and films.available and app.mode == "studio")
+        films.setKind("director")
+        wait_until(lambda: not app.bg.busy and len(films.soundParts) == 6)
+        window.grabWindow()
+
+        def named(name):
+            return window.findChild(QObject, name) or item_named(window.contentItem(), name)
+
+        def shown(part):
+            window.grabWindow()
+            click(window, item_saying(named("filmModelPart"), part))
+            window.grabWindow()
+
+        def rows():
+            return [(r["row"]["name"], r["row"]["chosen"], r["row"]["can"]) for r in films.model_rows.rows]
+
+        assert named("filmModelsText").property("text") == "Авто: снимает LTX-2.5"  # no photo: Wan cannot
+        click(window, named("filmModels"))
+        sheet = named("filmModelsSheet")
+        wait_until(lambda: sheet.property("opened"))
+        assert rows() == [("Авто", True, True), ("A Wan 2.2", False, False), ("LTX-2.5", False, True)]
+        window.grabWindow()
+        assert "добавьте фото" in named("filmModelNote_wan").property("text")
+        click(window, named("filmModel_wan"))
+        assert rows()[0][1]  # not chosen: it cannot film this one
+        click(window, named("filmModel_ltx"))
+        wait_until(lambda: films.modelsText == "Видео: LTX-2.5 · остальное — авто")
+        assert named("filmModelMark_ltx").property("visible") and not named("filmModelMark_auto").property("visible")
+
+        shown("Голос")
+        assert [r[0] for r in rows()] == ["Авто", "Qwen3-TTS 1.7B", "VoxCPM2", "CosyVoice3", "Qwen3-TTS 0.6B"]
+        assert not any(can for _name, _chosen, can in rows()[1:])
+        assert named("filmModelNote_auto").property("text") == "ничего не установлено"
+        assert named("filmModelNote_voxcpm2").property("text") == "не установлено · 3,0 ГБ · Apache-2.0"
+        click(window, named("filmModelGet_voxcpm2"))
+        wait_until(lambda: not app.bg.busy and client.sound_calls == [("install", "voxcpm2")])
+        window.grabWindow()
+        assert named("filmModelStop_voxcpm2").property("visible") and films.soundParts[0]["model"] == "voxcpm2"
+        assert [p["name"] for p in app.install_view.partLoads] == ["Голос диктора — VoxCPM2"]
+        client.sound_models["voxcpm2"]["state"] = "ready"
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        window.grabWindow()
+        assert named("filmModelNote_auto").property("text") == "сейчас — VoxCPM2"
+        click(window, named("filmModel_voxcpm2"))
+        wait_until(lambda: films.modelsText == "Видео: LTX-2.5 · голос: VoxCPM2 · остальное — авто")
+        shown("Музыка")
+        assert "с условиями" in named("filmModelNote_stable-audio-3-medium").property("text")
+        click(window, named("filmModelsDone"))
+        wait_until(lambda: not sheet.property("visible"))
+        click(window, item_saying(named("filmSoundAnswer"), "Без слов"))  # (64.12) asked of every new film
+        item_named(window.contentItem(), "filmIdea").setProperty("text", "Лампа")
+        click(window, named("filmWrite"))
+        wait_until(lambda: not app.bg.busy and [c[0] for c in client.film_calls] == ["new", "write"])
+        begun = client.film_calls[0][1]
+        assert (begun["model"], begun["voice_model"]) == ("ltx", "voxcpm2") and "music_model" not in begun
+
+        # a film begun, its scenes filmed by the model «Авто» took - not the first of those installed
+        film = client.films_list[0]
+        film |= {"status": "ready", "photo": "x.png", "model_id": "", "chosen": {"video": {"model": "ltx"}},
+                 "fps": 24, "voice_model": "", "music": "made", "music_words": "calm piano",
+                 "scenes": film_scenes("done", "done", "done", "done")}  # fmt: skip
+        app.on_event({"type": "film.changed", "payload": {"film": copy.deepcopy(film)}})
+        wait_until(lambda: films.state == "ready")
+        assert films.modelsText == "Авто: снимает LTX-2.5"  # the old code: «A Wan 2.2» by its rates
+        # (64.2) what the director - or the hub - took it for; a voice not here that would read this film better
+        film |= {"voice": "ryan", "chosen": {
+            "video": {"model": "ltx", "why": "снимает со звуком"},
+            "voice": {"model": "voxcpm2", "better": {"model": "cosyvoice3", "why": "верно читает цифры"}}}}  # fmt: skip
+        film["scenes"][0]["heard"] = {"made": {"heard": "шум дождя", "bad": "", "by": "stable-audio-3-sfx"}}
+        app.on_event({"type": "film.changed", "payload": {"film": copy.deepcopy(film)}})
+        better = "олосу лучше подойдёт CosyVoice3: верно читает цифры"
+        wait_until(lambda: films.modelsText == f"Авто — LTX-2.5: снимает со звуком · г{better}")
+        assert films.scenes[0]["heard"] == "Слышно: шум дождя · сделала Stable Audio 3 Small SFX"
+        assert "Powered by Stability AI" in films.scenes[0]["heardHint"]
+        click(window, named("filmModels"))
+        wait_until(lambda: sheet.property("opened"))
+        shown("Видео")
+        assert rows() == [("Авто", True, True), ("A Wan 2.2", False, True), ("LTX-2.5", False, True)]
+        window.grabWindow()
+        assert named("filmModelNote_auto").property("text") == "сейчас — LTX-2.5: снимает со звуком"
+        shown("Голос")
+        assert named("filmModelNote_auto").property("text") == f"сейчас — VoxCPM2 · г{better}"
+        assert named("filmModelGet_cosyvoice3").property("visible")  # «Скачать» beside it
+        shown("Видео")
+        click(window, named("filmModel_wan"))
+        wait_until(lambda: app.question)
+        assert app.question["title"] == "Снимать другой моделью?" and "A Wan 2.2" in app.question["text"]
+        calls = len(client.film_calls)
+        app.answer(False)
+        assert len(client.film_calls) == calls and rows()[0][1]
+        click(window, named("filmModel_ltx"))  # the one that films it now, by its name: nothing to ask
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("update", film["id"], {"model": "ltx"}))
+        assert not app.question
+        wait_until(lambda: rows()[2][1] and not films.busy)
+        click(window, named("filmModel_wan"))
+        wait_until(lambda: app.question)
+        app.answer(True)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("update", film["id"], {"model": "wan"}))
+        wait_until(lambda: films.modelsText == f"Видео: A Wan 2.2 · остальное — авто · г{better}")
+
+        # the music heard before the join is of the model that made it
+        media = app.paths.media / "2026-11"
+        media.mkdir(parents=True, exist_ok=True)
+        (media / "tune.wav").write_bytes(b"RIFF")
+        client.sound_state["parts"][1].update(state="ready")
+        client.sound_models["ace-step-1.5-base"] = {"state": "ready"}
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        app.on_event({"type": "film.tune", "payload": {"id": film["id"], "file": "2026-11/tune.wav"}})
+        assert films.tuneSource.endswith("tune.wav")
+        shown("Музыка")
+        click(window, named("filmModel_ace-step-1.5-base"))
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == (
+            "update", film["id"], {"music_model": "ace-step-1.5-base"}))  # fmt: skip
+        wait_until(lambda: films.tuneSource == "")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studios_audio_is_made_by_the_model_chosen_on_its_chip(qapp):
+    """64.1д: «Аудио» made each kind by the one model there was. Its chip names the model that makes it now; the menu
+    has the others, each with whether it is here; one that is not brings its own «Скачать»; the piece is asked of the
+    model chosen, and the list says which made it - two readings of one text are told apart."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window, client = quick.controller, quick.window, FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        client.sound_state["parts"][0].update(state="ready")
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        audio = app.audio_view
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        wait_until(lambda: not app.bg.busy and app.mode == "studio" and app.visual_view.hasModels)
+        app.visual_view.pickMode("audio")
+        wait_until(lambda: not app.bg.busy and audio.modelName)
+        window.grabWindow()
+
+        def named(name):
+            return item_named(window.contentItem(), name) or window.findChild(QObject, name)
+
+        assert named("audioModel").property("text") == "Модель: Qwen3-TTS 1.7B"
+        assert not named("audioPartNote").property("visible")
+        click(window, named("audioModel"))
+        wait_until(lambda: named("menuItem_voxcpm2") is not None)
+        assert [c["note"].rsplit(" · ", 1)[1] for c in audio.modelChoices[:2]] == ["установлена", "не скачана, 2,8 ГБ"]
+        click(window, named("menuItem_voxcpm2"))
+        wait_until(lambda: audio.modelName == "VoxCPM2" and not named("audioModelMenu").property("visible"))
+        window.grabWindow()
+        assert "«VoxCPM2» — 2,8 ГБ" in named("audioPartNote").property("text")
+        click(window, named("audioGetPart"))
+        wait_until(lambda: not app.bg.busy and client.sound_calls == [("install", "voxcpm2")])
+        client.sound_models["voxcpm2"]["state"] = "ready"
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        named("audioWords").setProperty("text", "Привет")
+        click(window, named("audioMake"))
+        wait_until(lambda: not app.bg.busy and client.sound_calls[-1][0] == "piece")
+        assert client.sound_calls[-1][1]["model"] == "voxcpm2"
+        assert audio.pieces[0]["model"] == "VoxCPM2"
+        audio.setKind("music")
+        assert audio.modelName == "ACE-Step 1.5 turbo"  # each kind has its own
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_how_long_a_film_is_going_to_take_is_said_before_it_is_begun(app):
+    """64.5б (DirectorIssues, recommendation Т33): the film's status line says how long «Снять всё» and «Собрать ролик»
+    are going to take, as the hub measured on this computer - or that nothing is measured here yet. Asked once for a
+    film as it is, not while it is at work. The time left of a shooting goes by the film's own video model alone."""
+    from app.ui.film_view import between_text
+
+    assert [between_text(*pair) for pair in ((20, 25), (170, 190), (360, 720), (50, 170), (3000, 6000))] == [
+        "≈ меньше минуты", "≈ 3 мин", "≈ 6–12 мин", "≈ 1–3 мин", "≈ от 50 мин до 1 ч 40 мин"]  # fmt: skip
+    calls = []
+
+    class Client(FakeClient):
+        def film_wait(self, film_id):
+            calls.append(film_id)
+            return super().film_wait(film_id)
+
+    client = Client()
+    client.film_waits = {"shoot": [360.0, 720.0], "join": [130.0, 130.0]}
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8, "cfg": 1.0,
+                             "modes": ["text", "picture"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    film = {"id": "f1", "idea": "Лампа", "seconds": 15, "shape": "wide", "photo": "", "director": "", "model_id": "",
+            "status": "ready", "error": "", "file": "", "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "checks": True,
+            "checking": 0, "updated_at": "2026-12-13T10:00:00.000Z"}  # fmt: skip
+    client.films_list = [{**film, "scenes": film_scenes("new", "new", "new", "new")}]
+    app.attach(client, start_events=False)
+    films = app.film_view
+    app.visual_view.load()  # the Studio knows its video models
+    films.load()
+    wait_until(lambda: not app.bg.busy and films.hasFilm)
+    assert films.statusText == "снято сцен: 0 из 4 · снять — ≈ 6–12 мин" and calls == ["f1"]
+
+    def came(second, **fields):
+        app.on_event({"type": "film.changed", "payload": {"film": {
+            **client.films_list[0], "updated_at": f"2026-12-13T10:00:{second:02d}.000Z", **fields}}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy)
+        return films.statusText
+
+    client.film_waits = {"shoot": None, "join": None}
+    assert came(0) == "снято сцен: 0 из 4 · снять — ≈ 6–12 мин" and len(calls) == 1  # the same film: not asked again
+    assert came(1) == "снято сцен: 0 из 4 · сколько снимать, станет видно после первой сцены"
+    came(2, status="filming")
+    assert len(calls) == 2  # at work: what is left is counted as it goes
+    done = film_scenes("done", "done", "done", "done")
+    assert came(3, scenes=done) == "все сцены сняты — соберите ролик · сколько это займёт, здесь ещё не замерено"
+    client.film_waits = {"shoot": None, "join": [130.0, 130.0]}
+    assert came(4, scenes=done) == "все сцены сняты — соберите ролик · ≈ 2 мин"
+    client.film_waits = {"shoot": None, "join": [130.0, 230.0]}  # (64.9) its sounds may be made again
+    assert came(6, scenes=done) == "все сцены сняты — соберите ролик · ≈ 2–4 мин"
+    assert came(7, scenes=done, error="Нет места") == "Нет места"  # what went wrong comes first
+
+    job = {"kind": "video", "status": "done", "seconds": 600.0, "frames": 100}
+    app.visual_view._recent = [{**job, "model_id": "wan"}]
+    assert films._left() is None  # the old code: ten minutes a hundred frames, by another model's video
+    app.visual_view._recent = [{**job, "model_id": "wan"}, {**job, "model_id": "ltx", "seconds": 60.0}]
+    films._film = {**films._film, "scenes": film_scenes("new", "done", "done", "done")}
+    assert films._left() == pytest.approx(films._film["scenes"][0]["frames"] * 0.6)
+
+
 def film_scenes(*statuses, **more):
     """A film's scenes as the hub gives them: each with its status; `more` - a scene's own fields by its number."""
     blank = {"seed": None, "job_id": None, "error": "", "clip": "", "took": None}
@@ -20679,9 +21047,15 @@ def test_the_director_in_the_studio_makes_a_film_by_clicks(qapp, tmp_path):
         assert not item_named(studio, "visualDraw").property("visible")  # «Вручную» is hidden
 
         write = item_named(director, "filmWrite")
-        assert write.property("text") == "Собрать сценарий" and not write.property("enabled")  # no idea yet
+        need, length = item_named(director, "filmNeed"), item_named(director, "filmLength")
+        assert write.property("text") == "Собрать сценарий" and not write.property("enabled")
+        assert need.property("text") == "Сначала ответьте, нужен ли ролику звук."  # (64.12) asked first of all
+        click(window, item_saying(item_named(director, "filmSoundAnswer"), "Без слов"))
+        assert need.property("text") == "Напишите, о чём ролик."
         item_named(director, "filmIdea").setProperty("text", "Ролик о латунной лампе")
-        click(window, item_saying(item_named(director, "filmLength"), "30 с"))
+        assert length.property("text") == "" and films.length == ""
+        length.setProperty("text", "27")  # any number of seconds (64.12), no choice of three
+        assert films.length == "27" and need.property("text") == "Выберите модель, которая напишет сценарий."
         click(window, item_saying(item_named(director, "filmShape"), "Высокая"))
         (tmp_path / "lamp.png").write_bytes(PICTURE)
         films.choosePhoto(QUrl.fromLocalFile(str(tmp_path / "lamp.png")).toString())  # the file dialog's answer
@@ -20707,7 +21081,8 @@ def test_the_director_in_the_studio_makes_a_film_by_clicks(qapp, tmp_path):
         click(window, write)
         wait_until(lambda: not app.bg.busy and [c[0] for c in client.film_calls] == ["new", "write"])
         spec = client.film_calls[0][1]
-        assert (spec["idea"], spec["seconds"], spec["shape"]) == ("Ролик о латунной лампе", 30, "tall")
+        assert (spec["idea"], spec["seconds"], spec["shape"]) == ("Ролик о латунной лампе", 27, "tall")
+        assert (spec["sound"], spec["voice"], spec["music"]) == (True, "", "")
         assert spec["director"] == "llama-swap/coder"
         assert QImage.fromData(base64.b64decode(spec["photo_png"]), "PNG").size() == QSize(32, 32)
         film_id = client.films_list[0]["id"]
@@ -20808,6 +21183,133 @@ def test_the_director_in_the_studio_makes_a_film_by_clicks(qapp, tmp_path):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_a_film_begins_with_its_sound_and_its_length_is_typed(qapp):
+    """64.12 (DirectorIssues, problem 288; the user, 2026-12-14: «первым пунктом нужно спросить нужен ли звук и на
+    каком языке … после длительность индивидуально, а не через выбор»): a new film asks first whether it is heard -
+    nothing is chosen for the person, and «Собрать сценарий» waits for the answer and says so. With a narrator - the
+    language, the voice and what of the engine is not here yet stand right there; silent - no narrator, no music, no
+    sounds, and they come back with another answer. The length is any number of seconds, typed or by «−» and «+»;
+    out of range it is said and not sent; empty - the director's to say. A film begun shows its own answer and tells
+    the hub of another one in one request. Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, music="made", music_words="calm piano") as s:
+        films, client, window, named = s.films, s.client, s.window, s.named
+        answer, language, note = named("filmSoundAnswer"), named("filmLanguage"), named("filmLengthNote")
+        assert films.soundAnswer == "sounds" and not language.property("visible")  # the film begun: as it is
+        click(window, item_saying(answer, "Без звука"))  # its scenes were filmed with no sound: told at once
+        told = {"sound": False, "voice": "", "music": "", "bed_words": ""}
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", told))
+        window.grabWindow()
+        assert films.soundAnswer == "none" and not named("filmAdded").property("visible")
+        click(window, item_saying(answer, "С диктором"))
+        wait_until(lambda: not s.app.bg.busy and films.soundAnswer == "voice")
+        assert client.film_calls[-1][2] == {"sound": True, "voice": "ryan", "music": "made"}  # what it had is back
+
+        films.pick("")
+        window.grabWindow()
+        need, length = named("filmNeed"), named("filmLength")
+        assert films.soundAnswer == "" and not films.canWrite and not films.canWrite
+        assert need.property("text") == "Сначала ответьте, нужен ли ролику звук." and need.property("visible")
+        assert not item_named(answer, "segmentPlate").property("visible")  # nothing is chosen for the person
+        assert not language.property("visible") and not named("filmNarrator").property("visible")
+        for part in client.sound_state["parts"]:
+            part["state"] = "missing"
+        s.app.on_event({"type": "sound.changed", "payload": client.sound()})
+        click(window, item_saying(answer, "С диктором"))
+        window.grabWindow()
+        assert language.property("visible") and named("filmNarrator").property("visible") and films.voice == "ryan"
+        assert [n["id"] for n in films.soundNeeds] == ["voice"]  # no idea yet: what language it is in is not known
+        films.setNarratorLanguage("he")  # one voice knows it, and nobody here hears it
+        assert [(n["id"], n["model"]) for n in films.soundNeeds] == [("voice", "voxcpm2")]
+        films.setNarratorLanguage("de")
+        assert [n["id"] for n in films.soundNeeds] == ["voice", "words_all"]
+        window.grabWindow()
+        click(window, named("filmGet_words_all"))
+        wait_until(lambda: not s.app.bg.busy and client.part_calls[-1][:2] == ("sound", films.soundNeeds[1]["model"]))
+
+        named("filmIdea").setProperty("text", "Lampe auf dem Tisch")
+        assert films.canWrite and "длительность назовёт режиссёр" in note.property("text")
+        for typed, wrong in (("3", True), ("121", True), ("0", True), ("37", False), ("5", False), ("120", False)):
+            length.setProperty("text", typed)
+            assert films.lengthWrong is wrong and films.canWrite is not wrong, typed
+        length.setProperty("text", "121")
+        assert note.property("text") == need.property("text") == "Ролик — от 5 до 120 секунд."
+        click(window, named("filmShorter"))
+        assert films.length == "120" == length.property("text")
+        length.setProperty("text", "")
+        click(window, named("filmLonger"))
+        click(window, named("filmLonger"))
+        assert films.length == "16" == length.property("text")
+        click(window, item_named(s.director, "filmWrite"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1][0] == "write")
+        spec = next(c[1] for c in client.film_calls if c[0] == "new")
+        assert (spec["seconds"], spec["voice"], spec["sound"]) == (16, "ryan", True)
+        assert client.films_list[0]["voice_language"] == "de"
+
+
+def test_the_director_advises_the_film_in_the_form(qapp):
+    """64.12 (the user, 2026-12-14: «добавить предложение через модель режиссёра о длительность и другие аспекты»):
+    «Совет режиссёра» begins the film and asks; it is said while the director thinks; the advice is a row for each
+    thing - what and why -, nothing is changed by itself. «Принять» takes one, «Принять всё» the others, the film's own
+    in one request; what is taken is a line with a tick. A length the director said for a film written without one is
+    shown in the form. Real QML, mouse clicks, no screen."""
+    advice = {"of": "Лампа", "length": {"value": 24, "why": "четыре сцены"}, "shape": {"value": "tall", "why": ""},
+              "voice": {"value": "serena", "why": "мягкий голос"}, "subtitles": {"value": True, "why": "для телефона"},
+              "music": {"value": "calm piano", "said": "спокойное пианино", "why": "не спорит с голосом"},
+              "idea": {"value": "Лампа на столе у окна, вечер", "why": "ясно, где она"}}  # fmt: skip
+    with sound_sheet(qapp) as s:
+        films, client, window, named = s.films, s.client, s.window, s.named
+        films.pick("")
+        click(window, item_saying(named("filmSoundAnswer"), "С диктором"))
+        named("filmIdea").setProperty("text", "Лампа")
+        ask = named("filmAdvise")
+        assert ask.property("text") == "Совет режиссёра" and ask.property("enabled") and films.advice == []
+        click(window, ask)
+        wait_until(lambda: not s.app.bg.busy and [c[0] for c in client.film_calls[-2:]] == ["new", "advise"])
+        film_id = client.films_list[0]["id"]
+        assert films.advising and ask.property("text") == "Стоп"
+        assert named("filmAdviseNote").property("text") == films.statusText == "режиссёр обдумывает ролик…"
+
+        def hub_says(**fields):
+            client.films_list[0] = {**client.films_list[0], **fields}
+            s.app.on_event({"type": "film.changed", "payload": {"film": copy.deepcopy(client.films_list[0])}})
+            window.grabWindow()
+
+        hub_says(status="draft", advising=False, advice=advice)
+        assert [(r["id"], r["value"], r["taken"]) for r in films.advice] == [
+            ("length", "24 с", False), ("shape", "Высокая", False), ("voice", "Серена — женский", False),
+            ("music", "спокойное пианино", False), ("subtitles", "нужны", False),
+            ("idea", "Лампа на столе у окна, вечер", False)]  # fmt: skip
+        assert (films.length, films.shape, films.voice, films.idea) == ("", "wide", "ryan", "Лампа")
+        assert ask.property("text") == "Спросить ещё раз"
+        calls = len(client.film_calls)
+        click(window, named("filmTake_length"))
+        window.grabWindow()
+        assert films.length == "24" == named("filmLength").property("text") and len(client.film_calls) == calls
+        assert named("filmTaken_length").property("visible") and not named("filmTake_length").property("visible")
+        click(window, named("filmTakeAll"))
+        told = {"voice": "serena", "music": "made", "music_words": "calm piano", "subtitles": True}
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", film_id, told))
+        window.grabWindow()
+        assert all(r["taken"] for r in films.advice) and not named("filmTakeAll").property("visible")
+        assert (films.shape, films.idea) == ("tall", "Лампа на столе у окна, вечер")
+        assert named("filmIdea").property("text") == films.idea
+        films.setSoundAnswer("none")  # silent: nothing of a voice, subtitles or music is advised any more
+        wait_until(lambda: not s.app.bg.busy and films.soundAnswer == "none")
+        assert [r["id"] for r in films.advice] == ["length", "shape", "idea"]
+
+        films.pick("")  # a length left to the director: shown when it has said it, unless the person typed one
+        films.setSoundAnswer("sounds")
+        films.setIdea("Чайник")
+        films.write()
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1][0] == "write")
+        assert next(c[1] for c in reversed(client.film_calls) if c[0] == "new")["seconds"] == 0 and films.length == ""
+        hub_says(status="ready", seconds=18, scenes=film_scenes("new", "new", "new", "new"))
+        assert films.length == "18" == named("filmLength").property("text")
+        films.setLength("40")
+        hub_says(seconds=20)
+        assert films.length == "40"
 
 
 def test_the_directors_film_has_a_sound_switch_and_a_scenes_sound_is_changed_by_hand(qapp):
@@ -20939,7 +21441,7 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         studio = window.findChild(QObject, "studioView")
         window.grabWindow()
         click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
-        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 4)
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 6)
         director = item_named(studio, "directorView")
         window.grabWindow()
 
@@ -20967,7 +21469,7 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         assert get.property("visible") and get.property("text") == "Скачать 2,8 ГБ"
         assert named("soundNote_voice").property("text") == "не установлено · 2,8 ГБ"
         click(window, get)
-        wait_until(lambda: not app.bg.busy and client.sound_calls == [("install", "voice")])
+        wait_until(lambda: not app.bg.busy and client.sound_calls == [("install", VOICE)])
         window.grabWindow()
         assert named("soundNote_voice").property("text") == "скачивается…"
         assert named("soundStop_voice").property("visible") and not named("soundGet_voice").property("visible")
@@ -20977,9 +21479,9 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         note = named("soundNote_voice").property("text")
         assert note == "скачивается: 50% · 1,4 ГБ из 2,8 ГБ · 20,0 МБ/с · ещё ≈ 1 мин"
         loads = [(p["name"], p["where"], p["percent"]) for p in app.install_view.partLoads]
-        assert loads == [(films.soundParts[0]["name"], "Звук фильма", 50)]  # and in «Установки», its sheet closed
+        assert loads == [("Голос диктора — Qwen3-TTS 1.7B", "Звук фильма", 50)]  # and in «Установки», its sheet closed
         click(window, named("soundStop_voice"))
-        wait_until(lambda: not app.bg.busy and client.sound_calls[-1] == ("stop", "voice"))
+        wait_until(lambda: not app.bg.busy and client.sound_calls[-1] == ("stop", VOICE))
         hub_sound(voice={"state": "missing", "got": 0, "error": "файл повреждён — скачайте ещё раз"})
         assert named("soundNote_voice").property("text") == "файл повреждён — скачайте ещё раз"
         hub_sound(engine=True, voice={"state": "ready", "error": ""}, effects={"state": "ready"})
@@ -21003,6 +21505,16 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("update", "f1", {"music": "made"}))
         window.grabWindow()
         assert words.property("visible")
+        # 64.7 (problem 215): the director puts these words into English by itself - English is asked for only with no
+        # model to do it
+        fields = [(words, "placeholderText"), (named("filmBedWords"), "placeholderText"),
+                  (window.findChild(QObject, "sceneSoundLabel"), "text")]  # fmt: skip
+        assert not [f.property(p) for f, p in fields if "по-английски" in f.property(p)]  # the old code: all three
+        writer, films._writer = films._writer, lambda: ""
+        films.changed.emit()
+        assert all("по-английски" in f.property(p) for f, p in fields)
+        films._writer = writer
+        films.changed.emit()
         words.setProperty("text", "calm warm piano")
         click(window, named("soundDone"))  # «Готово»: the description is kept
         wait_until(lambda: not sheet.property("opened") and not app.bg.busy)
@@ -21083,6 +21595,7 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         assert join.property("text") == "Собрать ролик"
 
         films.pick("")  # a film not begun: what is chosen waits for «Собрать сценарий»
+        click(window, item_saying(item_named(director, "filmSoundAnswer"), "Без слов"))
         window.grabWindow()
         assert summary.property("text") == "без диктора · без музыки"
         calls = len(client.film_calls)
@@ -21149,7 +21662,7 @@ def sound_sheet(qapp, **film):
         studio = window.findChild(QObject, "studioView")
         window.grabWindow()
         click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
-        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 4)
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 6)
         director = item_named(studio, "directorView")
         window.grabWindow()
 
@@ -21228,6 +21741,7 @@ def test_the_films_music_and_scene_sounds_have_their_levels_in_the_sound_sheet(q
             window.setHeight(low)
 
         films.pick("")  # a film not begun: its levels wait for «Собрать сценарий»
+        films.setSoundAnswer("sounds")
         calls = len(client.film_calls)
         films.setEffectsDb(4.0)
         wait_until(lambda: not s.app.bg.busy)
@@ -21285,7 +21799,7 @@ def test_a_scenes_sheet_says_that_its_line_is_longer_than_the_scene(qapp):
         line, note = opened(4)  # the film's last scene, 3 s
         line.setProperty("text", "Лампа, которая остаётся с вами на долгие годы и ещё дольше")
         window.grabWindow()
-        assert note.property("visible") and "сцена последняя — ролик кончится раньше" in note.property("text")
+        assert note.property("visible") and "сцена последняя — реплика начнётся раньше неё" in note.property("text")
         closed()
         assert films.sayNote(4, "Лампа, которая остаётся с вами на долгие годы и ещё дольше", "", False) != ""
         films.setVoice("")  # no narrator: nobody reads the line
@@ -21408,6 +21922,118 @@ def test_a_scenes_line_is_read_anew_by_a_click_and_the_narrator_has_a_pace(qapp)
         s.open_sound()
         assert not pace.property("visible")  # no narrator: no pace to choose
         click(window, s.named("soundDone"))
+
+
+def test_the_form_shows_what_of_the_photo_the_films_frame_has_no_room_for(qapp, tmp_path):
+    """DirectorIssues: problem 268, recommendation Т50: the engine crops the photo to the film's frame, and a fox whose
+    head was in the photo had only its nose in the film - the form showed a square of it and said nothing. Now the
+    whole photo is shown, what will not go is dimmed and said; a shape that takes all of it - nothing is. Real QML."""
+    from PySide6.QtGui import QColor, QImage
+
+    tall = QImage(300, 600, QImage.Format.Format_RGB32)
+    tall.fill(QColor("#c08040"))
+    assert tall.save(str(tmp_path / "tall.png"))
+    with sound_sheet(qapp) as s:
+        films, window = s.films, s.window
+        films.pick("")  # a film not begun
+        films.choosePhoto(QUrl.fromLocalFile(str(tmp_path / "tall.png")).toString())
+        wait_until(lambda: not s.app.bg.busy and films.hasPhoto)
+        films.setShape("wide")
+        window.grabWindow()
+        picture, note = s.named("filmPhotoPicture"), s.named("filmPhotoCut")
+        wait_until(lambda: picture.property("paintedHeight") > 0)
+        assert picture.property("paintedWidth") == pytest.approx(45, abs=1)  # the whole of it: 90 high, not a square
+        assert films.photoFrame > 1.3 and picture.property("lost") > 0.6 and note.property("visible")
+        assert "Затемнённое в ролик не войдёт" in note.property("text")
+        films.setShape("tall")
+        window.grabWindow()
+        assert films.photoFrame < 0.8 and picture.property("lost") < 0.2
+
+
+def test_the_narrators_tone_is_chosen_in_the_sound_sheet(qapp):
+    """64.7 (DirectorIssues, problem 17): «Тон диктора» in «Звук фильма…» - sent at once; a voice that was not taught
+    it says so beside, and which one reads so; a soft line takes longer, and the note of a line too long for its scene
+    counts it. Real QML, mouse clicks, no screen."""
+    scenes = film_scenes("done", "done", "done", "done", s1={"say": "Тёплый свет для дома на долгие-долгие годы"})
+    with sound_sheet(qapp, voice="serena", voice_tone="", scenes=scenes) as s:
+        films, client, window = s.films, s.client, s.window
+        s.open_sound()
+        tone, note = s.named("filmTone"), s.named("filmToneNote")
+        assert tone.property("visible") and [t["name"] for t in films.tones] == ["Обычный", "Мягко", "Радостно"]
+        assert films.tone == "" and not note.property("visible")
+        click(window, item_saying(tone, "Мягко"))
+        wait_until(lambda: not s.app.bg.busy and client.film_calls[-1] == ("update", "f1", {"voice_tone": "soft"}))
+        window.grabWindow()
+        assert films.tone == "soft" and note.property("visible")
+        assert note.property("text").startswith("Qwen3-TTS 1.7B читает только обычным тоном. Выбранным читает Cosy")
+        line = "Тёплый свет для дома на долгие-долгие годы ещё"
+        assert films.sayNote(1, line, "", False) == ""  # this voice reads it in 3.8 s
+        client.sound_models["cosyvoice3"] = {"state": "ready"}
+        s.app.on_event({"type": "sound.changed", "payload": client.sound()})
+        client.update_film("f1", {"voice_model": "cosyvoice3"})
+        film = copy.deepcopy(client.films_list[0])
+        s.app.on_event({"type": "film.changed", "payload": {"film": film}})
+        wait_until(lambda: not s.app.bg.busy and films.toneNote == "")
+        window.grabWindow()
+        assert not note.property("visible") and "около 5,2 с" in films.sayNote(1, line, "", False)
+        films.setVoice("")
+        wait_until(lambda: not s.app.bg.busy and films.voice == "")
+        window.grabWindow()
+        assert not tone.property("visible")  # no narrator: no tone to choose
+        click(window, s.named("soundDone"))
+
+
+def test_the_narrators_language_is_chosen_beside_the_films_first_question(qapp):
+    """64.11 (DirectorIssues, problem 283): the narrator's language - the idea's own, or one of thirty; (64.12; the
+    user: «первым пунктом … нужен ли звук и на каком языке») chosen at the form's top and not in «Звук фильма…»; a
+    language the voices here do not know says so in the list and beside the choice, and which voice knows it; the film
+    says the director is putting its lines into it; a tone the language has no voice for is said. Chosen for a film not
+    begun yet, it goes with it. Real QML, mouse clicks, no screen."""
+    with sound_sheet(qapp, voice="serena", voice_tone="", voice_language="") as s:
+        films, client, window = s.films, s.client, s.window
+        chip, note, menu = s.named("filmLanguage"), s.named("filmLanguageNote"), s.named("languageMenu")
+        assert chip.property("visible") and chip.property("text") == "Как в идее" and "сам переведёт" in note.property(
+            "text")  # fmt: skip
+        choices = {c["id"]: c for c in films.languageChoices}
+        assert len(choices) == 31 and films.languageChoices[0]["selected"] and choices["de"]["note"] == ""
+        assert choices["de"]["name"] == "Немецкий" and choices["pl"]["note"] == "нужен другой голос"
+        click(window, chip)
+        wait_until(lambda: menu.property("opened"))
+        window.grabWindow()
+        click(window, item_saying(menu.property("contentItem"), "Немецкий"))
+        wait_until(lambda: client.film_calls[-1] == ("update", "f1", {"voice_language": "de"}) and not s.app.bg.busy)
+        window.grabWindow()
+        assert films.narratorLanguage == "de" and chip.property("text") == "Немецкий" and films.languageNote == ""
+        film = copy.deepcopy(client.films_list[0]) | {"status": "writing", "putting": True}
+        s.app.on_event({"type": "film.changed", "payload": {"film": film}})
+        wait_until(lambda: films.busy)
+        assert films.statusText == "режиссёр переводит слова диктора…" and not chip.property("enabled")
+        s.app.on_event({"type": "film.changed", "payload": {"film": film | {"status": "ready", "putting": False}}})
+        wait_until(lambda: not films.busy)
+        films.setTone("soft")  # German: no voice leaves its words clear in a tone
+        wait_until(lambda: not s.app.bg.busy and films.tone == "soft")
+        assert films.toneNote == "На языке этого ролика диктор читает только обычным тоном."
+        films.setNarratorLanguage("pl")
+        wait_until(lambda: not s.app.bg.busy and films.narratorLanguage == "pl")
+        window.grabWindow()
+        assert note.property("text").startswith("Qwen3-TTS 1.7B не знает этого языка. Его знает VoxCPM2")
+        client.sound_models["voxcpm2"] = {"state": "ready"}
+        s.app.on_event({"type": "sound.changed", "payload": client.sound()})
+        client.update_film("f1", {"voice_model": "voxcpm2"})
+        s.app.on_event({"type": "film.changed", "payload": {"film": copy.deepcopy(client.films_list[0])}})
+        wait_until(lambda: films.languageNote == "")
+        # (64.12) a language the voice reads worse, and one nobody here can check by ear, say that the person listens
+        for code, told in (("da", "На этом языке VoxCPM2 читает хуже"), ("he", "не может проверить на слух")):
+            films.setNarratorLanguage(code)
+            wait_until(lambda c=code: not s.app.bg.busy and films.narratorLanguage == c)
+            assert told in films.languageNote and films.languageNote.endswith("прослушайте ролик сами."), code
+        films.pick("")  # a film not begun yet
+        films.setVoice("ryan")
+        films.setNarratorLanguage("fr")
+        films.setIdea("Лампа на столе")
+        films.write()
+        wait_until(lambda: not s.app.bg.busy and any(c[0] == "update" and c[2].get("voice_language") == "fr"
+                                                     for c in client.film_calls))  # fmt: skip
 
 
 def test_the_films_sound_of_its_surroundings_is_written_in_the_sound_sheet(qapp):
@@ -21546,6 +22172,7 @@ def test_a_refused_own_music_leaves_the_film_begun_and_open(qapp, tmp_path):
         wait_until(lambda: not app.bg.busy and films.kind == "director")
         director = item_named(studio, "directorView")
         films.setDirector("llama-swap/coder")
+        films.setSoundAnswer("sounds")
         item_named(director, "filmIdea").setProperty("text", "Ролик о чайнике")
         (tmp_path / "song.txt").write_bytes(b"not a sound")
         films.chooseMusic(str(tmp_path / "song.txt"))  # the file dialog's answer: kept for «Собрать сценарий»
@@ -21647,6 +22274,7 @@ def test_the_directors_look_at_the_scenes_is_switched_by_a_click_and_said_in_the
         assert switch.property("enabled") and item_named(director, "filmJoin").property("enabled")
 
         films.pick("")  # a new film: the switch is its own, kept until «Собрать сценарий»
+        films.setSoundAnswer("sounds")
         window.grabWindow()
         assert films.checks and switch.property("checked")
         calls = len(client.film_calls)
@@ -21910,7 +22538,7 @@ def test_a_scenes_card_says_what_sounds_in_it_and_the_listener_is_fetched_as_a_p
         studio = window.findChild(QObject, "studioView")
         window.grabWindow()
         click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
-        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 4)
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.soundParts) == 6)
         director = item_named(studio, "directorView")
         window.grabWindow()
 
@@ -21958,7 +22586,7 @@ def test_a_scenes_card_says_what_sounds_in_it_and_the_listener_is_fetched_as_a_p
         assert named("soundPart_listener") is not None
         assert named("soundNote_listener").property("text").startswith("не установлено")
         click(window, get)
-        wait_until(lambda: not app.bg.busy and client.sound_calls == [("install", "listener")])
+        wait_until(lambda: not app.bg.busy and client.sound_calls == [("install", "ced-small")])
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
@@ -23301,6 +23929,17 @@ def test_an_object_is_replaced_by_a_sample_picture_chosen_in_the_sheet(qapp, tmp
         wait_until(lambda: improve.sampleName == photo.name)
         window.grabWindow()
         assert not offered.property("visible") and named("improveSampleName").property("text").endswith(photo.name)
+
+        # 64.7 (problem 242): the film's subtitles are in its picture - what draws the picture anew says so
+        assert "субтитры" not in improve.note  # one thing is replaced: the rest stays as it is
+        film = {"id": "f1", "voice": "ryan", "subtitles": True}
+        app.film_view.open_film = lambda: film
+        for choice, drawn in (("Перерисовать всё", True), ("Заменить предмет", False), ("Заменить фон", True)):
+            click(window, item_saying(named("improveSubject"), choice))
+            wait_until(lambda: not app.bg.busy)
+            assert ("вшиты субтитры" in improve.note) is drawn, choice
+        film["subtitles"] = False
+        assert "субтитры" not in improve.note
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
@@ -25431,8 +26070,10 @@ def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
         keys = [getattr(Qt.Key, f"Key_{letter.upper()}") for letter in letters]
         # the form's own: the idea (read by its field and by its field's own check), the music's words, the button's
         # state - and what `canWrite` asks itself: the film's state, who writes the script
+        # (64.12) the first letter of an idea says what else is missing (`needText`), once, not at each letter
         form = {"Film.idea", "Film.musicWords", "Film.canWrite", "Film.state", "Film.busy", "Film.hasFilm",
-                "Film.director",
+                "Film.director", "Film.needText", "Film.advising", "Film.soundAnswer", "Film.voice", "Film.sound",
+                "Film.lengthWrong",
                 "Film.bedWords"}  # (63.2ж) the background's words: the form's own, as the music's  # fmt: skip
 
         click(window, idea)
@@ -25444,7 +26085,8 @@ def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
         assert write.property("enabled")  # the button follows the idea
         # on the old code: 2 840 reads for 20 letters (every menu, the cards, the sound), the cards built 20 times
         assert "FilmView._sync_cards" not in read and set(read) <= form, read
-        assert sum(read.values()) <= 7 * len(letters), read
+        assert sum(read.values()) <= 8 * len(letters), read
+        assert all(read[name] <= 2 for name in ("Film.needText", "Film.soundAnswer", "Film.voice")), read
         # nor the capsule: it hears the film's changes, not its form's - on the old code it read the film's state at
         # each letter. It reads `busy` at any of its sixteen rings, though: one of the others sounding while the
         # letters go is not the form's (GitHub's Windows, 2026-12-12: one read in the twenty letters, the film's own
@@ -25476,6 +26118,7 @@ def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
         films.pick("")
         window.grabWindow()
         assert not films.hasFilm and films.idea == "" and not write.property("enabled")
+        click(window, item_saying(item_named(director, "filmSoundAnswer"), "Без слов"))
         calls = len(client.film_calls)
         click(window, item_named(director, "filmAdded"))
         wait_until(lambda: sheet.property("opened"))

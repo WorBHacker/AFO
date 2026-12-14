@@ -84,6 +84,15 @@ Item {
         items: Audio.voiceChoices
         onChosen: (id) => Audio.setVoice(id)
     }
+    MenuPopup {  // (64.1) «Аудио»: the model that makes it
+        id: audioModelMenu
+        objectName: "audioModelMenu"
+        menuWidth: 360
+        below: true
+        wrapNotes: true
+        items: Audio.modelChoices
+        onChosen: (id) => Audio.setModel(id)
+    }
 
     FileDialog {
         id: audioSaveDialog
@@ -353,6 +362,14 @@ Item {
                         text: qsTr("Голос: %1").arg(Audio.voiceName)
                         onClicked: { voiceMenu.anchor = voiceChip; voiceMenu.open() }
                     }
+                    Chip {
+                        id: audioModelChip
+                        objectName: "audioModel"
+                        visible: Audio.modelName !== ""
+                        iconName: "sparkle"
+                        text: qsTr("Модель: %1").arg(Audio.modelName)
+                        onClicked: { audioModelMenu.anchor = audioModelChip; audioModelMenu.open() }
+                    }
                     Segmented {
                         objectName: "audioLength"
                         visible: Audio.kind !== "voice"
@@ -368,7 +385,7 @@ Item {
                         visible: Audio.part.state !== undefined && Audio.part.state !== "ready"
                         text: Audio.part.state === "loading"
                               ? qsTr("Скачивается «%1»: %2 %").arg(Audio.part.name).arg(Audio.part.percent)
-                              : qsTr("Для этого нужна часть «%1» — %2 ГБ, один раз.").arg(Audio.part.name)
+                              : qsTr("Для этого нужна модель «%1» — %2 ГБ, один раз.").arg(Audio.part.name)
                                     .arg(Audio.part.size)
                     }
                     Note {
@@ -1272,7 +1289,7 @@ Item {
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
-                        text: [piece.row.kind, piece.row.voice, piece.row.note]
+                        text: [piece.row.kind, piece.row.voice, piece.row.model, piece.row.note]
                               .filter((part) => part !== "").join(" · ")
                         color: piece.row.status === "failed" || piece.row.gone ? Theme.p.error
                                                                                            : Theme.p.muted

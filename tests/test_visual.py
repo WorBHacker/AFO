@@ -288,6 +288,9 @@ class FakeDrawSwap(BaseHTTPRequestHandler):
                 self._send(200, {"id": "job_v", "status": "cancelled", "result": None,
                                  "error": {"code": "cancelled", "message": ""}})  # fmt: skip
                 return
+            if cls.fails == "fell":  # sd-server fell while it filmed: llama-swap has nothing to pass on
+                self._send(502, "")
+                return
             if cls.fails is not None:
                 self._send(200, {"id": "job_v", "status": "failed", "result": None, "error": cls.fails})
                 return
@@ -992,6 +995,50 @@ def test_a_video_the_card_had_no_room_for_says_so(hub):
                 SHORT_LOG + FILMED_LOG + "[I] generate_video 768x512x49 --- video.cpp:1928\n", None):  # fmt: skip
         said = film(log)
         assert said.endswith("generate_video returned no results") and "памяти" not in said, said
+
+
+RAM_LOG = (  # sd-server's own lines, as LTX failed on the stand on 2026-12-14: its pieces wait in the computer's memory
+    "[I] generate_video 512x768x97 --- video.cpp:1928\n"
+    "[E] ggml: ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer of size 222499584\n"
+    "[E] model manager alloc params backend buffer failed, size = 212.19MB --- model_manager.cpp:902\n"
+    "[E] ltxav segment 21/50 (ltxav.transformer_blocks.19) failed during weight preparation --- ggml_runner.cpp:933\n"
+    "[E] sampling failed after 29.04s --- video.cpp:2022\n"
+)
+
+
+def test_a_video_the_computers_memory_had_no_room_for_does_not_blame_the_card(hub):
+    """(64.12 live; DirectorIssues, problem 294) Another AFO's picture model held 24 GB of the computer's memory, and a
+    film's first scene failed with «не хватило памяти видеокарты»: the card had room, and what the person was told to do
+    would not have helped. The engine's log names whose memory ended."""
+    _install(hub, "clip", CLIP_PLAN)
+    FakeDrawSwap.fails, FakeDrawSwap.logs = NO_RESULTS, {"clip": RAM_LOG}
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip"}).json()["job"]
+    failed = _wait(hub, job["id"], "done", "failed")
+    assert failed["status"] == "failed" and "не хватило памяти компьютера" in failed["error"], failed["error"]
+    assert "видеокарты" not in failed["error"] and "выгрузите" in failed["error"]
+    assert visual.short_of(SHORT_LOG) == "card" and visual.short_of(RAM_LOG + FILMED_LOG) == ""
+
+
+FELL_LOG = (  # the same day: another program took the card, and sd-server fell on its own assertion
+    "[W] model manager cannot make enough memory available on CUDA0: need 3237.01 MB device / 2213.01 MB budget,"
+    " available 0.00 MB device / 5855.26 MB budget --- model_manager.cpp:2046\n"
+    "[E] gemma3_12b segment 1/1 (graph) failed during workspace capacity check --- ggml_runner.cpp:933\n"
+    "conditioner.hpp:3880: GGML_ASSERT(!hidden_states.empty()) failed\n"
+)
+
+
+@pytest.mark.parametrize(("log", "words"), [
+    (FELL_LOG, "памяти графике чипа" if sys.platform == "darwin" else "памяти видеокарты"),
+    (RAM_LOG, "памяти компьютера"), ("[I] listening on: http://127.0.0.1:12114\n", "движок ответил 502"),
+])  # fmt: skip
+def test_an_engine_that_fell_for_a_memory_says_whose_not_502(hub, log, words):
+    """(64.12 live; DirectorIssues, problem 294) An sd-server that falls while it films leaves llama-swap's 502 with
+    nothing in it: «сцена 1 не снята: движок ответил 502:». Its log says why; a log that does not - as before."""
+    _install(hub, "clip", CLIP_PLAN)
+    FakeDrawSwap.fails, FakeDrawSwap.logs = "fell", {"clip": log}
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip"}).json()["job"]
+    failed = _wait(hub, job["id"], "done", "failed")
+    assert failed["status"] == "failed" and words in failed["error"], failed["error"]
 
 
 METAL_LOG = (  # ggml's Metal backend, short of memory on a Mac's chip (M3.1)

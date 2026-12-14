@@ -17,21 +17,25 @@ shot begins - the frames between are not made across it - and puts the frames ba
 from __future__ import annotations
 
 import contextlib
+import itertools
 import math
 import os
 import re
 import shutil
 import stat
+import statistics
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from common import tongues
 from common.i18n import N_, tr
 from common.paths import app_home
 
@@ -239,6 +243,18 @@ def last_frame(program: Path, source: Path, target: Path) -> None:
              N_("ffmpeg не взял последний кадр: {said}"))  # fmt: skip
 
 
+def cropped(program: Path, picture: bytes, width: int, height: int) -> bytes:
+    """(64.0, blocking) A picture without what a `width` x `height` video has no room for, as a PNG: the engine crops
+    a photo to the video's proportions, evenly from both sides - this is what is left of it."""
+    with tempfile.TemporaryDirectory() as folder:
+        source, target = Path(folder) / "whole.png", Path(folder) / "cropped.png"
+        source.write_bytes(picture)
+        crop = f"crop='min(iw,ih*{width}/{height})':'min(ih,iw*{height}/{width})'"
+        _written(program, ["-i", str(source), "-vf", crop, "-frames:v", "1", "-update", "1", *PNG], target,
+                 N_("ffmpeg не обрезал картинку: {said}"))  # fmt: skip
+        return target.read_bytes()
+
+
 def frames_at(program: Path, source: Path, folder: Path, numbers: list[int], *, small: int = 0) -> list[Path]:
     """The clip's frames with these numbers (from 0) as PNGs in `folder` - 1.png, 2.png... in the clip's order (50.3,
     blocking): a look at a scene - its beginning, middle and end. `small` (51.2) - for a model's look: the longer
@@ -349,17 +365,59 @@ def voice_track(program: Path, source: Path, target: Path, *, seconds: float, ra
              N_("ffmpeg не взял голос: {said}"), cancel=cancel)  # fmt: skip
 
 
-def paced(program: Path, source: Path, target: Path, tempo: float) -> None:
+def paced(program: Path, source: Path, target: Path, tempo: float, pause: float = 0.0) -> None:
     """(63.2в, blocking) A voice's line at another pace: `tempo` times as fast - shorter or longer by as much, its
     pitch as it was (`atempo`; a speed changed by the sample rate would make another voice of it). A WAV as the
-    source is: its rate, its channels."""
-    _written(program, ["-i", str(source), "-vn", "-af", f"atempo={tempo:.3f}", "-c:a", "pcm_s16le", "-f", "wav"],
-             target, N_("ffmpeg не изменил темп диктора: {said}"))  # fmt: skip
+    source is: its rate, its channels. (64.11б) `pause` - the silence between its words is this long at most."""
+    short = f"silenceremove=stop_periods=-1:stop_duration={pause}:stop_threshold=-45dB," if pause else ""
+    _written(program, ["-i", str(source), "-vn", "-af", f"{short}atempo={tempo:.3f}", "-c:a", "pcm_s16le",
+                       "-f", "wav"], target, N_("ffmpeg не изменил темп диктора: {said}"))  # fmt: skip
 
 
-CAPTION_CHARS = 28  # (63.2з) a subtitle at most: a row of a wide frame, two of a tall one
+CAPTION_CHARS = 28  # (63.2з) a subtitle at most: a row of a wide frame, two of a tall one; a wide sign is two (64.11)
 CAPTION_FONT = "Arial"  # in Windows and macOS; where there is none, libass takes the nearest it finds
 CAPTION_SIZE = (0.065, 8)  # its letters' height: this share of the frame's shorter side, and no smaller than this
+
+
+def _wide(words: str) -> int:
+    """(64.11) How many letters wide words are drawn: a Chinese, Japanese or Korean sign is as two Latin ones, a mark
+    over or under a letter is none."""
+    return sum(0 if unicodedata.category(ch)[0] == "M" else 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+               for ch in words)  # fmt: skip
+
+
+def _cut(word: str) -> list[str]:
+    """(64.11) A word as it goes into subtitles: whole - or, of a language written without spaces (Chinese, Japanese,
+    Thai), where the whole line is one word, in pieces of CAPTION_CHARS at most: after its stops and commas, what is
+    longer between two of them - evenly; no figure cut in two, no piece beginning with a stop or with a mark."""
+    if _wide(word) <= CAPTION_CHARS:
+        return [word]
+    signs: list[str] = []  # what is not cut: a run of figures or Latin letters, a letter with its marks and its stop
+    for ch in word:
+        goes_on = signs and ((ch.isascii() and signs[-1][-1].isascii()) or unicodedata.category(ch)[0] in "MP")
+        if goes_on and _wide(signs[-1] + ch) <= CAPTION_CHARS:
+            signs[-1] += ch
+        else:
+            signs.append(ch)
+    clauses: list[list[str]] = [[]]
+    for sign in signs:
+        clauses[-1].append(sign)
+        if unicodedata.category(sign[-1]) in ("Po", "Pe", "Pf"):
+            clauses.append([])
+    pieces = [""]
+    for clause in clauses:
+        wide = _wide("".join(clause))
+        if _wide(pieces[-1]) + wide <= CAPTION_CHARS:
+            pieces[-1] += "".join(clause)
+            continue
+        most = wide / math.ceil(wide / CAPTION_CHARS)  # of a clause that is longer by itself: as many even pieces
+        pieces.append("")
+        for sign in clause:
+            here = _wide(pieces[-1])
+            if here and (here + _wide(sign) / 2 > most or here + _wide(sign) > CAPTION_CHARS):
+                pieces.append("")
+            pieces[-1] += sign
+    return [piece for piece in pieces if piece]
 
 
 def captions(lines: list[tuple[float, float, str]], seconds: float) -> list[tuple[float, float, str]]:
@@ -372,13 +430,15 @@ def captions(lines: list[tuple[float, float, str]], seconds: float) -> list[tupl
     for begins, long, text in lines:
         rows: list[str] = []
         for word in text.split():
-            if rows and len(rows[-1]) + 1 + len(word) <= CAPTION_CHARS:
-                rows[-1] += " " + word
+            first, *rest = _cut(word)
+            if rows and _wide(rows[-1]) + 1 + _wide(first) <= CAPTION_CHARS:
+                rows[-1] += " " + first
             else:
-                rows.append(word)
-        letters, at = sum(len(row) for row in rows), begins
+                rows.append(first)
+            rows.extend(rest)
+        letters, at = sum(_wide(row) for row in rows) or 1, begins
         for row in rows:
-            ends = at + long * len(row) / letters
+            ends = at + long * _wide(row) / letters
             if at < seconds - 0.05:
                 found.append((round(at, 3), round(min(ends, seconds), 3), row))
             at = ends
@@ -396,12 +456,15 @@ def _ass(cues: list[tuple[float, float, str]], width: int, height: int) -> str:
     size by the frame's - a phrase longer than the frame is wide goes into two rows by itself."""
     size = max(CAPTION_SIZE[1], round(min(width, height) * CAPTION_SIZE[0]))
     edge = max(1.0, size / 13)
+    # (64.11) Arabic and Hebrew go from right to left: -1 - libass tells it by the letters, else their full stop stood
+    # at the line's beginning
+    way = -1 if tongues.of(" ".join(words for *_at, words in cues)) & {"ar", "he"} else 1
     head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\n"
             "ScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, "
             "SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, "
             "Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
             f"Style: Line,{CAPTION_FONT},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,"
-            f"{edge:.1f},{edge / 3:.1f},2,{round(width * 0.05)},{round(width * 0.05)},{round(height * 0.07)},1\n\n"
+            f"{edge:.1f},{edge / 3:.1f},2,{round(width * 0.05)},{round(width * 0.05)},{round(height * 0.07)},{way}\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")  # fmt: skip
     plain = str.maketrans({"{": "(", "}": ")", "\\": "/", "\n": " ", "\r": " "})  # what the file reads as its own
     rows = [f"Dialogue: 0,{_ass_time(begins)},{_ass_time(ends)},Line,,0,0,0,,{words.translate(plain)}"
@@ -592,6 +655,17 @@ def loudness(program: Path, source: Path, cut: str = "", *, cancel: threading.Ev
 # (53.12) where a sound's energy lies: what is left of it above each of these frequencies, Hz
 BAND_CUTS = (100, 1000, 4000, 8000)
 SILENCE_DB = -70.0  # a sound quieter than this is none
+LOST_DB = -45.0  # (64.3) a made sound as quiet as this in the film, brought up by GAIN_DB already, is not heard there
+# (64.10; DirectorIssues, problem 281) the crackle of a made sound: short bursts over every frequency at once, many a
+# second, where the thing itself has none - poured water is made so by both models of sounds. Looked for above
+# BURST_HZ by pieces of BURST_MS: a burst is so many times louder than what is around it (BURST_AROUND pieces), and no
+# less than such a share of the sound's mean. Bursts fewer than BURSTS_S a second, or not in half of its tenths of a
+# second, are its own - steps, a knock, a clink
+BURST_HZ, BURST_MS, BURST_AROUND, BURST_TIMES, BURST_SHARE = 5000, 1, 41, 12.0, 0.15
+BURSTS_S, BURSTS_SPREAD = 12.0, 0.5
+# ...and how it is taken off (`smoothed`): above HELD_HZ[0] the sound's bands are held to HELD times their mean, then
+# brought back to that mean, BACK_DB up at most: the bursts were most of a band, and with them went the sound's top
+HELD_HZ, HELD, BACK_DB = (1500, 4000, 9000), 2.0, 12.0
 
 
 def bands(program: Path, source: Path, *, at: float | None = None, seconds: float | None = None,
@@ -622,6 +696,68 @@ def bands(program: Path, source: Path, *, at: float | None = None, seconds: floa
     whole, heard, *above = (10 ** (db / 10) for _n, db in found)
     mid, top, air = (min(1.0, part / heard) if heard else 0.0 for part in above)
     return {"level": found[0][1], "low": max(0.0, 1 - heard / whole), "mid": mid, "top": top, "air": air}
+
+
+def crackle(program: Path, source: Path, *, at: float | None = None, seconds: float | None = None) -> float:
+    """(64.10, blocking) How much of a sound's top is crackle: the share of its energy above BURST_HZ that is short
+    bursts, 0..1; 0.0 - they are few, or it cannot be read. `at`, `seconds` - of that piece of it alone. The stand
+    (2026-12-13, 120 made sounds): poured water 0.44-0.90, a fire 0.54; rain, sea, steps, knocks, glass - 0."""
+    piece = [] if at is None else ["-ss", f"{at:.3f}", "-t", f"{seconds or 0:.3f}"]
+    top = f"highpass=f={BURST_HZ}"
+    told = (f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,{top},{top},"
+            f"asetnsamples=n={48 * BURST_MS}:p=0,astats=metadata=1:reset=1:measure_perchannel=none:"
+            "measure_overall=RMS_level,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-")  # fmt: skip
+    try:
+        done = _did([str(program), "-hide_banner", "-loglevel", "error", *piece, "-i", str(source), "-vn", "-map",
+                     "0:a:0", "-af", told, "-f", "null", "-"], timeout=CONVERT_TIMEOUT_S)  # fmt: skip
+    except OSError, subprocess.TimeoutExpired:
+        return 0.0
+    levels = re.findall(r"RMS_level=(-?[\d.]+|-?inf|nan)", (done.stdout or b"").decode("utf-8", "replace"))
+    power = [10 ** (float(db) / 10) if db[-1].isdigit() else 0.0 for db in levels]
+    whole, half = sum(power), BURST_AROUND // 2
+    if not whole or len(power) < 100:
+        return 0.0
+    least = BURST_SHARE * whole / len(power)
+    loud = [p > least and p > BURST_TIMES * statistics.median(power[max(0, k - half) : k + half + 1])
+            for k, p in enumerate(power)]  # fmt: skip
+    begins = [k for k, hot in enumerate(loud) if hot and not (k and loud[k - 1])]
+    long, tenth = len(power) * BURST_MS / 1000, 100 // BURST_MS
+    if len(begins) < BURSTS_S * long or len({k // tenth for k in begins}) < BURSTS_SPREAD * len(power) / tenth:
+        return 0.0
+    return sum(p for p, hot in zip(power, loud, strict=True) if hot) / whole
+
+
+def smoothed(program: Path, source: Path, target: Path) -> None:
+    """(64.10, blocking) A made sound without its crackle: cut below EFFECT_CUT, split into bands, and each band above
+    HELD_HZ[0] held to HELD times its own mean - a burst goes down to what is around it, the rest stays - and brought
+    back as loud as it was; the whole - to EFFECT_DB. A WAV of 48 kHz mono. The stand (2026-12-13): of poured water's
+    crackle of 0.76-0.90 there is left 0.10-0.30, its highs where they were, and the listener names it «Pour» more
+    surely. ffmpeg's own `adeclick` took off half."""
+    edges = [0, *HELD_HZ, 0]
+    cuts = [",".join([*([f"highpass=f={low}"] if low else []), *([f"lowpass=f={high}"] if high else [])])
+            for low, high in itertools.pairwise(edges)]  # fmt: skip
+    ready = f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,{EFFECT_CUT}"
+    split = "".join(f"[i{k}]" for k in range(len(cuts)))
+    graph = [f"[0:a:0]{ready},asplit={len(cuts)}{split}"]
+    for k, cut in enumerate(cuts):
+        mean = loudness(program, source, f"{ready},{cut}") if k else None
+        if mean is not None and mean > -85:
+            # the limiter takes a limit of 0.06 to 1: the band is brought up to its limit first, and down again after it
+            up = 0.5 / (HELD * 10 ** (mean / 20))
+            cut += f",volume={up:.4f},alimiter=limit=0.5:attack=0.5:release=8:level=0:latency=1,volume={1 / up:.8f}"
+            left = loudness(program, source, f"{ready},{cut}")
+            cut += f",volume={min(BACK_DB, max(0.0, mean - left)) if left is not None else 0:.1f}dB"
+        graph.append(f"[i{k}]{cut}[o{k}]")
+    joined = "".join(f"[o{k}]" for k in range(len(cuts)))
+    graph.append(f"{joined}amix=inputs={len(cuts)}:normalize=0[out]")
+    flat = target.with_name(target.stem + ".flat.wav")  # of floating numbers: a quiet sound loses nothing
+    try:
+        _written(program, ["-i", str(source), "-filter_complex", ";".join(graph), "-map", "[out]", "-c:a", "pcm_f32le",
+                           "-f", "wav"], flat, N_("ffmpeg не взял звук клипа: {said}"))  # fmt: skip
+        _written(program, ["-i", str(flat), "-af", _level(loudness(program, flat), EFFECT_DB), "-c:a", "pcm_s16le",
+                           "-f", "wav"], target, N_("ffmpeg не взял звук клипа: {said}"))  # fmt: skip
+    finally:
+        flat.unlink(missing_ok=True)
 
 
 def sound_of(program: Path, source: Path, target: Path) -> None:
@@ -656,6 +792,17 @@ def _level(now: float | None, wanted: float) -> str:
     if now is None or now < -80:
         return "volume=1"
     return f"volume={max(-GAIN_DB, min(GAIN_DB, wanted - now)):.1f}dB"
+
+
+def as_mixed(program: Path, source: Path, target: Path) -> None:
+    """(64.3; DirectorIssues, problem 238; blocking) A made sound of a scene as the film has it (`dub`): cut below
+    EFFECT_CUT, what is left of it brought to its level - a WAV for the listener. The model of sound lays a rumble under
+    a quiet sound, 80-99 % of its energy below 100 Hz (the stand, 2026-12-13): the film never had it, and the listener,
+    given the piece whole, heard a car or a heart where rain was to be heard - and a good take was thrown away."""
+    level = _level(loudness(program, source, EFFECT_CUT), EFFECT_DB)
+    _written(program, ["-i", str(source), "-vn", "-map", "0:a:0", "-af", f"{EFFECT_CUT},{level}", "-ac", "1",
+                       "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav"], target,
+             N_("ffmpeg не взял звук клипа: {said}"))  # fmt: skip
 
 
 def _stretches(spoken: list[tuple[float, float]], seconds: float) -> list[tuple[float, float]]:

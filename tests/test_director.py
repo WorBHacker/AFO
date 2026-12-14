@@ -15,7 +15,7 @@ import pytest
 
 from app.hub_client import HubClient, HubError
 from hub import director, retention, visual
-from hub.db import Database, migrate
+from hub.db import Database, available_migrations, migrate
 from hub.gateway.openai_compat import OpenAICompatProvider
 from tests.test_autonomous import use
 from tests.test_judge import SeeingCloud, roles
@@ -97,7 +97,7 @@ def test_a_storyboard_is_read_made_to_fit_or_asked_again():
                       {"mode": "frames", "seconds": 2.6, "prompt": "it glows"}]}  # fmt: skip
     fit = bare(json.dumps(odd))
     assert [(s["mode"], s["frames"], s["words"]) for s in fit["scenes"]] == [
-        ("text", 121, "a lamp"), ("text", 65, "it glows")]  # fmt: skip
+        ("text", 121, "a lamp"), ("text", 73, "it glows")]  # 7.6 s written, 8 asked: 8 (64.12)  # fmt: skip
 
     def strict():
         return director.reader(clip=CLIP, modes=["text", "picture", "frames"], photo=True, seconds=30)
@@ -106,8 +106,8 @@ def test_a_storyboard_is_read_made_to_fit_or_asked_again():
         assert strict()(wrong) is None, wrong
     strict = strict()
     assert strict(json.dumps(BOARD)) is None  # 15 s where 30 were asked: once more
-    late = strict(json.dumps(BOARD))  # the second answer is taken as it is, and said
-    assert len(late["scenes"]) == 4 and "15" in late["notes"][0] and "30" in late["notes"][0]
+    late = strict(json.dumps(BOARD))  # the second answer is taken, (64.12) as long as four scenes go, and said
+    assert len(late["scenes"]) == 4 and "20" in late["notes"][0] and "30" in late["notes"][0]
 
 
 def test_the_director_is_told_to_come_back_to_the_photo_after_a_chain_of_scenes():
@@ -207,10 +207,10 @@ def _until(hub, film_id, done, timeout=30.0):  # noqa: F811
     raise AssertionError(f"the film did not get there: {found['status']}, {[s['status'] for s in found['scenes']]}")
 
 
-def _colour(b64: str) -> tuple[int, int, int]:
+def _colour(b64: str, x: int = 32) -> tuple[int, int, int]:
     from PySide6.QtGui import QImage
 
-    pixel = QImage.fromData(base64.b64decode(b64), "PNG").pixelColor(32, 32)
+    pixel = QImage.fromData(base64.b64decode(b64), "PNG").pixelColor(x, 32)
     return pixel.red(), pixel.green(), pixel.blue()
 
 
@@ -840,6 +840,28 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert room == (2.0, 6.0, 5.0) and director.cfg_room({"cfg": 2.5}, scene) == (1.5, 4.5, 2.5)
     guided = director.look_question(scene, photo=True, cfg=room)
     assert '"cfg": <number>' in guided[2] and "2 to 6 (it was 5)" in guided[0]
+    # (64.4б, the live film) a prompt written anew with «no dot appears, vanishes», «no zoom» was filmed so: six marks
+    # for three, and a zoom; and a good take was rejected because its own push-in took the marks out of the frame
+    assert "never what is not" in system and "takes out of the frame is no fault" in system
+    # a clean take was rejected: the prompt called round the marks that have tails in the first frame
+    assert "What they look like is what that frame shows" in system and "goes under a highlight" in system
+    assert "never what is not" in director.SYSTEM and "never what is not" in director.film_prompts.SYSTEM
+    # (64.4б) a scene rejected before: what for, and that the prompt is to ask for less, not to say more; a scene the
+    # next one goes on from: its subject is to be in the last frame. The old code said neither
+    assert "ask for less" not in system and "the next scene goes on" not in system
+    broken = {**scene, "tries": 1, "verdict": "reject", "reason": "томоэ стало четыре"}
+    assert "that take was rejected: томоэ стало четыре. If the same fault" in director.look_question(
+        broken, photo=True, cfg=None)[0]  # fmt: skip
+    assert "ask for less" not in director.look_question({**broken, "tries": 0}, photo=True, cfg=None)[0]
+    assert "has left the frame by the last picture" in director.look_question(
+        scene, photo=True, cfg=None, goes_on=True)[0]  # fmt: skip
+
+    # (64.9) the count before the look: what is missing or added; «none» in words is none, what is no count - nothing
+    counted = director.count_reader('{"first": "marks: 3", "last": "marks: 2", "changed": " one mark  is missing"}')
+    assert counted == {"first": "marks: 3", "last": "marks: 2", "changed": "one mark is missing"}
+    assert director.count_reader('{"first": "a", "last": "a", "changed": "None."}')["changed"] == ""
+    assert director.count_reader("three marks") is None and director.count_reader('{"first": "a"}') is None
+    assert "one mark is missing" in director.look_question(scene, photo=True, cfg=None, counted=counted)[1]
 
     read = director.look_reader(None)
     assert read('Fine.\n{"ok": true}') == {"ok": True, "why": "", "reason": "", "prompt": "", "cfg": None,
@@ -853,6 +875,9 @@ def test_the_look_at_a_scene_is_asked_and_its_answer_read():
     assert [read(json.dumps({"ok": ok, "score": given}))["score"] for ok, given in (
         (True, 9), (False, 6.26), (False, 14), (False, -2), (False, "7"), (False, "good"), (False, None),
         (False, True), (False, float("nan")))] == [9.0, 6.3, 10.0, 0.0, 7.0, None, None, None, None]  # fmt: skip
+    # (64.9) a model on this computer broke into Chinese in the middle of a Russian reason: the fault's own words then
+    assert read('{"ok": false, "why": "motion", "reason": "В сцене明确要求 пар, а его нет"}')["reason"] == (
+        director.REASONS["motion"])  # fmt: skip
     worded = read('{"ok": false, "why": "blurry"}')  # no words of its own, a fault not in the list
     assert (worded["why"], worded["prompt"]) == ("scene", "") and "описании" in worded["reason"]
     assert "движение" in read('{"ok": false, "why": "motion"}')["reason"]
@@ -916,7 +941,7 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
         found = _until(hub, film_id, lambda f: f["status"] == "ready")
         assert [(s["status"], s["tries"], s["verdict"], s["reason"]) for s in found["scenes"]] == [
             ("done", 1, "ok", ""), ("done", 0, "ok", "")]  # fmt: skip
-        assert found["error"] == "" and found["checking"] == 0 and found["tokens"] == 4 * 920
+        assert found["error"] == "" and found["checking"] == 0 and found["tokens"] == 4 * 920 + 3 * 320
         assert found["scenes"][0]["prompt"] == NO["prompt"]  # the look's, from now on
         _first, anew, second = FakeDrawSwap.video
         assert [v["prompt"] for v in FakeDrawSwap.video] == [PAIR[0]["prompt"], NO["prompt"], PAIR[1]["prompt"]]
@@ -929,7 +954,15 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
         assert base64.b64decode(shown[3].split(",")[1]) == PICTURE
         assert "That is not the JSON" in cloud.asked[1]["messages"][-1]["content"]  # no verdict: asked once more
         assert "Лампа загорается" in cloud.asked[3]["messages"][1]["content"][0]["text"]  # the second scene's look
-        assert held == ["studio"] * 3  # a cloud's answer: the card stays the film's
+        # (64.4б) the first take's look - the next scene goes on from it; the second take's - what the first was for
+        systems = [a["messages"][0]["content"] for a in cloud.asked]
+        assert "the next scene goes on from that very frame" in systems[0] and "ask for less" not in systems[0]
+        assert f"that take was rejected: {NO['reason']}" in systems[2] and "ask for less" not in systems[3]
+        assert held == ["studio"] * 6  # a cloud's answer: the card stays the film's
+        # (64.9) before each look the parts are counted in the take's first and last frames, the scene not named
+        assert len(cloud.counts) == 3 and all("Лампа" not in json.dumps(a, ensure_ascii=False) for a in cloud.counts)
+        assert [len(a["messages"][1]["content"]) for a in cloud.counts] == [3] * 3  # the words and two pictures
+        assert "counted the parts" not in asked[1]["content"][0]["text"]  # they are as many: nothing is said of it
         # (М4) a cloud director is asked as before: the hub's depth, no cap on its answer's length
         assert [(a["reasoning_effort"], a.get("max_tokens")) for a in cloud.asked] == [("medium", None)] * 4
         looked = [p["film"]["checking"] for kind, p in hub.seen if kind == "film.changed"]
@@ -938,14 +971,19 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
             "SELECT meta FROM usage WHERE model_id = 'studio-cloud/eye'")])  # fmt: skip
         assert metas[-1] == {"purpose": "director", "film_id": film_id, "scene": 2}
 
-        # never good: filmed anew twice, the last take stays - and says why
+        # never good: filmed anew twice, the last take stays - and says why. (64.9) The parts did not add up: each look
+        # is told of it - it said «three» of a last frame with two marks, as the scene's words had it
         cloud.answers[:] = [no, no, json.dumps({"ok": False, "why": "product"})]
+        cloud.count = {"first": "marks: 3", "last": "marks: 2, left and right", "changed": "one mark is missing"}
         FakeDrawSwap.video.clear()
         hub.portal.call(lambda: state.director.shoot(film_id, only=1))
         bad = _until(hub, film_id, lambda f: f["status"] == "ready")
         one = bad["scenes"][0]
         assert (one["status"], one["tries"], one["verdict"]) == ("done", 2, "reject") and "товар" in one["reason"]
         assert len(FakeDrawSwap.video) == 3 and bad["error"] == "" and bad["scenes"][1]["status"] == "stale"
+        told = cloud.asked[-1]["messages"][1]["content"][0]["text"]
+        assert "first - marks: 3; last - marks: 2, left and right; changed - one mark is missing" in told
+        cloud.count = "I see a lamp."  # no count, twice: the looks after this go on without it
 
         # the switch off: nobody is asked, what the look said before is forgotten
         state.db.call(lambda conn: director.update_film(conn, film_id, checks=0))
@@ -993,7 +1031,7 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
             hub.portal.call(state.director.shoot, film_id)  # the stale second one
             local = _until(hub, film_id, lambda f: f["status"] == "ready")
             assert [(s["status"], s["verdict"]) for s in local["scenes"]] == [("done", "ok"), ("done", "ok")]
-            assert held == ["", ""] and len(near.asked) == 2 and state.card.holder == ""
+            assert held == [""] * 4 and len(near.asked) == len(near.counts) == 2 and state.card.holder == ""
         finally:
             near.close()
     finally:
@@ -1008,7 +1046,10 @@ def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkey
     takes lie beside it (`takes`), and the person may choose one: the scenes that go on from the scene are stale
     then, the joined film forgotten. A take is the scene's while what the video model was given stays: a prompt
     changed by hand forgets them. «Переснять» by hand adds a take; the scene keeps four at most. A take that is not
-    the scene's own may be deleted in the Studio, and leaves the list; the cleanup of old pictures leaves them."""
+    the scene's own may be deleted in the Studio, and leaves the list; the cleanup of old pictures leaves them.
+    64.7 (problem 241): the takes forgotten came out into the Studio's list as ordinary videos. Now a spare take no
+    scene has any use for goes for good: the oldest of five at once, those of a changed scene once it is filmed anew -
+    till then they are nowhere to be seen -, the rest with the film. The scene's own clips stay in the Studio."""
     from hub import ffmpeg
     from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
     from tests.test_visual import FakeDrawSwap, _install
@@ -1092,12 +1133,32 @@ def test_the_best_take_of_a_scene_stays_and_the_others_lie_beside_it(hub, monkey
         assert [t["now"] for t in more["takes"]] == [False, False, False, True] and more["job_id"] == fresh[-1]
         assert more["takes"][-1]["score"] is None  # nobody looked at it
 
+        def studio():
+            return {j["id"] for j in hub.get("/v1/visual/jobs").json()["jobs"]}
+
+        def here(job_id):
+            return hub.get(f"/v1/visual/jobs/{job_id}").status_code == 200
+
+        assert not here(first) and first not in studio()  # the fifth take's place: the old code left it in the list
+
         # while the film is at work a take is not chosen; a prompt changed by hand forgets the takes
         hub.portal.call(lambda: state.director.shoot(film_id, only=1))
         assert hub.post(f"/v1/films/{film_id}/scenes/1/take", json={"job": third}).status_code == 409
         _until(hub, film_id, lambda f: f["status"] == "ready")
+        own, spare = filmed[-1][0], [*fresh]
         edited = hub.put(f"/v1/films/{film_id}/scenes/1", json={"prompt": "another scene altogether"}).json()["film"]
         assert edited["scenes"][0]["takes"] == [] and edited["scenes"][0]["status"] == "stale"
+        assert own in studio() and not {*spare} & studio()  # the old code: all of them in the Studio's list
+        assert all(here(job) for job in (own, *spare)) and {own, *spare} <= state.db.call(director.kept)
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))  # the changed scene is filmed
+        anew = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]
+        assert [(t["job"], t["now"]) for t in anew["takes"]] == [(filmed[-1][0], True)]
+        assert not any(here(job) for job in spare) and here(own) and own in studio()
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        last, before = filmed[-1][0], filmed[-2][0]
+        assert hub.delete(f"/v1/films/{film_id}").status_code == 200
+        assert here(last) and last in studio() and not here(before)
     finally:
         cloud.close()
 
@@ -1196,7 +1257,7 @@ def test_a_filmed_scene_is_looked_at_without_being_filmed_anew(hub, monkeypatch)
         assert (one["status"], one["verdict"], one["reason"], one["tries"]) == ("done", "reject", NO["reason"], 0)
         assert (one["prompt"], one["proposed"]) == (PAIR[0]["prompt"], NO["prompt"])  # proposed, not filmed by
         assert [t["score"] for t in one["takes"]] == [4] and one["job_id"] == filmed["scenes"][0]["job_id"]
-        assert len(FakeDrawSwap.video) == 2 and looked["tokens"] == 920 and looked["error"] == ""
+        assert len(FakeDrawSwap.video) == 2 and looked["tokens"] == 920 + 320 and looked["error"] == ""
         assert (looked["checking"], looked["scenes"][1]["status"]) == (0, "done")  # nothing else has changed
         assert state.card.holder == ""
         shown = [part["image_url"]["url"] for part in cloud.asked[0]["messages"][1]["content"][1:]]
@@ -1260,7 +1321,7 @@ def test_a_films_look_may_only_mark_the_scenes_and_a_take_says_how_long_it_took(
         assert (one["status"], one["tries"], one["verdict"], one["reason"]) == ("done", 0, "reject", NO["reason"])
         assert (one["prompt"], one["proposed"]) == (PAIR[0]["prompt"], NO["prompt"]) and found["error"] == ""
         assert found["retakes"] is False and found["scenes"][1]["verdict"] == "ok"
-        assert held == ["studio", "studio"]  # a cloud's answer: the card stays the film's, as with retakes
+        assert held == ["studio"] * 4  # a cloud's answer: the card stays the film's, as with retakes
         assert all(t["took"] > 0 for s in found["scenes"] for t in s["takes"])
 
         # the choice put back: a bad take is filmed anew, and both takes say how long they took
@@ -1490,7 +1551,7 @@ def test_a_director_on_this_computer_thinks_shorter_and_one_silent_look_stops_no
         assert len(near.asked) == 3 and found["checking"] == 0
         assert found["error"] == "сцена 2 не проверена: модель «Eye» не ответила за 2 с", found["error"]
         assert [(a["reasoning_effort"], a["max_tokens"]) for a in near.asked] == [("low", director.LOOK_TOKENS)] * 3
-        assert found["tokens"] == 2 * 920
+        assert found["tokens"] == 2 * 920 + len(near.counts) * 320
 
         # an answer cut by the length (no JSON, asked once more - no JSON again), then a silence: two in a row
         near.answers[:] = ["Сначала посмотрю на кадры…", "Кадр первый: лампа…", None, '{"ok": true}']
@@ -1500,9 +1561,57 @@ def test_a_director_on_this_computer_thinks_shorter_and_one_silent_look_stops_no
         assert [(s["status"], s["verdict"]) for s in off["scenes"]] == [("done", "")] * 3
         assert len(near.asked) == 3 + 3 and near.answers == ['{"ok": true}']  # the third scene: not asked
         assert off["error"] == "сцены не проверены: модель «Eye» не ответила за 2 с", off["error"]
-        assert off["tokens"] == 2 * 920  # the two answers not in the form asked were paid for
+        # the two answers not in the form asked were paid for, and the counts before them
+        assert off["tokens"] == 2 * 920 + 2 * 320
     finally:
         near.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_director_on_this_computer_looks_at_the_scenes_together(hub, monkeypatch):  # noqa: F811
+    """64.5в: a director on this computer and the video model take turns on one card, and after each scene the one was
+    unloaded for the other - 27 % of a film's shooting, measured. Now the scenes nothing goes on from are looked at
+    together once all are filmed, the rejected ones filmed anew together and looked at again; a scene the next one goes
+    on from is looked at before the next is filmed. A director in the cloud takes no card: it looks after each."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state, video, order = hub.app.state, hub.app.state.visual.video, []
+    scenes = [{"mode": "text", "words": f"Сцена {n}", "prompt": f"scene {n}", "frames": 25} for n in (1, 2, 3)]
+    scenes.append({"mode": "continue", "words": "Сцена 4", "prompt": "scene 4", "frames": 25})
+    yes, no = '{"ok": true, "score": 8}', json.dumps({**NO, "score": 3, "prompt": "scene 2 anew"}, ensure_ascii=False)
+
+    def shot(locality, answers):
+        director_, asked = SeeingCloud(answers), []
+        try:
+            use(hub, OpenAICompatProvider(f"studio-{locality}", director_.url, locality=locality, api_key="k"))
+            film_id = _film_of(hub, scenes, checks=True, director=f"studio-{locality}/eye")
+
+            async def watched(spec, client):
+                order.append((spec["prompt"], len(director_.asked)))  # what is filmed, after how many looks
+                return await video(spec, client)
+
+            monkeypatch.setattr(state.visual, "video", watched)
+            order.clear()
+            hub.portal.call(state.director.shoot, film_id)
+            found = _until(hub, film_id, lambda f: f["status"] == "ready")
+            asked.extend(director_.asked)
+        finally:
+            director_.close()
+        assert [(s["status"], s["verdict"], s["tries"]) for s in found["scenes"]] == [
+            ("done", "ok", 0), ("done", "ok", 1), ("done", "ok", 0), ("done", "ok", 0)], found["error"]  # fmt: skip
+        assert len(asked) == 5 and found["scenes"][1]["prompt"] == "scene 2 anew" and state.card.holder == ""
+        return list(order)
+
+    assert shot("local", [yes, yes, no, yes, yes]) == [
+        ("scene 1", 0), ("scene 2", 0), ("scene 3", 0), ("scene 4", 1), ("scene 2 anew", 4)]  # fmt: skip
+    assert shot("cloud", [yes, no, yes, yes, yes]) == [
+        ("scene 1", 0), ("scene 2", 1), ("scene 2 anew", 2), ("scene 3", 3), ("scene 4", 4)]  # fmt: skip
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
@@ -1654,3 +1763,425 @@ def test_a_film_is_written_filmed_and_joined_with_sound(hub, monkeypatch, tmp_pa
             "webp", "lightning over the roofs")  # fmt: skip
     finally:
         cloud.close()
+
+
+# ---- 64.0: a scene described in full, by the rule of the model that films it ----
+
+LONG_LTX = {**LTX, "set": "ltx-2.5-dev"}
+LOOKS = "A brass lamp with a round shade on an oak desk, warm evening light from the left."
+
+
+def _full(of: str) -> str:
+    """A full description, long enough not to be asked again."""
+    return f"{of} " + "and the warm light slides along the brass " * 18
+
+
+def _said(of: str) -> str:
+    return json.dumps({"prompt": _full(of)})
+
+
+def _watch_frames(monkeypatch):
+    """A real ffmpeg, and an engine whose clips end on a green frame."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap
+
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    return FakeDrawSwap
+
+
+def _pictures(asked: dict) -> list[str]:
+    return [part["image_url"]["url"].split(",")[1] for part in asked["messages"][1]["content"][1:]]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_scene_is_described_in_full_with_its_first_frame_before_the_directors_eyes(hub, monkeypatch):  # noqa: F811
+    """64.0 (DirectorIssues, problem 265: «сейчас оно пишет очень краткое промт»): every scene was filmed by the
+    storyboard's fifty words, and one that goes on from the scene before was written with its first frame unseen. For
+    a video model taught on long captions the storyboard says how the whole film looks, then each scene is described
+    by a question of its own: the one that begins with the photo - at once, with the photo; those that go on - right
+    before they are filmed, with the real last frame of the scene before (and the photo, when they end on it). The
+    description written by the person is theirs; the same frame - nothing is asked again; another - it is."""
+    from tests.test_ffmpeg import GREEN, _near
+    from tests.test_visual import PICTURE, _install
+
+    engine = _watch_frames(monkeypatch)
+    _install(hub, "film", LONG_LTX)
+    cloud = SeeingCloud([json.dumps({**BOARD, "appearance": LOOKS}, ensure_ascii=False), _said("The lamp stands")])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        state = hub.app.state
+        photo = base64.b64encode(PICTURE).decode()
+        film_id = hub.portal.call(state.director.create, {"idea": "Ролик о латунной лампе", "seconds": 15,
+                                                          "photo_png": photo, "checks": False,
+                                                          "shape": "square"})["id"]  # fmt: skip
+        written = hub.portal.call(state.director.write, film_id)
+        briefs = [s["prompt"] for s in BOARD["scenes"]]
+        assert (written["status"], written["error"], written["appearance"]) == ("ready", "", LOOKS)
+        assert [s["brief"] for s in written["scenes"]] == briefs
+        # the old code: all four were the storyboard's own
+        assert [s["prompt"] for s in written["scenes"]] == [_full("The lamp stands").strip(), *briefs[1:]]
+        assert len(cloud.asked) == 2 and written["tokens"] == 2 * 920  # only the scene whose first frame is here
+        assert '"appearance"' in cloud.asked[0]["messages"][0]["content"]
+        first = cloud.asked[1]["messages"]
+        assert "150 to 220 words" in first[0]["content"] and LOOKS in first[1]["content"][0]["text"]
+        assert _pictures(cloud.asked[1]) == [photo]
+        told = [p["film"]["telling"] for kind, p in hub.seen if kind == "film.changed"]
+        assert 1 in told and told[-1] == 0
+
+        mine = "The lamp blinks once, filmed from above"
+        hub.portal.call(state.director.edit_scene, film_id, 4, {"prompt": mine})
+        cloud.answers[:] = [_said("It lights up"), _said("The camera pulls back")]
+        hub.portal.call(state.director.shoot, film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert found["error"] == "" and [s["status"] for s in found["scenes"]] == ["done"] * 4
+        wants = [_full(t).strip() for t in ("The lamp stands", "It lights up", "The camera pulls back")] + [mine]
+        assert [v["prompt"] for v in engine.video] == wants == [s["prompt"] for s in found["scenes"]]
+        assert len(cloud.asked) == 4
+        second, third = _pictures(cloud.asked[2]), _pictures(cloud.asked[3])
+        assert len(second) == 1 and _near(_colour(second[0]), GREEN)  # the last frame of the scene before
+        assert len(third) == 2 and _near(_colour(third[0]), GREEN) and third[1] == photo
+        assert "It is 5 seconds long" in cloud.asked[2]["messages"][1]["content"][0]["text"]
+
+        # filmed anew from the same frame: not a question; the scene before filmed anew - another frame, asked again
+        hub.portal.call(lambda: state.director.shoot(film_id, only=3))
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert len(cloud.asked) == 4
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert len(cloud.asked) == 4  # its photo is the same
+        cloud.answers[:] = [_said("It lights up anew"), _said("The camera goes back")]
+        hub.portal.call(state.director.shoot, film_id)
+        again = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert len(cloud.asked) == 6 and again["scenes"][1]["prompt"] == _full("It lights up anew").strip()
+        assert again["scenes"][3]["prompt"] == mine
+
+        # another look of the film: the scenes filmed stay, one filmed anew is described with it
+        changed = hub.portal.call(state.director.change, film_id, {"appearance": "A steel lamp, cold light."})
+        assert [s["status"] for s in changed["scenes"]] == ["done"] * 4
+        cloud.answers[:] = [_said("The steel lamp stands")]
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+        steel = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert steel["scenes"][0]["prompt"].startswith("The steel lamp stands")
+        assert "A steel lamp, cold light." in cloud.asked[-1]["messages"][1]["content"][0]["text"]
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_director_sees_the_photo_as_the_film_begins_with_it_not_whole(hub, monkeypatch):  # noqa: F811
+    """64.0е, on the real models: a photo wider than the film's frame is cropped by the engine - of a fox's head at
+    the photo's edge the first frame kept the nose - while the director was shown the whole photo, and described a
+    head, a neck and shoulders that were not there. Now the storyboard and the scene's description are written from
+    what is left of it; of another shape of the film - another piece, and the scene is described anew."""
+    from hub.visual import png_size
+    from tests.test_ffmpeg import GREEN, ORANGE, _near
+    from tests.test_visual import _install, png
+
+    _watch_frames(monkeypatch)
+    _install(hub, "film", LONG_LTX)
+    wide = png(128, 64, lambda x, _y: ORANGE if 16 <= x < 112 else GREEN)  # the film's 3:2 leaves the orange alone
+    cloud = SeeingCloud([json.dumps({**BOARD, "appearance": LOOKS}, ensure_ascii=False), _said("The lamp stands")])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        state = hub.app.state
+        film_id = hub.portal.call(
+            state.director.create,
+            {"idea": "Ролик о лампе", "seconds": 15, "checks": False, "photo_png": base64.b64encode(wide).decode()},
+        )["id"]
+        hub.portal.call(state.director.write, film_id)
+        for asked in cloud.asked:  # the storyboard's question and the first scene's
+            (shown,) = _pictures(asked)
+            assert png_size(base64.b64decode(shown)) == (96, 64)  # the old code: 128 by 64
+            assert all(_near(_colour(shown, x), ORANGE) for x in (0, 48, 95))
+        assert len(cloud.asked) == 2
+
+        hub.portal.call(state.director.change, film_id, {"shape": "tall"})
+        cloud.answers[:] = [_said("The tall lamp stands")]
+        hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert found["scenes"][0]["prompt"].startswith("The tall lamp stands")
+        width, height = png_size(base64.b64decode(_pictures(cloud.asked[-1])[0]))
+        assert height == 64 and abs(width / height - 2 / 3) < 0.03
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_description_that_does_not_come_out_stops_no_film(hub, monkeypatch):  # noqa: F811
+    """64.0: the director silent over a scene's description leaves the scene the storyboard's short one and the film
+    says so; two such in a row - the rest are not asked for; it is asked for again before the scene is filmed.
+    «Стоп» while a scene is described leaves the storyboard whole, with no error."""
+    from tests.test_visual import PICTURE, _install
+
+    engine = _watch_frames(monkeypatch)
+    _install(hub, "film", LONG_LTX)
+    photos = {"scenes": [{"mode": "picture", "seconds": 5, "words": f"Кадр {k}", "prompt": f"shot {k}"}
+                         for k in (1, 2, 3)]}  # fmt: skip
+    board = json.dumps({**photos, "appearance": LOOKS}, ensure_ascii=False)
+    cloud = SeeingCloud([board, None, None, _said("never asked for")])
+    monkeypatch.setattr(director, "DESCRIBE_TIMEOUT_S", 0.5)
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        state = hub.app.state
+        photo = base64.b64encode(PICTURE).decode()
+        film_id = hub.portal.call(state.director.create, {"idea": "Ролик о лампе", "seconds": 15, "checks": False,
+                                                          "photo_png": photo})["id"]  # fmt: skip
+        written = hub.portal.call(state.director.write, film_id)
+        assert [s["prompt"] for s in written["scenes"]] == ["shot 1", "shot 2", "shot 3"]
+        assert written["status"] == "ready" and written["error"].startswith("сцены 1, 2 описаны коротко")
+        assert len(cloud.asked) == 3
+
+        cloud.answers[:] = [_said("First"), "no JSON here", "nor here", _said("Third")]
+        hub.portal.call(state.director.shoot, film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert [v["prompt"] for v in engine.video] == [_full("First").strip(), "shot 2", _full("Third").strip()]
+        assert [s["status"] for s in found["scenes"]] == ["done"] * 3
+        assert found["error"].startswith("сцена 2 описана коротко")
+
+        monkeypatch.setattr(director, "DESCRIBE_TIMEOUT_S", 120.0)
+        cloud.answers[:] = [board, None]
+        hub.portal.call(lambda: state.director.write(film_id, background=True))
+        _until(hub, film_id, lambda f: len(cloud.asked) == 9 and f["scenes"][0]["status"] == "new")
+        stopped = hub.portal.call(state.director.stop, film_id)
+        assert (stopped["status"], stopped["error"], len(stopped["scenes"])) == ("ready", "", 3)
+        assert stopped["scenes"][0]["prompt"] == "shot 1"
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_director_on_this_computer_describes_a_scene_with_the_card_let_go(hub, monkeypatch):  # noqa: F811
+    """64.0в: its answer comes from the card - the film lets it go for the question and keeps it again, as for the
+    look at a scene (51.3); and it thinks shorter (М4)."""
+    from tests.test_visual import _install
+
+    _watch_frames(monkeypatch)
+    _install(hub, "film", LONG_LTX)
+    state, held, complete = hub.app.state, [], hub.app.state.judge.complete
+
+    async def watched(*args, **kwargs):
+        held.append(state.card.holder)
+        return await complete(*args, **kwargs)
+
+    monkeypatch.setattr(state.judge, "complete", watched)
+    near = SeeingCloud([_said("First"), _said("Second")])
+    try:
+        use(hub, OpenAICompatProvider("studio-near", near.url, locality="local", api_key="k"))
+        film_id = _film_of(hub, [{**s, "brief": s["prompt"]} for s in PAIR], director="studio-near/eye")
+        seen, video = [], state.visual.video
+
+        async def filmed(spec, client):
+            seen.append((state.card.holder, spec["prompt"].split()[0]))
+            return await video(spec, client)
+
+        monkeypatch.setattr(state.visual, "video", filmed)
+        hub.portal.call(state.director.shoot, film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert found["error"] == "" and [word for _h, word in seen] == ["First", "Second"]
+        assert held == ["", ""]
+        deadline = time.monotonic() + 5.0  # given by the Studio's worker a moment after the film says «ready»
+        while state.card.holder and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert state.card.holder == ""
+        assert [(a["reasoning_effort"], a["max_tokens"]) for a in near.asked] == [("low", 4096)] * 2
+    finally:
+        near.close()
+
+
+@pytest.mark.parametrize("family", ["ltx-2.3-distilled", "film"])
+def test_a_film_of_a_model_that_wants_short_prompts_is_written_as_before(hub, family):  # noqa: F811
+    """64.0: LTX-2.3's makers advise to say only what changes of a picture - one question writes its storyboard, as it
+    did, and of a family nobody knows too; and a film written before has no short prompt kept, so nothing of it is
+    written anew."""
+    from tests.test_visual import PICTURE, _install
+
+    _install(hub, "film", {**LTX, "set": family})
+    cloud = SeeingCloud([json.dumps(BOARD, ensure_ascii=False)])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        state = hub.app.state
+        photo = base64.b64encode(PICTURE).decode()
+        film_id = hub.portal.call(state.director.create, {"idea": "Ролик о лампе", "seconds": 15,
+                                                          "photo_png": photo})["id"]  # fmt: skip
+        written = hub.portal.call(state.director.write, film_id)
+        assert written["status"] == "ready" and len(cloud.asked) == 1 and written["appearance"] == ""
+        assert [s["prompt"] for s in written["scenes"]] == [s["prompt"] for s in BOARD["scenes"]]
+        # LTX-2.3 is told a scene filmed by words alone in full: the storyboard may have one
+        assert ("appearance" in cloud.asked[0]["messages"][0]["content"]) == (family != "film")
+        old = _film_of(hub, PAIR, director="studio-cloud/eye")
+        model = {"set": "ltx-2.5-dev", "modes": LTX["modes"], "clip": LTX["clip"]}
+        hub.portal.call(state.director._describe, old, model, 1, state.director._tells(), asyncio.Event())
+        assert len(cloud.asked) == 1
+    finally:
+        cloud.close()
+
+
+def test_a_prompt_written_anew_is_as_full_as_the_video_model_wants_it():
+    """64.0г: the look at a rejected take and «Изменить словами» asked for a short prompt whatever the video model:
+    one filming after the look would have lost its full description. The other models are asked as before."""
+    scene = {"words": "Лампа", "prompt": "a lamp glows", "mode": "continue"}
+    asked = [lambda room: director.look_question(scene, photo=True, cfg=None, room=room),
+             lambda room: director.rewrite_question("Ролик", scene, 3.0, "Ярче", room)]  # fmt: skip
+    for ask in asked:
+        (short, _p, short_form), (full, _q, full_form) = ask(None), ask((150, 220))
+        assert "150 to 220 words" in full and "150 to 220 words" in full_form and "words" not in short_form.replace(
+            '"words"', "")  # fmt: skip
+        assert "o not retell what" in short and "o not retell what" not in full
+        assert "Begin with the motion" in short and "The first sentence says who or what moves" in full
+        assert "must keep their number, shape and place" in full and full_form in full
+
+
+def test_a_wish_for_a_scene_not_described_yet_is_in_its_full_description(hub):  # noqa: F811
+    """64.0г: «Изменить словами» of a scene that waits for its first frame changes the storyboard's short prompt: the
+    full one is still written - with the frame and the wish. Of a scene described already the full prompt is written
+    anew, and is the person's: nothing writes over it."""
+    from tests.test_visual import PICTURE, _install
+
+    _install(hub, "film", LONG_LTX)
+    wish = {"words": "Лампа мигает", "prompt": "The lamp blinks twice"}
+    cloud = SeeingCloud([json.dumps({**BOARD, "appearance": LOOKS}, ensure_ascii=False), _said("The lamp stands"),
+                         json.dumps(wish, ensure_ascii=False),
+                         json.dumps({**wish, "prompt": _full("It blinks")}, ensure_ascii=False)])  # fmt: skip
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        state = hub.app.state
+        film_id = hub.portal.call(state.director.create, {"idea": "Ролик о лампе", "seconds": 15, "photo_png":
+                                                          base64.b64encode(PICTURE).decode(),
+                                                          "shape": "square"})["id"]  # fmt: skip
+        hub.portal.call(state.director.write, film_id)
+        hub.portal.call(state.director.rewrite_scene, film_id, 2, "Пусть мигнёт")
+        waits = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][1]
+        assert (waits["prompt"], waits["brief"], waits["words"]) == (wish["prompt"],) * 2 + (wish["words"],)
+        assert (waits["edited"], waits["told_from"]) == (False, "")  # it is to be described yet
+        assert "150 to 220" not in cloud.asked[2]["messages"][0]["content"]
+
+        hub.portal.call(state.director.rewrite_scene, film_id, 1, "Пусть мигнёт")
+        told = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]
+        assert told["edited"] is True and told["prompt"] == _full("It blinks").strip()
+        assert "150 to 220" in cloud.asked[3]["messages"][0]["content"]
+        assert _full("The lamp stands").strip() in str(cloud.asked[3]["messages"][1]["content"])
+    finally:
+        cloud.close()
+
+
+WAN = {**LTX, "set": "wan2.2-i2v", "modes": ["picture"],
+       "clip": {"fps": 16, "step": 4, "grid": 16, "sizes": {"wide": [832, 480], "tall": [480, 832],
+                                                            "square": [640, 640]}}}  # fmt: skip
+
+
+def _named(hub, **names):  # noqa: F811
+    """The installed models' names: they are listed by them."""
+    for model, name in names.items():
+        hub.app.state.db.call(
+            lambda conn, model=model, name=name: conn.execute(
+                "UPDATE model_installs SET name = ? WHERE model_id = ?", (name, model)
+            )
+        )
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_film_is_filmed_by_the_video_model_it_began_with_or_by_the_one_chosen_for_it(hub, monkeypatch):  # noqa: F811
+    """64.1 (DirectorIssues, problem 266): a film without a model named was filmed by «the first that films so», counted
+    anew at each shooting - another model installed in the middle of a film filmed the rest of it, in another size, and
+    the film could not be joined. Now «Авто»'s model is kept with the film. The person may choose another: the scenes
+    filmed are stale, and each scene is fitted to it - as long in its own frames, beginning as it can, its full
+    description (written for the model before) back to the storyboard's short one; the person's own description stays.
+    The model «Авто» took, chosen by its name, changes nothing. A model chosen and here no more is said in words."""
+    from tests.test_visual import _install
+
+    engine = _watch_frames(monkeypatch)
+    _install(hub, "ltx", LONG_LTX)
+    _named(hub, ltx="LTX")
+    state, call = hub.app.state, hub.portal.call
+    film_id = _film_of(hub, [{**s, "brief": f"short {n}"} for n, s in enumerate(SCENES, start=1)])
+    state.db.call(lambda conn: [director.update_scene(conn, film_id, n, told_from="x") for n in (1, 2, 3)])
+    state.db.call(lambda conn: director.update_scene(conn, film_id, 2, edited=1))
+    call(lambda: state.director.shoot(film_id, only=1))
+    began = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert began["chosen"] == {"video": {"model": "ltx"}} and began["model_id"] == ""
+
+    _install(hub, "wan", WAN)
+    _named(hub, wan="A Wan")  # listed before the film's own, and films by a photo too
+    call(state.director.shoot, film_id)
+    found = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert [s["status"] for s in found["scenes"]] == ["done"] * 3, found["error"]
+    used = state.db.call(lambda conn: [visual.job(conn, s["job_id"])["model_id"] for s in found["scenes"]])
+    assert used == ["ltx"] * 3  # the old code: the second by Wan, the third - which ends on the photo - not at all
+
+    same = call(state.director.change, film_id, {"model": "ltx"})
+    assert same["model_id"] == "ltx" and [s["status"] for s in same["scenes"]] == ["done"] * 3
+    other = call(state.director.change, film_id, {"model": "wan"})
+    assert [s["status"] for s in other["scenes"]] == ["stale"] * 3 and other["model_id"] == "wan"
+    # 4, 5 and 3 seconds in its own frames (16 a second, four and one); it does not end on a photo
+    assert [(s["mode"], s["frames"]) for s in other["scenes"]] == [("picture", 65), ("continue", 81), ("continue", 49)]
+    assert [s["prompt"] for s in other["scenes"]] == ["short 1", SCENES[1]["prompt"], "short 3"]
+    assert [s["told_from"] for s in other["scenes"]] == ["", "x", ""]
+    engine.video.clear()
+    call(state.director.shoot, film_id)
+    again = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert [s["status"] for s in again["scenes"]] == ["done"] * 3, again["error"]
+    assert [(v["width"], v["height"], v["video_frames"]) for v in engine.video] == [(832, 480, n) for n in (65, 81, 49)]
+
+    state.db.call(lambda conn: conn.execute("DELETE FROM model_installs WHERE model_id = 'wan'"))
+    with pytest.raises(director.DirectorError, match="больше нет"):
+        call(lambda: state.director.shoot(film_id, only=1))
+    back = call(state.director.change, film_id, {"model": ""})  # «Авто»: the one it took
+    assert [s["frames"] for s in back["scenes"]][1] == 121 and [s["status"] for s in back["scenes"]] == ["stale"] * 3
+    # «Авто»'s own is here no more: a film with scenes filmed is not gone on with by another without the person
+    state.db.call(lambda conn: director.update_scene(conn, film_id, 1, status="done"))
+    _install(hub, "wan", WAN)
+    state.db.call(lambda conn: conn.execute("DELETE FROM model_installs WHERE model_id = 'ltx'"))
+    with pytest.raises(director.DirectorError, match="снимала эти сцены"):
+        call(state.director.shoot, film_id)
+
+
+def test_a_model_that_films_only_by_a_picture_is_refused_a_film_without_a_photo_in_words(hub):  # noqa: F811
+    """64.1 (found by the window's sheet): such a model still goes on from the scene before - and that was taken for
+    «it can film this»: a film without the product's photo was written by it, and its first scene, which begins with
+    nothing, fell as an error inside the hub. Now it is said before the director is asked. The old code: no refusal
+    from `video_model`, and the storyboard's reading fell with StopIteration."""
+    from tests.test_visual import _install
+
+    _install(hub, "wan", WAN)
+    made = hub.post("/v1/films", json={"idea": "Ролик о лампе", "seconds": 15, "model": "wan"}).json()["film"]
+    assert made["model_id"] == "wan"
+    refused = hub.post(f"/v1/films/{made['id']}/storyboard")
+    assert refused.status_code == 422 and "только по картинке" in refused.json()["detail"], refused.text
+
+
+def test_a_film_begun_before_the_choice_keeps_the_model_its_scenes_were_filmed_by(tmp_path, monkeypatch):
+    """64.1, migration 085 on a database from before it: a film names no model; the one that filmed its scenes is what
+    «Авто» took for it - and a film not filmed yet, or with its model named, has nothing taken."""
+    import sys
+
+    steps, every = sys.modules["hub.db.migrate"], available_migrations()
+    monkeypatch.setattr(steps, "available_migrations", lambda: [m for m in every if m[0] < 85])
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+
+    def before(conn):
+        conn.execute("INSERT INTO visual_jobs (id, prompt, model_id, width, height, seed, fps, status) VALUES "
+                     "('a1', 'x', 'ltx', 768, 512, 7, 16, 'done')")  # fmt: skip
+        for film, named in (("filmed", ""), ("draft", ""), ("named", "wan")):
+            conn.execute("INSERT INTO films (id, idea, seconds, model_id) VALUES (?, 'x', 15, ?)", (film, named))
+            conn.execute("INSERT INTO film_scenes (film_id, n, mode, prompt, frames) VALUES (?, 1, 'text', 'x', 25)",
+                         (film,))  # fmt: skip
+        conn.execute("UPDATE film_scenes SET job_id = 'a1', status = 'done' WHERE film_id != 'draft'")
+
+    db.call(before)
+    monkeypatch.setattr(steps, "available_migrations", lambda: every)
+    assert 85 in db.call(migrate)
+    films = {f["id"]: f for f in db.call(director.films)}
+    assert films["filmed"]["chosen"] == {"video": {"model": "ltx"}}
+    assert films["draft"]["chosen"] == films["named"]["chosen"] == {}
+    assert {k: f["fps"] for k, f in films.items()} == {"filmed": 16, "draft": 0, "named": 16}
+    assert films["named"]["voice_model"] == "" and films["named"]["model_id"] == "wan"
+    db.close()

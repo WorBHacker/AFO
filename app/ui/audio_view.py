@@ -4,7 +4,8 @@
 the latest pieces, each played by a click, «Сохранить как…», ✕ and «Удалить».
 
 The parts are those of a film's sound (53.6): «Скачать» goes the same way as in «Звук фильма…» (the licence asked
-when it forbids commercial use). A piece plays from the hub's file in data/media, as the Studio's videos do; it is
+when it forbids commercial use). (64.1) Each kind has models to choose from: the one that makes it stands on a chip.
+A piece plays from the hub's file in data/media, as the Studio's videos do; it is
 let go before it is deleted - Windows keeps a file being played.
 """
 
@@ -57,6 +58,7 @@ class AudioView(QObject):
         self._words = {k: "" for k, _n in KINDS}
         self._voice = ""
         self._length = {"music": "middle", "effect": "middle"}
+        self._model: dict[str, str] = {}  # (64.1) kind -> the model chosen for it; none - the first that is here
         self._pieces: list[dict[str, Any]] = []
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts (/v1/sound)
         self._chosen = ""  # the piece in the player
@@ -117,12 +119,43 @@ class AudioView(QObject):
     def length(self) -> str:
         return self._length.get(self._kind, "")
 
+    def _models(self) -> list[dict[str, Any]]:
+        return next((p["models"] for p in self._sounds.get("parts") or [] if p["id"] == PARTS[self._kind]), [])
+
     def _part(self) -> dict[str, Any]:
-        return next((p for p in self._sounds.get("parts") or [] if p["id"] == PARTS[self._kind]), {})
+        """(64.1) The model that makes this kind: the one chosen, else the first that is here, else the one on its way,
+        else the part's first; {} - the hub has not said yet."""
+        models = self._models()
+        chosen = next((m for m in models if m["id"] == self._model.get(self._kind)), None)
+        return chosen or next((m for state in ("ready", "loading") for m in models if m["state"] == state),
+                              models[0] if models else {})  # fmt: skip
+
+    @Property(list, notify=changed)
+    def modelChoices(self) -> list:
+        """(64.1) The models of this kind, each with whether it is here; one that is not is chosen too - «Скачать» under
+        the chip is about it then."""
+        now = self._part().get("id")
+        out = []
+        for m in self._models():
+            size = decimal(f"{int(m['size']) / 2**30:.1f}")
+            state = tr("установлена") if m["state"] == "ready" else tr("не скачана, {size} ГБ", size=size)
+            note = f"{m['about']} · {state}"
+            out.append({"id": m["id"], "name": m["name"], "note": note, "selected": m["id"] == now})
+        return out
+
+    @Property(str, notify=changed)
+    def modelName(self) -> str:
+        return self._part().get("name", "")
+
+    @Slot(str)
+    def setModel(self, model: str) -> None:
+        if any(m["id"] == model for m in self._models()):
+            self._model[self._kind] = model
+            self.changed.emit()
 
     @Property("QVariantMap", notify=changed)
     def part(self) -> dict:
-        """The part of the engine this kind needs: its name, ready, loading (how far) or missing (its size)."""
+        """The model this kind needs: its name, ready, loading (how far) or missing (its size)."""
         found = self._part()
         if not found:
             return {}
@@ -143,6 +176,7 @@ class AudioView(QObject):
         disk any more (the Studio's audit, А6: the hub's cleaning takes the files after a time, and ▶ was offered for a
         piece that could not play): said in place of its length."""
         names = dict(KINDS)
+        made = {m["id"]: m["name"] for part in self._sounds.get("parts") or [] for m in part["models"]}
         out = []
         for p in self._pieces:
             status = p["status"]
@@ -156,6 +190,7 @@ class AudioView(QObject):
                 note = f"{note}: {plain(p['error'])}"
             voice = next((v["name"] for v in self._voices() if v["id"] == p.get("voice")), "")
             out.append({"id": p["id"], "kind": tr(names.get(p["kind"], p["kind"])), "words": p["words"],
+                        "model": made.get(p.get("model"), ""),  # (64.1) two models' readings are told apart
                         "voice": voice, "note": note, "status": status, "done": status == "done" and not gone,
                         "gone": gone, "going": status in ("queued", "running"),
                         "chosen": p["id"] == self._chosen})  # fmt: skip
@@ -223,7 +258,7 @@ class AudioView(QObject):
         if said := too_long(tr("Текст") if self._kind == "voice" else tr("Описание"), words, WORDS):
             self.app.flash(said, error=True, ms=6000)
             return
-        spec: dict[str, Any] = {"kind": self._kind, "words": words}
+        spec: dict[str, Any] = {"kind": self._kind, "words": words, "model": self._part().get("id", "")}
         if self._kind == "voice":
             spec["voice"] = self._voice_id()
         else:
@@ -240,7 +275,7 @@ class AudioView(QObject):
 
     @Slot()
     def getPart(self) -> None:
-        """«Скачать»: the part this kind needs - as «Звук фильма…» fetches it."""
+        """«Скачать»: the model this kind needs - as «Звук фильма…» fetches it."""
         if (found := self._part()) and found.get("state") == "missing":
             self.app.film_view.getSound(found["id"])
 

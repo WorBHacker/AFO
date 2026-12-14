@@ -343,6 +343,10 @@ class HubClient:
     def film(self, film_id: str) -> dict:
         return self._call("GET", f"/v1/films/{film_id}")
 
+    def film_wait(self, film_id: str) -> dict:
+        """(64.5) How long its shooting and its joining are going to take by this computer's own measures."""
+        return self._call("GET", f"/v1/films/{film_id}/wait")
+
     def new_film(self, spec: dict) -> dict:
         """A film begun: {idea, seconds, shape, director, model, voice, music, music_words} and the product's
         photo - photo_png (base64), from_job or from_blob."""
@@ -360,6 +364,11 @@ class HubClient:
     def write_film(self, film_id: str) -> dict:
         """«Собрать сценарий»: the film as it begins to be written - the scenes come with film.changed."""
         return self._call("POST", f"/v1/films/{film_id}/storyboard")
+
+    def advise_film(self, film_id: str) -> dict:
+        """(64.12) «Совет режиссёра»: the film as the director begins to think of it - its `advice` comes with
+        film.changed."""
+        return self._call("POST", f"/v1/films/{film_id}/advice")
 
     def update_scene(self, film_id: str, n: int, fields: dict) -> dict:
         """A scene changed by hand - only what is named: words, prompt, mode, seconds, seed, sound_words, say."""

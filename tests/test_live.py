@@ -537,7 +537,7 @@ def test_a_part_of_sound_is_fetched_and_stopped_in_its_button(qapp):  # noqa: F8
     from PySide6.QtCore import QObject
 
     from app.ui.main import QuickApp
-    from tests.test_ui import FakeClient, click, item_named
+    from tests.test_ui import VOICE, FakeClient, click, item_named
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
@@ -559,7 +559,7 @@ def test_a_part_of_sound_is_fetched_and_stopped_in_its_button(qapp):  # noqa: F8
         get = item_named(studio, "audioGetPart")
         assert get.isVisible() and get.property("text") == "Скачать"
         click(window, get)
-        wait_until(lambda: not app.bg.busy and client.part_calls[-1] == ("sound", "voice", False))
+        wait_until(lambda: not app.bg.busy and client.part_calls[-1] == ("sound", VOICE, False))
         app.on_event({"type": "sound.changed", "payload": client.sound()})
         client.sound_state["parts"][0].update(got=client.sound_state["parts"][0]["total"] // 2)
         app.on_event({"type": "sound.changed", "payload": client.sound()})
@@ -567,7 +567,7 @@ def test_a_part_of_sound_is_fetched_and_stopped_in_its_button(qapp):  # noqa: F8
         stop = item_named(get, "audioStopPart")
         wait_until(lambda: stop.isVisible() and stop.property("scale") > 0.99)
         click(window, stop)
-        wait_until(lambda: not app.bg.busy and ("stop", "voice") in client.sound_calls)
+        wait_until(lambda: not app.bg.busy and ("stop", VOICE) in client.sound_calls)
 
         client.install_sound("voice")  # again, and it comes
         app.on_event({"type": "sound.changed", "payload": client.sound()})
