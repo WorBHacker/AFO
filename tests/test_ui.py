@@ -3367,6 +3367,48 @@ def test_a_model_gone_from_the_list_is_said_and_never_becomes_a_paid_one(app):
     assert app.modelId == "llama-swap/coder"
 
 
+def test_a_chat_with_no_project_has_its_instructions_too(qapp):
+    """Ч42 (the «Чаты» audit of 2026-12-14): a chat's own instructions and the way it answers were in the sheet that the
+    «О проектах» button alone opened, and the button stood only in a chat already made with a project: in any other
+    there was no way to them. Now each chat has the button, a new one too - what is said there goes with its first
+    message -, and the sheet of a chat with no project speaks of nothing else."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client, window = quick.controller, FakeClient(), quick.window
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.modelId)
+        window.show()
+        params = window.findChild(QObject, "chatParamsPanel")
+        QMetaObject.invokeMethod(params, "open")
+        wait_until(lambda: params.property("opened"))
+        chip = window.findChild(QObject, "contextChip")
+        assert app.current is None and chip.property("visible") and chip.property("text") == "Указания чата"
+        QMetaObject.invokeMethod(chip, "click")
+        sheet = window.findChild(QObject, "contextSheet")
+        wait_until(lambda: sheet.property("opened"))
+        assert sheet.property("title") == "Указания чата"
+        assert not window.findChild(QObject, "contextMap").property("visible")
+        assert not window.findChild(QObject, "chatMode").property("visible")
+        area = window.findChild(QObject, "chatInstructions")
+        area.forceActiveFocus()
+        area.setProperty("text", "Отвечай кратко")
+        QMetaObject.invokeMethod(sheet, "close")  # the input gives the words up as it loses the keyboard
+        wait_until(lambda: not sheet.property("visible"))
+        app.setChatPreset("precise")
+        assert app.contextSettings["instructions"] == "Отвечай кратко" and chip.property("text") == "Свои указания"
+        app.send("привет")
+        wait_until(lambda: not app.bg.busy and client.sent)
+        told = [entry for entry in client.log if entry[0] == "context"]
+        assert [entry[2] for entry in told] == [{"instructions": "Отвечай кратко", "preset": "precise"}]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
     """The «Чаты» audit, step 17 (finding Ч11): the window had no «is being sent». In a new chat a second Enter before
     the hub answered the first (with files that is seconds) made a second chat; so did a goal's card asking for the

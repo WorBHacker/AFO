@@ -2,25 +2,29 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // The context inspector (D22): what the hub gives the model about this chat's projects - each block with its size
-// and text - and what the next messages will carry: the map and the live state on or off, pinned files.
+// and text - and what the next messages will carry: the map and the live state on or off, pinned files. A chat with no
+// project has its own instructions and the way it answers here, and nothing about projects (Ч42).
 Sheet {
     id: sheet
+    readonly property bool projects: App.chatProjects.length > 0
     objectName: "contextSheet"
-    title: qsTr("Контекст чата")
-    iconName: "layers"
+    title: projects ? qsTr("Контекст чата") : qsTr("Указания чата")
+    iconName: projects ? "layers" : "edit"
     onAboutToShow: App.loadContext()
 
     Text {
         width: parent.width
         wrapMode: Text.Wrap
         lineHeight: 1.3
-        text: qsTr("Что хаб сообщает модели о проектах этого чата. Изменения действуют со следующего сообщения: отправленное остаётся в беседе как было — так модель и её кэш видят одно и то же начало.")
+        text: !sheet.projects ? qsTr("Что модель помнит весь этот чат. Изменения действуют со следующего сообщения.")
+              : qsTr("Что хаб сообщает модели о проектах этого чата. Изменения действуют со следующего сообщения: отправленное остаётся в беседе как было — так модель и её кэш видят одно и то же начало.")
         color: Theme.p.muted
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm
     }
 
     Text {
+        visible: sheet.projects
         text: App.contextTokens > 0 ? qsTr("В беседе ≈ %1 токенов контекста").arg(App.contextTokens) : qsTr("Контекста пока нет: он появится с первым сообщением")
         textFormat: Text.PlainText
         color: Theme.p.text
@@ -29,8 +33,9 @@ Sheet {
         font.weight: Font.DemiBold
     }
 
-    SectionTitle { text: qsTr("Что идёт со следующими сообщениями") }
+    SectionTitle { visible: sheet.projects; text: qsTr("Что идёт со следующими сообщениями") }
     Row {
+        visible: sheet.projects
         spacing: Theme.gap.md
         OnOff {
             objectName: "contextMap"
@@ -48,7 +53,7 @@ Sheet {
     // which projects the map tells the model of («Стабилизация», portion 5: not every project of AFO)
     Column {
         objectName: "contextMapProjects"
-        visible: !!App.contextSettings.map && App.contextMapRows.length > 0
+        visible: sheet.projects && !!App.contextSettings.map && App.contextMapRows.length > 0
         width: parent.width
         spacing: Theme.gap.xxs
         Text {
@@ -82,8 +87,9 @@ Sheet {
         }
     }
 
-    SectionTitle { text: qsTr("Права модели в этом чате") }
+    SectionTitle { visible: sheet.projects; text: qsTr("Права модели в этом чате") }
     Segmented {
+        visible: sheet.projects
         objectName: "chatMode"
         width: parent.width
         options: [{ id: "read_only", name: qsTr("Только чтение") }, { id: "ask", name: qsTr("Спрашивать") },
@@ -92,6 +98,7 @@ Sheet {
         onPicked: (id) => App.setChatMode(id)
     }
     Text {
+        visible: sheet.projects
         width: parent.width
         wrapMode: Text.Wrap
         text: App.contextSettings.mode === "read_only" ? qsTr("Модель только читает: правки файлов она предложит словами.")
@@ -149,9 +156,9 @@ Sheet {
         onPicked: (id) => App.setChatPreset(id)
     }
 
-    SectionTitle { text: qsTr("Закреплённые файлы") }
+    SectionTitle { visible: sheet.projects; text: qsTr("Закреплённые файлы") }
     Text {
-        visible: !App.contextSettings.pinned || App.contextSettings.pinned.length === 0
+        visible: sheet.projects && (!App.contextSettings.pinned || App.contextSettings.pinned.length === 0)
         width: parent.width
         wrapMode: Text.Wrap
         text: qsTr("Нет. Закрепить файл — кнопка со скрепкой в просмотре файла проекта: его начало (до 200 строк) будет в контексте, и снова — когда файл изменится.")
@@ -192,7 +199,7 @@ Sheet {
         }
     }
 
-    SectionTitle { text: qsTr("Что модель уже получила") }
+    SectionTitle { visible: sheet.projects || App.contextBlocks.length > 0; text: qsTr("Что модель уже получила") }
     Repeater {
         model: App.contextBlocks
         delegate: Column {

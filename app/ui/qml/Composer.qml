@@ -423,18 +423,24 @@ Item {
             }
         }
         PanelRow {
-            label: qsTr("О проектах")
-            visible: App.chatProjects.length > 0 && App.currentId !== ""
+            // (Ч42 of the «Чаты» audit, 2026-12-14) the chat's own instructions and the way it answers are in the same
+            // sheet, and the button to it stood only in a chat with a project: in any chat now, a new one too
+            id: contextRow
+            readonly property bool projects: App.chatProjects.length > 0
+            label: projects ? qsTr("О проектах") : qsTr("Указания")
             Chip {
                 focusPolicy: composer.keys
                 objectName: "contextChip"
-                iconName: "layers"
+                iconName: contextRow.projects ? "layers" : "edit"
                 menu: false
-                text: App.contextTokens > 0 ? qsTr("О проектах ≈ %1").arg(App.contextTokensText) : qsTr("О проектах")
+                active: !!App.contextSettings.instructions || !!App.contextSettings.preset
+                text: !contextRow.projects ? (active ? qsTr("Свои указания") : qsTr("Указания чата"))
+                      : App.contextTokens > 0 ? qsTr("О проектах ≈ %1").arg(App.contextTokensText) : qsTr("О проектах")
                 onClicked: { params.close(); composer.contextRequested() }
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
-                ToolTip.text: qsTr("Что хаб сообщает модели о проектах: слои, размер, закреплённые файлы")
+                ToolTip.text: contextRow.projects ? qsTr("Что хаб сообщает модели о проектах: слои, размер, закреплённые файлы; указания этого чата")
+                                              : qsTr("Что модель помнит весь этот чат: ваши указания и то, как ей отвечать")
             }
         }
         PanelRow {

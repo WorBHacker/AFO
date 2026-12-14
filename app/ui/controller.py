@@ -1741,23 +1741,34 @@ class Controller(QObject):
         self._set_chat_mode(mode)
 
     def _set_chat_mode(self, mode: str) -> None:
-        if self.current:
-            self._save_context(mode=mode)
-        else:
-            self._context_settings = {**self._context_settings, "mode": mode}
-            self.contextChanged.emit()
+        self._set_own(mode=mode)
 
     @Slot(str)
     def setChatInstructions(self, text: str) -> None:
-        """The chat's own system prompt (D39): after the general and the model's, from its next message on."""
-        if self.current and text.strip() != (self._context_settings.get("instructions") or ""):
-            self._save_context(instructions=text.strip())
+        """The chat's own system prompt (D39): after the general and the model's, from its next message on; a chat not
+        made yet takes it with its first message (Ч42)."""
+        if text.strip() != (self._context_settings.get("instructions") or ""):
+            self._set_own(instructions=text.strip())
 
     @Slot(str)
     def setChatPreset(self, preset: str) -> None:
         """«Точно / Баланс / Творчески» for this chat over the model's parameters; '' - as the model has them."""
-        if self.current and preset in ("", "precise", "balanced", "creative"):
-            self._save_context(preset=preset)
+        if preset in ("", "precise", "balanced", "creative"):
+            self._set_own(preset=preset)
+
+    def _set_own(self, **settings: Any) -> None:
+        """A setting of the open chat; of one not made yet - kept here till its first message (`_own_settings`)."""
+        if self.current:
+            self._save_context(**settings)
+        else:
+            self._context_settings = {**self._context_settings, **settings}
+            self.contextChanged.emit()
+
+    def _own_settings(self) -> dict[str, Any]:
+        """What a chat not made yet was told to be: its refusal vector, its rights, its instructions, the way it
+        answers - for the hub, once the chat is made."""
+        own = {k: self._context_settings.get(k) or "" for k in ("refusal_vector", "mode", "instructions", "preset")}
+        return {k: v for k, v in own.items() if v and (k, v) != ("mode", "ask")}
 
     @Slot(str, str)
     def pinFile(self, project_id: str, path: str) -> None:
@@ -2472,8 +2483,7 @@ class Controller(QObject):
             said += [tr("файл {path}", path=path) for _pid, path in files]
             self.flash(tr("В контексте чата: {items}", items=", ".join(said)))
 
-        refusal = (self._context_settings.get("refusal_vector") or "") if target is None else ""
-        mode = (self._context_settings.get("mode") or "ask") if target is None else "ask"
+        own = self._own_settings() if target is None else {}  # a new chat's: its rights, its instructions (Ч42)
 
         home = self._new_home if target is None and self._project_chat else ""
 
@@ -2482,10 +2492,8 @@ class Controller(QObject):
             try:
                 if attach:  # a new chat takes the projects chosen before its first message
                     client.set_chat_projects(conversation_id, attach)
-                if pinned or refusal or mode != "ask":  # and its refusal vector choice, its rights
-                    client.set_context(conversation_id, **({"pinned": pinned} if pinned else {}),
-                                       **({"refusal_vector": refusal} if refusal else {}),
-                                       **({"mode": mode} if mode != "ask" else {}))  # fmt: skip
+                if pinned or own:
+                    client.set_context(conversation_id, **({"pinned": pinned} if pinned else {}), **own)
                 client.send(conversation_id, text, model_id, effort, confirm_over_budget=confirmed,
                             files=read_files(sending))  # fmt: skip
             except OSError as exc:  # a file gone or locked since it was chosen
@@ -2583,17 +2591,15 @@ class Controller(QObject):
         self.busyChanged.emit()
         client = self.client
         attach = list(self._chat_projects)
-        refusal = self._context_settings.get("refusal_vector") or ""
-        mode = self._context_settings.get("mode") or "ask"
+        own = self._own_settings()
         home = self._new_home if self._project_chat else ""
 
         def make() -> str:
             conversation_id = client.create_conversation(home_project=home or None)
             if attach:
                 client.set_chat_projects(conversation_id, attach)
-            if refusal or mode != "ask":
-                client.set_context(conversation_id, **({"refusal_vector": refusal} if refusal else {}),
-                                   **({"mode": mode} if mode != "ask" else {}))  # fmt: skip
+            if own:
+                client.set_context(conversation_id, **own)
             return conversation_id
 
         def made(conversation_id: str) -> None:
