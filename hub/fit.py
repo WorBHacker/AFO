@@ -28,9 +28,10 @@ English and code alike) against the window less room for the answer and the tool
 Before all of it, a chat with projects drops the context layers a later message replaced (hub/context.py,
 `without_replaced`; the «Чаты» audit of 2026-12-14, Ч32). And always: a look at a window (screen_look - a long tree
 of its elements) is stale once the agent has looked again; the older looks go as a note, LOOKS_BATCH at a time, so the
-last LOOKS_KEPT to LOOKS_KEPT + LOOKS_BATCH - 1 go whole - the request stays small and fast, and most requests only add to the one before: a note
-in place of a look changes the request from there on, and the prompt cache (the provider's, llama.cpp's own) writes
-everything after it again (D46, step 13.9: one at a time, that was every step of an agent looking at a window).
+last LOOKS_KEPT to LOOKS_KEPT + LOOKS_BATCH - 1 go whole - the request stays small and fast, and most requests only
+add to the one before: a note in place of a look changes the request from there on, and the prompt cache (the
+provider's, llama.cpp's own) writes everything after it again (D46, step 13.9: one at a time, that was every step of an
+agent looking at a window).
 
 The measure is a guess; the model's own count of the last request (its usage) corrects it for the next one, and a
 request the provider still refuses as too long ("exceeds the context window: prompt (N tokens)") is shortened by

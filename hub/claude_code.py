@@ -214,6 +214,7 @@ class Translator:
         self._pending: list[dict[str, Any]] = []
         self._pending_id: str | None = None
         self._pending_raw: list[dict[str, Any]] = []
+        self._writing = {"reasoning": "", "content": ""}  # of the block that is being written: no line has it yet
         self._subs: dict[str, list[dict[str, Any]]] = {}  # a subagent's steps, by the call that started it
 
     def feed(self, event: dict[str, Any]) -> list[Step]:
@@ -222,15 +223,20 @@ class Translator:
             return self._sub(parent, kind, event.get("message") or {})
         if kind == "stream_event":
             delta = (event.get("event") or {}).get("delta") or {}
+            if (event.get("event") or {}).get("type") == "message_start":  # asked anew: what was begun is not kept
+                self._writing = dict.fromkeys(self._writing, "")
             if delta.get("type") == "text_delta":
+                self._writing["content"] += delta.get("text", "")
                 return [Step("delta", delta.get("text", ""), role="content")]
             if delta.get("type") == "thinking_delta":
+                self._writing["reasoning"] += delta.get("thinking", "")
                 return [Step("delta", delta.get("thinking", ""), role="reasoning")]
             return []
         if kind == "assistant":
             message = event.get("message") or {}
             steps = self.flush() if message.get("id") != self._pending_id else []
             self._pending_id = message.get("id")
+            self._writing = dict.fromkeys(self._writing, "")  # the block is whole, here
             self._pending += self._assistant(message)
             self._pending_raw.append(event)
             if any(b["type"] == "tool_call" for b in self._pending):
@@ -248,6 +254,16 @@ class Translator:
         elif kind == "result":
             steps.append(Step("result", event))
         return steps
+
+    def cut(self) -> list[Step]:
+        """The turn ended where it was - stopped, or the CLI died: the message being written, with the block that was
+        not finished (the «Чаты» audit of 2026-12-14, Ч38: the person had read it in the window, and it was gone)."""
+        if self._writing["reasoning"].strip():
+            self._pending.append(reasoning_block(self._writing["reasoning"]))
+        if self._writing["content"].strip():
+            self._pending.append(text_block(self._writing["content"]))
+        self._writing = dict.fromkeys(self._writing, "")
+        return self.flush()
 
     def flush(self) -> list[Step]:
         """The gathered blocks of the model message so far, as one message."""
@@ -407,7 +423,10 @@ def private_rules(root: Path | None = None) -> list[str]:
     they read the project's files without asking anyone, and a checkout of LocalChat holds that folder. Deny rules on
     the folder's absolute path, in Claude Code's POSIX form (D:\\x -> //d/x); a Read rule keeps out Grep and Glob as
     well, an Edit rule the writing tools. Its shell commands come to the hub's approval_prompt, which asks about them
-    (approvals.hub_data). Not checked with the real CLI - its documentation's syntax.
+    (approvals.hub_data). The rules go in a settings file of the turn's own (`--settings`; checked with the real CLI,
+    2.1.345: its Read refused what the file denies), not in the command line: a chat with no project has its folder
+    beside every other such chat's, two rules for each, and at some hundred and forty of them Windows would not
+    start the CLI - 32767 characters is all a command line may have (the «Чаты» audit of 2026-12-14, Ч37).
 
     Where it works inside that folder itself (`root`: a copy of a proving ground's task, 20.5; a chat's own folder
     when it has no project) - in Claude Code a deny wins over any allow, so the rules close each entry beside the
@@ -696,7 +715,9 @@ class ClaudeCodeRunner:
         if max_turns:  # a goal's turn (11.7): its tool steps, as the hub's own loop has (print mode only)
             argv += ["--max-turns", str(max_turns)]
         if rules := private_rules(root):
-            argv += ["--disallowedTools", *rules]  # last: the flag takes the rules that follow it
+            denied = config.with_name(config.name.removesuffix(".mcp.json") + ".deny.json")
+            denied.write_text(json.dumps({"permissions": {"deny": rules}}, ensure_ascii=False), encoding="utf-8")
+            argv += ["--settings", str(denied)]
         return argv
 
     def terminal_command(self, project: Project) -> list[str]:
@@ -753,8 +774,9 @@ class ClaudeCodeRunner:
                 return await attempt(None)
         finally:
             self.turns.pop(conversation_id, None)
-            with contextlib.suppress(OSError):
-                config.unlink()
+            for own in (config, config.with_name(f"{conversation_id}.deny.json")):
+                with contextlib.suppress(OSError):
+                    own.unlink()
 
     def chat_folder(self, conversation_id: str) -> Path:
         """Where Claude Code works for a chat with no project: an empty folder of that chat's own."""
@@ -765,6 +787,12 @@ class ClaudeCodeRunner:
     def folder_of(self, conversation_id: str) -> Path:
         """The chat's folder, made or not (31.7: the window shows what is in it)."""
         return self._paths.root / "claude-code" / "chats" / conversation_id
+
+    def chat_gone(self, conversation_id: str) -> None:
+        """The chat is deleted: its folder goes if nothing is in it. What Claude Code made there stays - it may be the
+        only copy of a person's work (Ч37)."""
+        with contextlib.suppress(OSError):
+            self.folder_of(conversation_id).rmdir()
 
     async def _turn(self, turn, argv, model, text, cancel, client_id, *, resumed: bool = False,
                     max_tokens: int | None = None, at_limit: Callable[[], Any] | None = None) -> dict:  # fmt: skip
@@ -818,7 +846,7 @@ class ClaudeCodeRunner:
                     log.info("claude code's turn for %s used %d tokens, its goal had %d left: stopped",
                              turn.conversation_id, spent, max_tokens)  # fmt: skip
                     (at_limit or cancel.set)()  # the goal's tokens ran out in the middle of the turn (ВО99)
-            for step in translator.flush():  # a message cut off by a stop
+            for step in translator.cut():  # a message cut off by a stop, or by the CLI's death
                 last_id = await self._apply(turn, model, step) or last_id
         finally:
             stopper.cancel()

@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from websockets.sync.client import connect
 
 from common.paths import data_paths
 from hub import approvals, guard, projects, store
@@ -385,9 +386,9 @@ def test_a_turn_asks_the_user_and_edits_when_allowed(hub):
     (first,) = runs(hub)
     assert first["cwd"] == str(hub.repo) and "--resume" not in first["argv"]
     assert first["argv"][first["argv"].index("--permission-prompt-tool") + 1] == PERMISSION_TOOL
-    # its own file tools stay out of the hub's data folder (D46, step 13.12): the last flag, the rules after it
+    # its own file tools stay out of the hub's data folder (D46, step 13.12): deny rules in the turn's settings file
     data = rule_form(data_paths().root.resolve())
-    assert first["argv"][-3:] == ["--disallowedTools", f"Read({data}/**)", f"Edit({data}/**)"]
+    assert first["settings"] == {"permissions": {"deny": [f"Read({data}/**)", f"Edit({data}/**)"]}}
     assert first["env"]["ANTHROPIC_API_KEY"] is None  # the subscription, never an API key (D8)
     assert int(first["env"]["MCP_TOOL_TIMEOUT"]) > 60_000
     assert not list((data_paths().root / "claude-code").glob(f"{cid}*"))  # its MCP config (with a token) is gone
@@ -437,7 +438,7 @@ def test_the_chats_depth_reaches_claude_code(hub, monkeypatch):
     (run,) = runs(hub)
     assert run["argv"][run["argv"].index("--effort") + 1] == "xhigh"
     assert run["env"]["CLAUDE_CODE_EFFORT_LEVEL"] is None
-    assert run["argv"][-3] == "--disallowedTools"  # still the last flag: the rules follow it
+    assert run["settings"]["permissions"]["deny"]  # its file tools stay out of the hub's data folder as before
 
 
 def test_a_denial_with_a_comment_reaches_claude_code(hub):
@@ -799,8 +800,7 @@ def test_claude_code_sits_an_exam_in_its_copy(hub, monkeypatch):
     (run,) = exam["runs"]
     assert run["status"] == "passed", run["detail"]
     assert run["cost_usd"] == 0 and run["tokens"] > 0
-    (argv,) = [r["argv"] for r in runs(hub)]
-    rules = argv[argv.index("--disallowedTools") + 1 :]
+    (rules,) = [r["settings"]["permissions"]["deny"] for r in runs(hub)]
     data = rule_form(data_paths().root.resolve())
     assert f"Read({data}/tokens/**)" in rules and f"Edit({data}/tokens/**)" in rules
     assert not any(r.startswith((f"Read({data}/**", f"Read({data}/proving/**")) for r in rules)  # the way is open
@@ -981,6 +981,56 @@ def test_a_chat_with_no_project_its_rights_and_claude_codes_questions(hub):
     assert asked["tool"] == "Edit" and asked["unsaved"] is True and asked["conversation_id"] == trusted
     hub.http.post(f"/v1/approvals/{asked['id']}", json={"allow": False, "comment": "там мои правки"})
     assert hub.wait_idle(trusted)["messages"][-1]["content"][0]["text"] == f"Не стал править: {NO}там мои правки"
+
+
+def test_many_chats_with_no_project_do_not_keep_claude_code_from_starting(hub):
+    """Ч37 (the «Чаты» audit of 2026-12-14): a chat with no project works in a folder beside every other such chat's,
+    and each of those is closed to it by two rules of some hundred and thirty characters - in the command line, which
+    Windows keeps under 32767: at about a hundred and forty chats `claude` did not start at all, in any of them. The
+    rules go in a settings file now. And a deleted chat's empty folder goes with it; one with files in it stays."""
+    chats = data_paths().root / "claude-code" / "chats"
+    others = [f"{n:032x}" for n in range(200)]
+    for name in others:
+        (chats / name).mkdir(parents=True)
+    cid = hub.http.post("/v1/conversations", json={}).json()["id"]
+    send(hub, cid, "hello")
+    chat = hub.wait_idle(cid)
+    assert chat["messages"][-1]["content"][0]["text"].startswith("Ответ на:"), hub.feed("chat.error")
+    (run,) = runs(hub)
+    form, denied = rule_form(chats.resolve()), run["settings"]["permissions"]["deny"]
+    assert all(f"{tool}({form}/{name}/**)" in denied for name in others for tool in ("Read", "Edit"))
+    assert not any(f"/{cid}/" in rule for rule in denied)  # its own is open
+    assert not list((data_paths().root / "claude-code").glob(f"{cid}*"))  # the turn's files are gone after it
+
+    kept = hub.http.post("/v1/conversations", json={}).json()["id"]
+    send(hub, kept, "hello")
+    hub.wait_idle(kept)
+    (chats / kept / "site.html").write_text("<h1>Привет</h1>", encoding="utf-8")
+    for chat_id in (cid, kept):
+        assert hub.http.delete(f"/v1/conversations/{chat_id}").status_code == 204
+    assert not (chats / cid).exists() and (chats / kept / "site.html").is_file()
+
+
+def test_what_claude_code_was_writing_is_kept_at_a_stop_and_at_its_death(hub):
+    """Ч38 of the same audit: the CLI gives a block of its answer whole only when the block is finished; the one being
+    written at «Стоп» - or when the CLI died - the person had read in the window, and the chat kept nothing of it."""
+    begun = [{"type": "reasoning", "text": "Надо сказать."}, {"type": "text", "text": "Первая половина ответа"}]
+    cid = chat_with_project(hub)
+    events = str(hub.http.base_url).replace("http://", "ws://").rstrip("/") + "/v1/events"
+    with connect(events, additional_headers={"Authorization": hub.http.headers["Authorization"]}) as ws:
+        send(hub, cid, "halfway")
+        while json.loads(ws.recv(timeout=30)).get("payload", {}).get("text") != " ответа":
+            pass  # the window has it on the screen
+    assert hub.http.post(f"/v1/conversations/{cid}/cancel").status_code in (200, 202)
+    chat = hub.wait_idle(cid, timeout=30)
+    assert [(m["role"], m["content"]) for m in chat["messages"][1:]] == [("assistant", begun)]
+
+    died = chat_with_project(hub)
+    send(hub, died, "halfway and dies")
+    chat = hub.wait_idle(died, timeout=30)
+    assert [(m["role"], m["content"]) for m in chat["messages"][1:]] == [("assistant", begun)]
+    errors = hub.http.get("/v1/feed", params={"types": "chat.error"}).json()["events"]
+    assert "the connection was closed" in errors[0]["payload"]["detail"]
 
 
 # --- a goal's worker (11.7, D44) ---

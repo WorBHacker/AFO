@@ -9,6 +9,8 @@ the same way), then goes on as the rest of the message says; "agent" - a subagen
 `--version` says $FAKE_CLAUDE_VERSION (2.1.300 by default); with $FAKE_CLAUDE_WRITE ({path: content}) it writes
 those files (Write, asked through the same tool) whatever the message;
 "limit" - hits a subscription limit; "nearly" - is told a limit is near, and answers; "hang" - waits until stopped;
+"halfway" - begins an answer (its first words streamed, the block not finished) and waits until stopped; "halfway
+and dies" - ends there, its words on stderr;
 "spend" - SPEND messages of its model a second apart, each of two blocks that carry the message's usage (as the real
 CLI repeats it), and after each one how many there were in spent.txt of its folder; anything else - one answer.
 With $FAKE_CLAUDE_GONE it has none of the sessions it is asked to go on with (--resume): it says so as the real CLI
@@ -76,8 +78,11 @@ def main() -> int:
         env = {k: os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "MCP_TOOL_TIMEOUT",
                                               "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
                                               "CLAUDE_CODE_EFFORT_LEVEL")}  # fmt: skip
+        given = option(argv, "--settings")  # its file is gone after the turn
+        settings = json.loads(Path(given).read_text(encoding="utf-8")) if given else None
+        run = {"argv": argv, "env": env, "text": text, "cwd": os.getcwd(), "settings": settings}
         with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"argv": argv, "env": env, "text": text, "cwd": os.getcwd()}, ensure_ascii=False) + "\n")
+            f.write(json.dumps(run, ensure_ascii=False) + "\n")
     if os.environ.get("FAKE_CLAUDE_GONE") and "--resume" in argv:  # a session it cleared away (after ~30 days)
         said = f"No conversation found with session ID: {option(argv, '--resume')}"
         sys.stderr.write((os.environ.get("FAKE_CLAUDE_GONE_SAYS") or said) + "\n")
@@ -94,6 +99,21 @@ def main() -> int:
              "output_tokens": 30}  # fmt: skip
     turns = 1
     if "hang" in words:
+        time.sleep(120)
+    if "halfway" in words:
+        for delta in (
+            {"type": "thinking_delta", "thinking": "Надо "},
+            {"type": "thinking_delta", "thinking": "сказать."},
+        ):
+            emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": delta}})
+        emit({"type": "assistant", "parent_tool_use_id": None,
+              "message": {"id": "m9", "content": [{"type": "thinking", "thinking": "Надо сказать."}]}})  # fmt: skip
+        for part in ("Первая половина", " ответа"):
+            delta = {"type": "text_delta", "text": part}
+            emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": delta}})
+        if "dies" in words:
+            sys.stderr.write("API Error: the connection was closed\n")
+            return 1
         time.sleep(120)
     if "nearly" in words:  # a limit near: the other spelling of its documentation, the reset in milliseconds
         emit(
