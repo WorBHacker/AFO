@@ -16175,6 +16175,61 @@ def test_enter_in_an_empty_input_does_not_stop_the_answer_that_asks(qapp):
         quick.close()
 
 
+def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_path):
+    """The «Чаты» audit of 2026-12-14, Ч29: a click on «Отправить» took the keyboard to the button, as a click does on
+    Windows. What was typed next went nowhere, and the space bar pressed the button the keyboard stood on - which is
+    «Стоп» as soon as the model answers: the answer was stopped by the first space of the next message. The same after
+    a click on any other button of the input - a file's cross, a chip. The input's buttons take the keyboard from it
+    by Tab alone now, and a message sent leaves the cursor in the input."""
+    from PySide6.QtCore import QMetaObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    paper = tmp_path / "отчёт.txt"
+    paper.write_bytes(b"x")
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("chats")
+        opened(app)
+        window = quick.window
+        composer = item_named(window.contentItem(), "composer")
+        area = item_named(composer, "composerInput")
+        QMetaObject.invokeMethod(composer, "focusInput")
+        wait_until(lambda: area.property("activeFocus"))
+
+        app.attachFiles([str(paper)])
+        wait_until(lambda: item_named(composer, "removeAttachment_0") is not None)
+        click(window, item_named(composer, "removeAttachment_0"))  # a file's cross
+        assert app.attachments == [] and area.property("activeFocus"), "the cross took the keyboard from the input"
+
+        area.setProperty("text", "первый вопрос")
+        click(window, item_named(composer, "sendButton"))
+        wait_until(lambda: not app.bg.busy and client.sent)
+        assert area.property("text") == "" and area.property("activeFocus"), "«Отправить» took the keyboard"
+        app.on_event(event("chat.run_started", model_id="llama-swap/coder"))  # the model answers: the button is «Стоп»
+        wait_until(lambda: app.busyNow)
+        for key in (Qt.Key.Key_A, Qt.Key.Key_Space, Qt.Key.Key_B):  # the next message is typed meanwhile
+            QTest.keyClick(window, key)
+        for _ in range(10):
+            QApplication.processEvents()
+        wait_until(lambda: not app.bg.busy)
+        assert client.cancelled == [], "the space bar pressed «Стоп»"
+        assert area.property("text") == "a b"
+
+        app.on_event(event("chat.done", cancelled=False, usage={}, cost_usd=0.0, message_id=None))
+        wait_until(lambda: not app.busyNow)
+        chip = item_named(composer, "chatParams")  # a chip of the input: its panel opens, the input keeps the keys
+        click(window, chip)
+        assert area.property("activeFocus")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_models_question_in_a_chat_and_the_chats_rights_chip(qapp):
     """2026-10-28 (the user's word): a chat's model asks with answers to pick - the card over the input has them as
     buttons, the input answers it too; the chat's rights are a chip of the input, each explained; an agent's question

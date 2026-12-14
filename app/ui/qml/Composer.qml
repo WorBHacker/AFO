@@ -28,6 +28,11 @@ Item {
     property Item conversation: null
     readonly property real underCard: Theme.effects && visible && !asked.visible && !suggestion.visible
                                       && !projectNote.visible ? card.y + card.height : 0
+    // The input keeps the keyboard (the «Чаты» audit of 2026-12-14, Ч29): every button here - «Отправить», the chips,
+    // a file's cross, the answers to the model's question - takes it by Tab alone, not by a click. A click moved the
+    // keyboard to the button, as it does on Windows: the next words went nowhere, and the space bar pressed the
+    // button - «Стоп», once the model answered
+    readonly property int keys: Qt.TabFocus
 
     function focusInput() { area.forceActiveFocus() }
     // an item of the @-menu replaces what was typed after the @ (deeper: a project with "/" to go on to its files)
@@ -39,6 +44,7 @@ Item {
         area.insert(Mentions.start, insert)
     }
     function submit() {
+        area.forceActiveFocus()  // whatever was pressed for it, the next words are typed here (Ч29)
         const message = area.text
         if (App.chatQuestion.id && message.trim() !== "") {  // the model asked: the input answers it -
             area.text = ""                                   // its words come back if the hub does not take them
@@ -115,6 +121,7 @@ Item {
                 Repeater {
                     model: App.chatQuestion.options || []
                     delegate: PlainButton {
+                        focusPolicy: composer.keys
                         required property var modelData
                         required property int index
                         objectName: "chatAnswer_" + index
@@ -177,12 +184,14 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.gap.xxs
             PlainButton {
+                focusPolicy: composer.keys
                 objectName: "attachSuggested"
                 implicitHeight: 26
                 text: qsTr("Подключить")
                 onClicked: Mentions.attachSuggested()
             }
             IconButton {
+                focusPolicy: composer.keys
                 implicitWidth: 26
                 implicitHeight: 26
                 iconName: "close"
@@ -338,6 +347,7 @@ Item {
         PanelRow {
             label: qsTr("Глубина")
             Chip {
+                focusPolicy: composer.keys
                 id: effortChip
                 iconName: "sparkle"
                 text: qsTr("Глубина: %1").arg(App.effortLabel)
@@ -347,6 +357,7 @@ Item {
         PanelRow {
             label: qsTr("Права модели")
             Chip {
+                focusPolicy: composer.keys
                 id: modeChip
                 objectName: "chatModeChip"
                 iconName: "shield"
@@ -360,6 +371,7 @@ Item {
         PanelRow {
             label: qsTr("Цель")
             Chip {
+                focusPolicy: composer.keys
                 id: goalChip
                 objectName: "goalChip"
                 iconName: "target"
@@ -386,6 +398,7 @@ Item {
             label: qsTr("Проект")
             visible: App.chatProjectChoices.length > 0
             Chip {
+                focusPolicy: composer.keys
                 id: projectChip
                 objectName: "chatProjects"
                 readonly property var hidden: App.chatProjects.filter(p => p.hidden).map(p => p.name)
@@ -405,6 +418,7 @@ Item {
             label: qsTr("О проектах")
             visible: App.chatProjects.length > 0 && App.currentId !== ""
             Chip {
+                focusPolicy: composer.keys
                 objectName: "contextChip"
                 iconName: "layers"
                 menu: false
@@ -419,6 +433,7 @@ Item {
             label: qsTr("Снятие отказов")
             visible: App.chatRefusalShown
             Chip {
+                focusPolicy: composer.keys
                 id: refusalChip
                 objectName: "chatRefusal"
                 iconName: "key"
@@ -432,6 +447,7 @@ Item {
         PanelRow {
             label: qsTr("Картинка")
             Chip {
+                focusPolicy: composer.keys
                 objectName: "drawChip"
                 iconName: "image"
                 menu: false
@@ -620,6 +636,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.gap.xxs
                         IconButton {
+                            focusPolicy: composer.keys
                             objectName: "retryAttachment_" + row.index
                             visible: row.failed
                             implicitWidth: 24
@@ -629,6 +646,7 @@ Item {
                             onClicked: App.retryAttachment(row.index)
                         }
                         IconButton {
+                            focusPolicy: composer.keys
                             objectName: "removeAttachment_" + row.index
                             implicitWidth: 24
                             implicitHeight: 24
@@ -677,6 +695,7 @@ Item {
                     }
                 }
                 PlainButton {
+                    focusPolicy: composer.keys
                     objectName: "clearUnsent"
                     kind: "quiet"
                     text: qsTr("Очистить")
@@ -862,12 +881,14 @@ Item {
                 spacing: Theme.gap.sm
                 anchors.verticalCenter: parent.verticalCenter
                 Chip {
+                    focusPolicy: composer.keys
                     id: modelChip
                     iconName: App.modelCloud ? "cloud" : "cpu"
                     text: App.modelName
                     onClicked: composer.modelMenuRequested(modelChip)
                 }
                 Chip {  // the rest of the chat's choices, on glass over the input
+                    focusPolicy: composer.keys
                     id: paramsChip
                     objectName: "chatParams"
                     iconName: "sliders"
@@ -887,6 +908,7 @@ Item {
                 anchors.bottomMargin: 1
                 spacing: Theme.gap.sm
                 IconButton {
+                    focusPolicy: composer.keys
                     objectName: "attachButton"
                     implicitWidth: 32
                     implicitHeight: 32
@@ -895,6 +917,7 @@ Item {
                     onClicked: fileDialog.open()
                 }
                 IconButton {  // (63.5) a file of a cloud by its share link, or any file by its address
+                    focusPolicy: composer.keys
                     objectName: "attachLinkButton"
                     implicitWidth: 32
                     implicitHeight: 32
@@ -904,7 +927,9 @@ Item {
                     LinkDialog { id: attachLink; objectName: "attachLink"; onTaken: (link) => App.attachLink(link) }
                 }
                 PlainButton {
+                    focusPolicy: composer.keys
                     id: send
+                    objectName: "sendButton"
                     // stops the answer - unless the model asked and the input holds the user's answer to it, or the
                     // goal works and the input holds a word for it
                     readonly property bool stops: App.busyNow && area.text.trim() === "" || App.busyNow
