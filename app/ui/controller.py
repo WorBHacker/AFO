@@ -1569,7 +1569,9 @@ class Controller(QObject):
 
     @Slot()
     def newChat(self) -> None:
-        self._new_home = ""  # an ordinary chat (newProjectChat sets its project after this)
+        # an ordinary chat, and no session of a project: newProjectChat sets both after this. A new chat that stayed
+        # «a session» with no project stood in «Проекты» as an empty «Новый сеанс» that was nobody's (Ч25)
+        self._new_home, self._project_chat = "", False
         if self.role_model("chat"):  # the model the user chose for new chats (D39)
             self.chooseModel(self.role_model("chat"))
         if self.current is not None:

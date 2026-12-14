@@ -16221,6 +16221,69 @@ def test_a_projects_sessions_stay_in_projects(qapp):
         quick.close()
 
 
+def test_back_in_projects_no_session_stands_that_is_not_the_projects(qapp):
+    """The «Чаты» audit of 2026-12-14, Ч25: a project's session open in «Проекты», then «Чаты» (its tab, Ctrl+L) -
+    the session gives way to a new chat. Back in «Проекты» the main area still showed a session: an empty one that
+    was nobody's - its first message made an ordinary chat with no project and threw the window over to «Чаты».
+    The same when the open session was deleted. Now a new chat is no session: «Проекты» shows the project's
+    overview again, and «Новый сеанс» begins a session of the project as before."""
+    from datetime import UTC, datetime
+
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        plain = client.conversations
+        now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        session = {"id": "s1", "title": "Сеанс проекта", "updated_at": now, "last_model_id": "llama-swap/coder",
+                   "home_project": "p1"}  # fmt: skip
+        client.conversations = lambda: {**plain(), "conversations": [
+            *([session] if "s1" not in client.deleted else []), *plain()["conversations"]]}  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations and app.projects.items)
+        app.projects.openProject("p1")
+        wait_until(lambda: not app.bg.busy and app.projects.currentId == "p1")
+        composer, chat = (quick.window.findChild(QObject, name) for name in ("composer", "chatView"))
+
+        def in_projects():
+            for _ in range(5):
+                QApplication.processEvents()
+            return app.mode == "projects" and not app.bg.busy
+
+        app.openProjectChat("s1")
+        wait_until(lambda: in_projects() and app.currentId == "s1")
+        assert app.showProjectChat and composer.property("visible")
+        app.setMode("chats")  # «Чаты» never shows a project's session: a new chat
+        assert app.currentId == "" and app.mode == "chats"
+        app.setMode("projects")
+        assert in_projects()
+        assert not app.showProjectChat, "a session that is not the project's stands in «Проекты»"
+        assert not composer.property("visible") and not chat.property("visible")  # the project's overview
+
+        app.newProjectChat()  # «Новый сеанс» is the project's still
+        assert in_projects() and app.showProjectChat and composer.property("visible")
+        app.send("что в этом проекте?")
+        wait_until(lambda: not app.bg.busy and client.sent)
+        assert ("create", "p1") in client.log and app.mode == "projects" and app.showProjectChat
+
+        app.openProjectChat("s1")
+        wait_until(lambda: in_projects() and app.currentId == "s1")
+        app.askDeleteChat("s1")
+        app.answer(True)
+        wait_until(lambda: client.deleted == ["s1"] and app.currentId == "" and not app.bg.busy)
+        assert in_projects() and not app.showProjectChat  # the old code: the same empty session after a deletion
+        assert not composer.property("visible")
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_file_opens_over_the_projects_session(qapp):
     """2026-10-29 (the user's word: «почему нельзя открыть файлы внутри проекта»): with a project's session open, a
     file chosen in the tree or found by search loaded behind the session and never showed. It shows now; «Обзор
