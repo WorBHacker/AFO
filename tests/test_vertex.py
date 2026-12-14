@@ -124,6 +124,7 @@ def test_the_models_the_account_may_call():
     assert lite.locality == "cloud" and lite.name == "Gemini 3.5 Flash-Lite"
     assert lite.prices == _CATALOG["gemini-3.5-flash-lite"][1][0][1]  # the Gemini API's paid tier
     assert lite.capabilities["prices_asof"] and lite.capabilities["vision"] is True
+    assert lite.capabilities["context"] == 1_048_576  # Ч67: with no window a long chat was never shortened to it
     assert google.paths[-1] == MODEL_PATH + "gemini-2.5-flash:countTokens"  # the account may call them: free to ask
     asyncio.run(provider.list_models())
     assert google.tokens == 1  # the token lives an hour: kept

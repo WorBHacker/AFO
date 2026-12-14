@@ -63,7 +63,8 @@ LOOKS_BATCH = 3
 STALE = ("[{name}: прежний осмотр окна ({chars} знаков) убран — окно с тех пор менялось; "
          "смотрите последний осмотр]")  # fmt: skip  # i18n: keep
 OVERFLOW = re.compile(r"(?i)exceed\w*\s+(?:the\s+)?(?:available\s+)?context|context\s+(?:window|length)|"
-                      r"maximum\s+context|prompt\s+is\s+too\s+long|too\s+many\s+tokens")  # fmt: skip
+                      r"maximum\s+context|prompt\s+is\s+too\s+long|too\s+many\s+tokens|"
+                      r"token\s+count\b[^.]*\bexceeds")  # fmt: skip  # the last: Gemini's and Vertex's (Ч67)
 LAST_MIN = 1500  # the very last result keeps at least this many characters
 FOLD_TO = 0.8  # the oldest messages left out: the request takes this share of its room after it
 FOLD_STEP = 4  # ... and whole exchanges go this many at a time
@@ -140,6 +141,7 @@ def overflow(detail: str) -> int | None:
         return None
     counted = re.search(
         r"(?i)(?:prompt|request)\s*\((\d+)\s*tokens?\)|(\d+)\s*(?:input\s+)?tokens?\s*>"
+        r"|token\s+count\s*(?:is\s*)?\(?(\d+)\)?"
         r'|"n_prompt_tokens"\s*:\s*(\d+)',
         detail,
     )  # llama.cpp: «request (15961 tokens) exceeds …»

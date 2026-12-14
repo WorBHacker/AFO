@@ -23,6 +23,7 @@ MARKED = re.compile(r"<(tool_call|function_call)>\s*(.*?)\s*</\1>", re.S | re.I)
 FENCED = re.compile(r"```[A-Za-z_]*[ \t]*\n(.*?)```", re.S)
 LONGEST = 50_000  # characters of an answer looked through: a call is short, a long answer is prose
 DECODER = json.JSONDecoder()
+OPENERS = re.compile(r"[\[{\s]+")
 PREFIX = "text_call_"  # the id of a call read from text
 
 
@@ -38,6 +39,9 @@ def _objects(text: str) -> list[Any]:
     while (start := _next_open(text, at)) >= 0:
         try:
             value, end = DECODER.raw_decode(text, start)
+        except RecursionError:  # brackets nested without end - a model that loops: none of them begins a call (Ч68)
+            at = OPENERS.match(text, start).end()
+            continue
         except ValueError:
             at = start + 1
             continue
@@ -62,7 +66,7 @@ def _call(value: Any, names: set[str], schemas: dict[str, Any]) -> dict[str, Any
     if isinstance(args, str):
         try:
             args = json.loads(args or "{}")
-        except ValueError:
+        except ValueError, RecursionError:
             return None
     if not isinstance(name, str) or name not in names or not isinstance(args, dict):
         return None

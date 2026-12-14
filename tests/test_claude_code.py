@@ -676,6 +676,21 @@ def test_what_a_stopped_turns_session_heard_is_not_said_again(hub):
     assert hub.wait_idle(cid)["messages"][-1]["content"][0]["text"].endswith("two")
 
 
+def test_a_read_in_the_middle_of_its_answer_says_what_it_has_written(hub):
+    """Ч63 (the «Чаты» audit of 2026-12-14): as for the hub's own answers - a window opened in the middle had only
+    what came after."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "halfway, please")
+    deadline = time.monotonic() + 30
+    while not ((found := hub.http.get(f"/v1/conversations/{cid}").json()["writing"]) or {}).get("text"):
+        assert time.monotonic() < deadline, "nothing of the answer"
+        time.sleep(0.05)
+    assert found["reasoning"] == "Надо сказать." and found["model_id"].startswith("claude-code/")
+    hub.http.post(f"/v1/conversations/{cid}/cancel")
+    ended = hub.wait_idle(cid, timeout=30)
+    assert ended["writing"] is None and ended["messages"][-1]["content"][-1]["text"] == found["text"]
+
+
 def test_turns_at_once_get_one_token_and_an_empty_read_changes_none(hub):
     """ВО57: each turn asked for the hub's own client token and wrote its file anew, not whole; a turn that read
     the file while another wrote it saw it empty and made a new token - the one in the MCP config of the turns

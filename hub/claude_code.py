@@ -61,6 +61,7 @@ from .gateway import GatewayError, Model, ProviderError
 from .gateway.base import reasoning_block, text_block, tool_call_block, tool_result_block
 from .processes import stop_tree
 from .projects import Project
+from .writing import Writing
 
 log = logging.getLogger("hub.claude_code")
 
@@ -609,6 +610,7 @@ class ClaudeCodeRunner:
         self._hub_url = hub_url
         self._find = find
         self.turns: dict[str, Turn] = {}  # conversation_id -> its turn now running
+        self.writing = Writing(bus)  # what its answers have come to (Ч63)
         self._token_lock = threading.Lock()  # turns starting at once ask for the token one at a time (ВО57)
         self._token: str | None = None  # the token last read or made: the running turns have it (ВО109)
         self._versions: dict[tuple[str, ...], tuple[int, ...] | None] = {}  # each CLI's version, asked once
@@ -803,6 +805,7 @@ class ClaudeCodeRunner:
                 return await attempt(None)
         finally:
             self.turns.pop(conversation_id, None)
+            self.writing.over(conversation_id)
             for own in (config, config.with_name(f"{conversation_id}.deny.json")):
                 with contextlib.suppress(OSError):
                     own.unlink()
@@ -899,9 +902,10 @@ class ClaudeCodeRunner:
         if step.kind == "session":
             await self._db.acall(lambda conn: _save_session(conn, conversation_id, step.data, turn))
         elif step.kind == "delta" and step.data:
-            payload = {"conversation_id": conversation_id, "kind": step.role, "text": step.data}
-            await self._bus.publish("chat.delta", payload, persist=False)
+            await self.writing.delta(conversation_id, model["id"], step.role, step.data)
         elif step.kind == "message":
+            if step.role == "assistant":
+                self.writing.over(conversation_id)
             model_id = model["id"] if step.role == "assistant" else None
 
             def write(conn: sqlite3.Connection) -> store.MessageRow:

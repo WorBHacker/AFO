@@ -56,4 +56,16 @@ def test_another_client_reaches_only_what_it_may(hub, repo):  # noqa: F811
             seen.append(events.receive_json())
     assert {e["payload"].get("conversation_id") for e in seen if "conversation_id" in e["payload"]} == {mine}
     assert "тайна окна" not in str(seen)
+
+    # what runs in the projects comes of all of them in one event: a closed project's is not in it (the «Чаты» audit
+    # of 2026-12-14, Ч80)
+    found = {pid: [{"name": "node"}], "closed": [{"name": "секретная-программа"}]}
+    with hub.websocket_connect("/v1/events", headers={**other, **WS_HOST}) as events:
+        assert events.receive_json()["type"] == "hub.hello"
+        hub.portal.call(lambda: hub.app.state.bus.publish("processes.changed", {"projects": found}, persist=False))
+        while (event := events.receive_json())["type"] != "processes.changed" or pid not in event["payload"][
+            "projects"
+        ]:
+            pass  # the hub's own look at the processes
+    assert event["payload"]["projects"] == {pid: [{"name": "node"}]}
     assert hub.get(f"/v1/conversations/{mine}", headers=other).json()["messages"][-1]["role"] == "assistant"

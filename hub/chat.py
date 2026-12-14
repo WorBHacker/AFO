@@ -112,9 +112,11 @@ from .events import EventBus
 from .gateway import Completion, Gateway, GatewayError, ProviderError, blocks_to_prompt_text
 from .gateway.base import (
     BROKE_OFF,
+    CUT_SHORT,
     GOES_ON,
     INVALID_JSON,
     STOP_LEFT_S,
+    asked_again,
     cost_usd,
     goes_on,
     reasoning_block,
@@ -128,6 +130,7 @@ from .projects import ProjectError, get_project, list_projects, resolve_inside
 from .secret_filter import clean
 from .symbols import SymbolIndex
 from .tools import FIRST_TOOLS, TOOLS, ToolContext, ToolError, run_tool
+from .writing import Writing
 
 log = logging.getLogger("hub.chat")
 
@@ -285,6 +288,7 @@ class ChatService:
         self.processes = None
         self.symbols = SymbolIndex()  # the server's shared one replaces it
         self.claude_code = None  # set by the server: runs the turns of chats with a Claude Code model
+        self.writing = Writing(bus)  # the answers being written: what a window opened in their middle reads (Ч63)
         self.approvals = None
         self.snapshots: Path | None = None  # data/snapshots: the files before and after each write
         self.agents = None  # set by the server: a coordinator's sub-runs (D20)
@@ -326,6 +330,11 @@ class ChatService:
     @property
     def busy(self) -> list[str]:
         return list(self._runs)
+
+    def written(self, conversation_id: str) -> dict[str, Any] | None:
+        """What the chat's answer has come to by now - the hub's own, or Claude Code's; None: none is written."""
+        outside = self.claude_code.writing.of(conversation_id) if self.claude_code is not None else None
+        return self.writing.of(conversation_id) or outside
 
     async def send(
         self,
@@ -1026,7 +1035,7 @@ class ChatService:
                 log.info("conversation %s: %s's answer stopped midway: kept as it came, «оборван», its calls not run",
                          conversation_id, model["id"])  # fmt: skip
                 _drop_calls(completion)
-            stopped_short = completion.stop_reason in ("max_tokens", "length")  # a cut-off call must not run
+            stopped_short = completion.stop_reason in CUT_SHORT  # a cut-off call must not run
             if stopped_short and completion.tool_calls and not completion.cancelled and cuts < MAX_CUTS:
                 cuts += 1  # its call was cut: said to it, and it goes on - not a turn that did nothing («Стабилизация»)
                 log.info("conversation %s: %s's tool call was cut off (%s): asked again in smaller pieces",
@@ -2020,6 +2029,7 @@ class ChatService:
         """One request's answer, as it comes. (П4) `draft` - the model's id and the broken-off answer it writes on:
         what it has written is kept as it comes (DRAFT_S), for a hub that stopped all at once to find."""
         completion = Completion(params=dict(params or {}))
+        model_id = f"{provider.name}/{model_ref}"
         reasoning: list[str] = []
         content: list[str] = []
         kept_at: float | None = None  # (П4) when what it had written was kept last
@@ -2030,7 +2040,8 @@ class ChatService:
         if params:  # only when set: a provider (or a test's stand-in) without them is called as before
             extra["params"] = params
         # beside the stop: a stream whose socket went silent ends at «Стоп» all the same (until_cancelled)
-        stream = until_cancelled(provider.stream_chat(model_ref, prompt, effort, cancel, **extra), cancel)
+        ask = lambda: provider.stream_chat(model_ref, prompt, effort, cancel, **extra)  # noqa: E731
+        stream = until_cancelled(asked_again(ask, cancel), cancel)
         memory: str | None = None  # other programs hold the memory the loading model needs (38.2): once a request
         async with contextlib.aclosing(stream):
             try:
@@ -2046,19 +2057,11 @@ class ChatService:
                         )
                     elif event.kind == "reasoning":
                         reasoning.append(event.text)
-                        await self._bus.publish(
-                            "chat.delta",
-                            {"conversation_id": conversation_id, "kind": "reasoning", "text": event.text},
-                            persist=False,
-                        )
+                        await self.writing.delta(conversation_id, model_id, "reasoning", event.text)
                     elif event.kind == "content":
                         answer_at = answer_at or time.monotonic()
                         content.append(event.text)
-                        await self._bus.publish(
-                            "chat.delta",
-                            {"conversation_id": conversation_id, "kind": "content", "text": event.text},
-                            persist=False,
-                        )
+                        await self.writing.delta(conversation_id, model_id, "content", event.text)
                     elif event.kind == "end":
                         completion.usage = event.usage or {}
                         completion.stats = dict(event.stats or {})
@@ -2079,6 +2082,8 @@ class ChatService:
                          exc.detail)  # fmt: skip
                 completion.usage, completion.stats, completion.raw, completion.tool_calls = {}, {}, None, []
                 completion.stop_reason, completion.provider_error = BROKE_OFF, exc.detail
+            finally:
+                self.writing.over(conversation_id)
         completion.reasoning = "".join(reasoning)
         completion.text = "".join(content)
         completion.cancelled = cancel.is_set()

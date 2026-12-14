@@ -21,6 +21,16 @@ def calls(text, names=GIVEN):
     return [(c["name"], c["input"]) for c in found(text, names)]
 
 
+def test_brackets_without_end_are_no_call_and_no_crash():
+    """Ч68 (the «Чаты» audit of 2026-12-14): a model that loops on «[» ended its answer with the hub's own error."""
+    began = time.monotonic()
+    assert calls("[" * 40_000) == []
+    call = json.dumps({"name": "read_file", "arguments": READ})
+    assert calls("[" * 20_000 + "\n\nтеперь зову: " + call) == [("read_file", READ)]
+    assert calls(json.dumps({"name": "read_file", "arguments": "[" * 20_000})) == []
+    assert time.monotonic() - began < 5
+
+
 def test_a_call_written_as_text_is_read_and_anything_else_stays_text():
     call = json.dumps({"name": "read_file", "arguments": READ})
     fenced = f"Сначала прочту файл.\n```json\n{call}\n```\nPlease confirm."

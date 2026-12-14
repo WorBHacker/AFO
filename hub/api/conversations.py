@@ -14,11 +14,11 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .. import checkpoints, links, sandbox, store
+from .. import checkpoints, links, retention, sandbox, store
 from ..auth import APP_CLIENT, Client
 from ..chat import DEFAULT_EFFORT, BudgetReached, _attached
 from ..gateway import GatewayError
-from .deps import own_conversation, require_client
+from .deps import Words, own_conversation, require_client
 
 router = APIRouter(prefix="/v1")
 log = logging.getLogger("hub.conversations")
@@ -27,21 +27,21 @@ EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 
 
 class NewConversation(BaseModel):
-    title: str = ""
+    title: Words = ""
     home_project: str | None = None  # a session of this project: it lives in «Проекты» (2026-10-28)
 
 
 class ConversationPatch(BaseModel):
-    title: str = Field(max_length=200)
+    title: Words = Field(max_length=200)
 
 
 class SentFile(BaseModel):
-    name: str = Field(min_length=1, max_length=300)
+    name: Words = Field(min_length=1, max_length=300)
     data: str  # the file's bytes, base64
 
 
 class SendMessage(BaseModel):
-    content: str = ""  # may be empty when files go with it
+    content: Words = ""  # may be empty when files go with it
     model_id: str = Field(min_length=1)
     effort: str = DEFAULT_EFFORT
     confirm_over_budget: bool = False  # the user saw that a budget is used up and sends anyway
@@ -109,6 +109,7 @@ async def get_conversation(
         "context": settings,
         "fill": fill,  # how full the model's window is after the last answer (stage 40)
         "busy": busy,
+        "writing": request.app.state.chat.written(conversation_id) if busy else None,  # the answer so far (Ч63)
         # (Ч2) the error its last answer ended with, nothing stored since - it is kept as an event only, and a chat
         # opened after it showed a question with nothing under it; none while an answer is being written
         "error": None if busy else error,
@@ -125,7 +126,7 @@ class ContextSettings(BaseModel):
     live: bool | None = None
     pinned: list[Pinned] | None = None
     mode: Literal["read_only", "ask", "sandbox", "trusted"] | None = None  # the chat's rights (D17, 9.4b)
-    instructions: str | None = None  # the chat's own system prompt (D39)
+    instructions: Words | None = None  # the chat's own system prompt (D39)
     preset: Literal["", "precise", "balanced", "creative"] | None = None  # over the model's parameters
     refusal_vector: Literal["", "on", "off"] | None = None  # Strata's refusal vector for this chat; '' - as the model
     map_projects: list[str] | None = None  # the projects of its map, ticked by the user («Стабилизация», portion 5)
@@ -220,9 +221,12 @@ async def delete_conversation(
     await request.app.state.agents.chat_deleted(conversation_id)  # a batch's task: its row while it is found
     attached = await request.app.state.db.acall(lambda conn: _attached(conn, conversation_id))
     checkpoints_of = await request.app.state.db.acall(lambda conn: _goal_checkpoints(conn, conversation_id))
+    files = await request.app.state.db.acall(lambda conn: store.blobs_of(conn, conversation_id))
     deleted = await request.app.state.db.acall(lambda conn: store.delete_conversation(conn, conversation_id))
     if not deleted:
         raise HTTPException(status_code=404, detail="no such conversation")
+    if chat.blobs is not None:
+        await asyncio.to_thread(retention.drop_chats_files, request.app.state.db, chat.blobs, conversation_id, files)
     # the journal (WAL) still holds the pages as they were: written into the file and emptied (Х8)
     await request.app.state.db.acall(lambda conn: conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
     if checkpoints_of:  # its goals' checkpoints go with it; pruning leaves refs of goals the hub does not know (Н50)

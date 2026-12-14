@@ -14,14 +14,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
 
 from .. import cancelling
 from ..secret_filter import clean
+
+log = logging.getLogger("hub.gateway")
 
 
 class GatewayError(Exception):
@@ -33,11 +36,13 @@ class ModelNotFound(GatewayError):
 
 
 class ProviderError(GatewayError):
-    """The upstream provider refused or failed; `detail` is safe to show."""
+    """The upstream provider refused or failed; `detail` is safe to show. `again`: it may be asked the same after so
+    many seconds (`again_in`) - None: asking again changes nothing, or the wait is a long one."""
 
-    def __init__(self, detail: str):
+    def __init__(self, detail: str, *, again: float | None = None):
         super().__init__(detail)
         self.detail = detail
+        self.again = again
 
 
 @dataclass(frozen=True)
@@ -123,6 +128,7 @@ INVALID_JSON = "__invalid_json__"
 # rereading its config after a launch setting changed (portion 8, step 3), a llama-server that died. The window
 # writes «ответ оборван» under it (app/presenter.py), its tool calls do not run
 BROKE_OFF = "broken_off"
+CUT_SHORT = ("max_tokens", "length", "model_context_window_exceeded")  # it stopped at a limit, not at its end
 
 
 def tool_result_block(call_id: str, name: str, output: str, error: bool = False) -> dict[str, Any]:
@@ -306,6 +312,50 @@ async def stream_lines(response: Any) -> AsyncIterator[str]:
             yield line.removesuffix("\r")
     if held:
         yield held.removesuffix("\r")
+
+
+BUSY = {429, 502, 503, 504, 529}  # the service, not the request: it may take the same in a moment
+AGAIN_S, AGAIN_MOST_S = 2.0, 20.0  # the wait when the service says none; a longer one is the person's to wait
+AGAIN_TIMES = 2
+
+
+def again_in(status: int, headers: Any = None, detail: str = "") -> float | None:
+    """How long to wait before asking a service the same again: what it says itself - `Retry-After`, Google's
+    `retryDelay` - or AGAIN_S; None - not to be asked again by itself (the «Чаты» audit of 2026-12-14, Ч69: only
+    Claude's requests were, by its SDK; any other service busy for a second ended the answer)."""
+    if status not in BUSY or "insufficient_quota" in detail:
+        return None
+    said = str((headers or {}).get("retry-after") or "").strip()
+    if not said:
+        found = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', detail)
+        said = found.group(1) if found else ""
+    try:
+        wait = max(float(said), 0.5) if said else AGAIN_S
+    except ValueError:  # a date: as good as «later»
+        return None
+    return wait if wait <= AGAIN_MOST_S else None
+
+
+async def asked_again(ask: Callable[[], AsyncIterator[StreamEvent]], cancel: asyncio.Event
+                      ) -> AsyncIterator[StreamEvent]:  # fmt: skip
+    """The service's answer (`ask` begins it), asked for again - AGAIN_TIMES at most - while it is refused before a
+    word of it came and the refusal may pass by itself (`ProviderError.again`). «Стоп» ends the wait."""
+    for left in range(AGAIN_TIMES, -1, -1):
+        began = False
+        try:
+            async with contextlib.aclosing(ask()) as stream:
+                async for event in stream:
+                    began = True
+                    yield event
+            return
+        except ProviderError as exc:
+            if began or not left or exc.again is None or cancel.is_set():
+                raise
+            log.info("%s - asked again in %.1f s", exc.detail, exc.again)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(cancel.wait(), exc.again)
+            if cancel.is_set():
+                return
 
 
 SAID_CHARS = 300  # of a service's own words about its refusal

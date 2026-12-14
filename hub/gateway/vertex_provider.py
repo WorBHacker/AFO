@@ -31,6 +31,7 @@ API = "https://aiplatform.googleapis.com"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 LOCATION = "global"  # serves every model, the newest too
+CONTEXT = 1_048_576  # tokens of a request to any of the priced Gemini models: Vertex's list does not say it (Ч67)
 TOKEN_MARGIN_S = 300  # a token this close to lapsing is traded for a new one
 NO_ROLE = (
     "the service account may not call Vertex AI models (403): give it the role «Vertex AI User» in its Google Cloud "
@@ -146,5 +147,6 @@ class VertexProvider(GeminiProvider):
             label, schedule = _CATALOG[ref]
             prices, caps = scheduled(schedule, self._today(), PRICES_ASOF)
             models.append(Model(id=f"{self.name}/{ref}", provider=self.name, model_ref=ref, name=label,
-                                locality="cloud", capabilities={"vision": True, **caps}, prices=prices))  # fmt: skip
+                                locality="cloud", capabilities={"vision": True, "context": CONTEXT, **caps},
+                                prices=prices))  # fmt: skip
         return models

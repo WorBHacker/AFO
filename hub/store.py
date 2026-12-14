@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import uuid
@@ -190,11 +191,8 @@ def list_conversations(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def set_title(conn: sqlite3.Connection, conversation_id: str, title: str) -> bool:
-    return bool(
-        conn.execute(
-            "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?", (title, utc_now(), conversation_id)
-        ).rowcount
-    )
+    """The chat's name. Its place in the list is its last message's: a renamed chat went to the top (Ч60)."""
+    return bool(conn.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id)).rowcount)
 
 
 def conversation_projects(conn: sqlite3.Connection, conversation_id: str) -> list[str]:
@@ -291,11 +289,31 @@ def set_context_settings(conn: sqlite3.Connection, conversation_id: str, *, map_
 def delete_conversation(conn: sqlite3.Connection, conversation_id: str) -> bool:
     """The chat goes, its messages with it - and the events that name it (the «Чаты» audit, Ч7): `chat.message`
     holds each message whole, so a deleted chat stayed in the base, and in «Лента», word for word. The one thing
-    events are not kept always for (D30). What was spent in it stays counted, with no chat to its name."""
-    if not conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,)).rowcount:
-        return False
-    conn.execute("DELETE FROM events WHERE instr(payload, ?) > 0", (conversation_id,))
-    return True
+    events are not kept always for (D30). What was spent in it stays counted, with no chat to its name. Both at once
+    (Ч71): AFO stopped between them left the chat's words in the events, with no chat to delete them by."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        gone = conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,)).rowcount
+        if gone:
+            conn.execute("DELETE FROM events WHERE instr(payload, ?) > 0", (conversation_id,))
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return bool(gone)
+
+
+def blobs_of(conn: sqlite3.Connection, conversation_id: str | None = None) -> set[str]:
+    """The names of the files kept in data/blobs that a chat's messages name - every chat's without one."""
+    asked, values = "SELECT content FROM messages WHERE content LIKE '%\"blob\"%'", ()
+    if conversation_id is not None:
+        asked, values = f"{asked} AND conversation_id = ?", (conversation_id,)
+    named: set[str] = set()
+    for (content,) in conn.execute(asked, values).fetchall():
+        with contextlib.suppress(ValueError, TypeError):
+            blocks = [b for b in json.loads(content) if isinstance(b, dict) and b.get("blob")]
+            named |= {b["blob"] for b in blocks} | {f"{b['blob']}.mp4" for b in blocks if b.get("sound")}
+    return named
 
 
 def add_message(

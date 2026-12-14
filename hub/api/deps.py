@@ -8,9 +8,17 @@ projects - as MCP lets it - and begin, read and continue conversations of its ow
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import HTTPException, Request, WebSocket
+from pydantic import AfterValidator
 
 from ..auth import APP_CLIENT, Client, bearer_token, find_client
+from ..utf8 import whole
+
+# what a person typed, in a request's body: half an emoji, cut in two by a paste, is no text the database takes - its
+# refusal was the hub's error 500 (the «Чаты» audit of 2026-12-14, Ч70)
+Words = Annotated[str, AfterValidator(whole)]
 
 # (method, route) a client other than the window may use; the routes check the rest (a project's cloud flag, a
 # secret file, a conversation's owner)

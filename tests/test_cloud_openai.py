@@ -3,6 +3,7 @@ answer and sent back, and the price of a request. The providers' APIs are mocks:
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime
 
 import httpx
@@ -286,3 +287,65 @@ def settled(hub):  # noqa: F811
         await hub.app.state.initial_sync
 
     hub.portal.call(wait)
+
+
+def test_an_answer_outlives_a_service_busy_for_a_moment(hub):  # noqa: F811
+    """Ч69 (the «Чаты» audit of 2026-12-14), through the hub: «wait a second» ended the answer with an error."""
+    api = Api(ROUTER_MODELS, sse({"choices": [{"delta": {"content": "Готово."}, "finish_reason": "stop"}]}))
+    busy = [httpx.Response(429, headers={"Retry-After": "0"}, json={"error": {"message": "slow down"}})]
+
+    def handler(request):
+        return busy.pop() if busy and not request.url.path.endswith("/models") else api(request)
+
+    router = OpenRouterProvider(lambda: KEY, chosen=lambda: _async(["qwen/qwen3.8-coder"]),
+                                transport=httpx.MockTransport(handler))  # fmt: skip
+    settled(hub)
+    hub.app.state.gateway.register(router)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    asking = {"content": "привет", "model_id": "openrouter/qwen/qwen3.8-coder"}
+    assert hub.post(f"/v1/conversations/{conv}/messages", json=asking).status_code == 202
+    messages = finished(hub, conv)
+    assert [m["role"] for m in messages] == ["user", "assistant"] and not busy  # the old code: the question alone
+    assert messages[-1]["content"][-1]["text"] == "Готово."
+
+
+def test_a_service_busy_for_a_moment_is_asked_again():
+    """Ч69 (the «Чаты» audit of 2026-12-14): a cloud service that said «wait a second» ended the answer with an error
+    at once - only Claude's requests were asked again, by its SDK. Now any is, twice at most, after the time the
+    service names; not where the wait is long, the money is out, or something has come already."""
+    from hub.gateway.base import again_in, asked_again
+
+    answers = [httpx.Response(429, headers={"Retry-After": "0"}, json={"error": {"message": "slow down"}}),
+               httpx.Response(503, json={"error": {"message": "busy"}}, headers={"retry-after": "0.1"}),
+               httpx.Response(200, text='data: {"choices": [{"delta": {"content": "Готово"}, "finish_reason": "stop"}]}'
+                                        "\n\ndata: [DONE]\n\n")]  # fmt: skip
+    asked = []
+
+    def handler(request):
+        asked.append(request)
+        return answers[min(len(asked), len(answers)) - 1]
+
+    provider = DeepSeekProvider(lambda: "k", transport=httpx.MockTransport(handler))
+
+    async def run(stop=None):
+        cancel = asyncio.Event()
+        if stop is not None:
+            asyncio.get_running_loop().call_later(stop, cancel.set)
+        prompt = [{"role": "user", "content": "привет"}]
+        ask = lambda: provider.stream_chat("deepseek-chat", prompt, "low", cancel)  # noqa: E731
+        return [e async for e in asked_again(ask, cancel)]
+
+    events = asyncio.run(run())
+    assert len(asked) == 3 and "".join(e.text for e in events if e.kind == "content") == "Готово"
+    asked.clear()
+    answers[:] = [httpx.Response(429, json={"error": {"message": "slow down"}})]
+    began = time.monotonic()
+    assert asyncio.run(run(stop=0.3)) == [] and time.monotonic() - began < 1.5  # «Стоп» ends the wait
+    asked.clear()
+    with pytest.raises(ProviderError, match="429"):
+        asyncio.run(run())
+    assert len(asked) == 3  # and no more
+    assert again_in(429, {}, '{"code": "insufficient_quota"}') is None and again_in(400) is None
+    assert again_in(429, {"retry-after": "90"}) is None
+    assert again_in(429, {}, '{"retryDelay": "7s"}') == 7

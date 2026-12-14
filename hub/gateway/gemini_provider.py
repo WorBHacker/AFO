@@ -44,6 +44,7 @@ from .base import (
     Model,
     ProviderError,
     StreamEvent,
+    again_in,
     long_tier,
     own_raw,
     refused,
@@ -238,7 +239,10 @@ class GeminiProvider:
             ):
                 if response.status_code != 200:
                     await response.aread()
-                    raise ProviderError(f"{self.name}: {self._describe(response)}")
+                    raise ProviderError(
+                        f"{self.name}: {self._describe(response)}",
+                        again=again_in(response.status_code, response.headers, response.text),
+                    )
                 async for line in stream_lines(response):
                     if cancel.is_set():
                         break

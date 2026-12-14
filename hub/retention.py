@@ -24,6 +24,7 @@ import contextlib
 import json
 import logging
 import re
+import shutil
 import sqlite3
 import time
 from datetime import UTC, datetime
@@ -32,7 +33,7 @@ from typing import Any
 
 from common.i18n import tr
 
-from . import checkpoints, director, visual
+from . import checkpoints, director, store, visual
 from .db import Database, utc_now
 from .events import EventBus
 from .terminals import prune_logs
@@ -172,12 +173,7 @@ def prune_blobs(db: Database, folder: Path, *, days: int, now: float | None = No
     beside its copy (<sha256>.mp4) is the sound's only holder - kept as the copy is; a silent video's MP4 goes with
     the old files, as before, and is made again from the copy."""
     now = time.time() if now is None else now
-    named: set[str] = set()
-    query = "SELECT content FROM messages WHERE content LIKE '%\"blob\"%'"
-    for (content,) in db.call(lambda conn: conn.execute(query).fetchall()):  # parsed with the database free
-        with contextlib.suppress(ValueError, TypeError):
-            blocks = [b for b in json.loads(content) if isinstance(b, dict) and b.get("blob")]
-            named |= {b["blob"] for b in blocks} | {f"{b['blob']}.mp4" for b in blocks if b.get("sound")}
+    named = db.call(store.blobs_of)
     removed = 0
     for path, _size, mtime in _files(folder, "*"):
         if path.name not in named and mtime < now - days * 86400:
@@ -185,6 +181,17 @@ def prune_blobs(db: Database, folder: Path, *, days: int, now: float | None = No
                 path.unlink()
                 removed += 1
     return removed
+
+
+def drop_chats_files(db: Database, blobs: Path, conversation_id: str, named: set[str]) -> None:
+    """(Ч71) A deleted chat's files go with it: the working copies made of them for Claude Code, and those of its
+    blobs (`named`, read while it was there) that no other chat's message names. They lay `days` more - ninety as it
+    is set - and the person who deletes a chat means its pictures too. One in use now goes with the usual pruning."""
+    shutil.rmtree(blobs.parent / "attachments" / conversation_id, ignore_errors=True)
+    left = named - db.call(store.blobs_of) if named else set()
+    for name in left:
+        with contextlib.suppress(OSError):
+            (blobs / name).unlink()
 
 
 def owner(name: str) -> str:

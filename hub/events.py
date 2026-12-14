@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Any
@@ -21,7 +21,7 @@ from .db import Database, utc_now
 log = logging.getLogger("hub.events")
 
 QUEUE_SIZE = 1000
-REPLAY_LIMIT = 5000
+REPLAY_PAGE = 1000  # stored events read at once for a client that comes back
 PLAIN_DEPTH = 100  # a payload deeper than this is cut here, well before Python's own limit
 CANNOT_SAY = (TypeError, ValueError, OverflowError, RecursionError)  # what JSON and UTF-8 raise over a value
 
@@ -137,15 +137,22 @@ class EventBus:
     def unsubscribe(self, subscription: Subscription) -> None:
         self._subscribers.discard(subscription)
 
-    async def stored_after(self, since_id: int, patterns: tuple[str, ...]) -> list[Event]:
-        rows = await self._db.acall(
-            lambda conn: conn.execute(
-                "SELECT id, ts, type, project_id, payload FROM events WHERE id > ? ORDER BY id LIMIT ?",
-                (since_id, REPLAY_LIMIT),
-            ).fetchall()
-        )
-        events = [Event(r["id"], r["ts"], r["type"], json.loads(r["payload"]), r["project_id"]) for r in rows]
-        return [e for e in events if matches(e.type, patterns)]
+    async def stored_after(self, since_id: int, patterns: tuple[str, ...]) -> AsyncIterator[Event]:
+        """The stored events after `since_id`, in order, read REPLAY_PAGE at a time. All of them (Ч72): past the first
+        page the rest were left out with no word, and a window back after a long while never learned of them."""
+        while True:
+            rows = await self._db.acall(
+                lambda conn, after=since_id: conn.execute(
+                    "SELECT id, ts, type, project_id, payload FROM events WHERE id > ? ORDER BY id LIMIT ?",
+                    (after, REPLAY_PAGE),
+                ).fetchall()
+            )
+            for r in rows:
+                if matches(r["type"], patterns):
+                    yield Event(r["id"], r["ts"], r["type"], json.loads(r["payload"]), r["project_id"])
+            if len(rows) < REPLAY_PAGE:
+                return
+            since_id = rows[-1]["id"]
 
     async def last_id(self) -> int:
         return await self._db.acall(lambda conn: conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0])

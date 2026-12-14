@@ -71,7 +71,10 @@ class _Gate:
         if event.type in ("project.changed", "project.added", "project.removed"):
             self._cloud.pop(event.project_id or event.payload.get("id") or "", None)
         project = event.project_id or event.payload.get("id") if event.type.startswith("project.") else event.project_id
-        if not self._client.cloud or not project:
+        return not project or await self._may_see(project)
+
+    async def _may_see(self, project: str) -> bool:
+        if not self._client.cloud:
             return True
         if project not in self._cloud:
             row = await self._db.acall(
@@ -79,6 +82,14 @@ class _Gate:
             )
             self._cloud[project] = bool(row and row["cloud_ok"])
         return self._cloud[project]
+
+    async def part_of(self, event: Event) -> Event:
+        """The event as this client may have it: `processes.changed` names every project's in one, and a cloud client
+        read in it the programs of projects closed to the cloud (the «Чаты» audit of 2026-12-14, Ч80)."""
+        if event.type != "processes.changed" or self._client.name == APP_CLIENT:
+            return event
+        found = (event.payload.get("projects") or {}).items()
+        return replace(event, payload={**event.payload, "projects": {p: v for p, v in found if await self._may_see(p)}})
 
 
 @dataclass
@@ -159,7 +170,7 @@ async def _resubscribe(websocket: WebSocket, bus: EventBus, stream: _Stream, mes
         stream.subscription = bus.subscribe(topics)
         sent_up_to = 0
         if isinstance(since, int) and since >= 0:
-            for event in await bus.stored_after(since, topics):
+            async for event in bus.stored_after(since, topics):
                 if await stream.gate.allows(event):
                     await websocket.send_json(event.to_json())
                 sent_up_to = event.id or sent_up_to
@@ -201,7 +212,7 @@ async def _send_live(websocket: WebSocket, stream: _Stream) -> None:
                 if event.id is not None and event.id <= stream.skip_until:
                     continue  # already sent by the replay
                 if await stream.gate.allows(event):
-                    await websocket.send_text(_frame(event))
+                    await websocket.send_text(_frame(await stream.gate.part_of(event)))
     except WebSocketDisconnect:
         pass  # the client went away: `events` is ending this connection
     except Exception:

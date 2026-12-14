@@ -454,3 +454,12 @@ def test_what_is_left_out_of_a_long_chat():
     assert fit.estimate(short) > fit.room(2348) and [m["role"] for m in out] == [m["role"] for m in short]
     out, left = fit.fit(short, window=2348, hard=True)  # ...but are once the provider has refused the request
     assert left == 4 and "earliest messages" in out[1]["content"] and out[3]["content"].startswith("Вопрос 1:")
+
+
+def test_geminis_words_of_a_request_too_long_are_heard():
+    """Ч67 (the «Чаты» audit of 2026-12-14): its refusal was no refusal «too long» to the hub, and the chat was not
+    shortened to fit - the same error came to every message of it."""
+    said = "gemini: HTTP 400: The input token count (1200345) exceeds the maximum number of tokens allowed (1048576)."
+    assert fit.overflow(said) == 1_200_345
+    assert fit.overflow("vertex: the input token count is 1048600 but model only supports up to 1048576") is None
+    assert fit.overflow("gemini: rate limit or quota reached (429), try again later") is None

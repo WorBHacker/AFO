@@ -1,12 +1,15 @@
 """Chat through the hub end to end: a run streams over the WebSocket and is saved to the database."""
 
 import asyncio
+import json
+import sqlite3
 import time
 
 import pytest
 from starlette.testclient import TestClient
 
 from common.paths import data_paths
+from hub import store
 from hub.gateway.base import Model, StreamEvent
 from hub.server import create_app
 from hub.settings import HubSettings
@@ -720,3 +723,131 @@ def test_a_question_of_a_turn_that_was_cancelled_is_not_left_open(hub):
 
     assert hub.portal.call(cut)
     assert hub.app.state.db.call(statuses) == ["expired"]  # the old code: «pending»
+
+
+def _chats(hub):
+    return hub.get("/v1/conversations", headers=auth(hub)).json()["conversations"]
+
+
+def test_a_renamed_chat_stays_in_its_place(hub):
+    """Ч60 (the «Чаты» audit of 2026-12-14): a new name put the chat on the top of the list, as a new message does."""
+    register_fake(hub)
+    first, second = (hub.post("/v1/conversations", headers=auth(hub), json={"title": t}).json()["id"] for t in "аб")
+    for conv in (first, second):
+        send(hub, conv, "привет")
+        wait_free(hub, conv)
+    assert [c["id"] for c in _chats(hub)] == [second, first]
+    renamed = hub.patch(f"/v1/conversations/{first}", headers=auth(hub), json={"title": "Другое"})
+    assert renamed.status_code == 200
+    assert [(c["id"], c["title"]) for c in _chats(hub)] == [
+        (second, "б"),
+        (first, "Другое"),
+    ]  # the old code: first on top
+
+
+def test_half_an_emoji_in_a_message_or_a_title_is_no_error_of_the_hub(hub):
+    """Ч70: an emoji cut in two by a paste is a half of a pair UTF-8 cannot say: the hub answered 500."""
+    register_fake(hub)
+    half = json.dumps({"title": "Кот \ud83d"})  # as the window's own JSON says it
+    kind = {**auth(hub), "Content-Type": "application/json"}
+    made = hub.post("/v1/conversations", headers=kind, content=half)
+    assert made.status_code == 201, made.text
+    conv = made.json()["id"]
+    said = json.dumps({"content": "Смотри \ud83d и \ud83d\ude3a", "model_id": "fake/echo"})
+    sent = hub.post(f"/v1/conversations/{conv}/messages", headers=kind, content=said)
+    assert sent.status_code == 202, sent.text
+    wait_free(hub, conv)
+    messages = hub.get(f"/v1/conversations/{conv}", headers=auth(hub)).json()["messages"]
+    assert messages[0]["content"][0]["text"] == "Смотри ? и \U0001f63a"  # the whole one stays
+
+
+def test_a_deleted_chat_goes_whole_or_not_at_all_and_its_files_with_it(hub):
+    """Ч71: the chat and the events that hold its words went one after the other - a hub stopped between them left the
+    words for good; and the pictures sent in it lay on the disk for ninety days more."""
+    register_fake(hub)
+    blobs = hub.app.state.chat.blobs
+    mine, shared = "a" * 64, "b" * 64
+
+    def chat_with(*names):
+        conv = hub.post("/v1/conversations", headers=auth(hub), json={"title": "т"}).json()["id"]
+        blocks = [{"type": "image", "name": "p.png", "media_type": "image/png", "blob": n} for n in names]
+        hub.app.state.db.call(lambda c: store.add_message(c, conv, "user", blocks))
+        return conv
+
+    blobs.mkdir(parents=True, exist_ok=True)
+    for name in (mine, shared):
+        (blobs / name).write_bytes(b"x")
+    conv, other = chat_with(mine, shared), chat_with(shared)
+    copies = blobs.parent / "attachments" / conv / "1"
+    copies.mkdir(parents=True)
+    (copies / "p.png").write_bytes(b"x")
+
+    def broken(conn):
+        conn.execute("CREATE TEMP TRIGGER no BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'stopped'); END")
+        with pytest.raises(sqlite3.Error):
+            store.delete_conversation(conn, conv)
+        conn.execute("DROP TRIGGER no")
+        return store.conversation_exists(conn, conv)
+
+    send(hub, conv, "слова чата")
+    wait_free(hub, conv)
+    assert hub.app.state.db.call(broken)  # the old code: the chat gone, its words in the events
+    assert hub.delete(f"/v1/conversations/{conv}", headers=auth(hub)).status_code == 204
+    assert not (blobs / mine).exists() and not copies.parent.exists()
+    assert (blobs / shared).exists()  # another chat's too
+    assert hub.delete(f"/v1/conversations/{other}", headers=auth(hub)).status_code == 204
+    assert not (blobs / shared).exists()
+
+
+def test_a_client_back_after_a_long_while_gets_every_event(hub):
+    """Ч72: past five thousand missed events the rest were left out with no word."""
+
+    def many(conn):
+        conn.executemany("INSERT INTO events (ts, type, payload) VALUES ('2026-12-14T00:00:00.000Z', 'note.x', ?)",
+                         [(json.dumps({"n": n}),) for n in range(5200)])  # fmt: skip
+
+    hub.app.state.db.call(many)
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+        ws.send_json({"op": "subscribe", "topics": ["note.*"], "since": 0})
+        got = []
+        while (event := ws.receive_json())["type"] != "hub.subscribed":
+            got.append(event["payload"]["n"])
+    assert got == list(range(5200))
+
+
+def test_a_models_new_name_reaches_the_messages(hub):
+    """Ч79: a message is never edited, and the rule refused a model's new id (36.1) too: the rename stopped midway."""
+    register_fake(hub)
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={"title": "т"}).json()["id"]
+    send(hub, conv, "привет")
+    wait_free(hub, conv)
+    db = hub.app.state.db
+    db.call(lambda c: store.rename_model_references(c, "fake/echo", "fake/new"))
+    assert hub.get(f"/v1/conversations/{conv}", headers=auth(hub)).json()["messages"][-1]["model_id"] == "fake/new"
+    with pytest.raises(sqlite3.Error, match="append-only"):
+        db.call(lambda c: c.execute("UPDATE messages SET content = '[]' WHERE conversation_id = ?", (conv,)))
+
+
+def test_a_read_in_the_middle_of_an_answer_says_what_has_been_written(hub):
+    """Ч63: a window opened while a chat answered had only what came after: the hub kept the beginning and gave no
+    way to it. Each piece says its place in the answer, so the read and the pieces after it join with no word twice."""
+    register_fake(hub, block=True)
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+
+    def writing():
+        return hub.get(f"/v1/conversations/{conv}", headers=auth(hub)).json()["writing"]
+
+    assert writing() is None
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+        send(hub, conv, "привет")
+        pieces = []
+        while len(pieces) < 3:
+            if (event := ws.receive_json())["type"] == "chat.delta":
+                pieces.append((event["payload"]["kind"], event["payload"]["at"], event["payload"]["text"]))
+    assert pieces == [("reasoning", 0, "дай подумаю"), ("content", 0, "Привет"), ("content", 6, ", мир")]
+    assert writing() == {"model_id": "fake/echo", "text": "Привет, мир", "reasoning": "дай подумаю"}
+    hub.post(f"/v1/conversations/{conv}/cancel", headers=auth(hub))
+    wait_free(hub, conv)
+    assert writing() is None

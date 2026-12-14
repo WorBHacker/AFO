@@ -31,7 +31,7 @@ from common.i18n import tr
 
 from .. import llama_config
 from . import text_calls
-from .base import BROKE_OFF, INVALID_JSON, Model, ProviderError, StreamEvent, stream_lines
+from .base import BROKE_OFF, INVALID_JSON, Model, ProviderError, StreamEvent, again_in, stream_lines
 
 log = logging.getLogger("hub.gateway.openai")
 
@@ -333,7 +333,9 @@ class OpenAICompatProvider:
                     if self.locality == "local" and "exited prematurely" in detail:  # 0.1.12: llama.cpp's own words
                         words = await llama_config.said(self.base_url, model_ref)
                         said += f" - llama.cpp: {words}" if words else ""
-                    raise ProviderError(f"{self.name}: {said}")
+                    again = None if self.locality == "local" else again_in(response.status_code, response.headers,
+                                                                           detail)  # fmt: skip
+                    raise ProviderError(f"{self.name}: {said}", again=again)
                 async for line in stream_lines(response):
                     if cancel.is_set():
                         break
