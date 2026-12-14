@@ -156,6 +156,7 @@ Column {
             implicitWidth: 22
             implicitHeight: 22
             tip: qsTr("Копировать ответ")
+            anchors.verticalCenter: parent.verticalCenter
             onClicked: App.copy(answer.row?.markdown || "")
         }
         // the server broke the answer off (Э2): its model writes it on, here in the same answer

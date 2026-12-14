@@ -80,6 +80,7 @@ FORWARD_SUBAGENT_TEXT = (2, 1, 211)  # the CLI that knows --forward-subagent-tex
 VERSION_TIMEOUT_S = 15
 LIMITS_KEY = "claude_code.limits"  # the subscription's limits as last told, per window (20.3)
 LIMIT_RETRY_S = 600  # a reached limit with no reset said: tried again after this
+TOLD_CHARS = 12_000  # of the person's own prompts, in the CLI's arguments: Windows takes 32 767 characters of them all
 EARLIER_CHARS = 6_000  # of the chat so far, given in words with the first message of a Claude Code session
 EARLIER_CUT = "[the start of the chat is left out]"  # leads the chat in words when it is longer (ВО107)
 EARLIER_CALL_CHARS = 200  # of what another model's tool call was called on, in the chat in words (ВО107)
@@ -552,6 +553,17 @@ def with_earlier(text: str, history: list[store.MessageRow], resumed: bool, hear
     return f"<{tag}>\n{earlier}\n</{tag}>\n\n{text}" if earlier else text
 
 
+def with_told(text: str, told: str, heard: str) -> str:
+    """The message with the person's own prompts in front of it, where the session has others (`heard`) or none
+    (Ч42): the CLI keeps the system prompt a session began with and sends that on every resume, whatever a later
+    launch is given (its --system-prompt-snapshot)."""
+    if told == heard:
+        return text
+    now = f"they are now, instead of any before:\n{told}" if told else "they took them back: follow none of them"
+    note = f"The user's own instructions for this chat changed - {now}"
+    return f"<system-reminder>\n{note}\n</system-reminder>\n\n{text}"
+
+
 def session_gone(result: dict[str, Any] | None, errors: Any) -> bool:
     """Whether the CLI refused to go on with a session because it no longer has it - said on stderr, or as the
     turn's error. In other words, a resumed turn that failed before its session began is taken for it (`_turn`,
@@ -578,6 +590,7 @@ class Turn:
     effort: bool = False  # the hub gives the depth (21.2)
     rejected: float | None = None  # the subscription's limit was reached: when it resets (0 - not said), 20.3
     heard: int | None = None  # the message it is given: kept with its session (ВО108)
+    told: str = ""  # the person's own prompts it is given: kept with its session too (Ч42)
     others: tuple[Path, ...] = ()  # the chat's other projects (--add-dir): an answer for the chat covers writes there
 
 
@@ -679,6 +692,11 @@ class ClaudeCodeRunner:
             )
         return found
 
+    def takes_told(self) -> bool:
+        """Whether the person's own words may go in the CLI's arguments: a .cmd is run by cmd.exe, which ends the
+        command at a new line and reads & and % in them as its own. There they go with the message only."""
+        return not self.cli()[0].lower().endswith((".cmd", ".bat"))
+
     def version(self) -> tuple[int, ...] | None:
         """The CLI's version (`claude --version`: «2.1.211 (Claude Code)»), asked once per CLI; None - unknown."""
         cli = tuple(self.cli())
@@ -696,9 +714,12 @@ class ClaudeCodeRunner:
 
     def command(self, model_ref: str, config: Path, *, resume: str | None, extra_dirs: list[Path],
                 project: bool = True, max_turns: int | None = None, effort: str | None = None,
-                root: Path | None = None) -> list[str]:  # fmt: skip
-        """The CLI's arguments for a turn in `root` (the hub's data folder closed to its file tools but for it)."""
+                root: Path | None = None, told: str = "") -> list[str]:  # fmt: skip
+        """The CLI's arguments for a turn in `root` (the hub's data folder closed to its file tools but for it).
+        `told`: the person's own prompts (`takes_told`)."""
         prompt = APPEND_PROMPT + ("" if project else NO_PROJECT_PROMPT)
+        if told and self.takes_told():
+            prompt += f"\n\nThe user's own instructions for this chat:\n{told}"
         argv = [*self.cli(), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--mcp-config", str(config), "--permission-prompt-tool",
                 PERMISSION_TOOL, "--append-system-prompt", prompt]  # fmt: skip
@@ -739,25 +760,33 @@ class ClaudeCodeRunner:
         effort: str | None = None,
         max_tokens: int | None = None,
         at_limit: Callable[[], Any] | None = None,
+        told: str = "",
     ) -> dict[str, Any]:
         """One turn at the chat's depth (`effort`); how it ended: {usage, error ("" - none), limited (it stopped at
         `max_turns`), cancelled, rejected (the subscription's limit was reached: when it resets, 0 - not said; else
         None)}. `max_tokens`: what a goal's turn may use - its messages' usage is added up as they come, and when
-        it is reached `at_limit` stops the turn where it is (ВО99; no `at_limit` - stopped as by «Стоп»)."""
+        it is reached `at_limit` stops the turn where it is (ВО99; no `at_limit` - stopped as by «Стоп»). `told`:
+        what the person asked of every answer - the general prompt, the model's, the chat's own instructions; Claude
+        Code was the one model that never heard them (Ч42). Too long, the last of them, the chat's own, stay."""
+        told = told[-TOLD_CHARS:]
         project = projects[0] if projects else None
         folder = project.root if project else self.chat_folder(conversation_id)
         session, history, sent = await self._db.acall(lambda conn: _session_and_history(conn, conversation_id))
         resume = session.get("id") if session.get("cwd") == str(folder) else None  # a session lives in its folder
         effort = effort_for(effort, session.get("model"))
         config = await asyncio.to_thread(self.mcp_config, conversation_id, conversation_id)
-        turn = Turn(conversation_id, project, folder, effort=effort is not None, heard=sent,
+        turn = Turn(conversation_id, project, folder, effort=effort is not None, heard=sent, told=told,
                     others=tuple(p.root for p in projects[1:]))  # fmt: skip
 
         async def attempt(session_id: str | None) -> dict[str, Any]:
             argv = await asyncio.to_thread(self.command, model["model_ref"], config, resume=session_id,
                                            extra_dirs=[p.root for p in projects[1:]], project=project is not None,
-                                           max_turns=max_turns, effort=effort, root=folder)  # fmt: skip
+                                           max_turns=max_turns, effort=effort, root=folder, told=told)  # fmt: skip
             said = with_earlier(text, history, bool(session_id), session.get("heard"))
+            if session_id:  # it goes on with the prompts it was told last
+                said = with_told(said, told, session.get("told", ""))
+            elif not self.takes_told():
+                said = with_told(said, told, "")
             return await self._turn(turn, argv, model, said, cancel, client_id, resumed=bool(session_id),
                                     max_tokens=max_tokens, at_limit=at_limit)  # fmt: skip
 
@@ -868,7 +897,7 @@ class ClaudeCodeRunner:
     async def _apply(self, turn: Turn, model: dict, step: Step) -> int | None:
         conversation_id = turn.conversation_id
         if step.kind == "session":
-            await self._db.acall(lambda conn: _save_session(conn, conversation_id, step.data, turn.root, turn.heard))
+            await self._db.acall(lambda conn: _save_session(conn, conversation_id, step.data, turn))
         elif step.kind == "delta" and step.data:
             payload = {"conversation_id": conversation_id, "kind": step.role, "text": step.data}
             await self._bus.publish("chat.delta", payload, persist=False)
@@ -1022,9 +1051,10 @@ def _session_and_history(conn: sqlite3.Connection, conversation_id: str) -> tupl
     return session, messages[:-1], messages[-1].id if messages else None
 
 
-def _save_session(conn: sqlite3.Connection, conversation_id: str, init: dict[str, Any], cwd: Path,
-                  heard: int | None = None) -> None:  # fmt: skip
-    """The session a turn began or went on with, its folder, its model and the last message it was given (`heard`,
-    ВО108) - at its `init`, before any answer: a turn stopped then still had it."""
-    session = {"id": init.get("session_id"), "cwd": str(cwd), "model": init.get("model"), "heard": heard}
+def _save_session(conn: sqlite3.Connection, conversation_id: str, init: dict[str, Any], turn: Turn) -> None:
+    """The session a turn began or went on with, its folder, its model, the last message it was given (`heard`,
+    ВО108) and the person's own prompts (`told`, Ч42) - at its `init`, before any answer: a turn stopped then still
+    had them."""
+    session = {"id": init.get("session_id"), "cwd": str(turn.root), "model": init.get("model"), "heard": turn.heard,
+               "told": turn.told}  # fmt: skip
     conn.execute("UPDATE conversations SET agent_session = ? WHERE id = ?", (json.dumps(session), conversation_id))

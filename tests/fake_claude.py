@@ -72,8 +72,9 @@ def main() -> int:
     message = json.loads(sys.stdin.readline())
     text = message["message"]["content"]
     # its cue is in what the person said: the paths of the files sent with it are not - the temporary folder of
-    # GitHub's machines, «pytest-of-runner», was taken for «run» and the turn waited for an approval (M1.7)
-    words = text.split("Files sent with this message (read them):")[0]
+    # GitHub's machines, «pytest-of-runner», was taken for «run» and the turn waited for an approval (M1.7) -, nor
+    # are the hub's own words before it: «changed» has «hang» in it
+    words = text.split("Files sent with this message (read them):")[0].split("</system-reminder>")[-1]
     if log := os.environ.get("FAKE_CLAUDE_LOG"):
         env = {k: os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "MCP_TOOL_TIMEOUT",
                                               "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",

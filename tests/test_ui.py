@@ -20367,6 +20367,12 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                 sample.write_bytes(json.dumps(client.export_settings()).encode("utf-8"))
                 assert app.transfer_view.openFile(sample.as_uri())
                 wait_until(lambda: app.transfer_view.parts)
+            elif kind == "ContextSheet":  # a chat with a project: what the hub tells of it has its switches (Ч42)
+                app.openChat("c1")
+                wait_until(lambda: not app.bg.busy)
+                if not app.chatProjects:
+                    app.toggleChatProject("p1")
+                    wait_until(lambda: not app.bg.busy and app.chatProjects)
             elif kind == "ProvingSheet":  # the exam's tasks: a tick each (Д0.3в)
                 exam_task = {"id": "fizzbuzz", "title": "FizzBuzz с тестами", "level": "лёгкое", "about": "Тесты.",
                              "objective": "…", "limits": {"max_turns": 12, "max_minutes": 20},
@@ -24621,6 +24627,7 @@ def test_some_of_a_list_is_chosen_by_one_tick_its_check_in_the_middle(qapp):
         card = window.findChild(QObject, "chatApprovalCard")
         card.setProperty("details", True)
         wait_until(lambda: item_named(card, "approvalHunk_0") is not None)
+        wait_until(lambda: card.parentItem().property("opacity") == 1)  # on its way in it is between points
         found = {}
 
         def find(root, name):  # its kind at once: a list's rows are made anew when the list changes

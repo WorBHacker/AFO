@@ -865,6 +865,52 @@ def test_a_session_is_kept_when_its_new_start_failed_too(hub, monkeypatch):
     assert last["argv"][last["argv"].index("--resume") + 1] == old and last["text"].endswith("three")
 
 
+def test_claude_code_hears_the_persons_own_instructions(hub):
+    """Ч42 (the «Чаты» audit of 2026-12-14): «Указания чата» are at hand in every chat now - and Claude Code was the
+    one model that never got them, nor the general prompt. They go with a session's beginning; the CLI then sends the
+    system prompt it began with on every resume, so a change of them goes with the next message, once."""
+    cid = hub.http.post("/v1/conversations", json={}).json()["id"]
+
+    def says(general, own):
+        for path, body in (("model_settings", {"model_id": "", "settings": {"system_prompt": general}}),
+                           (f"conversations/{cid}/context", {"instructions": own})):  # fmt: skip
+            answer = hub.http.put(f"/v1/{path}", json=body)
+            assert answer.status_code == 200, answer.text
+
+    def turn():
+        send(hub, cid, "привет")
+        hub.wait_idle(cid)
+        last = runs(hub)[-1]
+        return last["argv"][last["argv"].index("--append-system-prompt") + 1], last["text"]
+
+    says("Пиши по-русски", "Отвечай кратко")
+    prompt, text = turn()
+    assert prompt.endswith("Пиши по-русски\n\nОтвечай кратко")  # the old code: not a word of them
+    assert text == "привет"
+    assert turn()[1] == "привет"  # heard already
+    says("Пиши по-русски", "Отвечай подробно")
+    prompt, text = turn()
+    assert prompt.endswith("Отвечай подробно")  # what the CLI takes after it made its long chat shorter
+    assert "Отвечай подробно" in text and text.endswith("привет")
+    assert turn()[1] == "привет"
+    says("", "")
+    prompt, text = turn()
+    assert "instructions for this chat" not in prompt and "took them back" in text
+    says("", "я" * 20_000)  # more than may go: the CLI starts still
+    assert turn()[0].endswith("\n" + "я" * 12_000)
+
+
+def test_a_cmd_is_never_given_the_persons_words_in_its_arguments(tmp_path):
+    """Ч42: cmd.exe runs a .cmd, ends its command at a new line and takes & and % as its own."""
+    from hub.claude_code import with_told
+
+    runner = ClaudeCodeRunner(None, None, None, lambda: "", find=lambda: [str(tmp_path / "claude.cmd")])
+    assert not runner.takes_told()
+    assert ClaudeCodeRunner(None, None, None, lambda: "", find=lambda: list(FAKE)).takes_told()
+    said = with_told("привет", "кратко", "")
+    assert "кратко" in said and said.endswith("\n\nпривет")
+
+
 def runs_started(hub):
     return hub.log.exists() and hub.log.read_text(encoding="utf-8").strip()
 

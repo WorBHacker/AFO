@@ -795,9 +795,11 @@ class ChatService:
             await self._bus.publish(
                 "chat.run_started", {"conversation_id": conversation_id, "model_id": model["id"]}, persist=False
             )
+            told, _params, _version = await self._db.acall(
+                lambda conn: _answer_setup(conn, conversation_id, model["id"], frozenset()))  # fmt: skip
             ended = await self.claude_code.run(
                 conversation_id, model, text, usable, cancel, client_id, max_turns=max_turns, effort=effort,
-                max_tokens=max_tokens, at_limit=lambda: self.stop_at_limit(conversation_id, "tokens"),
+                max_tokens=max_tokens, at_limit=lambda: self.stop_at_limit(conversation_id, "tokens"), told=told,
             )  # fmt: skip
             outcome.totals = RunTotals()
             outcome.totals.add(ended["usage"], 0.0)  # the subscription pays (D12)

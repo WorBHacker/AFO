@@ -18,6 +18,7 @@ Sheet {
         lineHeight: 1.3
         text: !sheet.projects ? qsTr("Что модель помнит весь этот чат. Изменения действуют со следующего сообщения.")
               : qsTr("Что хаб сообщает модели о проектах этого чата. Изменения действуют со следующего сообщения: отправленное остаётся в беседе как было — так модель и её кэш видят одно и то же начало.")
+        textFormat: Text.PlainText
         color: Theme.p.muted
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm

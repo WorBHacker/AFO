@@ -529,7 +529,7 @@ def test_models_a_provider_stops_listing_are_disabled(hub):
     conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
     r = send(hub, conv, "hi")
     assert r.status_code == 409
-    assert "not available" in r.json()["detail"]
+    assert "сейчас недоступна" in r.json()["detail"]
 
 
 def test_first_message_names_the_chat_and_patch_renames_it(hub):
