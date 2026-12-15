@@ -22,6 +22,7 @@ from common import crashes
 from common.paths import DataPaths
 
 from . import mac_window, snap, video_surface
+from .areas import Areas, place_names
 from .computer_view import install_stop_key, keep_frame_shown
 from .controller import Controller
 from .ground import Frost, GroundProvider
@@ -204,8 +205,11 @@ class QuickApp:
         self.engine.addImageProvider("pictures", self.controller.visual_view.provider)  # «Нарисовать» (29.5)
         context = self.engine.rootContext()
         context.setContextProperty("App", self.controller)
-        # (66.1) the open chat: its history, model, files, draft - the window's first place for now
+        # (66.1) the open chat: its history, model, files, draft; (66.2) each area of the window has its own place's
+        # (app/ui/areas.py) - here, for the menus, the sheets and the navigator, the active place's (`_follow_pane`)
         context.setContextProperty("Chat", self.controller.pane)
+        self.areas = Areas(self.engine, self.controller, QML_DIR / "ChatArea.qml")
+        context.setContextProperty("Areas", self.areas)
         context.setContextProperty("Projects", self.controller.projects)
         context.setContextProperty("Terminals", self.controller.terminals)
         context.setContextProperty("Feed", self.controller.feed)
@@ -252,6 +256,7 @@ class QuickApp:
         context.setContextProperty("Scenes", self.controller.scenes)  # their clock and «Уютные сценки» (Д5)
         context.setContextProperty("Live", self.live)  # the clock of the living elements (Д10)
         context.setContextProperty("StartHidden", hidden)
+        self.controller.paneChanged.connect(self._follow_pane)
         if self.theme.systemGlass:  # the desktop under the side panel (Д15.1; a Mac's trial, Д8.4): see-through
             see_through_surface()
         if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics: its letters' way (Д15.7, Д15.12)
@@ -294,7 +299,7 @@ class QuickApp:
         self.controller.agents.finished.connect(self.notifier.notify)
         self.controller.programs.requested.connect(self.notifier.notify)  # the question waits in the window
         self.controller.autonomy_view.asked.connect(self.notifier.notify)  # an agent's question waits too
-        self.controller.goal_view.noticed.connect(self.notifier.notify)  # a goal met, or waiting (D44)
+        self.controller.goalNoticed.connect(self.notifier.notify)  # a goal met, or waiting (D44) - in any place
         self.controller.proving_view.noticed.connect(self.notifier.notify)  # an exam ended (D45)
         self.controller.gpu_view.noticed.connect(self.notifier.notify)  # programs moved: restart them (43.7)
         self.controller.noticed.connect(self.notifier.notify)  # the hub on another port: its new address (43.9)
@@ -313,6 +318,16 @@ class QuickApp:
         app.aboutToQuit.connect(self.close)
         if connect:
             QTimer.singleShot(0, self.controller.connectHub)
+
+    def _follow_pane(self) -> None:
+        """(66.2) Another place active: the window's own `Chat` and the views of it are that place's - the model's and
+        the depth's menus, the sheets of its goal and its context, the navigator's chosen row. The areas keep theirs."""
+        if self.engine is None:
+            return
+        context = self.engine.rootContext()
+        for name, value in place_names(self.controller.pane).items():
+            if name != "Approvals":  # the window's queue: the shield's list, the agent's card - its card is the active
+                context.setContextProperty(name, value)  # place's already (Approvals.card)
 
     def show_window(self) -> None:
         """The window forward (43.1: a second start, the tray): as it was left - a window started in the tray and

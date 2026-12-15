@@ -56,6 +56,8 @@ PATHS = {
     "code": '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',  # «Открыть в VS Code» (14.4)
     # the orb's mark of a video being made (Д10.1)
     "video": '<rect x="3" y="6.5" width="12.5" height="11" rx="2"/><path d="m15.5 10.5 5.5-3.2v9.4l-5.5-3.2"/>',
+    # «Открыть рядом»: two areas side by side (66.2)
+    "split": '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 4.5v15"/>',
 }
 
 NAMES = frozenset(LUCIDE) | frozenset(PATHS)

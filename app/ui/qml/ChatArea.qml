@@ -1,0 +1,172 @@
+import QtQuick
+import QtQuick.Controls.Basic
+
+// (66.2) One area of the window's chats: a place's conversation, the bars over its composer, the composer and the
+// approval card over the conversation. Made by app/ui/areas.py in a QML context of its own: `Chat`, `Goal`,
+// `Sandbox`, `Tasks`, `ChatFolder`, `Mentions` and `Approvals` here are its place's. Beside another one it has a head
+// - its chat's title and «×» -, and the active one a frame round it. A press in it makes it the active one: the
+// navigator, Ctrl+N, the model's menu are for it then, and the keyboard goes to it (PaneArea.qml).
+FocusScope {
+    id: area
+    objectName: "chatArea"
+    anchors.fill: parent
+    signal modelMenuRequested(Item anchor)
+    signal effortMenuRequested(Item anchor)
+    signal projectMenuRequested(Item anchor)
+    signal contextRequested()
+    signal fillRequested()
+    signal boardRequested()
+    signal reviewRequested()
+    readonly property bool active: App.activePane === Chat
+    readonly property bool split: App.paneCount > 1
+    readonly property real head: split ? 40 : 0
+    property alias composer: composer
+    // the bars over a chat's composer: what the conversation and the approval card leave them
+    readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
+                                 + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
+    function focusInput() { composer.focusInput() }
+
+
+    Item {
+        id: header
+        objectName: "areaHead"
+        visible: area.split
+        width: parent.width
+        height: area.head
+        Column {
+            x: 18
+            width: Math.max(0, close.x - x - 8)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 0
+            Text {
+                objectName: "areaTitle"
+                width: parent.width
+                text: Chat.currentTitle
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: area.active ? Theme.p.text : Theme.p.text_soft
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.md
+                font.weight: area.active ? Font.DemiBold : Font.Normal
+            }
+            Text {
+                width: parent.width
+                visible: text !== ""
+                text: Chat.currentMeta
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: Theme.p.faint
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.xs
+            }
+        }
+        IconButton {
+            id: close
+            objectName: "areaClose"
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            iconName: "close"
+            tip: Theme.keys(qsTr("Закрыть эту часть окна (Ctrl+W). Чат останется в списке"))
+            onClicked: App.closePane(Chat)
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Theme.p.hairline
+        }
+    }
+
+    ChatView {
+        id: chatView
+        objectName: "chatView"
+        // drawn by graphics (Design.md, Д7.2) the conversation runs on under the input's card, seen blurred
+        // through its glass; its last message still ends above the input. Not under a bar over the input
+        readonly property real underInput: area.bars > 0 ? 0 : composer.underCard
+        reserve: approvalBanner.visible ? approvalBanner.height + 10 : 0
+        bottomMargin: 24 + underInput  // ChatView's own 24 and the card's room
+        y: area.head
+        width: parent.width
+        height: Math.max(0, parent.height - area.head - composer.height - area.bars + underInput)
+    }
+    TasksBar {
+        id: tasksBar
+        visible: Tasks.shown
+        anchors.bottom: goalBar.visible ? goalBar.top : sandboxBar.visible ? sandboxBar.top : folderBar.visible
+                        ? folderBar.top : composer.top
+        width: parent.width
+        onBoardRequested: area.boardRequested()
+    }
+    GoalBar {
+        id: goalBar
+        visible: Goal.shown
+        anchors.bottom: sandboxBar.visible ? sandboxBar.top : folderBar.visible ? folderBar.top : composer.top
+        width: parent.width
+        // the conversation keeps 160px and the bar takes 45% of the window at most: the rest of it scrolls
+        // (2026-11-27)
+        room: Math.min(parent.height * 0.45, parent.height - area.head - composer.height - 160
+                       - (sandboxBar.visible ? sandboxBar.height : 0) - (folderBar.visible ? folderBar.height : 0)
+                       - (tasksBar.visible ? tasksBar.height : 0))
+    }
+    SandboxBar {
+        id: sandboxBar
+        visible: Sandbox.active
+        anchors.bottom: folderBar.visible ? folderBar.top : composer.top
+        width: parent.width
+        onReviewRequested: area.reviewRequested()
+    }
+    ChatFolderBar {  // what Claude Code made in a chat with no project (31.7)
+        id: folderBar
+        visible: ChatFolder.shown
+        anchors.bottom: composer.top
+        width: parent.width
+    }
+    Composer {
+        id: composer
+        conversation: chatView
+        anchors.bottom: parent.bottom
+        width: parent.width
+        onModelMenuRequested: (anchor) => area.modelMenuRequested(anchor)
+        onEffortMenuRequested: (anchor) => area.effortMenuRequested(anchor)
+        onProjectMenuRequested: (anchor) => area.projectMenuRequested(anchor)
+        onContextRequested: area.contextRequested()
+        onFillRequested: area.fillRequested()
+    }
+    // the chat's requests: a card over the top of its conversation (D38)
+    ApprovalBanner {
+        id: approvalBanner
+        z: 2
+        column: Math.min(780, parent.width - 48)
+        x: (parent.width - width) / 2
+        y: area.head + 10
+        // down to the bars over the composer: a goal's, the tasks', the sandbox's, the folder's (2026-11-27)
+        room: parent.height - y - composer.height - area.bars - 10
+        onFinished: composer.focusInput()
+    }
+
+    // the active one of several: a frame in the accent round it
+    Rectangle {
+        objectName: "areaFrame"
+        z: 3
+        visible: area.split && area.active
+        anchors.fill: parent
+        anchors.margins: 3
+        radius: Theme.radius.lg
+        color: "transparent"
+        border.width: 1.5
+        border.color: Theme.p.accent
+        opacity: 0.6
+    }
+    // a press anywhere in it - on the conversation, the composer, a bar - makes it the active one; the press goes on
+    // to what is under it, not taken (a pointer handler laid over the area took the clicks of the buttons under it)
+    MouseArea {
+        anchors.fill: parent
+        z: 4
+        acceptedButtons: Qt.AllButtons
+        onPressed: (mouse) => {
+            App.activatePane(Chat)
+            mouse.accepted = false
+        }
+    }
+}

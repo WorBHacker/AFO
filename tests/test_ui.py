@@ -9108,7 +9108,7 @@ def test_the_agents_screen_scrolls_to_its_bottom_under_the_approval_card(qapp):
         wait_until(lambda: not app.bg.busy and app.autonomy_view.task.get("planVersion") == 2)
         flick = quick.window.findChild(QObject, "agentFlick")
         column = quick.window.findChild(QObject, "agentColumn")
-        banner = quick.window.findChild(QObject, "approvalBanner")
+        banner = quick.window.findChild(QObject, "agentApprovalBanner")  # (66.2) a chat's is in its area
 
         def bottom_in_reach() -> bool:
             for _ in range(10):
@@ -14644,7 +14644,9 @@ def test_a_chats_picture_is_read_at_the_size_it_is_shown(qapp):
         app, window = quick.controller, quick.window
         client = FakeClient()
         client.visual_picture = lambda blob: bytes(data.data())
-        blob = "cd" * 32
+        # its own name: Qt keeps the pictures it read for the whole process, by their address - a square one of an
+        # earlier test under "cd"*32 came back here (found at 66.2, as the tests' order and pace changed)
+        blob = "ce" * 32
         client.histories["cp"] = {"id": "cp", "title": "Лиса", "busy": False, "projects": [], "messages": [
             {"id": 21, "role": "user", "model_id": None, "usage": None,
              "content": [{"type": "text", "text": "нарисуй лису"}]},

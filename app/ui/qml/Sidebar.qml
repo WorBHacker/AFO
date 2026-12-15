@@ -11,12 +11,38 @@ Glass {
     signal themeMenuRequested(Item anchor)
     signal settingsRequested()
     signal chatMenuRequested(string chatId, point at)
+    // (66.2) a chat taken from the list across to the work area: where it goes, and where it was let go
+    signal chatDragged(string chatId, string title, point at)
+    signal chatDropped(string chatId, point at)
     signal projectMenuRequested(Item anchor)
     signal addProjectRequested()
     radius: Theme.radius.xl
     // the room between the mode tabs and the machine at the bottom: the Studio's form stands there (Д4.1)
     readonly property real roomTop: tabs.y + tabs.height + 10
     readonly property real roomBottom: footer.y - 8
+
+    // (66.2) a chat's row opens it beside the active area: Alt+click, or taken across to the work area and let go on
+    // an area's half - a drag along the list scrolls it. Handlers of the row itself: an item laid over the row with a
+    // drag handler of its own took the row's plain click
+    component Carry: DragHandler {
+        id: carry
+        required property string key
+        required property string title
+        target: null
+        yAxis.enabled: false
+        dragThreshold: 16
+        onActiveChanged: active ? sidebar.chatDragged(key, title, centroid.scenePosition)
+                                : sidebar.chatDropped(key, centroid.scenePosition)
+        onCentroidChanged: if (active) sidebar.chatDragged(key, title, centroid.scenePosition)
+    }
+    // Alt held as the row is pressed: its click opens the chat beside (the row's own click decides - a handler that
+    // took the click for itself left the row unpressed)
+    component AltClick: TapHandler {
+        required property AbstractButton row
+        acceptedModifiers: Qt.AltModifier
+        onPressedChanged: if (pressed) row.beside = true
+        onCanceled: row.beside = false
+    }
 
     // the brand row doubles as a handle to move the window
     Item {
@@ -317,12 +343,16 @@ Glass {
                 iconName: "chat"
                 text: title
                 chosen: App.showProjectChat && key === Chat.currentId
-                onClicked: App.openProjectChat(key)
+                property bool beside: false
+                onClicked: { if (beside) App.openBeside(key); else App.openProjectChat(key); beside = false }
+                onCanceled: beside = false
                 TapHandler {
                     acceptedButtons: Qt.RightButton
                     onTapped: (point) => sidebar.chatMenuRequested(
                         sessionRow.key, sessionRow.mapToItem(null, point.position.x, point.position.y))
                 }
+                Carry { key: sessionRow.key; title: sessionRow.title }
+                AltClick { row: sessionRow }
             }
         }
     }
@@ -537,7 +567,9 @@ Glass {
             width: chats.width
             height: 34
             hoverEnabled: true
-            onClicked: App.openChat(key)
+            property bool beside: false
+            onClicked: { if (beside) App.openBeside(key); else App.openChat(key); beside = false }
+            onCanceled: beside = false
             background: Rectangle {
                 radius: Theme.radius.md
                 color: chatRow.selected ? Theme.p.item_selected : (chatRow.hovered ? Theme.p.item_hover : "transparent")
@@ -578,6 +610,8 @@ Glass {
                 onTapped: (point) => sidebar.chatMenuRequested(
                     chatRow.key, chatRow.mapToItem(null, point.position.x, point.position.y))
             }
+            Carry { key: chatRow.key; title: chatRow.title }
+            AltClick { row: chatRow }
             ToolTip.visible: hovered && titleTooLong
             ToolTip.delay: 700
             ToolTip.text: title

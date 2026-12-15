@@ -9,6 +9,8 @@ Item {
     signal searchRequested()
     signal activityRequested()
     readonly property Item capsule: capsule
+    // (66.2) chats side by side: each says its own title in its head, the bar none of them
+    readonly property bool split: App.paneCount > 1 && (App.mode === "chats" || App.showProjectChat)
     height: 52
 
     // the window through the bar: a handler is not an Item, its own Window.window is null
@@ -29,10 +31,10 @@ Item {
         spacing: Theme.gap.hair
         Text {
             width: parent.width
-            text: App.showProjectChat ? Chat.currentTitle
+            text: App.showProjectChat ? (bar.split ? Projects.currentName : Chat.currentTitle)
                   : App.mode === "projects" ? (Projects.currentName || qsTr("Проекты"))
                   : App.mode === "agent" ? (Autonomy.task.goal || qsTr("Автономный агент"))
-                  : App.mode === "studio" ? qsTr("Студия") : Chat.currentTitle
+                  : App.mode === "studio" ? qsTr("Студия") : bar.split ? "" : Chat.currentTitle
             textFormat: Text.PlainText
             elide: Text.ElideRight
             color: Theme.p.text
@@ -44,9 +46,9 @@ Item {
             width: parent.width
             visible: text !== ""
             text: App.mode === "agent" ? (Autonomy.task.statusLabel ? Autonomy.task.statusLabel + (Autonomy.task.progress ? qsTr(" · шаги %1").arg(Autonomy.task.progress) : "") : qsTr("новая задача"))
-                  : App.showProjectChat ? [Projects.currentName, Chat.currentMeta].filter(s => !!s).join(" · ")
+                  : App.showProjectChat ? (bar.split ? "" : [Projects.currentName, Chat.currentMeta].filter(s => !!s).join(" · "))
                   : App.mode === "studio" ? qsTr("картинки и видео — локальными моделями")
-                  : App.mode !== "projects" ? Chat.currentMeta
+                  : App.mode !== "projects" ? (bar.split ? "" : Chat.currentMeta)
                   // the overview says git and the processes itself (Д4.3: the line repeated them); a file - its path
                   : !Projects.currentId ? "" : Projects.file.path ? [Projects.file.path, Projects.git.summary].filter(s => !!s).join(" · ")
                   : qsTr("обзор проекта")

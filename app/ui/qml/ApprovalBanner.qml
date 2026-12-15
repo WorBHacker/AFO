@@ -9,9 +9,11 @@ Item {
     objectName: "approvalBanner"
     property real column: 780
     property real room: 600  // the height the card may take: from its top to the composer
+    // (66.2) "chats": over an area's conversation (ChatArea.qml), its place's card; "agent": over the agent's task
+    property string where: "chats"
     // a project's session open in «Проекты» too: without its card a Claude Code session there seemed stuck (2026-10-28)
-    readonly property bool wanted: Approvals.cardCount > 0 && (App.mode === "chats" || App.mode === "agent"
-                                                                || App.showProjectChat)
+    readonly property bool here: where === "agent" ? App.mode === "agent" : App.mode === "chats" || App.showProjectChat
+    readonly property bool wanted: Approvals.cardCount > 0 && here
     property var shown: ({})  // kept while the card fades out after the last answer
     signal finished()  // the last request is answered: the keyboard goes back to the composer
 
@@ -29,7 +31,8 @@ Item {
         const had = shown && shown.id ? shown.id : ""
         if (next && next.id) {
             shown = next
-            if (next.id !== had && (App.mode !== "projects" || App.showProjectChat) && !banner.typing())
+            // the keyboard: in the active area only - a request in the chat beside does not take it from the one read
+            if (next.id !== had && banner.here && App.activePane === Chat && !banner.typing())
                 Qt.callLater(card.forceActiveFocus)
         } else if (had && card.activeFocus) {
             banner.finished()
@@ -49,7 +52,7 @@ Item {
     SoftShadow {}
     ApprovalCard {
         id: card
-        objectName: "chatApprovalCard"
+        objectName: banner.where === "agent" ? "agentApprovalCard" : "chatApprovalCard"
         width: parent.width
         height: implicitHeight
         request: banner.shown

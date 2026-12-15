@@ -771,10 +771,11 @@ Item {
                             objectName: "dropCard_" + index
                             size: 34
                             name: dropHere.kinds.length > index ? dropHere.kinds[index] : ""
-                            x: (parent.width - width) / 2 + (parent.fanned ? (index ? 26 : -26) : 0)
+                            // its parent is gone a moment before it as the area closes (66.2)
+                            x: parent ? (parent.width - width) / 2 + (parent.fanned ? (index ? 26 : -26) : 0) : 0
                             y: 4
                             transformOrigin: Item.Bottom
-                            rotation: parent.fanned ? (index ? 14 : -14) : 0
+                            rotation: parent && parent.fanned ? (index ? 14 : -14) : 0
                             Behavior on rotation {
                                 enabled: !Theme.still
                                 SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.05 }

@@ -106,6 +106,8 @@ Window {
             onChatMenuRequested: (chatId, at) => chatMenu.openFor(chatId, at)
             onProjectMenuRequested: (anchor) => projectMenu.openBelow(anchor)
             onAddProjectRequested: folderDialog.open()
+            onChatDragged: (chatId, title, at) => { carried.title = title; carried.at = at; paneArea.hoverAt(at) }
+            onChatDropped: (chatId, at) => { carried.title = ""; paneArea.dropAt(chatId, at) }
         }
 
         // the sidebar's right edge moves left and right (2026-10-28, the user's word); a double click: the usual width.
@@ -141,9 +143,6 @@ Window {
             readonly property real pad: sidebar.margin
             width: parent.width - x - pad
             height: parent.height - pad
-            // the bars over a chat's composer: what the conversation and the approval card leave them
-            readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
-                                         + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
             // The window's one tooltip (every `ToolTip.text` shows in it) reads its words as words (the «Чаты» audit
             // of 2026-12-14, Ч30): a name, a description the model gave with a tag in it was read as rich text there,
             // and Qt fetches the picture such a text names
@@ -168,50 +167,20 @@ Window {
                 onSearchRequested: palette.open()
                 onActivityRequested: activityList.open()
             }
-            ChatView {
-                id: chatView
-                objectName: "chatView"
-                // drawn by graphics (Design.md, Д7.2) the conversation runs on under the input's card, seen blurred
-                // through its glass; its last message still ends above the input. Not under a bar over the input
-                readonly property real underInput: main.bars > 0 ? 0 : composer.underCard
+            // (66.2) the chats: an area for each place, side by side - one as before, more opened beside it
+            PaneArea {
+                id: paneArea
                 visible: App.mode === "chats" || App.showProjectChat
-                reserve: approvalBanner.visible ? approvalBanner.height + 10 : 0
-                bottomMargin: 24 + underInput  // ChatView's own 24 and the card's room
                 y: titleBar.height
                 width: parent.width
-                height: Math.max(0, parent.height - titleBar.height - composer.height - main.bars + underInput)
-            }
-            TasksBar {
-                id: tasksBar
-                visible: (App.mode === "chats" || App.showProjectChat) && Tasks.shown
-                anchors.bottom: goalBar.visible ? goalBar.top : sandboxBar.visible ? sandboxBar.top : folderBar.visible
-                                ? folderBar.top : composer.top
-                width: parent.width
+                height: parent.height - titleBar.height
+                onModelMenuRequested: (anchor) => modelMenu.openAt(anchor)
+                onEffortMenuRequested: (anchor) => effortMenu.openAt(anchor)
+                onProjectMenuRequested: (anchor) => chatProjectMenu.openAt(anchor)
+                onContextRequested: contextSheet.open()
+                onFillRequested: modelsSheet.openAtContext(Chat.modelId)
                 onBoardRequested: tasksSheet.open()
-            }
-            GoalBar {
-                id: goalBar
-                visible: (App.mode === "chats" || App.showProjectChat) && Goal.shown
-                anchors.bottom: sandboxBar.visible ? sandboxBar.top : folderBar.visible ? folderBar.top : composer.top
-                width: parent.width
-                // the conversation keeps 160px and the bar takes 45% of the window at most: the rest of it scrolls
-                // (2026-11-27)
-                room: Math.min(parent.height * 0.45, parent.height - titleBar.height - composer.height - 160
-                               - (sandboxBar.visible ? sandboxBar.height : 0) - (folderBar.visible ? folderBar.height : 0)
-                               - (tasksBar.visible ? tasksBar.height : 0))
-            }
-            SandboxBar {
-                id: sandboxBar
-                visible: (App.mode === "chats" || App.showProjectChat) && Sandbox.active
-                anchors.bottom: folderBar.visible ? folderBar.top : composer.top
-                width: parent.width
                 onReviewRequested: sandboxSheet.open()
-            }
-            ChatFolderBar {  // what Claude Code made in a chat with no project (31.7)
-                id: folderBar
-                visible: (App.mode === "chats" || App.showProjectChat) && ChatFolder.shown
-                anchors.bottom: composer.top
-                width: parent.width
             }
             AgentView {
                 visible: App.mode === "agent"
@@ -246,18 +215,6 @@ Window {
                 width: parent.width
                 height: Math.min(Terminals.panelHeight, parent.height - titleBar.height - 160)
             }
-            Composer {
-                id: composer
-                visible: App.mode === "chats" || App.showProjectChat
-                conversation: chatView
-                anchors.bottom: parent.bottom
-                width: parent.width
-                onModelMenuRequested: (anchor) => modelMenu.openAt(anchor)
-                onEffortMenuRequested: (anchor) => effortMenu.openAt(anchor)
-                onProjectMenuRequested: (anchor) => chatProjectMenu.openAt(anchor)
-                onContextRequested: contextSheet.open()
-                onFillRequested: modelsSheet.openAtContext(Chat.modelId)
-            }
             // What stands in the work area ends with the sheet's rounded corners (Д15.8): a view that paints a ground
             // of its own to its edges - a project's file, the terminal under it - stood with square corners over
             // the sheet's round ones. Over each corner lies the window's own ground there, cut round (ground.py's
@@ -290,17 +247,48 @@ Window {
                 color: "transparent"
                 border.color: Theme.p.hairline
             }
-            // the open chat's requests: a card over the top of its conversation (D38)
+            // the agent task's requests: a card over the top of its view (D38); a chat's are over its area's
+            // conversation (ChatArea.qml)
             ApprovalBanner {
                 id: approvalBanner
+                objectName: "agentApprovalBanner"
+                where: "agent"
                 z: 2
                 column: Math.min(780, parent.width - 48)
                 x: (parent.width - width) / 2
                 y: titleBar.height + 10
-                // down to the bars over the composer: a goal's, the tasks', the sandbox's, the folder's (2026-11-27)
-                room: parent.height - y - composer.height - main.bars - 10
-                onFinished: composer.focusInput()
+                // down to the input's height (the chats' input, as it stood here before 66.2)
+                room: parent.height - y - (paneArea.activeArea ? paneArea.activeArea.composer.height : 120) - 10
             }
+        }
+    }
+
+    // (66.2) a chat taken from the list: its name follows the mouse to the area it opens beside
+    Rectangle {
+        id: carried
+        objectName: "carriedChat"
+        property string title
+        property point at
+        visible: title !== ""
+        z: 100
+        x: at.x + 14
+        y: at.y + 10
+        width: Math.min(260, words.implicitWidth + 24)
+        height: 30
+        radius: height / 2
+        color: Theme.p.popup
+        border.color: Theme.p.hairline
+        Text {
+            id: words
+            x: 12
+            width: parent.width - 24
+            anchors.verticalCenter: parent.verticalCenter
+            text: carried.title
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: Theme.p.text
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
         }
     }
 
@@ -346,8 +334,11 @@ Window {
         id: chatMenu
         property string chatId
         menuWidth: 200
-        items: [{ id: "rename", name: qsTr("Переименовать"), icon: "edit" }, { id: "delete", name: qsTr("Удалить"), icon: "trash" }]
-        onChosen: (id) => id === "rename" ? renameDialog.openFor(chatId) : App.askDeleteChat(chatId)
+        objectName: "chatMenu"
+        items: [{ id: "beside", name: qsTr("Открыть рядом"), icon: "split" },
+                { id: "rename", name: qsTr("Переименовать"), icon: "edit" }, { id: "delete", name: qsTr("Удалить"), icon: "trash" }]
+        onChosen: (id) => id === "beside" ? App.openBeside(chatId)
+                        : id === "rename" ? renameDialog.openFor(chatId) : App.askDeleteChat(chatId)
         function openFor(id, point) { chatId = id; at = point; open() }
     }
     MenuPopup {
@@ -465,7 +456,7 @@ Window {
             else if (what === "agent-access") accessSheet.open()
             else if (what === "connections") connectionsSheet.open()
             else if (what === "rename") renameDialog.openFor(Chat.currentId)
-            else if (what === "models") modelMenu.openAt(composer.modelChip)
+            else if (what === "models") modelMenu.openAt(paneArea.activeArea ? paneArea.activeArea.composer.modelChip : null)
             else if (what === "add-project") folderDialog.open()
             else if (what === "search-project") Qt.callLater(sidebar.focusProjectSearch)
         }
@@ -473,8 +464,19 @@ Window {
 
     // ---------- keyboard ----------
 
-    Shortcut { sequence: "Ctrl+N"; onActivated: { App.setMode("chats"); App.newChat(); composer.focusInput() } }
-    Shortcut { sequence: "Ctrl+L"; onActivated: { App.setMode("chats"); composer.focusInput() } }
+    Shortcut { sequence: "Ctrl+N"; onActivated: { App.setMode("chats"); App.newChat(); paneArea.focusInput() } }
+    Shortcut { sequence: "Ctrl+L"; onActivated: { App.setMode("chats"); paneArea.focusInput() } }
+    // (66.2) a new chat beside the active one; the active one closed while another is beside it
+    Shortcut {
+        sequence: "Ctrl+\\"
+        enabled: App.mode === "chats" || App.showProjectChat
+        onActivated: App.splitPane()
+    }
+    Shortcut {
+        sequence: "Ctrl+W"
+        enabled: App.paneCount > 1 && (App.mode === "chats" || App.showProjectChat)
+        onActivated: App.closeActivePane()
+    }
     Shortcut { sequence: "Ctrl+1"; onActivated: App.setMode("chats") }
     Shortcut { sequence: "Ctrl+2"; onActivated: App.setMode("projects") }
     Shortcut { sequence: "Ctrl+3"; onActivated: App.setMode("agent") }

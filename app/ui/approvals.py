@@ -26,6 +26,7 @@ from .project_rows import local_time
 from .rows import model_name
 
 if TYPE_CHECKING:
+    from .chat_pane import ChatPane
     from .controller import Controller
 
 HUB_CLAUDE_CODE = "hub-claude-code"  # the client the hub gives the Claude Code it starts
@@ -268,6 +269,40 @@ def blocked_rows(blocked: list[dict[str, Any]], *, projects: dict[str, dict[str,
     return out
 
 
+class PaneCard(QObject):
+    """(66.2) A place's own approval card: the oldest request of the chat open in it - a coordinator's, its tasks'
+    too. Its area reads it as `Approvals`; the answers go to the window's queue."""
+
+    hereChanged = Signal()
+
+    def __init__(self, pane: ChatPane):
+        super().__init__(pane)
+        self.pane = pane
+        self._card: dict[str, Any] = {}
+        self._count = 0
+
+    def show(self, card: dict[str, Any], count: int) -> None:
+        if card != self._card or count != self._count:
+            self._card, self._count = card, count
+            self.hereChanged.emit()
+
+    @Property("QVariantMap", notify=hereChanged)
+    def card(self) -> dict:
+        return self._card
+
+    @Property(int, notify=hereChanged)
+    def cardCount(self) -> int:
+        return self._count
+
+    @Slot(str, bool, str, str)
+    def answer(self, approval_id: str, allow: bool, scope: str, comment: str) -> None:
+        self.pane.app.approvals.answer(approval_id, allow, scope, comment)
+
+    @Slot(str, int)
+    def tickHunk(self, approval_id: str, index: int) -> None:
+        self.pane.app.approvals.tickHunk(approval_id, index)
+
+
 class Approvals(QObject):
     changed = Signal()
     hereChanged = Signal()  # the open chat's card: another request, or none
@@ -313,6 +348,12 @@ class Approvals(QObject):
         return approval_rows(approvals, projects=projects, chats=chats, speakers=self._speakers(), tasks=self._tasks(),
                              skipped=self._skipped)  # fmt: skip
 
+    def _card_of(self, current: str, tasks: dict[str, str]) -> tuple[dict[str, Any], int]:
+        """The card of a chat - its oldest request, a coordinator's tasks' too (16.4) - and how many wait there."""
+        mine = {current, *tasks} if current else set()
+        here = [a for a in self._pending if a.get("conversation_id") in mine]
+        return (self._rows(here[:1])[0] if here else {}), len(here)
+
     def tasks_changed(self) -> None:
         """The open coordinator's board changed: its tasks' requests may show on the card now."""
         self._refresh()
@@ -321,12 +362,12 @@ class Approvals(QObject):
         """The card of the open chat (its oldest request; a coordinator's - its tasks' too, 16.4) and the cards with
         no chat; a signal only on a change."""
         current = self._open()
-        mine = {current, *self._tasks()} if current else set()
-        here = [a for a in self._pending if a.get("conversation_id") in mine]
-        card = self._rows(here[:1])[0] if here else {}
-        if card != self._card or len(here) != self._card_count:
-            self._card, self._card_count = card, len(here)
+        card, count = self._card_of(current, self._tasks())
+        if card != self._card or count != self._card_count:
+            self._card, self._card_count = card, count
             self.hereChanged.emit()
+        for pane in self.app.panes:  # (66.2) each place's card over its own conversation
+            pane.approval_card.show(*self._card_of(pane.current or "", pane.tasks_view.run_ids()))
         loose = [a for a in self._pending if not a.get("conversation_id")]
         self.loose.sync([{**row, "key": row["id"]} for row in self._rows(loose)])
 
@@ -502,7 +543,9 @@ class Approvals(QObject):
             (row,) = self._rows([approval])
             who = row["who"]
             here = self.app.mode in ("chats", "agent") or self.app.showProjectChat  # where the chat's card shows
-            shown = bool(self._latest) and self._latest == self._open() and here
+            # the open chat's - or (66.2) a chat open in a place beside it: the card is over that one
+            beside = self.app.mode != "agent" and self.app.pane_of(self._latest) is not None
+            shown = bool(self._latest) and (self._latest == self._open() or beside) and here
             if not shown:  # the open chat's card says it itself
                 self.app.flash(tr("{who} ждёт подтверждения — капсула наверху", who=who), ms=8000)
             self.requested.emit(tr("{who} ждёт подтверждения", who=who),

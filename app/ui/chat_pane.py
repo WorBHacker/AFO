@@ -31,6 +31,7 @@ from .link_files import LinkFiles, site_of
 from .models import ATTACH_ROLES, RowModel
 
 if TYPE_CHECKING:
+    from .approvals import PaneCard
     from .chat_folder import ChatFolder
     from .composer import Mentions
     from .controller import Controller
@@ -244,6 +245,7 @@ class ChatPane(QObject):
         self.chat_folder: ChatFolder
         self.goal_view: GoalView
         self.tasks_view: TasksView
+        self.approval_card: PaneCard  # (66.2) its chat's requests: the card over its conversation
         self.attachmentsChanged.connect(lambda: self.attached.sync(self.attachments))
         self.modelChanged.connect(self.attachmentsChanged)  # «sees pictures?» is the model's
         self.modelChanged.connect(self.chatProjectsChanged)  # a cloud model sees local-only projects by name
