@@ -1,6 +1,7 @@
 """The viewer's text (24.1): a file or a diff in one read-only TextEdit (CodeView.qml) - selected through the whole of
 it - coloured the way the editor colours (app/ui/highlighter.py, 14.2b): the lines on screen first, the rest when the
-screen gets there. Each CodeView has its name here: the project's file ("file"), the editor's «Сравнить» ("compare").
+screen gets there. Each CodeView has its name here: the project's file ("file-<place>"), the editor's «Сравнить»
+("compare-<place>") - (66.7) each area's own: two areas' viewers by one name took each other's document.
 A file over the editor's limit is shown in pieces, plain (CodePieces.qml): it has no colours here."""
 
 from __future__ import annotations

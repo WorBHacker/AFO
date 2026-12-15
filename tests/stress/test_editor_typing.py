@@ -75,10 +75,10 @@ def test_a_megabyte_in_the_viewer(qapp):
         began = time.perf_counter()
         app.projects.openFile("big.py", False)
         wait_until(lambda: on_screen, timeout=30)
-        document = app.readers._colours["file"]._document
+        document = app.readers._colours[f"file-{app.pane.number}"]._document
         wait_until(lambda: document.firstBlock().userState() >= 0, timeout=10)
         note("просмотрщик: открыть 1 МБ — до первого кадра с текстом", (on_screen[0] - began) * 1000, "мс", 3000)
-        colours = app.readers._colours["file"]
+        colours = app.readers._colours[f"file-{app.pane.number}"]
         wait_until(lambda: colours._revision == document.revision() and not colours._pending, timeout=60)
         line = text.count("\n") // 2
         with Clock() as jumped:
@@ -109,7 +109,7 @@ def test_a_megabyte_in_the_editor(qapp):
         wait_until(lambda: app.projects.file.get("path") == "big.py", timeout=30)
         # «Править» is pressed on a file shown: its text in the viewer, coloured (24.1)
         viewer = quick.window.findChild(QObject, "codeView").findChild(QObject, "codeText")
-        shown_colours = app.readers._colours["file"]
+        shown_colours = app.readers._colours[f"file-{app.pane.number}"]
         wait_until(lambda: viewer.property("lineCount") > 1000 and shown_colours.document is not None
                    and shown_colours._revision == shown_colours.document.revision(), timeout=30)  # fmt: skip
         on_screen = []  # when the first frame with the file's text went out

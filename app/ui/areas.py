@@ -12,6 +12,8 @@ made anew takes the same area - its conversation scrolled where it was. It goes 
 (66.6) The agent's view of a place - its task or its new task's form, and its task's approval card (AgentArea.qml) -
 is made the same way, in the same names, once the place first shows the Agent mode: two areas of the agent side by
 side, each with its own task. It is kept while the place is open, as the chat's area is - what was typed stays.
+(66.7) So is its project's view (ProjectArea.qml), where `Projects` is its open project and `Editor` its own view of
+the window's editor (`EditorPlace`); the tabs' CodeEditors are the window's, one each, put where their tab is shown.
 """
 
 from __future__ import annotations
@@ -59,8 +61,9 @@ class Areas(QObject):
         self.source = source
         self._component: QQmlComponent | None = None
         self._made: dict[ChatPane, QQuickItem] = {}
-        self._agent: QQmlComponent | None = None
-        self._agents: dict[ChatPane, QQuickItem] = {}  # (66.6) each place's agent view, once it showed the agent
+        # (66.6, 66.7) each place's agent view and project view, once it showed them: by mode
+        self._kinds: dict[str, QQmlComponent] = {}
+        self._views: dict[str, dict[ChatPane, QQuickItem]] = {"agent": {}, "projects": {}}
         # the layouts (PaneArea.qml), a window's each (66.3): the areas' QObject parents - their wrappers kept
         self._holders: list[QQuickItem] = []
         app.panesChanged.connect(self._closed)
@@ -72,26 +75,29 @@ class Areas(QObject):
                 raise RuntimeError("; ".join(e.toString() for e in self._component.errors()))
         return self._component
 
-    def agent_component(self) -> QQmlComponent:
-        if self._agent is None:
-            self._agent = QQmlComponent(self.engine, QUrl.fromLocalFile(str(self.source.with_name("AgentArea.qml"))),
-                                        self)  # fmt: skip
-            if self._agent.isError():
-                raise RuntimeError("; ".join(e.toString() for e in self._agent.errors()))
-        return self._agent
+    def view_component(self, kind: str) -> QQmlComponent:
+        if kind not in self._kinds:
+            name = {"agent": "AgentArea.qml", "projects": "ProjectArea.qml"}[kind]
+            made = QQmlComponent(self.engine, QUrl.fromLocalFile(str(self.source.with_name(name))), self)
+            if made.isError():
+                raise RuntimeError("; ".join(e.toString() for e in made.errors()))
+            self._kinds[kind] = made
+        return self._kinds[kind]
 
     @Slot(QQuickItem, QObject, result=QQuickItem)
     def make(self, slot: QQuickItem, pane: QObject) -> QQuickItem | None:
         """The area of `pane` in `slot`: made now, or moved there from the slot it stood in."""
         return self._put(self._made, self.component(), slot, slot, pane)
 
-    @Slot(QQuickItem, QQuickItem, QObject, result=QQuickItem)
-    def makeAgent(self, slot: QQuickItem, host: QQuickItem, pane: QObject) -> QQuickItem | None:
-        """(66.6) The agent's view of `pane` in its slot's `host`: made now, or moved there."""
-        return self._put(self._agents, self.agent_component(), slot, host, pane)
+    @Slot(QQuickItem, QQuickItem, QObject, str, result=QQuickItem)
+    def makeView(self, slot: QQuickItem, host: QQuickItem, pane: QObject, kind: str) -> QQuickItem | None:
+        """(66.6) The agent's view of `pane` - (66.7) or its project's - in its slot's `host`: made now, or moved."""
+        if kind not in self._views:
+            return None
+        return self._put(self._views[kind], self.view_component(kind), slot, host, pane, kind)
 
     def _put(self, made_ones: dict[ChatPane, QQuickItem], component: QQmlComponent, slot: QQuickItem,
-             into: QQuickItem, pane: QObject) -> QQuickItem | None:  # fmt: skip
+             into: QQuickItem, pane: QObject, kind: str = "") -> QQuickItem | None:  # fmt: skip
         if pane not in self.app.panes:
             return None
         item = made_ones.get(pane)
@@ -99,7 +105,10 @@ class Areas(QObject):
             item.setParentItem(into)
             return item
         context = QQmlContext(self.engine.rootContext())
-        for name, value in place_names(pane).items():
+        names = place_names(pane)
+        if kind == "projects":  # its open project, its own view of the window's editor
+            names.update(Projects=pane.project, Editor=pane.project.edits)
+        for name, value in names.items():
             context.setContextProperty(name, value)
         made = component.beginCreate(context)
         if not isinstance(made, QQuickItem):
@@ -122,12 +131,15 @@ class Areas(QObject):
         return item if item is not None and Shiboken.isValid(item) else None
 
     def agent_of(self, pane: ChatPane) -> QQuickItem | None:
-        item = self._agents.get(pane)
+        return self.view_of(pane, "agent")
+
+    def view_of(self, pane: ChatPane, kind: str) -> QQuickItem | None:
+        item = self._views[kind].get(pane)
         return item if item is not None and Shiboken.isValid(item) else None
 
     def _closed(self) -> None:
-        """A place closed: its area goes - before the place itself (`Controller.close_pane`) -, its agent's view too."""
-        for made_ones in (self._made, self._agents):
+        """A place closed: its area goes - before the place itself (`Controller.close_pane`) -, its views too."""
+        for made_ones in (self._made, *self._views.values()):
             for pane in [p for p in made_ones if p not in self.app.panes]:
                 item = made_ones.pop(pane)
                 if Shiboken.isValid(item):

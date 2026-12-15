@@ -202,6 +202,7 @@ class Projects(QObject):
         self.list = app.project_list
         self.current: dict[str, Any] | None = None
         self._wanted = ""  # the project the place showed before a restart: opened once the list has it
+        self._edits: editor.EditorPlace | None = None
         self.tree = TreeModel(self)
         for moved in (self.tree.rowsInserted, self.tree.rowsRemoved, self.tree.modelReset):  # the dot's row (Д10.4)
             moved.connect(self.railChanged)
@@ -241,6 +242,13 @@ class Projects(QObject):
     def items(self) -> list[dict[str, Any]]:
         """The list's projects - everyone's."""
         return self.list.items
+
+    @property
+    def edits(self) -> editor.EditorPlace:
+        """(66.7) Its area's editor: the tab it shows (made the first time its area is)."""
+        if self._edits is None:
+            self._edits = editor.EditorPlace(self.app.editor, self)
+        return self._edits
 
     # ================= properties for QML =================
 

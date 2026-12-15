@@ -9,7 +9,8 @@ import QtQuick.Controls.Basic
 // window lays out its own; the shares the lines were dragged to are kept there, and come back after a restart.
 // (66.5) An area shows its place's chat - or, in the main window, a mode's own view: the project, the agent, the
 // Studio (the place's `shows`). The project's and the Studio's are Main.qml's, one of each: they stand in the area's
-// `host` (`hostOf`). (66.6) The agent's is the place's own (AgentArea.qml), made in its host once it shows the agent.
+// `host` (`hostOf`). (66.6) The agent's is the place's own (AgentArea.qml), made in its host once it shows the agent;
+// (66.7) so is its project's (ProjectArea.qml): two projects side by side, or two files of one.
 Item {
     id: panes
     objectName: "paneArea"
@@ -20,6 +21,11 @@ Item {
     signal fillRequested()
     signal boardRequested()
     signal reviewRequested()
+    // (66.7) a project's view asks the window for its sheets: the folder dialog, the project's settings, the card
+    signal projectAddRequested()
+    signal projectSettingsRequested()
+    signal cardEditRequested(string text, bool draft)
+    signal exportRequested(Item anchor)
 
     readonly property int least: 480
     readonly property int count: Panes.count
@@ -49,6 +55,17 @@ Item {
             const slot = slots.itemAt(i)
             if (slot && slot.shows === kind)
                 return slot.host
+        }
+        return null
+    }
+    // (66.7) where a tab's CodeEditor stands: in the project's view of the area whose place (by its number) shows it
+    // - null, none
+    function editorHostOf(number) {
+        made
+        for (let i = 0; i < slots.count; ++i) {
+            const slot = slots.itemAt(i)
+            if (slot && number >= 0 && slot.pane && slot.pane.number === number && slot.project)
+                return slot.shows === "projects" ? slot.project.editorHost : null
         }
         return null
     }
@@ -149,12 +166,15 @@ Item {
             height: cell.rows === 1 ? panes.height : cell.row === 0 ? upper : panes.height - upper
             property Item area: null
             property Item agent: null  // (66.6) its place's agent: its task or its new task's form
-            function wantAgent() {
+            property Item project: null  // (66.7) its place's project: the overview, a file, its terminals
+            function wantViews() {
                 if (slot.shows === "agent" && !slot.agent)
-                    slot.agent = Areas.makeAgent(slot, host, slot.pane)
+                    slot.agent = Areas.makeView(slot, host, slot.pane, "agent")
+                if (slot.shows === "projects" && !slot.project)
+                    slot.project = Areas.makeView(slot, host, slot.pane, "projects")
             }
-            Component.onCompleted: { area = Areas.make(slot, pane); wantAgent() }
-            onShowsChanged: wantAgent()
+            Component.onCompleted: { area = Areas.make(slot, pane); wantViews() }
+            onShowsChanged: wantViews()
             Binding {  // its chat's area while it shows the chat
                 target: slot.area
                 when: slot.area !== null
@@ -166,6 +186,12 @@ Item {
                 when: slot.agent !== null
                 property: "visible"
                 value: slot.shows === "agent"
+            }
+            Binding {  // and its project while it shows the project
+                target: slot.project
+                when: slot.project !== null
+                property: "visible"
+                value: slot.shows === "projects"
             }
             // (66.5) a mode's own view - Main.qml's, put here: under a head of its own beside other areas
             Item {
@@ -187,7 +213,7 @@ Item {
                     x: 18
                     width: Math.max(0, hostClose.x - x - 8)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: slot.shows === "projects" ? (Projects.currentName || qsTr("Проекты"))
+                    text: slot.shows === "projects" ? (slot.pane.projects.currentName || qsTr("Проекты"))
                           : slot.shows === "agent" ? (slot.pane.agent.task.goal || qsTr("Автономный агент"))
                           : slot.shows === "studio" ? qsTr("Студия") : ""
                     textFormat: Text.PlainText
@@ -235,6 +261,13 @@ Item {
                     App.activatePane(slot.pane)
                     mouse.accepted = false
                 }
+            }
+            Connections {
+                target: slot.project
+                function onAddRequested() { panes.projectAddRequested() }
+                function onSettingsRequested() { panes.projectSettingsRequested() }
+                function onCardEditRequested(text, draft) { panes.cardEditRequested(text, draft) }
+                function onExportRequested(anchor) { panes.exportRequested(anchor) }
             }
             Connections {
                 target: slot.area

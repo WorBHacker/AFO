@@ -194,7 +194,7 @@ Popup {
             height: parent.height - y
             visible: FileHistory.rows.length > 0 && !!FileHistory.view.key && !FileHistory.view.empty
             source: FileHistory.view
-            reader: "history"
+            reader: "history-" + Chat.number  // (66.7) the sheet of its area's project
             showNumbers: false
         }
         Text {

@@ -7324,7 +7324,7 @@ def test_the_projects_view_without_warnings(qapp):
         assert mark.property("visible") and abs(mark.property("height") - line_height) < 0.5
         assert abs(mark.property("y") - text.property("topPadding") - 9004 * line_height) < 1
         assert flick.property("contentY") < mark.property("y") < flick.property("contentY") + flick.property("height")
-        document = app.readers._colours["file"]._document
+        document = app.readers._colours[f"file-{app.pane.number}"]._document  # (66.7) its area's viewer
         wait_until(lambda: document.findBlockByNumber(9004).userState() >= 0)
         assert document.findBlockByNumber(9004).layout().formats() and document.firstBlock().userState() == -1
         # from there to a diff: its text drawn (put in in the same go as the jump to the top, it was not)
@@ -17278,6 +17278,8 @@ def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
         # the inspector floats a margin in from the window's edge (Д15.10): the panel itself is the usual width
         assert {o.property("width") for o in drawers} == {normal + palette.GAPS["md"]}
         assert {o.property("background").width() for o in drawers} == {normal}
+        app.setMode("projects")  # (66.7) a file's history is a project's area's: it is there once one shows it
+        wait_until(lambda: window.findChild(QObject, "historySheet") is not None)
         for name, size in (("settingsWindow", wide), ("historySheet", wide), ("improveSheet", normal),
                            ("palette", normal)):  # fmt: skip
             assert window.findChild(QObject, name).property("width") == size, name

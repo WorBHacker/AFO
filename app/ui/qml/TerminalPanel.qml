@@ -58,7 +58,8 @@ Rectangle {
                     delegate: AbstractButton {
                         id: tab
                         required property var modelData
-                        anchors.verticalCenter: parent.verticalCenter
+                        // (66.7) a repeater's row is let go of its parent as its area goes: no centre to read then
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
                         implicitHeight: 26
                         implicitWidth: Math.min(220, tabLabel.implicitWidth + 58)
                         hoverEnabled: true

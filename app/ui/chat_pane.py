@@ -290,6 +290,16 @@ class ChatPane(QObject):
     def kind(self) -> str:
         return self._kind
 
+    @Property(int, constant=True)
+    def number(self) -> int:
+        """Its number among the places (`index`): the window finds its area by it (66.7)."""
+        return self.index
+
+    @Property(QObject, constant=True)
+    def projects(self) -> Projects:
+        """(66.7) Its open project: an area's head names it."""
+        return self.project
+
     @Property(QObject, constant=True)
     def agent(self) -> AutonomyView:
         """(66.6) Its agent's task or form: an area's head names the task."""

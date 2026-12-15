@@ -15,9 +15,12 @@ Item {
     readonly property var git: Projects.git
     readonly property var links: Projects.links
     readonly property var outline: Projects.outline
-    // the open file is in the editor (D47, 14.2): the viewer steps aside for it
+    // the open file is in the editor (D47, 14.2): the viewer steps aside for it - (66.7) its tab, shown in this area
+    // (`Editor` here is the area's own view of the window's editor, app/ui/editor.py EditorPlace)
     readonly property bool editing: Editor.editing && Editor.projectId === Projects.currentId
                                     && Editor.path === (file.path || "")
+    // (66.7) where the shown tab's CodeEditor stands: the window has one per tab (Main.qml) and puts it here
+    property alias editorHost: editorHost
 
     // «История файла» (stage 26.2): from the viewer's header, or for a deleted file from the overview
     function showHistory(path) {
@@ -1549,17 +1552,15 @@ Item {
             }
         }
 
-        Repeater {  // a CodeEditor per tab (14.4): each keeps its document and its undo history while another shows
-            model: Editor.tabs
-            delegate: CodeEditor {
-                required property string key
-                tabKey: key
-                y: fileHead.y + fileHead.height + conflictBar.height
-                width: fileView.width
-                height: fileView.height - y - editorStatus.height
-                visible: view.editing && Editor.active === key
-                onVisibleChanged: if (visible) focusText()
-            }
+        // a CodeEditor per tab (14.4) keeps its document and its undo history while another shows - (66.7) the
+        // window's, one each (Main.qml): the one this area's tab has stands here
+        Item {
+            id: editorHost
+            objectName: "editorHost"
+            y: fileHead.y + fileHead.height + conflictBar.height
+            width: fileView.width
+            height: fileView.height - y - editorStatus.height
+            visible: view.editing
         }
 
         // the editor's bottom line: where the cursor is, encoding, line ends, indentation
@@ -1655,7 +1656,7 @@ Item {
                     width: parent.width
                     height: parent.height - y
                     source: Editor.compareView
-                    reader: "compare"
+                    reader: "compare-" + Chat.number  // (66.7) each area's viewers their own colours
                     showNumbers: false
                 }
             }
@@ -1668,6 +1669,8 @@ Item {
             width: parent.width
             height: parent.height - fileHead.y - fileHead.height
             visible: !view.editing && (!!view.file.diffMode || (!view.file.binary && !view.file.missing))
+            // (66.7) its colours by a name of its own: two areas' viewers by one name took each other's document
+            reader: "file-" + Chat.number
             source: Projects.fileShown
             showNumbers: !view.file.diffMode
             gotoLine: view.file.gotoLine || 0

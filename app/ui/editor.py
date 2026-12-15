@@ -247,6 +247,7 @@ class EditorView(QObject):
     placed = Signal(str, int)  # a tab's text replaced in place (the disk's version): its cursor goes back here
     closeWindow = Signal()  # the edits saved or let go: the window may close now
     closeCancelled = Signal()  # the question about unsaved edits was dismissed: the window stays (43.2)
+    placesChanged = Signal()  # (66.7) a tab is shown in another place, or in none
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -255,6 +256,7 @@ class EditorView(QObject):
         self._buffers: dict[str, Buffer] = {}
         self._active = ""  # the tab the active area shows (66.7: `follow`) - "" none
         self._where: dict[str, Projects] = {}  # (66.7) the place each tab is shown in: one at a time
+        self._moves = 0  # the times `_where` changed: a binding over `paneOf` looks again then
         self._opening = False  # a file being read for a new tab
         self._closing = False  # the window's edits are decided: it closes
         self.finder = Finder(app, self._text)  # find and replace (14.3), in the tab shown
@@ -416,6 +418,7 @@ class EditorView(QObject):
             if place.currentId == project_id and place.openPath == path:
                 self.release(place)
                 self._where[key] = place
+                self._moved()
             self._add(project_id, path, data)
 
         def failed(error: Exception) -> None:
@@ -467,14 +470,33 @@ class EditorView(QObject):
         self.release(place)
         if key in self._buffers:
             self._where[key] = place
+            self._moved()
             if place is self.app.projects:
                 self._activate(key)
         return None
 
     def release(self, place: Projects) -> None:
         """`place` shows no tab now (another file, its overview, another project, or it closed)."""
-        for key in [k for k, p in self._where.items() if p is place]:
+        gone = [k for k, p in self._where.items() if p is place]
+        for key in gone:
             del self._where[key]
+        if gone:
+            self._moved()
+
+    def _moved(self) -> None:
+        self._moves += 1
+        self.placesChanged.emit()
+
+    @Property(int, notify=placesChanged)
+    def placesRevision(self) -> int:
+        return self._moves
+
+    @Slot(str, result=int)
+    def placeOf(self, key: str) -> int:
+        """(66.7) The number of the place - the window's area - that shows the tab (`ChatPane.number`); -1: none, its
+        CodeEditor waits unseen. A number, not the place: a QObject a slot gave QML crashed the window (66.7в)."""
+        place = self._where.get(key)
+        return place.pane.index if place is not None else -1
 
     def shown_in(self, place: Projects) -> str:
         """The tab `place` shows - "" none."""
@@ -553,7 +575,8 @@ class EditorView(QObject):
         if self.rewriter.key == b.key:
             self.rewriter.close()
         del self._buffers[b.key]
-        self._where.pop(b.key, None)
+        if self._where.pop(b.key, None) is not None:
+            self._moved()
         self._tabs.remove(at)  # its CodeEditor goes, its document with it
         self.changed.emit()
         if then is not None:
@@ -689,7 +712,10 @@ class EditorView(QObject):
 
     @Slot()
     def save(self) -> None:
-        if (b := self.current()) is not None:
+        self.save_tab(self._active)
+
+    def save_tab(self, key: str) -> None:
+        if (b := self._buffers.get(key)) is not None:
             self._check(b)
             self._save(b)
 
@@ -830,15 +856,21 @@ class EditorView(QObject):
 
     @Slot()
     def takeDisk(self) -> None:
+        self.take_disk(self._active)
+
+    def take_disk(self, key: str) -> None:
         """«Взять с диска»: the disk's version replaces the edits (an undo step: Ctrl+Z gives them back)."""
-        b = self.current()
+        b = self._buffers.get(key)
         if b is not None and b.disk is not None and not why_not(b.disk):
             self._take(b, b.disk)
 
     @Slot()
     def keepMine(self) -> None:
+        self.keep_mine(self._active)
+
+    def keep_mine(self, key: str) -> None:
         """«Оставить мой»: the tab's text stays, and the next save writes over the disk's (or makes the file again)."""
-        b = self.current()
+        b = self._buffers.get(key)
         if b is None or not b.conflict:
             return
         b.base = b.disk["sha256"] if b.disk else ""
@@ -848,8 +880,11 @@ class EditorView(QObject):
 
     @Slot()
     def compare(self) -> None:
+        self.compare_tab(self._active)
+
+    def compare_tab(self, key: str) -> None:
         """«Сравнить»: what saving would change on the disk - the disk's version against the tab's."""
-        b = self.current()
+        b = self._buffers.get(key)
         if b is None or not b.conflict:
             return
         disk = (b.disk or {}).get("text", "").replace("\r\n", "\n")
@@ -982,3 +1017,131 @@ class EditorView(QObject):
             self._telling = False
 
         self.app._call(lambda: self.app.client.editor_unsaved(files), done, failed)
+
+
+class EditorPlace(QObject):
+    """(66.7) A place's editor as its area shows it: the tab shown there (`EditorView.shown_in`) and its state, and
+    acting on that tab - the area reads it as `Editor`, by the names the one editor had. The tabs, their texts and
+    their CodeEditors, the saving and the drafts are the window's (`EditorView`)."""
+
+    changed = Signal()
+    moved = Signal()
+
+    def __init__(self, editor: EditorView, place: Projects):
+        super().__init__(place)
+        self.editor, self.place = editor, place
+        editor.changed.connect(self.changed)
+        editor.placesChanged.connect(self.changed)
+        editor.moved.connect(self.moved)
+
+    def _key(self) -> str:
+        return self.editor.shown_in(self.place)
+
+    def _b(self) -> Buffer | None:
+        return self.editor.buffer(self._key())
+
+    @Property(QObject, constant=True)
+    def tabs(self) -> RowModel:
+        return self.editor.tabs
+
+    @Property(str, notify=changed)
+    def active(self) -> str:
+        return self._key()
+
+    @Property(bool, notify=changed)
+    def editing(self) -> bool:
+        return self._b() is not None
+
+    @Property(str, notify=changed)
+    def projectId(self) -> str:
+        b = self._b()
+        return b.project_id if b else ""
+
+    @Property(str, notify=changed)
+    def path(self) -> str:
+        b = self._b()
+        return b.path if b else ""
+
+    @Property(bool, notify=changed)
+    def dirty(self) -> bool:
+        b = self._b()
+        return bool(b and b.dirty)
+
+    @Property(bool, notify=changed)
+    def restored(self) -> bool:
+        b = self._b()
+        return bool(b and b.restored)
+
+    @Property(bool, notify=changed)
+    def busy(self) -> bool:
+        b = self._b()
+        return self.editor._opening or bool(b and b.saving)
+
+    @Property("QVariantMap", notify=changed)
+    def conflict(self) -> dict:
+        b = self._b()
+        return b.conflict if b else {}
+
+    @Property("QVariantMap", notify=changed)
+    def compareView(self) -> dict:
+        b = self._b()
+        return b.compare if b else {}
+
+    @Property(str, notify=changed)
+    def status(self) -> str:
+        b = self._b()
+        return status(b.data, b.unit) if b else ""
+
+    @Property(str, notify=moved)
+    def position(self) -> str:
+        b = self._b()
+        return b.where if b else ""
+
+    @Property(int, notify=moved)
+    def line(self) -> int:
+        b = self._b()
+        return b.document.findBlock(b.cursor).blockNumber() + 1 if b and b.document else 1
+
+    @Property(str, notify=changed)
+    def hidden(self) -> str:
+        b = self._b()
+        return b.hidden if b else ""
+
+    @Property(str, notify=changed)
+    def unit(self) -> str:
+        b = self._b()
+        return b.unit if b else "    "
+
+    @Slot(str, result=int)
+    def countOf(self, project_id: str) -> int:
+        return self.editor.countOf(project_id)
+
+    @Slot(str, result=str)
+    def unitOf(self, key: str) -> str:
+        return self.editor.unitOf(key)
+
+    @Slot(str, str)
+    def open(self, project_id: str, path: str) -> None:
+        self.editor.open(project_id, path)
+
+    @Slot()
+    def save(self) -> None:
+        self.editor.save_tab(self._key())
+
+    @Slot()
+    def stop(self) -> None:
+        """«Готово»: its tab closed, back to the viewer - with unsaved edits, after asking."""
+        if key := self._key():
+            self.editor.close(key)
+
+    @Slot()
+    def takeDisk(self) -> None:
+        self.editor.take_disk(self._key())
+
+    @Slot()
+    def keepMine(self) -> None:
+        self.editor.keep_mine(self._key())
+
+    @Slot()
+    def compare(self) -> None:
+        self.editor.compare_tab(self._key())

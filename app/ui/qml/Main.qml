@@ -168,8 +168,8 @@ Window {
                 onActivityRequested: activityList.open()
             }
             // (66.2) the chats: an area for each place, side by side - one as before, more opened beside it; (66.5) an
-            // area shows a mode's own view too - the project and the Studio below, one of each, put in its host; (66.6)
-            // the agent - each area of it its own task (AgentArea.qml, made by the area)
+            // area shows a mode's own view too - the Studio below, one, put in its host; (66.6) the agent - each area
+            // of it its own task (AgentArea.qml, made by the area); (66.7) the project - each its own (ProjectArea.qml)
             PaneArea {
                 id: paneArea
                 y: titleBar.height
@@ -182,6 +182,11 @@ Window {
                 onFillRequested: modelsSheet.openAtContext(Chat.modelId)
                 onBoardRequested: tasksSheet.open()
                 onReviewRequested: sandboxSheet.open()
+                // (66.7) a project's area asks: the press in it made it the active one - the sheets are its project's
+                onProjectAddRequested: folderDialog.open()
+                onProjectSettingsRequested: projectSheet.open()
+                onCardEditRequested: (text, draft) => cardSheet.openWith(text, draft)
+                onExportRequested: (anchor) => { Projects.loadExport(); exportMenu.openAt(anchor) }
             }
             // where a mode's view waits while no area shows it: unseen, with what it had - as large as the work area,
             // so that what it lays out and a popup of it opened meanwhile stand where they would (a popup's place by
@@ -207,25 +212,21 @@ Window {
                                       sidebar.roomBottom - sidebar.roomTop)
                             : Qt.rect(-column, 0, column, height)
             }
-            Item {  // the project: its overview or a file, its terminals under it
-                id: projectPlace
-                objectName: "projectPlace"
-                parent: paneArea.hostOf("projects") || parked
-                anchors.fill: parent
-                ProjectView {
-                    width: parent.width
-                    height: parent.height - (terminalPanel.visible ? terminalPanel.height : 0)
-                    onAddRequested: folderDialog.open()
-                    onSettingsRequested: projectSheet.open()
-                    onCardEditRequested: (text, draft) => cardSheet.openWith(text, draft)
-                    onExportRequested: (anchor) => { Projects.loadExport(); exportMenu.openAt(anchor) }
-                }
-                TerminalPanel {
-                    id: terminalPanel
-                    visible: projectPlace.parent !== parked && Projects.currentId !== "" && Terminals.panelOpen
-                    anchors.bottom: parent.bottom
-                    width: parent.width
-                    height: Math.min(Terminals.panelHeight, parent.height - 160)
+            // (66.7) a CodeEditor per tab (14.4) - the window's, one each: its document and undo history stay with it.
+            // It stands in the project's view of the area whose place shows its tab (one at a time), else waits unseen
+            Repeater {
+                model: Editor.tabs
+                delegate: CodeEditor {
+                    id: tabEditor
+                    required property string key
+                    readonly property Item host: { Editor.placesRevision; return paneArea.editorHostOf(Editor.placeOf(key)) }
+                    tabKey: key
+                    // seen where it stands: `parked` is unseen. Its own `visible` is not bound - hidden and moved
+                    // at once, a TextEdit that had the keys crashed the window
+                    parent: host || parked
+                    anchors.fill: parent
+                    // the active area's tab takes the keys - another area's, shown beside it, waits for a press
+                    onVisibleChanged: if (visible && Editor.active === key) focusText()
                 }
             }
             // What stands in the work area ends with the sheet's rounded corners (Д15.8): a view that paints a ground
@@ -473,7 +474,8 @@ Window {
     // (66.2) a new chat beside the active one; the active one closed while another is beside it
     Shortcut {
         sequence: "Ctrl+\\"
-        enabled: App.mode === "chats" || App.showProjectChat || App.mode === "agent"  // (66.6) a task's form beside
+        // (66.6) a task's form beside; (66.7) the project beside its file
+        enabled: App.mode === "chats" || App.mode === "projects" || App.mode === "agent"
         onActivated: App.splitPane()
     }
     Shortcut {
@@ -495,8 +497,7 @@ Window {
         sequences: ["Ctrl+J", root.terminalKey + "+`"]
         onActivated: {
             App.setMode("projects")
-            Terminals.setPanelOpen(!Terminals.panelOpen)
-            if (Terminals.panelOpen) terminalPanel.focusScreen()
+            Terminals.setPanelOpen(!Terminals.panelOpen)  // shown, the panel takes the keys itself (TerminalPanel.qml)
         }
     }
     Shortcut {

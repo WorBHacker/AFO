@@ -397,6 +397,11 @@ class Controller(QObject):
         shown = next((p for p in self.main.places if p._kind == "projects"), self.pane)
         return (self.pane if self.pane._kind == "projects" else shown).project
 
+    @Property(QObject, notify=projectsMoved)
+    def servedProjects(self) -> Projects:
+        """(66.7) For QML: the place's project the window serves - the terminals' panel stands in its area."""
+        return self.projects
+
     def _front_moved(self) -> None:
         """The window may serve another place's project now: the terminals and the feed follow its project."""
         if not hasattr(self, "terminals"):
@@ -454,6 +459,23 @@ class Controller(QObject):
             self.show_place(there)
         elif run_id:
             self._agent_beside(run_id)
+
+    @Slot(str)
+    def openProjectBeside(self, project_id: str) -> None:
+        """(66.7) Alt+click on a project in the list, on «Проекты», Ctrl+\\ beside a project's file: the project in an
+        area of «Проекты» right of the active one; one project may be open in two areas, a file beside another."""
+        if len(self.main.places) >= MAX_PANES:
+            self.flash(tr(NO_MORE_PANES))
+            return
+        pane = self.add_pane(self.main.places.index(self.pane) + 1)
+        if project_id:
+            pane.project.openProject(project_id)
+        pane._kind = "projects"
+        pane.kindChanged.emit()
+        if not project_id:
+            pane.project.open_last()
+        self.set_pane(pane)
+        self.areasChanged.emit()
 
     def _agent_beside(self, run_id: str = "") -> None:
         """A new area of the agent right of the active one: the task `run_id`, or a new task's form."""
@@ -594,6 +616,9 @@ class Controller(QObject):
         if group.main and self._mode == "agent":  # (66.6) another task beside: a new task's form
             self._agent_beside()
             return
+        if group.main and self._mode == "projects" and not self.showProjectChat:  # (66.7) the project beside its file
+            self.openProjectBeside(self.pane.project.currentId)
+            return
         if len(group.places) >= MAX_PANES:
             self.flash(tr(NO_MORE_PANES))
             return
@@ -693,6 +718,9 @@ class Controller(QObject):
             return
         if mode == "agent":
             self._agent_beside()
+            return
+        if mode == "projects":  # (66.7) another area of «Проекты»: the project the window serves, another file of it
+            self.openProjectBeside(self.projects.currentId)
             return
         other = next((p for p in self.main.places if p._kind == mode), None)
         if other is not None and mode != "chats":
@@ -829,21 +857,26 @@ class Controller(QObject):
         that showed the project, the agent or the Studio keeps its chat if it is still there. A state of before 66.5
         says no modes: the first area keeps the one the window started in. (66.6) The agent's areas - as many as there
         were, each with its task."""
-        chats, kinds, tasks = state.get("chats") or [], state.get("kinds"), state.get("tasks")
-        entries: list[tuple[str, str | None, str]] = []
+        chats, kinds = state.get("chats") or [], state.get("kinds")
+
+        def said(name: str, at: int) -> str:
+            values = state.get(name)
+            return values[at] if isinstance(values, list) and at < len(values) and isinstance(values[at], str) else ""
+
+        entries: list[tuple[str, str | None, str]] = []  # (chat, mode, its task or project)
         for at, cid in enumerate(chats):
             if not isinstance(cid, str):
                 continue
             kind = kinds[at] if isinstance(kinds, list) and at < len(kinds) and kinds[at] in MODES else None
-            task = tasks[at] if isinstance(tasks, list) and at < len(tasks) and isinstance(tasks[at], str) else ""
             if group.main and kind not in (None, "chats"):
-                if kind != "agent" and any(k == kind for _c, k, _t in entries):  # (66.6) the agent's - each its task
-                    continue
-                entries.append((cid if cid in known else "", kind, task if kind == "agent" else ""))
+                if kind == "studio" and any(k == kind for _c, k, _t in entries):  # (66.6, 66.7) the agent's and the
+                    continue  # project's - each its task or its project
+                what = said("tasks", at) if kind == "agent" else said("projects", at) if kind == "projects" else ""
+                entries.append((cid if cid in known else "", kind, what))
             elif not cid or cid in known:
                 entries.append((cid, kind if group.main else None, ""))
         entries = entries[:MAX_PANES]
-        for at, (cid, kind, task) in enumerate(entries):
+        for at, (cid, kind, what) in enumerate(entries):
             pane = group.places[at] if at < len(group.places) else self.add_pane(group=group)
             if cid and self.pane_of(cid) is None:
                 pane._show_chat(cid)
@@ -851,8 +884,10 @@ class Controller(QObject):
                 pane._kind = kind
                 self.approvals._refresh()  # its card first (`_set_kind`)
                 pane.kindChanged.emit()
-            if task:  # once the hub's list has it, and not open in another area by then
-                pane.autonomy_view.restore(task)
+            if what and kind == "agent":  # once the hub's list has it, and not open in another area by then
+                pane.autonomy_view.restore(what)
+            elif what and kind == "projects":  # once the list of projects has it
+                pane.project.restore(what)
         active = state.get("active")
         if entries and isinstance(active, int) and 0 <= active < len(group.places) and len(entries) == len(chats):
             self.set_pane(group.places[active])

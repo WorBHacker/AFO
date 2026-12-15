@@ -1026,3 +1026,90 @@ def test_the_editors_tabs_of_two_projects_each_shown_in_one_place(app):  # noqa:
     second.project.openFile("src/app.py")  # shown nowhere now: the second takes it
     wait_until(lambda: not app.bg.busy and second.project.openPath == "src/app.py")
     assert view.shown_in(second.project) == "p1:src/app.py" and view.active == "p1:src/app.py"
+
+
+def test_two_projects_stand_side_by_side_in_the_window(quick):
+    """66.7в: Alt+click on «Проекты» - another area of it, the same project; the navigator serves the active one: it
+    chooses another project there. Each area its own view - its project, its file; a tab's editor stands in the area
+    that shows it, and a file edited in one area, gone to from the other, takes the window back there. The terminals'
+    panel stands in the active one. «×» takes an area and its view away."""
+    control, window = quick.controller, quick.window
+    root = window.contentItem()
+    window.resize(1920, 1000)
+    two_projects(control)
+    control.setMode("projects")
+    first = control.pane
+    control.projects.openProject("p1")
+    settle(quick)
+    sidebar = item_named(root, "sidebar")
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier,
+                     middle(item_named(sidebar, "tab-projects")))  # fmt: skip
+    wait_until(lambda: len(control.main.places) == 2)
+    second = control.pane
+    assert second.kind == "projects" and second.project.currentId == "p1"  # the project the window served
+    control.projects.openProject("p2")  # the navigator's menu, for the active area
+    settle(quick)
+    views = [quick.areas.view_of(p, "projects") for p in (first, second)]
+    assert all(v is not None and v.isVisible() for v in views) and box(views[0]).right() <= box(views[1]).left() + 1
+    heads = [item_named(s, "hostTitle").property("text")
+             for s in sorted(items_named(root, "paneSlot"), key=lambda s: s.x())]  # fmt: skip
+    assert heads == ["LocalChat", "Site"]
+
+    first.project.openFile("README.md")
+    second.project.openFile("src/app.py")
+    wait_until(lambda: first.project.openPath == "README.md" and second.project.openPath == "src/app.py")
+    settle(quick)
+    assert all(item_named(v, "projectFile").isVisible() for v in views)
+    control.set_pane(first)
+    control.editor.open("p1", "README.md")  # «Править» in the first
+    wait_until(lambda: control.editor.has("p1", "README.md") and not control.editor.busy)
+    settle(quick)
+    hosts = [item_named(v, "editorHost") for v in views]
+    text = next(e for e in items_named(hosts[0], "editorText") if e.isVisible())
+    assert text.property("text") == "# Проект\n" and not any(e.isVisible() for e in items_named(hosts[1], "editorText"))
+    assert not item_named(views[0], "codeView").isVisible() and item_named(views[1], "codeView").isVisible()
+
+    control.set_pane(second)
+    second.project.openProject("p1")  # the same project in the second; its README is edited in the first
+    settle(quick)
+    second.project.openFile("README.md")
+    assert control.pane is first and second.project.openPath == ""  # the window goes to the first, the second stays
+    control.terminals.setPanelOpen(True)
+    settle(quick)
+    panels = [item_named(v, "terminalPanel") for v in views]
+    assert [p.isVisible() for p in panels] == [True, False]  # the active area's
+    control.set_pane(second)
+    settle(quick)
+    assert [p.isVisible() for p in panels] == [False, True]
+    control.terminals.setPanelOpen(False)
+
+    slot = next(s for s in items_named(root, "paneSlot") if s.property("pane") is second)
+    click(window, item_named(slot, "hostClose"))
+    wait_until(lambda: len(control.main.places) == 1)
+    settle(quick)
+    assert quick.areas.view_of(second, "projects") is None and views[0].isVisible()
+    assert text.isVisible()  # the README's editor stands where it stood
+    assert quick.warnings == []
+
+
+def test_the_projects_areas_come_back_with_their_projects_after_a_restart(app, tmp_path):  # noqa: F811
+    """66.7в: two areas of «Проекты» - «LocalChat» and «Site»: after a restart each comes back with its project."""
+    two_projects(app)
+    app.setMode("projects")
+    app.projects.openProject("p1")
+    app.openModeBeside("projects")
+    app.projects.openProject("p2")
+    assert [p.project.currentId for p in app.main.places] == ["p1", "p2"]
+    app.save_places()
+    app.settings.sync()
+    control = Controller(data_paths().ensure(), QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat),
+                         Theme("dark"))  # fmt: skip
+    client = FakeClient()
+    client.project_list.append({"id": "p2", "name": "Site", "path": "D:/Code/Site", "exists": True})
+    control.attach(client, start_events=False)
+    try:
+        wait_until(lambda: not control.bg.busy and control._restored and len(control.main.places) == 2)
+        wait_until(lambda: [p.project.currentId for p in control.main.places] == ["p1", "p2"])
+        assert [p.kind for p in control.main.places] == ["projects", "projects"]
+    finally:
+        control.shutdown()
