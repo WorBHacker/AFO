@@ -666,7 +666,7 @@ class EnhanceView(QObject):
 
         def got(data: bytes) -> None:
             if asked == self._asked:
-                self.app.visual_view.provider.pick = data
+                self.app.visual_jobs.provider.pick = data
                 self._slot += 1
                 self._depth, self._depth_note = self._slot, ""
                 self.changed.emit()
@@ -828,7 +828,7 @@ class EnhanceView(QObject):
 
         def got(data: bytes) -> None:
             if asked == self._asked:
-                self.app.visual_view.provider.pick = data
+                self.app.visual_jobs.provider.pick = data
                 self._slot += 1
                 self._frame, self._frame_note, self._outlined = self._slot, "", True
                 self.changed.emit()
@@ -851,7 +851,7 @@ class EnhanceView(QObject):
 
         def got(data: bytes) -> None:
             if asked == self._asked:
-                self.app.visual_view.provider.pick = data
+                self.app.visual_jobs.provider.pick = data
                 self._slot += 1
                 self._frame, self._frame_note = self._slot, ""
                 self.changed.emit()
@@ -925,7 +925,7 @@ class EnhanceView(QObject):
 
         def started(result: dict[str, Any]) -> None:
             job = result.get("job") or {}
-            self.app.visual_view.queued(job)
+            self.app.visual_jobs.queued(job)
             said = (tr("Улучшаю — ход виден в очереди «Студии»") if "from_job" in spec
                     else tr("Улучшаю — ход виден под фильмом"))  # fmt: skip
             self.app.flash(f"{said}. {job['note']}" if job.get("note") else said)  # (57) a voice longer or shorter

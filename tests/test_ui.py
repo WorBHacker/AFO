@@ -13905,11 +13905,12 @@ def test_a_large_sample_is_made_smaller_off_the_windows_thread(app, tmp_path):
     (tmp_path / "small.png").write_bytes(PICTURE)  # a small one: as it is; one that does not open: said
     view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "small.png")).toString())
     wait_until(lambda: not app.bg.busy)
-    assert view.provider.requestImage("source/2", QSize(), QSize()).size() == QSize(32, 32)
+    shown = view.sourceSource  # (66.8) each sample its own key - the last frame's too
+    assert view.provider.requestImage(shown.removeprefix("image://pictures/"), QSize(), QSize()).size() == QSize(32, 32)
     (tmp_path / "broken.png").write_bytes(b"not a picture")
     view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "broken.png")).toString())
     wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не открыть картинку: "))
-    assert view.sourceSource == "image://pictures/source/2"  # the one chosen before stays
+    assert view.sourceSource == shown  # the one chosen before stays
 
 
 def test_the_studios_sample_comes_by_a_link(qapp, tmp_path):
@@ -21027,9 +21028,9 @@ def test_how_long_a_film_is_going_to_take_is_said_before_it_is_begun(app):
     assert came(7, scenes=done, error="Нет места") == "Нет места"  # what went wrong comes first
 
     job = {"kind": "video", "status": "done", "seconds": 600.0, "frames": 100}
-    app.visual_view._recent = [{**job, "model_id": "wan"}]
+    app.visual_jobs._recent = [{**job, "model_id": "wan"}]
     assert films._left() is None  # the old code: ten minutes a hundred frames, by another model's video
-    app.visual_view._recent = [{**job, "model_id": "wan"}, {**job, "model_id": "ltx", "seconds": 60.0}]
+    app.visual_jobs._recent = [{**job, "model_id": "wan"}, {**job, "model_id": "ltx", "seconds": 60.0}]
     films._film = {**films._film, "scenes": film_scenes("new", "done", "done", "done")}
     assert films._left() == pytest.approx(films._film["scenes"][0]["frames"] * 0.6)
 

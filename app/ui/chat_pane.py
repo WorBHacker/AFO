@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from .sandbox_view import SandboxView
     from .schedule_view import ScheduleForm
     from .tasks_view import TasksView
+    from .visual_view import VisualView
 
 RENDER_INTERVAL_MS = 80  # a streamed answer is re-rendered at most ~12 times a second
 
@@ -258,6 +259,7 @@ class ChatPane(QObject):
         self.autonomy_view: AutonomyView
         self.schedule_form: ScheduleForm
         self.project: Projects  # (66.7) its open project in «Проекты»: the tree, the file, the search, the card
+        self.visual_view: VisualView  # (66.8) its Studio: the form, the job on its canvas, «Режиссёр» or by hand
         self.group: PaneGroup  # (66.3) the window it stands in: the main one's places, or a chat's own window's
         self.attachmentsChanged.connect(lambda: self.attached.sync(self.attachments))
         self.modelChanged.connect(self.attachmentsChanged)  # «sees pictures?» is the model's
@@ -285,6 +287,8 @@ class ChatPane(QObject):
         self._reader.stop_all()
         self._render_timer.stop()
         self._think_timer.stop()
+        if (studio := getattr(self, "visual_view", None)) is not None:  # (66.8) its Studio's sample on its way
+            studio.close()
 
     @Property(str, notify=kindChanged)
     def kind(self) -> str:

@@ -136,7 +136,7 @@ class FilmView(QObject):
     def __init__(self, app: Controller):
         super().__init__(app)
         self.app = app
-        self.studio = app.visual_view
+        self.studio = app.visual_jobs  # (66.8) what every Studio shares
         # (Design.md, Д9.6) of the Studio, what this view reads alone: its jobs - a scene's job's state, its MP4 made,
         # the times its videos took, the improved videos - and its video models. Not its form: each letter typed in
         # its description, each switch, re-read the whole «Режиссёр» and built its scenes' cards anew
@@ -156,7 +156,6 @@ class FilmView(QObject):
         # at each step of the Studio's queue
         self.improved_model = RowModel(self, ITEM_ROLES)
         self.progressChanged.connect(self._follow_improved)
-        self._kind = "manual"
         self._load_errors: dict[str, str] = {}  # (step О6) what the hub refused at the last `load`: «films», «sound»
         self._films: list[dict[str, Any]] = []
         self._film: dict[str, Any] = {}  # the film open; {} - a new one, not begun in the hub
@@ -218,7 +217,9 @@ class FilmView(QObject):
 
     @Property(str, notify=changed)
     def kind(self) -> str:
-        return self._kind if self.available else "manual"
+        """«Вручную» or «Режиссёр» of the Studio the window serves - (66.8) each area of the Studio has its own, and
+        «Режиссёр» is shown in one of them at a time (`VisualView.setKind`)."""
+        return self.app.visual_view.kind
 
     @Property(str, notify=formChanged)
     def idea(self) -> str:
@@ -1763,8 +1764,8 @@ class FilmView(QObject):
 
     @Slot(str)
     def setKind(self, kind: str) -> None:
-        self._kind = kind if kind in {k for k, _n in KINDS} else "manual"
-        self.changed.emit()  # «Режиссёр» shown: its view asks for the films (`load`)
+        """(66.8) Of the Studio the window serves: «Режиссёр» shown in another area - that area is the active one."""
+        self.app.visual_view.setKind(kind)
 
     @Slot(str)
     def setIdea(self, idea: str) -> None:
@@ -2337,7 +2338,7 @@ class FilmView(QObject):
     def openImproved(self, job_id: str) -> None:
         """«Открыть в «Студии»»: the improved video on the Studio's canvas - played, saved, improved again."""
         self.setKind("manual")
-        self.studio.open_job(job_id)
+        self.app.visual_view.open_job(job_id)  # (66.8) the Studio the window serves
 
     @Slot(str)
     def saveAs(self, url: str) -> None:

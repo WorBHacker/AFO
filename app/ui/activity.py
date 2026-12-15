@@ -88,9 +88,9 @@ class Activity(QObject):
         # these rows and read the film's state; its held words come with the hub's status
         rings = (app.busyChanged, app.chatsChanged, app.statusChanged, app.flashChanged, app.sessionChanged,
                  app.subscriptionChanged, app.approvals.changed, app.programs.pendingChanged,
-                 app.install_view.statusChanged, app.setup_view.changed, app.visual_view.jobsChanged,
+                 app.install_view.statusChanged, app.setup_view.changed, app.visual_jobs.jobsChanged,
                  app.film_view.changed, app.audio_view.changed, app.agent_runs.tasksChanged,
-                 app.agents.runsChanged, app.visual_view.stepped)  # fmt: skip
+                 app.agents.runsChanged, app.visual_jobs.stepped)  # fmt: skip
         for ring in rings:
             ring.connect(self._update)
         self._update()
@@ -142,7 +142,7 @@ class Activity(QObject):
             if run["active"]:
                 out.append(row("run-" + run["id"], GOING, "agent", tr("Агент хаба"), run["task"], action="agents",
                                scene="lamp"))  # fmt: skip
-        for job in app.visual_view.queue:
+        for job in app.visual_jobs.queue:  # (66.8) every Studio's
             what = tr("Видео") if job["kind"] == "video" else tr("Картинка")
             out.append(row("studio-" + job["id"], GOING, "image", what, job["words"],
                            percent=job["percent"] if job["percent"] else -1, action="studio",

@@ -8,9 +8,10 @@ import QtQuick.Controls.Basic
 // (66.3) The window's places are `Panes` (app/ui/pane_group.py): the main window's, or a chat's own window's - each
 // window lays out its own; the shares the lines were dragged to are kept there, and come back after a restart.
 // (66.5) An area shows its place's chat - or, in the main window, a mode's own view: the project, the agent, the
-// Studio (the place's `shows`). The project's and the Studio's are Main.qml's, one of each: they stand in the area's
-// `host` (`hostOf`). (66.6) The agent's is the place's own (AgentArea.qml), made in its host once it shows the agent;
-// (66.7) so is its project's (ProjectArea.qml): two projects side by side, or two files of one.
+// Studio (the place's `shows`), in the area's `host`. (66.6) The agent's is the place's own (AgentArea.qml), made in
+// its host once it shows the agent; (66.7) so is its project's (ProjectArea.qml): two projects side by side, or two
+// files of one; (66.8) and its Studio (StudioArea.qml): two Studios side by side - the main window's first area has
+// its own made at once, as the window's one Studio was.
 Item {
     id: panes
     objectName: "paneArea"
@@ -26,6 +27,9 @@ Item {
     signal projectSettingsRequested()
     signal cardEditRequested(string text, bool draft)
     signal exportRequested(Item anchor)
+    // (66.8) the navigator's empty room, in this layout's points (Main.qml): a Studio alone in the window has its form
+    // there (Д4.1)
+    property rect navigatorRoom: Qt.rect(0, 0, 0, 0)
 
     readonly property int least: 480
     readonly property int count: Panes.count
@@ -46,18 +50,9 @@ Item {
         }
         return null
     }
-    // (66.5) where a mode's own view stands: the host of the area that shows it, null - none shows it. `made` counts
-    // the slots made and gone: a binding over `hostOf` looks again then (itemAt is no property it could watch)
+    // `made` counts the slots made and gone: a binding over `editorHostOf` looks again then (itemAt is no property
+    // it could watch)
     property int made: 0
-    function hostOf(kind) {
-        made
-        for (let i = 0; i < slots.count; ++i) {
-            const slot = slots.itemAt(i)
-            if (slot && slot.shows === kind)
-                return slot.host
-        }
-        return null
-    }
     // (66.7) where a tab's CodeEditor stands: in the project's view of the area whose place (by its number) shows it
     // - null, none
     function editorHostOf(number) {
@@ -167,11 +162,15 @@ Item {
             property Item area: null
             property Item agent: null  // (66.6) its place's agent: its task or its new task's form
             property Item project: null  // (66.7) its place's project: the overview, a file, its terminals
+            property Item studio: null  // (66.8) its place's Studio: its form and its canvas
             function wantViews() {
                 if (slot.shows === "agent" && !slot.agent)
                     slot.agent = Areas.makeView(slot, host, slot.pane, "agent")
                 if (slot.shows === "projects" && !slot.project)
                     slot.project = Areas.makeView(slot, host, slot.pane, "projects")
+                // the main window's first area: at once, as the window's one Studio was - the first «Студия» at once
+                if ((slot.shows === "studio" || (Panes.main && slot.index === 0)) && !slot.studio)
+                    slot.studio = Areas.makeView(slot, host, slot.pane, "studio")
             }
             Component.onCompleted: { area = Areas.make(slot, pane); wantViews() }
             onShowsChanged: wantViews()
@@ -193,7 +192,19 @@ Item {
                 property: "visible"
                 value: slot.shows === "projects"
             }
-            // (66.5) a mode's own view - Main.qml's, put here: under a head of its own beside other areas
+            Binding {  // and its Studio while it shows the Studio
+                target: slot.studio
+                when: slot.studio !== null
+                property: "visible"
+                value: slot.shows === "studio"
+            }
+            Binding {  // its form in the navigator's room while it is alone in the window
+                target: slot.studio
+                when: slot.studio !== null
+                property: "room"
+                value: panes.navigatorRoom
+            }
+            // (66.5) a mode's own view - the place's, put here: under a head of its own beside other areas
             Item {
                 id: host
                 objectName: "paneHost"

@@ -203,7 +203,7 @@ class QuickApp:
         self.frost = Frost(self.ground)  # the dialogs' frozen glass (Д1.4)
         # a Mac's windows in the middle and menus on macOS's own glass (Д15.17, Д15.18); elsewhere nothing of it
         self.mac_glass = MacGlass()
-        self.engine.addImageProvider("pictures", self.controller.visual_view.provider)  # «Нарисовать» (29.5)
+        self.engine.addImageProvider("pictures", self.controller.visual_jobs.provider)  # «Нарисовать» (29.5)
         context = self.engine.rootContext()
         context.setContextProperty("App", self.controller)
         # (66.1) the open chat: its history, model, files, draft; (66.2) each area of the window has its own place's
@@ -236,6 +236,7 @@ class QuickApp:
         context.setContextProperty("Tasks", self.controller.tasks_view)
         context.setContextProperty("Proving", self.controller.proving_view)
         context.setContextProperty("Installer", self.controller.install_view)
+        # (66.8) the Studio the window serves - a chat's «Нарисовать» goes to it; each area of the Studio has its own
         context.setContextProperty("Visual", self.controller.visual_view)
         context.setContextProperty("Films", self.controller.film_view)
         context.setContextProperty("Audio", self.controller.audio_view)  # «Аудио» in the Studio (portion 5)
@@ -262,6 +263,7 @@ class QuickApp:
         context.setContextProperty("StartHidden", hidden)
         self.controller.paneChanged.connect(self._follow_pane)
         self.controller.projectsMoved.connect(self._follow_projects)
+        self.controller.studioMoved.connect(self._follow_studio)
         if self.theme.systemGlass:  # the desktop under the side panel (Д15.1; a Mac's trial, Д8.4): see-through
             see_through_surface()
         if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics: its letters' way (Д15.7, Д15.12)
@@ -343,6 +345,11 @@ class QuickApp:
         """(66.7) The window serves another place's project: the window's own `Projects` is that one."""
         if self.engine is not None:
             self.engine.rootContext().setContextProperty("Projects", self.controller.projects)
+
+    def _follow_studio(self) -> None:
+        """(66.8) The window serves another place's Studio: the window's own `Visual` is that one."""
+        if self.engine is not None:
+            self.engine.rootContext().setContextProperty("Visual", self.controller.visual_view)
 
     def _in_front(self) -> bool:
         main = self.window is not None and self.window.isVisible() and self.window.isActive()

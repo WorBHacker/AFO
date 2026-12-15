@@ -10,13 +10,15 @@ import QtQuick.Dialogs
 // (DirectorView). The form, and «Вручную | Режиссёр» over it, stand in the navigator (Design.md, Д4.1: it was empty,
 // the form a second column beside it): the Studio draws them there, over the room the navigator leaves (`side`) - the
 // form's menus, file dialogs and names stay the Studio's. The centre is the work's, all of it.
+// (66.8) Each area of the Studio has its own (StudioArea.qml): `Visual` is its place's form and canvas. «Режиссёр» is
+// one - its film is everyone's (`Films`) - and is shown in one area at a time, as «Аудио» is.
 Item {
     id: studio
     objectName: "studioView"
     // the navigator's empty room, in the Studio's own points (Main.qml); the form under «Вручную | Режиссёр»
     property rect side: Qt.rect(0, 0, 0, 0)
     readonly property rect form: Qt.rect(side.x, side.y + kindBar.height, side.width, side.height - kindBar.height)
-    readonly property bool byHand: Films.kind !== "director"
+    readonly property bool byHand: Visual.kind !== "director"  // (66.8) its own area's choice
     // a picture to start from, in use: «По картинке», or a video's first frame unless the video is by words (48.7б)
     readonly property bool fromPicture: Visual.hasSource && (Visual.mode !== "video" || Visual.videoMode !== "text")
     property bool tuneOpen: false  // «Настройки модели» unfolded (portion 5)
@@ -144,8 +146,8 @@ Item {
             x: 12
             width: parent.width - 24
             options: Films.kinds
-            value: Films.kind
-            onPicked: (id) => Films.setKind(id)
+            value: Visual.kind
+            onPicked: (id) => Visual.setKind(id)
         }
     }
     DirectorView {

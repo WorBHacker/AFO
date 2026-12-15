@@ -168,13 +168,17 @@ Window {
                 onActivityRequested: activityList.open()
             }
             // (66.2) the chats: an area for each place, side by side - one as before, more opened beside it; (66.5) an
-            // area shows a mode's own view too - the Studio below, one, put in its host; (66.6) the agent - each area
-            // of it its own task (AgentArea.qml, made by the area); (66.7) the project - each its own (ProjectArea.qml)
+            // area shows a mode's own view too: (66.6) the agent - each area of it its own task (AgentArea.qml, made by
+            // the area); (66.7) the project - each its own (ProjectArea.qml); (66.8) the Studio - each its own form and
+            // canvas (StudioArea.qml)
             PaneArea {
                 id: paneArea
                 y: titleBar.height
                 width: parent.width
                 height: parent.height - titleBar.height
+                // a Studio alone in the window has its form in the navigator's empty room (Д4.1), in this one's points
+                navigatorRoom: Qt.rect(sidebar.x - main.x, sidebar.y + sidebar.roomTop - paneArea.y, sidebar.width,
+                                       sidebar.roomBottom - sidebar.roomTop)
                 onModelMenuRequested: (anchor) => modelMenu.openAt(anchor)
                 onEffortMenuRequested: (anchor) => effortMenu.openAt(anchor)
                 onProjectMenuRequested: (anchor) => chatProjectMenu.openAt(anchor)
@@ -188,29 +192,15 @@ Window {
                 onCardEditRequested: (text, draft) => cardSheet.openWith(text, draft)
                 onExportRequested: (anchor) => { Projects.loadExport(); exportMenu.openAt(anchor) }
             }
-            // where a mode's view waits while no area shows it: unseen, with what it had - as large as the work area,
-            // so that what it lays out and a popup of it opened meanwhile stand where they would (a popup's place by
-            // a view of no size was off the window)
+            // where a tab's CodeEditor waits while no area shows it: unseen, with what it had - as large as the work
+            // area, so that what it lays out and a popup of it opened meanwhile stand where they would (a popup's
+            // place by a view of no size was off the window)
             Item {
                 id: parked
                 visible: false
                 y: titleBar.height
                 width: parent.width
                 height: parent.height - titleBar.height
-            }
-            StudioView {  // 48.7а: pictures and videos
-                id: studioView
-                parent: paneArea.hostOf("studio") || parked
-                // alone in the work area its form stands in the navigator's empty room (Д4.1), in the Studio's own
-                // points; (66.5) beside another area - in a column of its own at the area's left
-                readonly property bool alone: App.paneCount === 1
-                readonly property int column: 280  // the Studio's narrowest navigator (controller.MODE_SIDEBAR)
-                x: alone ? 0 : column
-                width: parent.width - x
-                height: parent.height
-                side: alone ? Qt.rect(sidebar.x - main.x, sidebar.y + sidebar.roomTop - paneArea.y, sidebar.width,
-                                      sidebar.roomBottom - sidebar.roomTop)
-                            : Qt.rect(-column, 0, column, height)
             }
             // (66.7) a CodeEditor per tab (14.4) - the window's, one each: its document and undo history stay with it.
             // It stands in the project's view of the area whose place shows its tab (one at a time), else waits unseen

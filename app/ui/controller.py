@@ -72,7 +72,7 @@ from .terminals import Terminals
 from .theme import MOTIONS, Theme, glass_share
 from .transfer_view import TransferView
 from .translator import LANGUAGE_KEY
-from .visual_view import VisualView
+from .visual_view import VisualJobs, VisualView
 
 log = logging.getLogger("app.ui")
 
@@ -185,6 +185,7 @@ class Controller(QObject):
     uiOpened = Signal()  # the view asked for a sheet (openUi): from a chat's own window the main one comes with it
     areasChanged = Signal()  # (66.5) what the main window's areas show: an agent, a Studio, a project among them
     projectsMoved = Signal()  # (66.7) the place whose project the window serves (`projects`) is another
+    studioMoved = Signal()  # (66.8) the place whose Studio the window serves (`visual_view`) is another
 
     def __init__(self, paths: DataPaths, settings: QSettings, theme: Theme, parent: QObject | None = None):
         super().__init__(parent)
@@ -258,6 +259,7 @@ class Controller(QObject):
         self.main.questionChanged.connect(self.questionChanged)  # the main window's questions: App.question
         self.pane_list = self.main.model
         self._restored = False  # (66.3) the places of the last run are back: from then on they are kept
+        self._studio: VisualView | None = None  # (66.8) the place's Studio the window serves, as last told
         self._places_timer = self._timer(PLACES_SAVE_MS, self.save_places, single=True)
         self.pane = self.add_pane()
         self.pane._kind = start_mode
@@ -266,6 +268,7 @@ class Controller(QObject):
             signal.connect(self.projectChatChanged)
         for signal in (self.paneChanged, self.areasChanged, self.modeChanged):  # the window serves another place
             signal.connect(self._front_moved)
+            signal.connect(self._studio_moved)  # (66.8) its Studio too
         # chats whose broken-off answer is written on now (Э2): its row as it was - the run's text starts with it
         self._going_on: dict[str, dict[str, Any]] = {}
         self.links = LinkFiles(self)  # the files fetched by their links: the composer's, the Studio's, a film's
@@ -308,7 +311,11 @@ class Controller(QObject):
         self.editor.closeCancelled.connect(lambda: self.set_quitting(False))  # the person kept the window
         self.readers = Readers(self)  # the viewer's text and its colours (24.1)
         self.history_view = HistoryView(self)  # «История файла»: a project file's versions (stage 26)
-        self.visual_view = VisualView(self)  # «Нарисовать»: pictures (29.5, D55)
+        # «Нарисовать»: pictures (29.5, D55) - (66.8) the models and the jobs every Studio shares; each place its own
+        # form and canvas (`_studio_parts`), and the window serves one of them (`visual_view`)
+        self.visual_jobs = VisualJobs(self)
+        for pane in self.panes:  # the first place was made before it
+            self._studio_parts(pane)
         self.film_view = FilmView(self)  # «Режиссёр» in the Studio: a film of scenes (50.9)
         self.audio_view = AudioView(self)  # «Аудио» in the Studio: pieces of sound of their own (portion 5)
         self.enhance_view = EnhanceView(self)  # «Улучшить ролик»: a video of the Studio's or a film's (54.6)
@@ -363,6 +370,8 @@ class Controller(QObject):
             pane.modelChanged.connect(self.proving_view.changed)
         if hasattr(self, "schedules_view"):  # (66.6) its agent: the first's is made once the tasks' views are
             self._agent_parts(pane)
+        if hasattr(self, "visual_jobs"):  # (66.8) its Studio: the first's is made once the Studio's jobs are
+            self._studio_parts(pane)
         self.panes.append(pane)
         group.places.insert(len(group.places) if at is None else max(0, min(at, len(group.places))), pane)
         if group.active is None:
@@ -380,6 +389,27 @@ class Controller(QObject):
         pane.schedule_form = ScheduleForm(self, pane)
         pane.autonomy_view.selectionChanged.connect(self.approvals._refresh)  # its approvals card follows the task
         pane.autonomy_view.selectionChanged.connect(self.places_changed)  # its task comes back after a restart
+
+    def _studio_parts(self, pane: ChatPane) -> None:
+        """(66.8) A place's Studio: its form and its canvas - «Режиссёр» or by hand, its description, its job."""
+        pane.visual_view = VisualView(self, pane)
+
+    @property
+    def visual_view(self) -> VisualView:
+        """The Studio the window serves (66.8): the active area's - or, the active area showing no Studio, the first
+        area of the main window that shows it; with none, the active area's own, which it shows once «Студия» is
+        chosen. A chat's «Нарисовать» and its picture's «Нарисовать по ней» go to it, «Режиссёр» opens a job in it."""
+        shown = next((p for p in self.main.places if p._kind == "studio"), self.pane)
+        return (self.pane if self.pane._kind == "studio" else shown).visual_view
+
+    def _studio_moved(self) -> None:
+        """The window may serve another place's Studio now: the window's own `Visual` is that one (QuickApp)."""
+        if not hasattr(self, "visual_jobs"):
+            return
+        served = self.visual_view
+        if served is not self._studio:
+            self._studio = served
+            self.studioMoved.emit()
 
     @property
     def autonomy_view(self) -> AutonomyView:
@@ -518,7 +548,7 @@ class Controller(QObject):
         (group or self.main).arrange()
         self.panesChanged.emit()
         self.areasChanged.emit()
-        if hasattr(self, "visual_view"):  # (66.5) the Studio alone or beside another: the navigator's width
+        if hasattr(self, "visual_jobs"):  # (66.5) the Studio alone or beside another: the navigator's width
             self.sidebarWidthChanged.emit()
         if hasattr(self, "approvals"):  # each place's card: a place came with its chat
             self.approvals._refresh()
@@ -612,9 +642,12 @@ class Controller(QObject):
     def split_in(self, group: PaneGroup) -> None:
         """Ctrl+\\: a new chat right of the window's active place - a new session of a project where one is open: in
         the main window's «Проекты», of its project; in a chat's own window, of the session's project. (66.6) In the
-        Agent mode - a new task's form beside."""
+        Agent mode - a new task's form beside; (66.8) in the Studio - another Studio beside."""
         if group.main and self._mode == "agent":  # (66.6) another task beside: a new task's form
             self._agent_beside()
+            return
+        if group.main and self._mode == "studio":  # (66.8) another Studio beside: its own form and canvas
+            self._studio_beside()
             return
         if group.main and self._mode == "projects" and not self.showProjectChat:  # (66.7) the project beside its file
             self.openProjectBeside(self.pane.project.currentId)
@@ -713,18 +746,17 @@ class Controller(QObject):
     def openModeBeside(self, mode: str) -> None:
         """Alt+click on a mode's tab: what it shows, in an area beside the active one - shown in an area already, that
         one is the active one. «Чаты» - a new chat beside; «Проекты» - the project's overview; (66.6) «Агент» - a new
-        task's form beside, another task side by side."""
+        task's form beside, another task side by side; (66.8) «Студия» - another Studio beside."""
         if mode not in MODES:
             return
         if mode == "agent":
             self._agent_beside()
             return
+        if mode == "studio":
+            self._studio_beside()
+            return
         if mode == "projects":  # (66.7) another area of «Проекты»: the project the window serves, another file of it
             self.openProjectBeside(self.projects.currentId)
-            return
-        other = next((p for p in self.main.places if p._kind == mode), None)
-        if other is not None and mode != "chats":
-            self.set_pane(other)
             return
         if len(self.main.places) >= MAX_PANES:
             self.flash(tr(NO_MORE_PANES))
@@ -734,8 +766,19 @@ class Controller(QObject):
         pane.kindChanged.emit()
         self.set_pane(pane)
         self.areasChanged.emit()
-        if mode == "studio":
-            self.load_studio()
+
+    def _studio_beside(self) -> None:
+        """(66.8) A new area of the Studio right of the active one: its own form, by hand, and an empty canvas - two
+        pictures or videos side by side; the queue, the models and «Последние» are every Studio's."""
+        if len(self.main.places) >= MAX_PANES:
+            self.flash(tr(NO_MORE_PANES))
+            return
+        pane = self.add_pane(self.main.places.index(self.pane) + 1)
+        pane._kind = "studio"
+        pane.kindChanged.emit()
+        self.set_pane(pane)
+        self.areasChanged.emit()
+        self.load_studio()
 
     # ---------- (66.3) a chat's own window ----------
 
@@ -856,7 +899,8 @@ class Controller(QObject):
         """(66.5) The main window's areas come back with what they showed - one of each mode beside the chats; one
         that showed the project, the agent or the Studio keeps its chat if it is still there. A state of before 66.5
         says no modes: the first area keeps the one the window started in. (66.6) The agent's areas - as many as there
-        were, each with its task."""
+        were, each with its task; (66.7) the project's, each with its project; (66.8) the Studio's, each with a form
+        of its own, by hand."""
         chats, kinds = state.get("chats") or [], state.get("kinds")
 
         def said(name: str, at: int) -> str:
@@ -868,9 +912,8 @@ class Controller(QObject):
             if not isinstance(cid, str):
                 continue
             kind = kinds[at] if isinstance(kinds, list) and at < len(kinds) and kinds[at] in MODES else None
-            if group.main and kind not in (None, "chats"):
-                if kind == "studio" and any(k == kind for _c, k, _t in entries):  # (66.6, 66.7) the agent's and the
-                    continue  # project's - each its task or its project
+            if group.main and kind not in (None, "chats"):  # (66.6-66.8) the agent's, the project's, the Studio's -
+                # as many as there were, each with its task or its project
                 what = said("tasks", at) if kind == "agent" else said("projects", at) if kind == "projects" else ""
                 entries.append((cid if cid in known else "", kind, what))
             elif not cid or cid in known:
@@ -1366,7 +1409,7 @@ class Controller(QObject):
         that came back, a model installed from the empty Studio are no such change. Another screen shown: nothing -
         the Studio reads them itself when it is opened (up to 30 pictures come with them)."""
         if self.shown("studio") and self.client is not None:
-            self.visual_view.load()
+            self.visual_jobs.load()
             self.audio_view.load()
             self.film_view.load()
 
@@ -2251,7 +2294,7 @@ class Controller(QObject):
         elif kind.startswith("install."):
             self.install_view.on_event(kind, payload)
         elif kind.startswith("visual."):
-            self.visual_view.on_event(kind, payload)
+            self.visual_jobs.on_event(kind, payload)
         elif kind.startswith(("film.", "sound.")):  # the added sound is the film's (53.6)
             self.film_view.on_event(kind, payload)
             if kind.startswith("sound."):  # the parts are the Studio's «Аудио»'s too (portion 5)

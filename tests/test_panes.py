@@ -9,7 +9,10 @@ Stage 66.3: a chat in a window of its own - Ctrl+click, its menu, Ctrl+Shift+N; 
 windows and their chats back after a restart.
 
 Stage 66.5: different modes side by side. Stage 66.6: two agent's tasks side by side - each area its own task, form
-and card."""
+and card. Stage 66.8: two Studios side by side - each its own form and canvas; «Режиссёр», «Аудио» and a job on a
+canvas shown in one area at a time."""
+
+import base64
 
 import pytest
 from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QPoint, QPointF, QRectF, QSettings, Qt
@@ -34,6 +37,7 @@ from tests.test_ui import (  # noqa: F401 - the app and qapp fixtures
     send,
     wait_until,
 )
+from tests.test_visual import PICTURE
 
 
 def answer(cid: str, message_id: int, text: str) -> dict:
@@ -624,7 +628,9 @@ def test_the_modes_stand_side_by_side_and_the_windows_mode_is_the_active_areas(a
     assert app.mode == "chats"
     app.setMode("studio")  # its tab: the area that shows it, no other
     assert app.pane is studio and len(app.main.places) == 2
-    app.openModeBeside("studio")  # shown already: that area
+    app.openModeBeside("studio")  # (66.8) another Studio beside - each its own form and canvas
+    assert len(app.main.places) == 3 and app.pane.kind == "studio" and app.pane is not studio
+    app.close_pane(app.pane)
     assert len(app.main.places) == 2 and app.pane is studio
     app.openModeBeside("projects")
     project = app.pane
@@ -673,7 +679,8 @@ def items_named(root, name):
 def test_the_studio_and_the_agent_stand_beside_a_chat_in_the_window(quick):
     """Alt+click on «Студия», then on «Агент»: each in an area of its own beside the chat - under its own head,
     framed while active; the Studio's form in a column of its area (the navigator serves the active area). A plain
-    click on «Чаты» goes back to the chat's area; «×» closes an area and its view waits unseen."""
+    click on «Чаты» goes back to the chat's area; «×» closes an area and its view goes with it (66.8: the Studio's is
+    the place's own)."""
     control, window = quick.controller, quick.window
     root = window.contentItem()
     window.resize(1920, 1000)
@@ -684,10 +691,12 @@ def test_the_studio_and_the_agent_stand_beside_a_chat_in_the_window(quick):
                      middle(item_named(sidebar, "tab-studio")))  # fmt: skip
     wait_until(lambda: len(control.main.places) == 2 and control.mode == "studio")
     settle(quick)
-    studio_view = item_named(root, "studioView")
+    studio = control.main.places[1]
+    studio_place = quick.areas.view_of(studio, "studio")
+    studio_view = item_named(studio_place, "studioView")
     slots = items_named(root, "paneSlot")
     hosts = [item_named(s, "paneHost") for s in sorted(slots, key=lambda s: s.x())]
-    assert studio_view.parentItem() is hosts[1] and studio_view.isVisible()
+    assert studio_place.parentItem() is hosts[1] and studio_view.isVisible()
     chat_box, studio_box = box(shown_areas(quick)[0]), box(hosts[1].parentItem())
     assert chat_box.right() <= studio_box.left() + 1 and shown_areas(quick)[0].isVisible()
     form = studio_view.property("side")
@@ -712,7 +721,7 @@ def test_the_studio_and_the_agent_stand_beside_a_chat_in_the_window(quick):
     click(window, item_named(studio_slot, "hostClose"))
     wait_until(lambda: len(control.main.places) == 2)
     settle(quick)
-    assert not studio_view.isVisible() and not control.shown("studio")
+    assert quick.areas.view_of(studio, "studio") is None and not control.shown("studio")
     assert quick.warnings == []
 
 
@@ -1113,3 +1122,192 @@ def test_the_projects_areas_come_back_with_their_projects_after_a_restart(app, t
         assert [p.kind for p in control.main.places] == ["projects", "projects"]
     finally:
         control.shutdown()
+
+
+# ---------- 66.8: two Studios side by side ----------
+
+WAN = {"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832, "steps": 4, "cfg": 1.0}
+
+
+def two_studios(app):  # noqa: F811
+    """The Studio in the main window's area, and another Studio beside it - its models known, a video model too."""
+    app.client.visual_videos = [WAN]
+    app.setMode("studio")
+    wait_until(lambda: not app.bg.busy and app.visual_jobs._loaded and app.visual_view.hasVideo)
+    app.openModeBeside("studio")  # Alt+click on «Студия»
+    wait_until(lambda: not app.bg.busy)
+    return list(app.main.places)
+
+
+def job_changed(app, job, **fields):  # noqa: F811
+    send(app, "visual.changed", {"job": {**job, **fields}})
+
+
+def test_two_studios_each_their_own_form_and_canvas_the_queue_and_the_latest_everyones(app):  # noqa: F811
+    """Alt+click on «Студия»: another Studio beside - its own description, its own kind (a picture here, a video
+    there), its own job on its canvas, its preview its job's alone; the queue and «Последние» are both Studios' - each
+    strip shows the jobs besides its own canvas's, each marks its own as chosen. A job on one canvas is not shown on
+    the other: chosen there, the area that shows it is the active one."""
+    client = app.client
+    first, second = two_studios(app)
+    assert app.pane is second and (first.kind, second.kind) == ("studio", "studio")
+    one, two = first.visual_view, second.visual_view
+    assert one is not two and app.visual_view is two  # the window serves the active area's Studio
+    one.setPrompt("рыжая лиса в снегу")
+    two.setPrompt("кот на крыше")
+    two.setMode("video")
+    assert (one.prompt, one.mode, two.prompt, two.mode) == ("рыжая лиса в снегу", "picture", "кот на крыше", "video")
+    one.draw()
+    wait_until(lambda: not app.bg.busy and one.shown_job().get("id") == "v1")
+    two.draw()
+    wait_until(lambda: not app.bg.busy and two.shown_job().get("id") == "v2")
+    assert [c[0] for c in client.visual_calls] == ["draw", "video"] and one.busy and two.busy
+    assert one.shown_job()["prompt"] == "рыжая лиса в снегу" and two.shown_job()["prompt"] == "кот на крыше"
+    assert [q["id"] for q in app.visual_jobs.queue] == ["v2", "v1"]  # the hub's one queue
+    assert [r["key"] for r in one.queue_rows.rows] == ["v2"] and [r["key"] for r in two.queue_rows.rows] == ["v1"]
+
+    drawn = {**client.visual_jobs_list[1], "status": "running"}
+    job_changed(app, drawn)
+    send(app, "visual.progress", {"id": "v1", "step": 2, "steps": 4, "preview": base64.b64encode(PICTURE).decode()})
+    assert one.statusText == "рисую: шаг 2 из 4" and one.pictureSource.startswith("image://pictures/preview/v1/")
+    assert two.pictureSource == "" and two.percent == 0.0  # the other canvas's job: no step, no preview of v1's
+    job_changed(app, drawn, status="done", seconds=4.5, file="2026-12/v1.png")
+    wait_until(lambda: not app.bg.busy and one.done)
+    assert [r["id"] for r in one.recent] == [r["id"] for r in two.recent] == ["v1"]
+    assert one.recent[0]["chosen"] and not two.recent[0]["chosen"]
+    assert "v1" not in app.visual_jobs.provider.previews  # its preview goes with its drawing
+
+    job_changed(app, client.visual_jobs_list[0], status="cancelled")  # the video stopped: the second canvas is free
+    assert not two.busy
+    two.pick("v1")  # on the first canvas: that area is the active one, this canvas keeps its own
+    assert app.pane is first and two.shown_job()["id"] == "v2" and one.shown_job()["id"] == "v1"
+
+
+def test_the_director_the_sound_and_a_job_are_shown_in_one_area_at_a_time(app):  # noqa: F811
+    """«Режиссёр» is one: chosen in the second Studio while the first shows it, the first is the active one; shown in
+    a place whose area shows something else now, it goes to the one that asks. So does «Аудио», and a job on a
+    canvas."""
+    first, second = two_studios(app)
+    one, two = first.visual_view, second.visual_view
+    one.setKind("director")
+    assert (one.kind, two.kind) == ("director", "manual")
+    app.set_pane(second)
+    app.film_view.setKind("director")  # «Вручную | Режиссёр» of the window's Studio - the second's
+    assert app.pane is first and (one.kind, two.kind) == ("director", "manual")
+    assert app.film_view.kind == "director"  # the window serves the first's now
+
+    one.setKind("manual")
+    one.setMode("audio")
+    two.setMode("audio")
+    assert app.pane is first and (one.mode, two.mode) == ("audio", "picture")
+    app.setMode("chats")  # the first area shows a chat: its sound waits there unseen
+    assert first.shows == "chat" and app.pane is first
+    two.setMode("audio")
+    assert (one.mode, two.mode) == ("picture", "audio")  # let go there, taken here
+    two.setKind("director")
+    one.setKind("director")  # the second area shows it: that one is the active one
+    assert app.pane is second and (one.kind, two.kind) == ("manual", "director")
+    two.setKind("manual")
+
+    two.setMode("picture")
+    two.setPrompt("лиса")
+    two.draw()
+    wait_until(lambda: not app.bg.busy and two.shown_job().get("id"))
+    job = two.shown_job()
+    job_changed(app, job, status="done", seconds=3.0, file="2026-12/x.png")
+    wait_until(lambda: not app.bg.busy and two.done)
+    one.setKind("manual")
+    one.pick(job["id"])  # the second area shows it: that one is the active one
+    assert app.pane is second and one.shown_job() == {}
+    app.setMode("agent")  # the second area shows the agent now: the job waits on its canvas unseen
+    assert second.shows == "agent"
+    one.pick(job["id"])
+    assert one.shown_job()["id"] == job["id"] and two.shown_job() == {}  # let go there, shown here
+
+
+def test_a_chats_draw_goes_to_the_studio_the_window_serves(app):  # noqa: F811
+    """A chat beside two Studios: «Нарисовать» with what was typed - the first Studio of the window is the active
+    area then, and its description is what was typed; the other keeps its own."""
+    opened(app)
+    chat = app.pane
+    app.openModeBeside("studio")
+    app.openModeBeside("studio")
+    first, second = app.main.places[1:]
+    second.visual_view.setPrompt("своё")
+    app.set_pane(chat)
+    app.visual_view.open("рыжая лиса в снегу")  # the composer's chip: what was typed, to the window's Studio
+    app.openUi("draw")
+    app.setMode("studio")  # what the window does with «draw» (Main.qml)
+    assert app.pane is first and first.visual_view.prompt == "рыжая лиса в снегу"
+    assert second.visual_view.prompt == "своё" and chat.shows == "chat"
+
+
+def test_two_studios_come_back_after_a_restart(app, tmp_path):  # noqa: F811
+    """The chat and two Studios side by side: after a restart there are two Studios again, beside the chat."""
+    opened(app)
+    app.openModeBeside("studio")
+    app.openModeBeside("studio")
+    app.set_pane(app.main.places[0])
+    app.save_places()
+    app.settings.sync()
+    control = Controller(data_paths().ensure(), QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat),
+                         Theme("dark"))  # fmt: skip
+    control.attach(FakeClient(), start_events=False)
+    try:
+        wait_until(lambda: not control.bg.busy and control._restored)
+        assert [p.kind for p in control.main.places] == ["chats", "studio", "studio"]  # the old code: one Studio
+        assert control.pane is control.main.places[0] and control.mode == "chats"
+    finally:
+        control.shutdown()
+
+
+def test_two_studios_stand_side_by_side_in_the_window(quick):
+    """In the window: «Студия», then Alt+click on it - two Studios side by side, each its own view, its form in a
+    column of its own, its own description; «Режиссёр» clicked in the second while the first shows it - the first is
+    the active one, the second stays by hand; the window's own `Visual` is the active Studio's; «×» takes an area and
+    its view away."""
+    control, window = quick.controller, quick.window
+    root = window.contentItem()
+    window.resize(1920, 1000)
+    control.client.visual_videos = [WAN]
+    settle(quick)
+    sidebar = item_named(root, "sidebar")
+    click(window, item_named(sidebar, "tab-studio"))
+    wait_until(lambda: control.mode == "studio" and control.visual_view.hasVideo)
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier,
+                     middle(item_named(sidebar, "tab-studio")))  # fmt: skip
+    wait_until(lambda: len(control.main.places) == 2)
+    settle(quick)
+    first, second = control.main.places
+    views = [quick.areas.view_of(p, "studio") for p in (first, second)]
+    assert all(v is not None and v.isVisible() for v in views) and views[0] is not views[1]
+    studios = [item_named(v, "studioView") for v in views]
+    assert box(views[0]).right() <= box(views[1]).left() + 1  # side by side
+    for view, studio in zip(views, studios, strict=True):  # the form in a column of its own area
+        form = item_named(studio, "studioForm")
+        assert form.isVisible() and box(view).left() <= box(form).left() and box(form).right() <= box(view).right()
+    heads = [item_named(s, "hostTitle").property("text") for s in items_named(root, "paneSlot")]
+    assert heads == ["Студия", "Студия"]
+    first.visual_view.setPrompt("рыжая лиса в снегу")
+    settle(quick)
+    prompts = [item_named(s, "visualPrompt") for s in studios]
+    assert [p.property("text") for p in prompts] == ["рыжая лиса в снегу", ""]
+    assert quick.engine.rootContext().contextProperty("Visual") is second.visual_view
+
+    click(window, item_saying(item_named(studios[0], "studioKind"), "Режиссёр"))
+    wait_until(lambda: control.pane is first and first.visual_view.kind == "director")
+    settle(quick)
+    directors = [item_named(s, "directorView") for s in studios]
+    assert directors[0].isVisible() and not directors[1].isVisible()
+    assert quick.engine.rootContext().contextProperty("Visual") is first.visual_view
+    click(window, item_saying(item_named(studios[1], "studioKind"), "Режиссёр"))
+    wait_until(lambda: control.pane is first)
+    settle(quick)
+    assert second.visual_view.kind == "manual" and not directors[1].isVisible() and directors[0].isVisible()
+
+    slot = next(s for s in items_named(root, "paneSlot") if s.property("pane") is second)
+    click(window, item_named(slot, "hostClose"))
+    wait_until(lambda: len(control.main.places) == 1)
+    settle(quick)
+    assert quick.areas.view_of(second, "studio") is None and views[0].isVisible()
+    assert quick.warnings == []

@@ -14,6 +14,9 @@ is made the same way, in the same names, once the place first shows the Agent mo
 side, each with its own task. It is kept while the place is open, as the chat's area is - what was typed stays.
 (66.7) So is its project's view (ProjectArea.qml), where `Projects` is its open project and `Editor` its own view of
 the window's editor (`EditorPlace`); the tabs' CodeEditors are the window's, one each, put where their tab is shown.
+(66.8) And its Studio (StudioArea.qml), where `Visual` is its own form and canvas: two Studios side by side. The main
+window's first area has its Studio made at once, as the window's one Studio was before - the first «Студия» shows at
+once; the others' are made when they first show it.
 """
 
 from __future__ import annotations
@@ -63,7 +66,7 @@ class Areas(QObject):
         self._made: dict[ChatPane, QQuickItem] = {}
         # (66.6, 66.7) each place's agent view and project view, once it showed them: by mode
         self._kinds: dict[str, QQmlComponent] = {}
-        self._views: dict[str, dict[ChatPane, QQuickItem]] = {"agent": {}, "projects": {}}
+        self._views: dict[str, dict[ChatPane, QQuickItem]] = {"agent": {}, "projects": {}, "studio": {}}
         # the layouts (PaneArea.qml), a window's each (66.3): the areas' QObject parents - their wrappers kept
         self._holders: list[QQuickItem] = []
         app.panesChanged.connect(self._closed)
@@ -77,7 +80,7 @@ class Areas(QObject):
 
     def view_component(self, kind: str) -> QQmlComponent:
         if kind not in self._kinds:
-            name = {"agent": "AgentArea.qml", "projects": "ProjectArea.qml"}[kind]
+            name = {"agent": "AgentArea.qml", "projects": "ProjectArea.qml", "studio": "StudioArea.qml"}[kind]
             made = QQmlComponent(self.engine, QUrl.fromLocalFile(str(self.source.with_name(name))), self)
             if made.isError():
                 raise RuntimeError("; ".join(e.toString() for e in made.errors()))
@@ -91,7 +94,8 @@ class Areas(QObject):
 
     @Slot(QQuickItem, QQuickItem, QObject, str, result=QQuickItem)
     def makeView(self, slot: QQuickItem, host: QQuickItem, pane: QObject, kind: str) -> QQuickItem | None:
-        """(66.6) The agent's view of `pane` - (66.7) or its project's - in its slot's `host`: made now, or moved."""
+        """(66.6) The agent's view of `pane` - (66.7) or its project's, (66.8) its Studio - in its slot's `host`: made
+        now, or moved."""
         if kind not in self._views:
             return None
         return self._put(self._views[kind], self.view_component(kind), slot, host, pane, kind)
@@ -108,6 +112,8 @@ class Areas(QObject):
         names = place_names(pane)
         if kind == "projects":  # its open project, its own view of the window's editor
             names.update(Projects=pane.project, Editor=pane.project.edits)
+        if kind == "studio":  # its own form and canvas
+            names.update(Visual=pane.visual_view)
         for name, value in names.items():
             context.setContextProperty(name, value)
         made = component.beginCreate(context)
