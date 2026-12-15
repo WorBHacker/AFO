@@ -47,7 +47,13 @@ for the whole of it instead of being swapped for another's at each request. The 
 from its start to its end - `turn`), that work waits before each of its requests («Стабилизация», portion 6, found at
 61.8: between its requests and theirs llama-swap swapped the two models to and fro) - not while the turn itself waits
 for the person or for that work (`aside`: an approval, a question, its delegated tasks), or it would wait for
-itself."""
+itself.
+
+The person's own local turns on different models take the card by turns, each a whole answer (66.4, `by_turns`): two
+chats side by side, two models, and llama-swap swapped them at each request of either - a model loaded again before
+every step. Before each of its local requests a turn of the person waits while another of theirs works with another
+local model - till that one ends or waits aside -, then holds its own model till its end or its own wait aside. The
+same model is no swap: both go on, llama-server queues them."""
 
 from __future__ import annotations
 
@@ -71,8 +77,9 @@ AGENT = "agent"  # an agent's run, an autonomous run, a goal's turn, a task on a
 COMPLETION = "completion"  # the editor's grey text
 OPENAI = "openai"  # an outside client through /v1/openai
 ASKER: ContextVar[str] = ContextVar("asker", default=AGENT)  # nobody named: a person's unattended work
-# the turn counted on the card in this context (`GpuCard.turn`) - whose, on which card; None - none, or a cloud one
-HELD: ContextVar[tuple[GpuCard, str] | None] = ContextVar("held", default=None)
+# the turn counted on the card in this context (`GpuCard.turn`) - on which card, whose, the turn; None - none, or a
+# cloud one
+HELD: ContextVar[tuple[GpuCard, str, Turn] | None] = ContextVar("held", default=None)
 # a Mac (M3.1): no graphics card - the queue's words name the chip's graphics
 MAC = sys.platform == "darwin"
 
@@ -96,6 +103,11 @@ STOOD: ContextVar[Stood | None] = ContextVar("stood", default=None)  # the turn'
 # what work without the person waiting for their local turn says (portion 6)
 PERSON_WORDS = (N_("графика чипа отвечает в вашем чате — продолжу после его ответа") if MAC else
                 N_("видеокарта отвечает в вашем чате — продолжу после его ответа"))  # fmt: skip
+# (66.4) what a chat of the person's waits with: another of theirs answers on the card with another model - its whole
+# answer first; the same model answers another chat - llama-server answers one request at a time (-np 1)
+OTHER_CHAT_WORDS = (N_("графика чипа отвечает в чате «{title}» другой моделью — ответ начнётся после него") if MAC else
+                    N_("видеокарта отвечает в чате «{title}» другой моделью — ответ начнётся после него"))  # fmt: skip
+SHARED_WORDS = N_("модель отвечает и в чате «{title}» — ответ начнётся, когда она освободится")
 QUIET_S = 180.0  # background work waits for the card still this long (48.9б2): time to think of the next message
 BUSY_PCT = 15  # the card at this much load or more works for someone - a game, another program
 # each holder's and asker's rank: 1 the person now, 2 their work without them, 3 an install's trial, 4 tuning (48.9б1)
@@ -175,6 +187,9 @@ class GpuCard:
         self._silent = asyncio.Event()  # none of them: one who unloads every model goes on (`after_answers`)
         self._silent.set()
         self._hushed = 0  # (О4) how many times their count has come to none: `after_answers(once=True)` looks at it
+        # (66.4) the person's local turns working now -> their model; a turn waiting aside or at `by_turns` holds none
+        self._holding: dict[Turn, str] = {}
+        self._held_moved = asyncio.Event()  # set when a turn lets its model go: those waiting look again
 
     @contextlib.asynccontextmanager
     async def unattended(self, local: bool = True) -> AsyncIterator[None]:
@@ -208,14 +223,14 @@ class GpuCard:
             self._count(who, -1)
 
     @contextlib.contextmanager
-    def turn(self, who: str, local: bool) -> Iterator[Turn]:
+    def turn(self, who: str, local: bool, conversation: str = "") -> Iterator[Turn]:
         """A chat's turn - its answer with its tools - counted on the card as `who`'s from start to end when its model
         is local (48.9а); what it waits for in the middle - the person, its delegated tasks - it waits for in `aside`
         (portion 6). Its model changed midway - the planner's plan made, the spare taking over - the count follows
         (`Turn.relocal`, the agents' audit, A7). In a coroutine, not an async generator (HELD is reset in the context
         it was set in)."""
-        counted = Turn(self, who, local)
-        token = HELD.set((self, who) if local else None)
+        counted = Turn(self, who, local, conversation)
+        token = HELD.set((self, who, counted) if local else None)
         if local:
             self._count(who, 1)
         try:
@@ -223,7 +238,35 @@ class GpuCard:
         finally:
             if counted.local:
                 self._count(who, -1)
+            self.let_model_go(counted)
             HELD.reset(token)
+
+    def other_model(self, turn: Turn, model: str) -> Turn | None:
+        """(66.4) Another of the person's local turns working now with another model than `model`."""
+        return next((t for t, m in self._holding.items() if t is not turn and m != model), None)
+
+    async def by_turns(self, turn: Turn, model: str, cancel: asyncio.Event,
+                       told: Callable[[Turn], Awaitable[None]]) -> None:  # fmt: skip
+        """(66.4) Before each local request of the person's turn: while another of theirs works with another local
+        model, it waits for that turn's end - or its wait aside - whole (`told` once for each turn it waits for); then
+        it holds its own model, till its end or its own wait aside. The user's «Стоп» ends the wait."""
+        said: Turn | None = None
+        while not cancel.is_set():
+            moved = self._held_moved  # taken before the look: a change while `told` is said is not missed
+            other = self.other_model(turn, model)
+            if other is None:
+                self._holding[turn] = model
+                return
+            if other is not said:
+                said = other
+                await told(other)
+            await _either(cancel, moved)
+
+    def let_model_go(self, turn: Turn) -> None:
+        """(66.4) The turn ends, or waits aside: those waiting for its model look again."""
+        if self._holding.pop(turn, None) is not None:
+            self._held_moved.set()
+            self._held_moved = asyncio.Event()
 
     @contextlib.contextmanager
     def answering(self) -> Iterator[None]:
@@ -412,10 +455,11 @@ class GpuCard:
 
 
 class Turn:
-    """A turn counted on the card (`GpuCard.turn`): whether its model is local now."""
+    """A turn counted on the card (`GpuCard.turn`): whether its model is local now; its chat (66.4: what one waiting for
+    it is told)."""
 
-    def __init__(self, card: GpuCard, who: str, local: bool) -> None:
-        self._card, self._who, self.local = card, who, local
+    def __init__(self, card: GpuCard, who: str, local: bool, conversation: str = "") -> None:
+        self._card, self._who, self.local, self.conversation = card, who, local, conversation
 
     def relocal(self, local: bool) -> None:
         """Its model is local now, or not: counted on the card from here on, or let go (A7). Called in the turn's
@@ -424,7 +468,9 @@ class Turn:
             return
         self.local = local
         self._card._count(self._who, 1 if local else -1)
-        HELD.set((self._card, self._who) if local else None)
+        HELD.set((self._card, self._who, self) if local else None)
+        if not local:  # (66.4) a cloud model now: the card's model is not its
+            self._card.let_model_go(self)
 
 
 @contextlib.contextmanager
@@ -447,9 +493,10 @@ def _aside_on_the_card() -> Iterator[None]:
     if held is None:
         yield
         return
-    card, who = held
+    card, who, turn = held
     HELD.set(None)  # one inside it lets nothing go again; what it starts holds nothing of this turn's
     card._count(who, 1, card._aside)
+    card.let_model_go(turn)  # (66.4) another chat's model may go meanwhile: its next request waits for it again
     try:
         yield
     finally:

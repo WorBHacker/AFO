@@ -1579,6 +1579,94 @@ def test_work_without_the_person_waits_between_its_requests_while_their_local_ch
     wait(lambda: idle(hub, conv))
 
 
+# --- (66.4) the person's own chats on different local models: by turns, each a whole answer ---
+
+
+class Logged(Gated):
+    """Gated, and each of its calls written in `log` as it begins: whose model asked when."""
+
+    def __init__(self, name, script, log):
+        super().__init__(name, script)
+        self.log = log
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        self.log.append(self.name)
+        async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+            yield event
+
+
+def loading_of(ws, conv):
+    """The words the chat waits with - "" if its answer ended first."""
+    for _ in range(300):
+        event = ws.receive_json()
+        if event["type"] in ("chat.loading", "chat.done") and event["payload"]["conversation_id"] == conv:
+            return event["payload"].get("text", "")
+    return ""
+
+
+def test_two_chats_on_different_local_models_answer_by_turns_each_whole(hub, repo):  # noqa: F811
+    """Two chats of the person side by side on two local models: llama-swap swapped them at each request of either.
+    Now the second waits - saying for which chat - until the first's whole answer is over, its tool step and the
+    request after it too; then it answers. A turn that waits for the person - an approval card - holds nothing back."""
+    log = []
+    first = Logged("one", [WRITE, "Записал."], log)
+    use(hub, Logged("two", ["Второй.", "Ещё раз второй."], log))
+    pid, conv = chat_with_project(hub, repo, first)
+    assert hub.patch(f"/v1/conversations/{conv}", json={"title": "Работа"}).status_code == 200
+    other = hub.post("/v1/conversations", json={}).json()["id"]
+    first.gate.clear()
+    with hub.websocket_connect("/v1/events", headers={**dict(hub.headers), **WS_HOST}) as ws:
+        ws.receive_json()
+        assert hub.post(f"/v1/conversations/{conv}/messages",
+                        json={"content": "создай файл", "model_id": "one/m"}).status_code == 202  # fmt: skip
+        wait(lambda: first.waiting.is_set())  # its turn holds its model on the card
+        assert hub.post(f"/v1/conversations/{other}/messages",
+                        json={"content": "привет", "model_id": "two/m"}).status_code == 202  # fmt: skip
+        assert loading_of(ws, other) == tr(gpu_card.OTHER_CHAT_WORDS, title="Работа")
+    time.sleep(1.0)
+    assert log == ["one"]  # the old code: «two» asked at once, beside it
+    first.gate.set()
+    wait(lambda: idle(hub, conv) and idle(hub, other))
+    assert log == ["one", "one", "two"]  # the first's tool step and its request after it, then the second
+
+    another = [("write_file", {"project": "proj", "path": "other.txt", "content": "ok\n"})]  # done.txt is written
+    use(hub, Logged("ask", [another, "Записал."], log))  # a turn that waits for the person holds nothing back
+    waits = hub.post("/v1/conversations", json={}).json()["id"]
+    assert hub.put(f"/v1/conversations/{waits}/projects", json={"project_ids": [pid]}).status_code == 200
+    assert hub.put(f"/v1/conversations/{waits}/context", json={"mode": "ask"}).status_code == 200
+    assert hub.post(f"/v1/conversations/{waits}/messages",
+                    json={"content": "создай файл", "model_id": "ask/m"}).status_code == 202  # fmt: skip
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]
+    assert hub.post(f"/v1/conversations/{other}/messages",
+                    json={"content": "ещё", "model_id": "two/m"}).status_code == 202  # fmt: skip
+    wait(lambda: idle(hub, other))  # it went while the card waited for the person
+    assert log[-2:] == ["ask", "two"]
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False})
+    wait(lambda: idle(hub, waits))
+
+
+def test_a_chat_waiting_for_its_model_that_answers_another_says_which(hub):  # noqa: F811
+    """The same local model in two chats: no swap, both go on - llama-server with one place answers one request at a
+    time, and the second chat seemed to think long. After SHARED_WAIT_S with no word from the model, it says which chat
+    the model answers."""
+    shared = Gated("same", ["Первому.", "Второму."])
+    shared.locality = "local"  # a provider of the machine, as llama-swap's
+    use(hub, shared)
+    one = hub.post("/v1/conversations", json={}).json()["id"]
+    two = hub.post("/v1/conversations", json={}).json()["id"]
+    assert hub.patch(f"/v1/conversations/{one}", json={"title": "Первый"}).status_code == 200
+    shared.gate.clear()
+    with hub.websocket_connect("/v1/events", headers={**dict(hub.headers), **WS_HOST}) as ws:
+        ws.receive_json()
+        hub.post(f"/v1/conversations/{one}/messages", json={"content": "привет", "model_id": "same/m"})
+        wait(lambda: shared.waiting.is_set())
+        hub.post(f"/v1/conversations/{two}/messages", json={"content": "привет", "model_id": "same/m"})
+        assert loading_of(ws, two) == tr(gpu_card.SHARED_WORDS, title="Первый")
+    shared.gate.set()
+    wait(lambda: idle(hub, one) and idle(hub, two))
+    assert len(shared.prompts) == 2
+
+
 # --- one turn of a goal at a time (ВО9) ---
 
 

@@ -125,7 +125,21 @@ from .gateway.base import (
     until_cancelled,
 )
 from .gateway.text_calls import from_text
-from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, STOOD, GpuCard, Stood, Turn, aside, named, rank
+from .gpu_card import (
+    AGENT,
+    ASKER,
+    CHAT,
+    OTHER_CHAT_WORDS,
+    PERSON_WORDS,
+    SHARED_WORDS,
+    STOOD,
+    GpuCard,
+    Stood,
+    Turn,
+    aside,
+    named,
+    rank,
+)
 from .projects import ProjectError, get_project, list_projects, resolve_inside
 from .secret_filter import clean
 from .symbols import SymbolIndex
@@ -176,6 +190,9 @@ STEP_LIMIT = "not run: the step limit for one answer was reached; answer now fro
 STOP_WAIT_S = 10.0  # the hub stops: how long its answers get to end as stopped ones
 CUT_WAIT_S = 2.0  # and how long one that did not gets once it is cut off
 MEMORY_WAIT_S = 3.0  # a loading model's memory read from its file's header (38.2): no longer than this
+# (66.4) a local request with no word from its model this long, while the same model answers another chat: the window
+# says so - llama-server with one place (-np 1) answers the other first
+SHARED_WAIT_S = 1.5
 # (П4) what the model has written of an answer is kept this often as it comes (its first piece at once): AFO stopped
 # all at once loses no more of it than this
 DRAFT_S = 2.0
@@ -280,6 +297,7 @@ class ChatService:
         self._at_limit: dict[str, str] = {}  # runs stopped at a limit of their own, not by the user: which (ВО13)
         self._watches: dict[str, asyncio.Task] = {}  # a run's watch (a goal's minutes, ВО13): it ends with the run
         self._stood: dict[str, Stood] = {}  # a run's time aside, as it goes on (`gated`)
+        self._asking: dict[str, str] = {}  # (66.4) the chats whose local request goes on now -> its model
         self._tasks: set[asyncio.Task] = set()  # the answers going on: the hub waits for them when it stops
         self._answers: dict[str, asyncio.Task] = {}  # conversation_id -> its answer's task: deleting waits for it
         self.end_wait_s = STOP_WAIT_S  # how long (`ended`)
@@ -724,7 +742,7 @@ class ChatService:
         STOOD.set(stood)
         self._stood[conversation_id] = stood
         try:
-            with named(asker), self.card.turn(asker, local) as on_card:
+            with named(asker), self.card.turn(asker, local, conversation_id) as on_card:
                 await self._steps(conversation_id, model, effort, cancel, client_id, limits or Limits(), outcome,
                                   resume, on_card, allowed)  # fmt: skip
             if outcome.status == "running":
@@ -926,6 +944,22 @@ class ChatService:
                                                          "memory": ""}, persist=False)  # fmt: skip
                 with waiting():
                     await self.card.after_person(cancel)
+                if cancel.is_set():
+                    await self._bus.publish("chat.done", run.done(conversation_id, message_id, completion,
+                                                                  cancelled=True))  # fmt: skip
+                    outcome.status = "cancelled"
+                    return
+            if not cloud and on_card is not None and rank(ASKER.get()) == 1:  # (66.4) another chat of the person's
+                # answers with another local model: its whole answer first - llama-swap swapped the two at each request
+
+                async def told(other: Turn) -> None:
+                    title = await self._db.acall(lambda conn: store.get_title(conn, other.conversation))
+                    await self._bus.publish("chat.loading", {
+                        "conversation_id": conversation_id, "memory": "",
+                        "text": tr(OTHER_CHAT_WORDS, title=title or tr("Новый чат"))}, persist=False)  # fmt: skip
+
+                with waiting():
+                    await self.card.by_turns(on_card, model["id"], cancel, told)
                 if cancel.is_set():
                     await self._bus.publish("chat.done", run.done(conversation_id, message_id, completion,
                                                                   cancelled=True))  # fmt: skip
@@ -2043,9 +2077,15 @@ class ChatService:
         ask = lambda: provider.stream_chat(model_ref, prompt, effort, cancel, **extra)  # noqa: E731
         stream = until_cancelled(asked_again(ask, cancel), cancel)
         memory: str | None = None  # other programs hold the memory the loading model needs (38.2): once a request
+        local = getattr(provider, "locality", "") == "local"
+        heard = asyncio.Event()  # (66.4) a word of the model's came: the window needs no other
+        shared = asyncio.ensure_future(self._tell_shared(conversation_id, model_id, heard)) if local else None
+        if local:
+            self._asking[conversation_id] = model_id
         async with contextlib.aclosing(stream):
             try:
                 async for event in stream:
+                    heard.set()
                     if event.kind == "loading":
                         clock_from = time.monotonic()
                         if memory is None:
@@ -2084,12 +2124,32 @@ class ChatService:
                 completion.stop_reason, completion.provider_error = BROKE_OFF, exc.detail
             finally:
                 self.writing.over(conversation_id)
+                if shared is not None:
+                    shared.cancel()
+                if local and self._asking.get(conversation_id) == model_id:
+                    del self._asking[conversation_id]
         completion.reasoning = "".join(reasoning)
         completion.text = "".join(content)
         completion.cancelled = cancel.is_set()
         if reasoning:
             completion.stats["think_s"] = round((answer_at or time.monotonic()) - clock_from, 1)
         return completion
+
+    async def _tell_shared(self, conversation_id: str, model_id: str, heard: asyncio.Event) -> None:
+        """(66.4) A local request has heard nothing of its model for SHARED_WAIT_S while the same model answers another
+        chat: the window says which - with one place (-np 1) llama-server answers that one first, and the chat seemed
+        to think long."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(heard.wait(), SHARED_WAIT_S)
+            return
+        other = next((cid for cid, m in self._asking.items() if m == model_id and cid != conversation_id), None)
+        if other is None or heard.is_set():
+            return
+        title = await self._db.acall(lambda conn: store.get_title(conn, other))
+        if not heard.is_set():
+            await self._bus.publish("chat.loading", {"conversation_id": conversation_id, "memory": "",
+                                                     "text": tr(SHARED_WORDS, title=title or tr("Новый чат"))},
+                                    persist=False)  # fmt: skip
 
     async def _keep_draft(self, conversation_id: str, draft: tuple[str, int | None], content: list[str],
                           reasoning: list[str]) -> None:  # fmt: skip
