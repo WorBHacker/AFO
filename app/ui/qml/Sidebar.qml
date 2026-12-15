@@ -35,13 +35,13 @@ Glass {
                                 : sidebar.chatDropped(key, centroid.scenePosition)
         onCentroidChanged: if (active) sidebar.chatDragged(key, title, centroid.scenePosition)
     }
-    // Alt held as the row is pressed: its click opens the chat beside (the row's own click decides - a handler that
-    // took the click for itself left the row unpressed)
-    component AltClick: TapHandler {
+    // Alt held as the row is pressed: its click opens the chat beside; Ctrl (66.3) - in a window of its own (the row's
+    // own click decides - a handler that took the click for itself left the row unpressed)
+    component HowClick: TapHandler {
         required property AbstractButton row
-        acceptedModifiers: Qt.AltModifier
-        onPressedChanged: if (pressed) row.beside = true
-        onCanceled: row.beside = false
+        required property string how
+        onPressedChanged: if (pressed) row.how = how
+        onCanceled: row.how = ""
     }
 
     // the brand row doubles as a handle to move the window
@@ -343,16 +343,22 @@ Glass {
                 iconName: "chat"
                 text: title
                 chosen: App.showProjectChat && key === Chat.currentId
-                property bool beside: false
-                onClicked: { if (beside) App.openBeside(key); else App.openProjectChat(key); beside = false }
-                onCanceled: beside = false
+                property string how: ""
+                onClicked: {
+                    if (how === "beside") App.openBeside(key)
+                    else if (how === "apart") App.openApart(key)
+                    else App.openProjectChat(key)
+                    how = ""
+                }
+                onCanceled: how = ""
                 TapHandler {
                     acceptedButtons: Qt.RightButton
                     onTapped: (point) => sidebar.chatMenuRequested(
                         sessionRow.key, sessionRow.mapToItem(null, point.position.x, point.position.y))
                 }
                 Carry { key: sessionRow.key; title: sessionRow.title }
-                AltClick { row: sessionRow }
+                HowClick { row: sessionRow; how: "beside"; acceptedModifiers: Qt.AltModifier }
+                HowClick { row: sessionRow; how: "apart"; acceptedModifiers: Qt.ControlModifier }
             }
         }
     }
@@ -567,9 +573,14 @@ Glass {
             width: chats.width
             height: 34
             hoverEnabled: true
-            property bool beside: false
-            onClicked: { if (beside) App.openBeside(key); else App.openChat(key); beside = false }
-            onCanceled: beside = false
+            property string how: ""
+            onClicked: {
+                if (how === "beside") App.openBeside(key)
+                else if (how === "apart") App.openApart(key)
+                else App.openChat(key)
+                how = ""
+            }
+            onCanceled: how = ""
             background: Rectangle {
                 radius: Theme.radius.md
                 color: chatRow.selected ? Theme.p.item_selected : (chatRow.hovered ? Theme.p.item_hover : "transparent")
@@ -611,7 +622,8 @@ Glass {
                     chatRow.key, chatRow.mapToItem(null, point.position.x, point.position.y))
             }
             Carry { key: chatRow.key; title: chatRow.title }
-            AltClick { row: chatRow }
+            HowClick { row: chatRow; how: "beside"; acceptedModifiers: Qt.AltModifier }
+            HowClick { row: chatRow; how: "apart"; acceptedModifiers: Qt.ControlModifier }
             ToolTip.visible: hovered && titleTooLong
             ToolTip.delay: 700
             ToolTip.text: title

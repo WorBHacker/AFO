@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from .composer import Mentions
     from .controller import Controller
     from .goal_view import GoalView
+    from .pane_group import PaneGroup
     from .sandbox_view import SandboxView
     from .tasks_view import TasksView
 
@@ -246,6 +247,7 @@ class ChatPane(QObject):
         self.goal_view: GoalView
         self.tasks_view: TasksView
         self.approval_card: PaneCard  # (66.2) its chat's requests: the card over its conversation
+        self.group: PaneGroup  # (66.3) the window it stands in: the main one's places, or a chat's own window's
         self.attachmentsChanged.connect(lambda: self.attached.sync(self.attachments))
         self.modelChanged.connect(self.attachmentsChanged)  # «sees pictures?» is the model's
         self.modelChanged.connect(self.chatProjectsChanged)  # a cloud model sees local-only projects by name
@@ -704,7 +706,7 @@ class ChatPane(QObject):
             self.app._ask(tr("Включить «Доверенный»?"),
                       tr("Модель сможет менять файлы и запускать команды в проекте без вопросов. Команды могут "
                          "затронуть и остальной компьютер."),
-                      tr("Включить"), lambda yes: self._set_chat_mode(mode) if yes else None)  # fmt: skip
+                      tr("Включить"), lambda yes: self._set_chat_mode(mode) if yes else None, where=self)  # fmt: skip
             return
         self._set_chat_mode(mode)
 
@@ -1313,7 +1315,7 @@ class ChatPane(QObject):
                             give_up(made)
 
                     self.app._ask(presenter.budget_ask_title(over), presenter.budget_question(over), tr("Отправить"),
-                              decide)  # fmt: skip
+                              decide, where=self)  # fmt: skip
                     return
                 self.app.show_error(presenter.budget_refusal(over))
             else:

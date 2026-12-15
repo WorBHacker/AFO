@@ -336,8 +336,9 @@ Window {
         menuWidth: 200
         objectName: "chatMenu"
         items: [{ id: "beside", name: qsTr("Открыть рядом"), icon: "split" },
+                { id: "apart", name: qsTr("Открыть в новом окне"), icon: "external" },
                 { id: "rename", name: qsTr("Переименовать"), icon: "edit" }, { id: "delete", name: qsTr("Удалить"), icon: "trash" }]
-        onChosen: (id) => id === "beside" ? App.openBeside(chatId)
+        onChosen: (id) => id === "beside" ? App.openBeside(chatId) : id === "apart" ? App.openApart(chatId)
                         : id === "rename" ? renameDialog.openFor(chatId) : App.askDeleteChat(chatId)
         function openFor(id, point) { chatId = id; at = point; open() }
     }
@@ -445,6 +446,9 @@ Window {
             else if (what === "programs") programsSheet.open()
             else if (what === "model-settings") modelsSheet.openFor("")
             else if (what === "model-roles") modelsSheet.openFor("*")  // the general row: the roles (Н4)
+            // (66.3) from a chat's own window: its chat's model, its settings - its window's fill
+            else if (what.startsWith("model:")) modelsSheet.openFor(what.slice(6))
+            else if (what.startsWith("model-context:")) modelsSheet.openAtContext(what.slice(14))
             else if (what === "install-models") installSheet.open()
             else if (what === "draw") App.setMode("studio")  // «Студия» (48.7а)
             else if (what === "setup") wizardSheet.open()
@@ -477,6 +481,7 @@ Window {
         enabled: App.paneCount > 1 && (App.mode === "chats" || App.showProjectChat)
         onActivated: App.closeActivePane()
     }
+    Shortcut { sequence: "Ctrl+Shift+N"; onActivated: App.newWindow() }  // (66.3) a new chat in a window of its own
     Shortcut { sequence: "Ctrl+1"; onActivated: App.setMode("chats") }
     Shortcut { sequence: "Ctrl+2"; onActivated: App.setMode("projects") }
     Shortcut { sequence: "Ctrl+3"; onActivated: App.setMode("agent") }

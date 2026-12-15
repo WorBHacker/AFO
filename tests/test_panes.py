@@ -3,12 +3,17 @@ each into its own history, and two new chats beside each other have a draft each
 the second is made here as 66.2 will make it beside the first.
 
 Stage 66.2: the window shows the places side by side - an area for each, opened beside by Alt+click, the chat's menu,
-Ctrl+\\ or a chat taken from the list; the line between them is dragged; each has its own approval card."""
+Ctrl+\\ or a chat taken from the list; the line between them is dragged; each has its own approval card.
+
+Stage 66.3: a chat in a window of its own - Ctrl+click, its menu, Ctrl+Shift+N; its questions in that window; the
+windows and their chats back after a restart."""
 
 import pytest
-from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QPoint, QPointF, QRectF, Qt
+from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QPoint, QPointF, QRectF, QSettings, Qt
 from PySide6.QtTest import QTest
 
+from app.ui.controller import Controller
+from app.ui.theme import Theme
 from common.paths import data_paths
 from tests.test_ui import (  # noqa: F401 - the app and qapp fixtures
     APPROVAL,
@@ -178,8 +183,8 @@ def box(item):
 
 
 def shown_areas(quick):
-    """The areas in the window, in the order of their places."""
-    return [quick.areas.area_of(p) for p in quick.controller.panes]
+    """The areas in the main window, in the order of its places."""
+    return [quick.areas.area_of(p) for p in quick.controller.main.places]
 
 
 def beside(quick, cid="c0"):
@@ -335,7 +340,8 @@ def test_a_chat_taken_from_the_list_opens_on_the_side_of_the_area_it_is_let_go_o
     assert lit.isVisible() and box(lit).left() == area.left() and box(lit).width() == area.width() / 2
     QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, target)
     wait_until(lambda: len(control.panes) == 2)
-    assert control.panes[1] is first and control.panes[0].current == "c0" and control.pane is control.panes[0]
+    places = control.main.places  # (66.3) the window's order; `panes` - every window's, as they were made
+    assert places[1] is first and places[0].current == "c0" and control.pane is places[0]
     settle(quick)
     assert not carried.property("visible") and not lit.isVisible()
     assert box(shown_areas(quick)[0]).left() < box(shown_areas(quick)[1]).left()
@@ -363,7 +369,8 @@ def test_each_area_has_its_own_approval_card(quick):
 @pytest.mark.parametrize("size", [(1280, 820), (900, 560)], ids=["roomy", "narrowest"])
 def test_two_areas_hold_together_in_the_roomy_and_the_narrowest_window(quick, size):
     """Side by side while each is 480 wide; narrower - one under the other. No words leave the window, every
-    button keeps its whole label."""
+    button keeps its whole label. (66.3, problem 337) A request's card never covers its area's input: it rises over
+    the area's head, and in an area too low even for that the input gives way to it till it is answered."""
     from tests.test_ui_bounds import cut_labels, outside
 
     window = quick.window
@@ -379,3 +386,216 @@ def test_two_areas_hold_together_in_the_roomy_and_the_narrowest_window(quick, si
         assert a.left() == b.left() and a.bottom() <= b.top() + 1 and a.width() == b.width()
     assert outside(root, size[0], []) == []
     assert cut_labels(root, []) == []
+    # the request of «Первый» waits: its card ends above its input; the narrowest window's low area has no room for
+    # both - the input gives way to the card, and is back once it is answered
+    card, composer = item_named(left, "approvalBanner"), item_named(left, "composer")
+    wait_until(lambda: card.property("wanted") and card.property("opacity") == 1)
+    settle(quick)
+    assert box(card).top() >= a.top() and box(card).bottom() <= a.bottom()
+    if size[0] >= 1280:
+        assert composer.isVisible() and box(card).bottom() <= box(composer).top()
+    else:
+        assert not composer.isVisible()
+        quick.controller.approvals.answer("ap1", True, "once", "")
+        wait_until(lambda: composer.isVisible())
+
+
+# ---------- 66.3: a chat's own window ----------
+
+
+def test_a_chat_opened_apart_leaves_the_main_window_for_a_window_of_its_own(app):  # noqa: F811
+    """«Открыть в новом окне»: the chat stands in a window of its own - one chat, one place: the main window shows a
+    new chat instead. The list's click on it brings that window forward and leaves the main window as it is; the
+    window's keys are its own; its last place closed closes it, and its chat stays in the list."""
+    made, raised, closing = [], [], []
+    app.windowOpened.connect(made.append)
+    app.windowRaised.connect(raised.append)
+    app.windowClosing.connect(closing.append)
+    opened(app)  # «Первый» in the main window
+    main = app.pane
+    app.openApart("c1")
+    (group,) = made
+    (place,) = group.places
+    wait_until(lambda: len(place.messages.rows) == 2)
+    assert app.windows == [app.main, group] and not group.main and group.active is place and place.group is group
+    assert place.current == "c1" and main.current is None and app.main.places == [main] and app.pane is main
+    app.openChat("c1")  # the list's click: that window forward, the main window as it was
+    assert raised == [group] and main.current is None and app.pane is main and app.mode == "chats"
+    app.openApart("c1")  # again: the same window, no other
+    assert raised == [group, group] and len(app.windows) == 2
+    group.newChat()  # Ctrl+N there: its own place
+    assert place.current is None and main.current is None
+    app.openChat("c1")  # open nowhere now: the main window's active place
+    wait_until(lambda: main.current == "c1")
+    group.split()  # Ctrl+\ there: beside its own place, the main window's active one stays
+    assert len(group.places) == 2 and group.active is group.places[1] and app.pane is main
+    group.closeActive()  # Ctrl+W: the place beside
+    assert group.places == [place] and closing == []
+    app.close_pane(place)  # its last place: the window goes
+    assert closing == [group] and app.windows == [app.main] and app.panes == [main]
+    assert {c["id"] for c in app.conversations} == {"c0", "c1"} and main.current == "c1"
+
+
+def test_a_question_shows_in_the_window_of_the_chat_that_asks(app):  # noqa: F811
+    """A question a chat asks - «Включить «Доверенный»?» - stands in that chat's window, not over the main one; a
+    second question asked in one window waits for the first's answer instead of taking its place (and its answer)."""
+    group = app.open_window()
+    place = group.places[0]
+    place.setChatMode("trusted")
+    assert group.question["confirm"] == "Включить" and app.question == {}
+    said = []
+    app._ask("Первый", "", "Да", lambda yes: said.append(("first", yes)))
+    app._ask("Второй", "", "Да", lambda yes: said.append(("second", yes)))
+    assert app.question["title"] == "Первый" and group.question["confirm"] == "Включить"
+    app.answer(True)
+    assert said == [("first", True)] and app.question["title"] == "Второй"
+    app.answer(False)
+    assert said == [("first", True), ("second", False)] and app.question == {}
+    group.answer(True)  # the window's own: its chat «Доверенный»
+    assert group.question == {} and place._context_settings.get("mode") == "trusted"
+    place.setChatMode("read_only")
+    place.setChatMode("trusted")
+    app.close_window(group)  # closed with its question standing: «Отмена»
+    assert group not in app.windows and place._context_settings.get("mode") == "read_only"
+
+
+def test_the_windows_and_their_chats_come_back_after_a_restart(app, tmp_path):  # noqa: F811
+    """The main window's chats side by side with their line, and a chat's own window with its place on the screen
+    and «поверх всех»: back as they were once the chats are listed. A chat deleted since is left out - a window with
+    none of its chats left does not come back."""
+    opened(app)  # the main window: «Первый» and a new chat beside it, its line dragged
+    app.splitPane()
+    app.main.shares = [0.6, 0.4]
+    app.openApart("c0")  # «Старый» in a window of its own
+    (group,) = app.windows[1:]
+    group.geometry = [100, 120, 700, 600]
+    group.setPinned(True)
+    app.save_places()
+    app.settings.sync()
+
+    def again(client):
+        settings = QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat)
+        control = Controller(data_paths().ensure(), settings, Theme("dark"))
+        made = []
+        control.windowOpened.connect(made.append)
+        control.attach(client, start_events=False)
+        wait_until(lambda: not control.bg.busy and control._restored)
+        return control, made
+
+    control, made = again(FakeClient())
+    try:
+        assert [p.current for p in control.main.places] == ["c1", None] and control.pane is control.main.places[1]
+        assert control.main.shares == [0.6, 0.4]
+        (back,) = made
+        assert [p.current for p in back.places] == ["c0"] and back.geometry == [100, 120, 700, 600] and back.pinned
+    finally:
+        control.shutdown()
+    gone = FakeClient()
+    gone.chat_list = [c for c in gone.conversations()["conversations"] if c["id"] == "c1"]  # «Старый» deleted
+    control, made = again(gone)
+    try:
+        assert made == [] and [p.current for p in control.main.places] == ["c1", None]
+    finally:
+        control.shutdown()
+
+
+def own_windows(quick):
+    return list(quick.chat_windows.windows.items())
+
+
+def test_ctrl_click_opens_the_chat_in_a_window_of_its_own(quick):
+    """Ctrl+click on «Старый» in the list: a window of its own with that chat - its title in the window's bar and on
+    the taskbar, its conversation and input; the main window keeps «Первый». «Поверх всех» pins it; its cross closes
+    it alone - the chat stays in the list."""
+    from app.ui.windows import pinned
+
+    control, window = quick.controller, quick.window
+    opened(control)
+    settle(quick)
+    row = item_saying(item_named(window.contentItem(), "sidebar"), "Старый")
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, middle(row))
+    wait_until(lambda: len(own_windows(quick)) == 1)
+    ((group, own),) = own_windows(quick)
+    place = group.places[0]
+    wait_until(lambda: place.current == "c0" and len(place.messages.rows) == 2)
+    wait_until(lambda: own.isVisible())
+    own.grabWindow()
+    QTest.qWait(150)
+    root = own.contentItem()
+    area = quick.areas.area_of(place)
+    assert area.window() is own and control.pane.current == "c1" and control.main.places == [control.pane]
+    assert own.title() == "Старый — AFO"
+    assert item_named(root, "windowWords").childItems()[0].property("text") == "Старый"
+    assert item_named(area, "chatView").property("count") == 2 and item_named(area, "composerInput").isVisible()
+    assert not item_named(area, "areaHead").isVisible()  # alone in its window: the bar says its title
+
+    click(own, item_named(root, "windowPin"))
+    wait_until(lambda: group.pinned and pinned(own))
+    click(own, item_named(root, "windowPin"))
+    wait_until(lambda: not group.pinned and not pinned(own))
+
+    click(own, item_named(root, "windowClose"))
+    wait_until(lambda: own_windows(quick) == [])
+    assert control.windows == [control.main] and control.pane.current == "c1"
+    assert "c0" in [c["id"] for c in control.conversations] and control.pane_of("c0") is None
+    assert quick.warnings == []
+
+
+def test_its_menu_and_ctrl_shift_n_open_windows_each_with_its_own_question(quick):
+    """«Открыть в новом окне» in a chat's menu, Ctrl+Shift+N - a new chat in a window of its own; a question its chat
+    asks opens in that window, and the main window's question dialog stays shut."""
+    control, window = quick.controller, quick.window
+    opened(control)
+    settle(quick)
+    menu = window.findChild(QObject, "chatMenu")
+    QMetaObject.invokeMethod(menu, "openFor", Q_ARG("QVariant", "c0"), Q_ARG("QVariant", QPointF(200, 200)))
+    wait_until(lambda: menu.property("opened"))
+    settle(quick)
+    click(window, item_saying(menu.property("contentItem"), "Открыть в новом окне"))
+    wait_until(lambda: len(own_windows(quick)) == 1 and own_windows(quick)[0][0].places[0].current == "c0")
+    wait_until(lambda: not menu.property("visible"))
+
+    window.requestActivate()
+    QTest.keyClick(window, Qt.Key.Key_N, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    wait_until(lambda: len(own_windows(quick)) == 2)
+    group, own = own_windows(quick)[1]
+    assert group.places[0].current is None and control.pane.current == "c1"
+    wait_until(lambda: own.isVisible())
+    own.grabWindow()
+    group.places[0].setChatMode("trusted")
+    asked = own.findChild(QObject, "confirmDialog")
+    wait_until(lambda: asked.property("opened"))
+    assert not window.findChild(QObject, "confirmDialog").property("visible")
+    assert item_saying(asked.property("contentItem"), "Включить") is not None
+    QMetaObject.invokeMethod(asked, "close")  # Esc - «Отмена»
+    wait_until(lambda: group.question == {} and not asked.property("visible"))
+    assert quick.warnings == []
+
+
+def test_a_chats_own_window_comes_back_where_it_stood(quick, qapp):  # noqa: F811
+    """Moved, resized, «поверх всех»: AFO closed and opened again - the window is back with its chat, where it stood,
+    still over the others."""
+    from app.ui.main import QuickApp
+    from app.ui.windows import pinned
+
+    control = quick.controller
+    opened(control)
+    control.openApart("c0")
+    ((group, own),) = own_windows(quick)
+    wait_until(lambda: own.isVisible())
+    own.setGeometry(140, 160, 640, 560)
+    wait_until(lambda: group.geometry == [140, 160, 640, 560])
+    group.setPinned(True)
+    quick.close()  # AFO closes: its windows go, kept as they stood
+
+    again = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        again.controller.attach(FakeClient(), start_events=False)
+        wait_until(lambda: len(own_windows(again)) == 1)
+        ((back, window),) = own_windows(again)
+        wait_until(lambda: back.places[0].current == "c0" and window.isVisible())
+        assert window.geometry().getRect() == (140, 160, 640, 560) and back.pinned and pinned(window)
+        assert again.controller.pane.current == "c1"
+        assert again.warnings == []
+    finally:
+        again.close()

@@ -1,10 +1,12 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// (66.2) The window's chats side by side: an area for each place (App.paneModel), in its order, in columns - two to a
+// (66.2) The window's chats side by side: an area for each place (Panes.placeModel), in its order, in columns - two to a
 // column at most, the extra ones in the last columns. An area is `least` wide at least: when they do not all fit in a
 // row they stand two to a column, one under the other. The lines between them are dragged; a double click - even
 // again. A chat dragged from the list onto an area's half opens beside it on that side.
+// (66.3) The window's places are `Panes` (app/ui/pane_group.py): the main window's, or a chat's own window's - each
+// window lays out its own; the shares the lines were dragged to are kept there, and come back after a restart.
 Item {
     id: panes
     objectName: "paneArea"
@@ -17,19 +19,17 @@ Item {
     signal reviewRequested()
 
     readonly property int least: 480
-    readonly property int count: App.paneCount
+    readonly property int count: Panes.count
     readonly property int columns: count <= 1 ? 1
                                    : Math.max(Math.ceil(count / 2), Math.min(count, Math.floor(width / least)))
     // each column's share of the width, and each column's share of its height for its top area - while there are
-    // `columns` columns; none: even
-    property var shares: []
-    property var splits: []
-    onColumnsChanged: { shares = []; splits = [] }
-    onCountChanged: { shares = []; splits = [] }
+    // as many columns as values; none: even. Another count of areas evens them (PaneGroup.arrange)
+    readonly property var shares: Panes.shares
+    readonly property var splits: Panes.splits
 
     // the active place's area: Ctrl+L, the model's menu by the keyboard
     readonly property Item activeArea: {
-        const active = App.activePane
+        const active = Panes.activePlace
         for (let i = 0; i < slots.count; ++i) {
             const slot = slots.itemAt(i)
             if (slot && slot.pane === active)
@@ -57,8 +57,8 @@ Item {
     }
     Timer { id: again; interval: 100; onTriggered: panes.follow() }
     Connections {
-        target: App
-        function onPaneChanged() { panes.tries = 0; Qt.callLater(panes.follow) }
+        target: Panes
+        function onActiveChanged() { panes.tries = 0; Qt.callLater(panes.follow) }
     }
 
     // how many areas each column holds: the extra ones in the last columns
@@ -115,7 +115,7 @@ Item {
 
     Repeater {
         id: slots
-        model: App.paneModel
+        model: Panes.placeModel
         delegate: Item {
             id: slot
             required property QtObject pane
@@ -166,9 +166,9 @@ Item {
                     next.push(panes.shareOf(c))
                 next[index] = (at - left) / panes.width
                 next[index + 1] = (right - at) / panes.width
-                panes.shares = next
+                Panes.shares = next
             }
-            onDoubleClicked: panes.shares = []
+            onDoubleClicked: Panes.shares = []
             Rectangle {
                 x: 4
                 width: 1
@@ -204,9 +204,9 @@ Item {
                 for (let c = 0; c < panes.columns; ++c)
                     next.push(panes.splitOf(c))
                 next[index] = at / panes.height
-                panes.splits = next
+                Panes.splits = next
             }
-            onDoubleClicked: panes.splits = []
+            onDoubleClicked: Panes.splits = []
             Rectangle {
                 y: 4
                 width: parent.width

@@ -56,6 +56,7 @@ from .mcp_view import McpView
 from .memory_view import MemoryView
 from .model_setup import ModelSetup
 from .models import CHAT_ROLES, RowModel
+from .pane_group import MAX_PANES, NO_MORE_PANES, PaneGroup
 from .programs import Programs
 from .projects import Projects
 from .proving_view import ProvingView
@@ -131,9 +132,8 @@ SIDEBAR_WIDTH, SIDEBAR_MIN, SIDEBAR_MAX = 264, 232, 560  # «Проекты» in
 # a mode whose sidebar holds more (Design.md, Д4.1): its usual width and its narrowest - the Studio's form, as wide as
 # it was beside the navigator (320, and 280 in a narrow Studio)
 MODE_SIDEBAR = {"studio": (320, 280)}
-# (66.2) chats side by side in the window: this many at most - two columns of two in a window as wide as a screen
-MAX_PANES = 4
-NO_MORE_PANES = N_("Рядом помещается не больше четырёх чатов")
+PLACES_KEY = "ui/places"  # (66.3) the windows' places, their chats, their lines - back after a restart
+PLACES_SAVE_MS = 1000
 
 
 def _read_drafts(settings: QSettings) -> dict[str, str]:
@@ -177,6 +177,12 @@ class Controller(QObject):
     paneChanged = Signal()  # (66.1) another place is the active one
     panesChanged = Signal()  # (66.2) a place opened beside the others, or closed
     goalNoticed = Signal(str, str)  # (66.2) a goal met, waiting, at its limit - in any place: for the notifier
+    # (66.3) a chat's own window: opened (its group of places, made with one), closing (its places are gone), to come
+    # forward (a chat open there was clicked in the list, its notice clicked)
+    windowOpened = Signal(QObject)
+    windowClosing = Signal(QObject)
+    windowRaised = Signal(QObject)
+    uiOpened = Signal()  # the view asked for a sheet (openUi): from a chat's own window the main one comes with it
 
     def __init__(self, paths: DataPaths, settings: QSettings, theme: Theme, parent: QObject | None = None):
         super().__init__(parent)
@@ -217,8 +223,6 @@ class Controller(QObject):
         self._hub_state = "connecting"
         self._flash = ""
         self._flash_error = False
-        self._question: dict[str, str] = {}
-        self._pending = None
         self._link: bool | None = None  # events connection: never up yet / up / lost
         self._model_names: dict[str, str] = {}  # every model's name seen so far: one not offered is named by it too
         self._roles_read = False  # what a new chat begins with is not known before
@@ -242,10 +246,16 @@ class Controller(QObject):
         self.terminals = Terminals(self)
         self.projects.projectChanged.connect(lambda: self.terminals.set_project(self.projects.currentId))
         self.feed = Feed(self)
-        # (66.1) the places with a chat open in them: the window's first, and others beside it - `pane` is the one the
-        # navigator, Ctrl+N, the palette and the tray are for; (66.2) in the order the window lays them out
+        # (66.1) the places with a chat open in them, in every window - `pane` is the main window's active one: the
+        # navigator, Ctrl+N, the palette and the tray are for it; (66.3) each window's own, in the order it lays them
+        # out, are its group's (`PaneGroup.places`): the main window's - `main`, a chat's own window's - in `windows`
         self.panes: list[ChatPane] = []
-        self.pane_list = RowModel(self, ["key", "pane"])  # the same, row by row: a place that stays keeps its view
+        self.main = PaneGroup(self, 0)
+        self.windows: list[PaneGroup] = [self.main]
+        self.main.questionChanged.connect(self.questionChanged)  # the main window's questions: App.question
+        self.pane_list = self.main.model
+        self._restored = False  # (66.3) the places of the last run are back: from then on they are kept
+        self._places_timer = self._timer(PLACES_SAVE_MS, self.save_places, single=True)
         self.pane = self.add_pane()
         theme.changed.connect(self._restyle)
         for signal in (self.chatsChanged, self.modeChanged, self.projects.projectChanged):
@@ -317,12 +327,14 @@ class Controller(QObject):
 
     # ================= the places with a chat open in them (66.1) =================
 
-    def add_pane(self, at: int | None = None) -> ChatPane:
-        """Another place for a chat, at `at` in the window's order (the end by default): a new chat in it, by the
-        smallest number no other place has - a number that comes back brings back the new chat's draft it had
-        (`ChatPane.index`)."""
+    def add_pane(self, at: int | None = None, group: PaneGroup | None = None) -> ChatPane:
+        """Another place for a chat in `group`'s window (the main one by default), at `at` in its order (the end by
+        default): a new chat in it, by the smallest number no other place has - a number that comes back brings back
+        the new chat's draft it had (`ChatPane.index`)."""
+        group = group or self.main
         taken = {p.index for p in self.panes}
         pane = ChatPane(self, next(n for n in range(len(self.panes) + 1) if n not in taken))
+        pane.group = group  # (66.3) the window it stands in, for its life
         pane.currentChanged.connect(self.projectChatChanged)
         pane.approval_card = PaneCard(pane)  # (66.2) its chat's approval card, over its own conversation
         # its own views of its chat - read through the controller (`goal_view`…) they are the active place's
@@ -338,37 +350,64 @@ class Controller(QObject):
         pane.goal_view.noticed.connect(self.goalNoticed)
         if hasattr(self, "proving_view"):  # the first is made before it
             pane.modelChanged.connect(self.proving_view.changed)
-        self.panes.insert(len(self.panes) if at is None else max(0, min(at, len(self.panes))), pane)
+        self.panes.append(pane)
+        group.places.insert(len(group.places) if at is None else max(0, min(at, len(group.places))), pane)
+        if group.active is None:
+            group.active = pane
         if len(self.panes) > 1:  # the first is made with the window: the models and the roles are not read yet
             pane._new_chat("")
-        self._arrange_panes()
+        pane.currentChanged.connect(self.places_changed)
+        self._arrange_panes(group)
+        self.places_changed()
         return pane
 
     def close_pane(self, pane: ChatPane) -> None:
-        """A place closed: its chat stays in the list and its answer goes on. The last place stays: the window shows
-        at least one. The one beside it is the active one then, if it was."""
-        if pane not in self.panes or len(self.panes) < 2:
+        """A place closed: its chat stays in the list and its answer goes on. The main window keeps its last place - it
+        shows one at least; a chat's own window goes with its last one. The one beside it is the active one then, if
+        it was."""
+        if pane not in self.panes:
             return
-        at = self.panes.index(pane)
+        group = pane.group
+        if len(group.places) < 2:
+            if not group.main:
+                self.close_window(group)
+            return
+        at = group.places.index(pane)
         pane.close()
+        group.places.remove(pane)
         self.panes.remove(pane)
-        if self.pane is pane:
-            self.set_pane(self.panes[max(0, at - 1)])
-        self._arrange_panes()  # its view goes before it: nothing of the window reads a place deleted
+        if group.active is pane:
+            self.set_pane(group.places[max(0, at - 1)])
+        self._arrange_panes(group)  # its view goes before it: nothing of the window reads a place deleted
         pane.deleteLater()
+        self.places_changed()
 
-    def _arrange_panes(self) -> None:
-        self.pane_list.arrange([{"key": str(p.index), "pane": p} for p in self.panes])
+    def _arrange_panes(self, group: PaneGroup | None = None) -> None:
+        (group or self.main).arrange()
         self.panesChanged.emit()
         if hasattr(self, "approvals"):  # each place's card: a place came with its chat
             self.approvals._refresh()
 
     def set_pane(self, pane: ChatPane) -> None:
-        """The place the navigator, Ctrl+N and the palette are for: the one clicked last."""
-        if pane in self.panes and pane is not self.pane:
+        """The active place of its window: the one pressed last - the main window's is the one the navigator, Ctrl+N
+        and the palette are for."""
+        if pane not in self.panes:
+            return
+        group = pane.group
+        if group.active is not pane:
+            group.active = pane
+            group.activeChanged.emit()
+            self.places_changed()
+        if group.main and pane is not self.pane:
             self.pane = pane
             self.paneChanged.emit()
             self.projectChatChanged.emit()
+
+    def show_place(self, pane: ChatPane) -> None:
+        """The place active - and its window forward, a chat's own one (66.3)."""
+        self.set_pane(pane)
+        if not pane.group.main:
+            self.windowRaised.emit(pane.group)
 
     # ---------- (66.2) chats side by side ----------
 
@@ -378,7 +417,7 @@ class Controller(QObject):
 
     @Property(int, notify=panesChanged)
     def paneCount(self) -> int:
-        return len(self.panes)
+        return len(self.main.places)
 
     @Property(int, constant=True)
     def paneLimit(self) -> int:
@@ -391,12 +430,13 @@ class Controller(QObject):
             self.set_pane(pane)
 
     def _beside(self, conversation_id: str, at: int) -> None:
-        """The chat in a new place at `at` - or, open somewhere already, that place active (one chat, one place)."""
+        """The chat in a new place of the main window at `at` - or, open somewhere already, that place active (one
+        chat, one place)."""
         there = self.pane_of(conversation_id)
         if there is not None:
-            self.set_pane(there)
+            self.show_place(there)
             return
-        if len(self.panes) >= MAX_PANES:
+        if len(self.main.places) >= MAX_PANES:
             self.flash(tr(NO_MORE_PANES))
             return
         self.set_pane(self.add_pane(at))
@@ -406,28 +446,37 @@ class Controller(QObject):
     def openBeside(self, conversation_id: str) -> None:
         """Alt+click on a chat, «Открыть рядом»: right of the active place."""
         if conversation_id:
-            self._beside(conversation_id, self.panes.index(self.pane) + 1)
+            self._beside(conversation_id, self.main.places.index(self.pane) + 1)
 
     @Slot(str, QObject, bool)
     def dropChat(self, conversation_id: str, pane: QObject, before: bool) -> None:
         """A chat dragged from the list onto a place's half: a new place on that side of it. With no room for one
         more, the chat opens in that place."""
-        if not conversation_id or pane not in self.panes:
+        if not conversation_id or pane not in self.main.places:
             return
-        if self.pane_of(conversation_id) is None and len(self.panes) >= MAX_PANES:
+        if self.pane_of(conversation_id) is None and len(self.main.places) >= MAX_PANES:
             self.set_pane(pane)
             self.openChat(conversation_id)
             return
-        self._beside(conversation_id, self.panes.index(pane) + (0 if before else 1))
+        self._beside(conversation_id, self.main.places.index(pane) + (0 if before else 1))
 
     @Slot()
     def splitPane(self) -> None:
-        """Ctrl+\\: a new chat right of the active place - in «Проекты» a new session of its project."""
-        if len(self.panes) >= MAX_PANES:
+        """Ctrl+\\ in the main window."""
+        self.split_in(self.main)
+
+    def split_in(self, group: PaneGroup) -> None:
+        """Ctrl+\\: a new chat right of the window's active place - a new session of a project where one is open: in
+        the main window's «Проекты», of its project; in a chat's own window, of the session's project."""
+        if len(group.places) >= MAX_PANES:
             self.flash(tr(NO_MORE_PANES))
             return
-        home = self.projects.currentId if self.showProjectChat else ""
-        pane = self.add_pane(self.panes.index(self.pane) + 1)
+        active = group.active
+        if group.main:
+            home = self.projects.currentId if self.showProjectChat else ""
+        else:
+            home = (self._home_of(active.current) or active._new_home) if active is not None else ""
+        pane = self.add_pane(group.places.index(active) + 1 if active in group.places else None, group)
         if home:
             pane._new_chat(home)
         self.set_pane(pane)
@@ -444,7 +493,7 @@ class Controller(QObject):
         self.close_pane(self.pane)
 
     def pane_of(self, conversation_id: str | None) -> ChatPane | None:
-        """The place the chat is open in - one at most (a chat not made yet is open in none)."""
+        """The place the chat is open in, in any window - one at most (a chat not made yet is open in none)."""
         if not conversation_id:
             return None
         return next((p for p in self.panes if p.current == conversation_id), None)
@@ -452,6 +501,135 @@ class Controller(QObject):
     @Property(QObject, notify=paneChanged)
     def activePane(self) -> ChatPane:
         return self.pane
+
+    # ---------- (66.3) a chat's own window ----------
+
+    @Slot(str)
+    def openApart(self, conversation_id: str) -> None:
+        """Ctrl+click on a chat, «Открыть в новом окне»: the chat in a window of its own. Open in such a window
+        already - that one comes forward; open in the main window - it leaves it (one chat, one place): its area
+        closes, or, the main window's last, shows a new chat."""
+        if not conversation_id:
+            return
+        there = self.pane_of(conversation_id)
+        if there is not None and not there.group.main:
+            self.show_place(there)
+            return
+        if there is not None:
+            if len(self.main.places) > 1:
+                self.close_pane(there)
+            else:
+                there._new_chat("")
+        self.open_window().places[0]._show_chat(conversation_id)
+
+    @Slot()
+    def newWindow(self) -> None:
+        """Ctrl+Shift+N: a new chat in a window of its own."""
+        self.open_window()
+
+    @Slot(QObject)
+    def closeWindow(self, group: QObject) -> None:
+        """A chat's own window's cross, Alt+F4."""
+        if isinstance(group, PaneGroup):
+            self.close_window(group)
+
+    def open_window(self, state: dict[str, Any] | None = None) -> PaneGroup:
+        """A chat's own window, a new chat in its first place: the view makes the window (`windowOpened`) - where it
+        stood, as `state` says (`PaneGroup.state`)."""
+        group = PaneGroup(self, max(g.key for g in self.windows) + 1)
+        if state:
+            geometry = state.get("geometry")
+            if isinstance(geometry, list) and len(geometry) == 4 and all(isinstance(v, int) for v in geometry):
+                group.geometry = list(geometry)
+            group.maximized = state.get("maximized") is True
+            group._pinned = state.get("pinned") is True
+        self.windows.append(group)
+        self.add_pane(group=group)
+        self.windowOpened.emit(group)
+        self.places_changed()
+        return group
+
+    def close_window(self, group: PaneGroup) -> None:
+        """A chat's own window closed - its cross, its last place's «×», Ctrl+W: its chats stay in the list and their
+        answers go on; a question it shows is answered «Отмена». Its areas go, then the window, then its places."""
+        if group.main or group not in self.windows:
+            return
+        self.windows.remove(group)
+        group.drop_questions()
+        places, group.places, group.active = group.places, [], None
+        for pane in places:
+            pane.close()
+            self.panes.remove(pane)
+        self._arrange_panes(group)
+        self.windowClosing.emit(group)
+        for pane in places:
+            pane.deleteLater()
+        group.deleteLater()
+        self.places_changed()
+
+    # ---------- the places between runs ----------
+
+    def places_changed(self) -> None:
+        """A window's places, chats, lines, place on the screen changed: kept a moment later - once the last run's
+        are back (before that, the window's first new chat would be written over them)."""
+        if self._restored:
+            self._places_timer.start()
+
+    def hold_places(self) -> None:
+        """AFO quits, or opens again in another language: the places are kept as they stand now - the windows that
+        close on the way out are not taken out of them."""
+        self.save_places()
+        self._restored = False
+
+    def save_places(self) -> None:
+        if not self._restored:
+            return
+        self._places_timer.stop()
+        said = {"main": self.main.state(), "windows": [g.state() for g in self.windows[1:]]}
+        self.settings.setValue(PLACES_KEY, json.dumps(said))
+
+    def restore_places(self) -> None:
+        """The windows' places of the last run, once the chats are listed: the main window's chats in its areas, the
+        chats' own windows with theirs, the lines where they were dragged. A chat deleted since is left out, and a
+        window with none of its chats left. A project's session comes back in its own window, not in the main one:
+        «Проекты» shows what its project chooses."""
+        if self._restored:
+            return
+        self._restored = True
+        try:
+            said = json.loads(str(self.settings.value(PLACES_KEY) or "{}"))
+        except ValueError:
+            said = {}
+        if not isinstance(said, dict):
+            return
+        known = {c["id"]: bool(c.get("home_project")) for c in self.conversations}
+        main = said.get("main")
+        if isinstance(main, dict):
+            self._fill_places(self.main, main, {cid for cid, session in known.items() if not session})
+        for state in said.get("windows") or []:
+            if isinstance(state, dict) and self._kept_chats(state, set(known)):
+                self._fill_places(self.open_window(state), state, set(known))
+        self.places_changed()
+
+    @staticmethod
+    def _kept_chats(state: dict[str, Any], known: set[str]) -> list[str]:
+        """The chats of a window's state that are still there - "" a new one -, as many as fit."""
+        chats = [c for c in state.get("chats") or [] if isinstance(c, str) and (not c or c in known)]
+        return chats[:MAX_PANES]
+
+    def _fill_places(self, group: PaneGroup, state: dict[str, Any], known: set[str]) -> None:
+        chats = self._kept_chats(state, known)
+        for at, cid in enumerate(chats):
+            pane = group.places[at] if at < len(group.places) else self.add_pane(group=group)
+            if cid and self.pane_of(cid) is None:
+                pane._show_chat(cid)
+        active = state.get("active")
+        if chats and isinstance(active, int) and 0 <= active < len(group.places) and len(chats) == len(state["chats"]):
+            self.set_pane(group.places[active])
+        for name, keep in (("shares", group._set_shares), ("splits", group._set_splits)):
+            values = state.get(name)
+            if isinstance(values, list) and all(isinstance(v, int | float) and 0 < v < 1 for v in values):
+                keep(values)
 
     @property
     def goal_view(self) -> GoalView:
@@ -782,7 +960,8 @@ class Controller(QObject):
 
     @Property("QVariantMap", notify=questionChanged)
     def question(self) -> dict:
-        return self._question
+        """The main window's question (66.3: a chat's own window shows its own - `PaneGroup.question`)."""
+        return self.main.question
 
     @Property(list, notify=budgetsChanged)
     def budgetItems(self) -> list:
@@ -1345,6 +1524,7 @@ class Controller(QObject):
         self.conversations = data["conversations"]
         self.chatsChanged.emit()
         self.busyChanged.emit()
+        self.restore_places()  # (66.3) the first list: the windows' places of the last run come back
 
     @Slot()
     def newChat(self) -> None:
@@ -1361,8 +1541,12 @@ class Controller(QObject):
     @Slot(str)
     def openChat(self, conversation_id: str) -> None:
         """The chat in the active place - or, open in another place already, that place becomes the active one: a
-        chat is open in one place at a time (66.1)."""
+        chat is open in one place at a time (66.1). Open in a chat's own window - that window comes forward, the main
+        window stays as it is (66.3)."""
         there = self.pane_of(conversation_id)
+        if there is not None and not there.group.main:
+            self.show_place(there)
+            return
         if there is not None:
             self.set_pane(there)
         home = self._home_of(conversation_id)
@@ -1463,6 +1647,7 @@ class Controller(QObject):
     @Slot(str)
     def openUi(self, what: str) -> None:
         """A panel opened from another one (Settings -> Connections)."""
+        self.uiOpened.emit()
         self.uiRequested.emit(what)
 
     @Slot(str)
@@ -1629,27 +1814,21 @@ class Controller(QObject):
                   tr("Понимаю, скачать"), lambda yes: again() if yes else None)  # fmt: skip
         return True
 
-    def _ask(self, title: str, text: str, confirm: str, decide, *, other: str = "") -> None:
+    def _ask(self, title: str, text: str, confirm: str, decide, *, other: str = "", where: ChatPane | None = None
+             ) -> None:  # fmt: skip
         """`decide(True)` on `confirm`, `decide(False)` on «Отмена»; `other`: a third answer between them
-        («Не сохранять»), `decide(None)`."""
-        self._question = {"title": title, "text": text, "confirm": confirm, "other": other}
-        self._pending = decide
-        self.questionChanged.emit()
+        («Не сохранять»), `decide(None)`. (66.3) `where`: the place that asks - the question shows in its window; else
+        in the main one. A window asked again before it is answered shows the next question after it."""
+        group = where.group if where is not None and where in self.panes else self.main
+        group.ask({"title": title, "text": text, "confirm": confirm, "other": other}, decide)
 
     @Slot(bool)
     def answer(self, yes: bool) -> None:
-        self._answered(yes)
+        self.main.answer(yes)
 
     @Slot()
     def answerOther(self) -> None:
-        self._answered(None)
-
-    def _answered(self, choice: bool | None) -> None:
-        decide, self._pending = self._pending, None
-        self._question = {}
-        self.questionChanged.emit()
-        if decide is not None:
-            decide(choice)
+        self.main.answerOther()
 
     # ================= events from the hub =================
 
@@ -1928,7 +2107,7 @@ class Controller(QObject):
             self.sidebarWidthChanged.emit()  # each mode its own width (Д3.3)
             if mode == "chats" and self._is_session(self.pane):  # «Чаты» never shows a project's session in the
                 # active place: a place beside it with an ordinary chat is the active one then (66.2), else a new chat
-                other = next((p for p in self.panes if not self._is_session(p)), None)
+                other = next((p for p in self.main.places if not self._is_session(p)), None)
                 if other is not None:
                     self.set_pane(other)
                 else:

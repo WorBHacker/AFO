@@ -6,9 +6,11 @@ import QtQuick.Controls.Basic
 // The keyboard is the question's while it stands (Ч45 of the «Чаты» audit, 2026-12-14: it stayed in the input under
 // it - Esc did not close the question, Enter sent the unfinished message): Enter - the main answer, or the button Tab
 // was moved to; Esc - «Отмена».
+// (66.3) `asker`: whose questions - the main window's (App), a chat's own window's (its Panes, app/ui/pane_group.py)
 Popup {
     id: dialog
     objectName: "confirmDialog"
+    property QtObject asker: App
     parent: MacGlass.root ? MacGlass.root : Overlay.overlay  // a Mac: the layer on macOS's glass (Д15.17)
     anchors.centerIn: parent
     width: 460
@@ -17,25 +19,25 @@ Popup {
     padding: 20
     closePolicy: Popup.CloseOnEscape
     onAboutToShow: confirm.focus = true  // each question begins at its main answer, wherever Tab stood in the last one
-    onClosed: if (App.question.title) App.answer(false)
+    onClosed: if (dialog.asker.question.title) dialog.asker.answer(false)
 
     // only once the question is there to be read, and never by a key held down since before it - the very Enter that
     // sent the message asked about
     function takeEnter(event) {
         event.accepted = true
         if (!dialog.opened || event.isAutoRepeat) return
-        if (cancel.activeFocus) App.answer(false)
-        else if (other.activeFocus) App.answerOther()
-        else App.answer(true)
+        if (cancel.activeFocus) dialog.asker.answer(false)
+        else if (other.activeFocus) dialog.asker.answerOther()
+        else dialog.asker.answer(true)
     }
 
     Overlay.modal: Rectangle { color: Theme.p.scrim }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
 
     Connections {
-        target: App
+        target: dialog.asker
         function onQuestionChanged() {
-            if (App.question.title) dialog.open()
+            if (dialog.asker.question.title) dialog.open()
             else if (dialog.visible) dialog.close()  // also while it is still opening
         }
     }
@@ -48,7 +50,7 @@ Popup {
         spacing: Theme.gap.xl2
         Text {
             width: dialog.availableWidth
-            text: App.question.title || ""
+            text: dialog.asker.question.title || ""
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             maximumLineCount: 4
@@ -60,7 +62,7 @@ Popup {
         }
         Text {
             width: dialog.availableWidth
-            text: App.question.text || ""
+            text: dialog.asker.question.text || ""
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.p.text_soft
@@ -75,20 +77,20 @@ Popup {
             PlainButton {
                 id: confirm
                 kind: "primary"
-                text: App.question.confirm || qsTr("Да")
-                onClicked: App.answer(true)
+                text: dialog.asker.question.confirm || qsTr("Да")
+                onClicked: dialog.asker.answer(true)
             }
             PlainButton {
                 id: other
                 objectName: "questionOther"
-                visible: !!App.question.other
-                text: App.question.other || ""
-                onClicked: App.answerOther()
+                visible: !!dialog.asker.question.other
+                text: dialog.asker.question.other || ""
+                onClicked: dialog.asker.answerOther()
             }
             PlainButton {
                 id: cancel
                 text: qsTr("Отмена")
-                onClicked: App.answer(false)
+                onClicked: dialog.asker.answer(false)
             }
         }
     }

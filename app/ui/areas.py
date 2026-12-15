@@ -35,6 +35,7 @@ def place_names(pane: ChatPane) -> dict[str, QObject]:
         "ChatFolder": pane.chat_folder,
         "Mentions": pane.mentions,
         "Approvals": pane.approval_card,
+        "Panes": pane.group,  # (66.3) its window's places: the active one, how many stand side by side
     }
 
 
@@ -46,7 +47,8 @@ class Areas(QObject):
         self.source = source
         self._component: QQmlComponent | None = None
         self._made: dict[ChatPane, QQuickItem] = {}
-        self._holder: QQuickItem | None = None  # the layout (PaneArea.qml): the areas' QObject parent
+        # the layouts (PaneArea.qml), a window's each (66.3): the areas' QObject parents - their wrappers kept
+        self._holders: list[QQuickItem] = []
         app.panesChanged.connect(self._closed)
 
     def component(self) -> QQmlComponent:
@@ -76,8 +78,9 @@ class Areas(QObject):
         # the window finds it among its own (`findChild`), and it goes with the window; its context goes with it -
         # after it, so no binding of it ever reads a context gone. The holder's wrapper is kept: PySide let go of a
         # child given to a wrapper made for the call alone - the area was "already deleted" a line later
-        self._holder = slot.parentItem() or slot
-        made.setParent(self._holder)
+        holder = slot.parentItem() or slot
+        self._holders = [h for h in self._holders if Shiboken.isValid(h) and h is not holder] + [holder]
+        made.setParent(holder)
         context.setParent(made)
         made.setParentItem(slot)
         component.completeCreate()

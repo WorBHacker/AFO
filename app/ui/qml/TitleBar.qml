@@ -10,7 +10,7 @@ Item {
     signal activityRequested()
     readonly property Item capsule: capsule
     // (66.2) chats side by side: each says its own title in its head, the bar none of them
-    readonly property bool split: App.paneCount > 1 && (App.mode === "chats" || App.showProjectChat)
+    readonly property bool split: Panes.count > 1 && (App.mode === "chats" || App.showProjectChat)
     height: 52
 
     // the window through the bar: a handler is not an Item, its own Window.window is null

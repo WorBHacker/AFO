@@ -17,13 +17,17 @@ FocusScope {
     signal fillRequested()
     signal boardRequested()
     signal reviewRequested()
-    readonly property bool active: App.activePane === Chat
-    readonly property bool split: App.paneCount > 1
+    readonly property bool active: Panes.activePlace === Chat
+    readonly property bool split: Panes.count > 1
     readonly property real head: split ? 40 : 0
     property alias composer: composer
     // the bars over a chat's composer: what the conversation and the approval card leave them
     readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
                                  + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
+    // (66.3, problem 337) a request waits and its card has no room above the input even over the head - a low area,
+    // two one under the other in a low window: the input gives way to the card till it is answered (it covered it)
+    readonly property bool cramped: approvalBanner.wanted
+                                    && approvalBanner.height + 20 > height - composer.height - bars
     function focusInput() { composer.focusInput() }
 
 
@@ -124,6 +128,7 @@ FocusScope {
     }
     Composer {
         id: composer
+        visible: !area.cramped
         conversation: chatView
         anchors.bottom: parent.bottom
         width: parent.width
@@ -139,9 +144,13 @@ FocusScope {
         z: 2
         column: Math.min(780, parent.width - 48)
         x: (parent.width - width) / 2
-        y: area.head + 10
-        // down to the bars over the composer: a goal's, the tasks', the sandbox's, the folder's (2026-11-27)
-        room: parent.height - y - composer.height - area.bars - 10
+        // (66.3, problem 337) where it does not fit between the head and the input - a low area, two of them one under
+        // the other in a low window - it rises over the head: it ends above the input, which it covered
+        y: Math.max(0, Math.min(area.head + 10,
+                                parent.height - (area.cramped ? 0 : composer.height) - area.bars - 10 - height))
+        // down to the bars over the composer: a goal's, the tasks', the sandbox's, the folder's (2026-11-27) - from
+        // under the head, wherever it stands (its own height follows this)
+        room: parent.height - area.head - 10 - composer.height - area.bars - 10
         onFinished: composer.focusInput()
     }
 

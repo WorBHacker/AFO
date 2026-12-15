@@ -22,7 +22,7 @@ Rectangle {
     color: glassy ? Qt.alpha(Theme.p.desk_glass, tint) : Theme.p.popup
     Connections {
         target: Theme.effects ? null : frosted.popup
-        function onAboutToShow() { frost.source = ""; Frost.take() }
+        function onAboutToShow() { frost.source = ""; Frost.take(Panes.number) }  // its window (66.3)
         function onOpened() { frost.source = Frost.cut(frosted, frosted.radius) }
     }
     // opened over another window in the middle or a panel from the right (a question over the settings): its live

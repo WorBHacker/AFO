@@ -16,11 +16,12 @@ blurred, dimmed and tinted so that its words read on anything (Frost, Frosted.qm
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from functools import lru_cache
 
 from PySide6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, Slot
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QRadialGradient, QTransform
-from PySide6.QtQuick import QQuickImageProvider
+from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from shiboken6 import Shiboken
 
 from .. import palette
@@ -249,6 +250,7 @@ class Frost(QObject):
         super().__init__(parent)
         self.provider = provider
         self.window = None  # the QQuickWindow, set by QuickApp
+        self.windows: Callable[[int], QQuickWindow | None] | None = None  # (66.3) a chat's own window by its number
         self.taken = 0
         self._frozen: QImage | None = None
         self._standing: list[QObject] = []
@@ -266,12 +268,17 @@ class Frost(QObject):
     def leave(self, popup: QObject) -> None:
         self._standing = [one for one in self._standing if one is not popup]
 
-    @Slot()
-    def take(self) -> None:
+    @Slot(int)
+    def take(self, number: int = 0) -> None:
+        """(66.3) `number`: the window's (`PaneGroup.key`: 0 - the main one) - a chat's own window's dialog is frozen on
+        that window. By its number, not by asking the dialog for its window: PySide, asked for a chat's own window
+        inside a Python signal's QML handler, let go of the window's Python side - the window stayed, every Python
+        hold of it was dead from then on (2026-12-15, a chat's question in its own window)."""
         self._frozen = None
-        if self.window is None or not self.window.isVisible():
+        window = self.windows(number) if self.windows is not None and number else self.window
+        if window is None or not window.isVisible():
             return
-        image = self.window.grabWindow()
+        image = window.grabWindow()
         if image.isNull():
             return
         self._frozen = frosted(image, palette.current())

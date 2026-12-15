@@ -332,7 +332,7 @@ class GoalView(QObject):
         self.app._ask(tr("Принять изменения тестов?"),
                       tr("AFO перестанет считать потерянным: {lost}. Дальше тесты считаются от того, как файлы стоят "
                          "сейчас, и цель продолжит работу.", lost="; ".join(lost)[:600]),
-                      tr("Принять"), decide)  # fmt: skip
+                      tr("Принять"), decide, where=self.pane)  # fmt: skip
 
     @Property(str, notify=changed)
     def judgeWord(self) -> str:
@@ -418,7 +418,7 @@ class GoalView(QObject):
 
         self.app._ask(tr("Снять цель?"),
                       tr("Идущий ход доработает, следующий не начнётся. История чата и проверок останется."),
-                      tr("Снять"), decide)  # fmt: skip
+                      tr("Снять"), decide, where=self.pane)  # fmt: skip
 
     @Slot(str)
     def steer(self, text: str) -> None:

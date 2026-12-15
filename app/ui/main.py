@@ -33,6 +33,7 @@ from .notify import Notifier
 from .scenes import SceneProvider
 from .theme import GLASS_DEFAULT, Theme
 from .tray import TrayMenu
+from .windows import ChatWindows
 
 if TYPE_CHECKING:
     from app.single import Single
@@ -208,6 +209,7 @@ class QuickApp:
         # (66.1) the open chat: its history, model, files, draft; (66.2) each area of the window has its own place's
         # (app/ui/areas.py) - here, for the menus, the sheets and the navigator, the active place's (`_follow_pane`)
         context.setContextProperty("Chat", self.controller.pane)
+        context.setContextProperty("Panes", self.controller.main)  # (66.3) this window's places (app/ui/pane_group.py)
         self.areas = Areas(self.engine, self.controller, QML_DIR / "ChatArea.qml")
         context.setContextProperty("Areas", self.areas)
         context.setContextProperty("Projects", self.controller.projects)
@@ -267,6 +269,11 @@ class QuickApp:
             raise RuntimeError("the QML window did not load: " + "; ".join(self.warnings))
         self.window: QWindow | None = roots[0]
         self.frost.window = self.window
+        # (66.3) the chats' own windows, made as the controller opens them - beside this one
+        self.chat_windows = ChatWindows(app, self.engine, self.controller, QML_DIR / "PaneWindow.qml",
+                                        lambda: self.window)  # fmt: skip
+        self.controller.uiOpened.connect(self._ui_opened)
+        self.frost.windows = self.chat_windows.window_of
         if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics (Design.md, Д6.6): hidden in the tray,
             self.window.setPersistentGraphics(False)  # the window gives its video memory back - device, swap chain,
             self.window.setPersistentSceneGraph(False)  # textures - and takes it again when shown
@@ -292,9 +299,9 @@ class QuickApp:
         self._maximize = restore_geometry(self.window, self.settings, show=not hidden) and hidden
         self.controller.transfer_view.use_window(self.maximized, self.maximize)  # «окно во весь экран» (Н66)
         # notices outside the window (D21): an agent waits for an answer, or finished, while the window is behind
-        # in front: shown and active - a window hidden in the tray (43.2) is not, its notices go to the tray
-        self.notifier = Notifier(lambda: self.window is not None and self.window.isVisible() and self.window.isActive(),
-                                 self.controller)  # fmt: skip
+        # in front: shown and active - a window hidden in the tray (43.2) is not, its notices go to the tray; (66.3) a
+        # chat's own window in front is AFO in front too
+        self.notifier = Notifier(self._in_front, self.controller)
         self.controller.approvals.requested.connect(self.notifier.notify)
         self.controller.agents.finished.connect(self.notifier.notify)
         self.controller.programs.requested.connect(self.notifier.notify)  # the question waits in the window
@@ -328,6 +335,17 @@ class QuickApp:
         for name, value in place_names(self.controller.pane).items():
             if name != "Approvals":  # the window's queue: the shield's list, the agent's card - its card is the active
                 context.setContextProperty(name, value)  # place's already (Approvals.card)
+
+    def _in_front(self) -> bool:
+        main = self.window is not None and self.window.isVisible() and self.window.isActive()
+        return main or self.chat_windows.front()
+
+    def _ui_opened(self) -> None:
+        """(66.3) A sheet asked for in a chat's own window - the models' settings, «Нарисовать»: they are the main
+        window's, and it comes forward with them. Asked of the windows held here, not of Qt's focus: a window handed
+        to Python anew inside a QML handler lost its Python side (ground.Frost.take)."""
+        if self.chat_windows.front():
+            self.show_window()
 
     def show_window(self) -> None:
         """The window forward (43.1: a second start, the tray): as it was left - a window started in the tray and
@@ -404,7 +422,9 @@ class QuickApp:
         """The window ends on the event loop's next turn, not inside its caller (M5.4е): PySide6 6.12's `quit()` ends
         it at once - `close` (aboutToQuit) deletes the QML engine and its window -, and the callers are inside that
         window: its hiding (the tray's «Выход») or a QML handler (another language). Qt then touched the deleted
-        window (SIGSEGV) or stopped AFO itself (a handler's object destroyed while it ran). Windows and a Mac alike."""
+        window (SIGSEGV) or stopped AFO itself (a handler's object destroyed while it ran). Windows and a Mac alike.
+        (66.3) The windows' places are kept first: the windows closing on the way out still come back next time."""
+        self.controller.hold_places()
         QTimer.singleShot(0, QGuiApplication.instance().quit)
 
     def quit_all(self) -> None:
@@ -441,8 +461,11 @@ class QuickApp:
             self.show_window()
 
     def _front(self) -> None:
-        """A notice was clicked: the window comes forward with the chat whose request it was (its card on top)."""
-        self.show_window()
+        """A notice was clicked: the window comes forward with the chat whose request it was (its card on top) - the
+        chat's own window, if it is open in one (66.3)."""
+        there = self.controller.pane_of(self.controller.approvals.latest_chat())
+        if there is None or there.group.main:
+            self.show_window()
         self.controller.approvals.show_latest()
 
     def restart(self) -> None:
@@ -450,6 +473,7 @@ class QuickApp:
         as it starts. The hub, its chats and agents go on (D2)."""
         if self.window is not None:
             save_geometry(self.window, self.settings, self.maximized())  # before the new window reads it
+        self.controller.hold_places()  # (66.3) its windows and areas: the new one opens them
         # the new one is the first AFO: this one's end written down, its lock and its socket let go (Н21)
         hand_over(self.single)
         self.single = None
@@ -465,6 +489,8 @@ class QuickApp:
         if self.window is None:
             return
         save_geometry(self.window, self.settings, self.maximized())
+        self.controller.save_places()  # (66.3) the windows as they stand, before they go
+        self.chat_windows.dispose()
         if self.snap is not None:
             QGuiApplication.instance().removeNativeEventFilter(self.snap)
             self.snap = None

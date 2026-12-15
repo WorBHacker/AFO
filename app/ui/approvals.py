@@ -503,16 +503,26 @@ class Approvals(QObject):
             self.app.setMode("agent")
             view.select(conversation_id)
             return
+        there = self.app.pane_of(conversation_id)
+        if there is not None and not there.group.main:  # (66.3) in a window of its own: that window comes forward
+            self.app.show_place(there)
+            return
         self.app.setMode("chats")
         self.app.openChat(conversation_id)
+
+    def latest_chat(self) -> str:
+        """The chat of the newest request waiting - "" none, or a request with no chat."""
+        ids = [a.get("conversation_id") or "" for a in self._pending]
+        if not ids:
+            return ""
+        return self._latest if self._latest in ids else ids[-1]
 
     def show_latest(self) -> None:
         """A notice was clicked: the chat of the newest request (its card waits there), or the shield's list when
         that request has no chat."""
-        ids = [a.get("conversation_id") or "" for a in self._pending]
-        if not ids:
+        if not self._pending:
             return
-        chat = self._latest if self._latest in ids else ids[-1]
+        chat = self.latest_chat()
         if chat:
             self.openChat(chat)
         else:
@@ -543,9 +553,12 @@ class Approvals(QObject):
             (row,) = self._rows([approval])
             who = row["who"]
             here = self.app.mode in ("chats", "agent") or self.app.showProjectChat  # where the chat's card shows
-            # the open chat's - or (66.2) a chat open in a place beside it: the card is over that one
-            beside = self.app.mode != "agent" and self.app.pane_of(self._latest) is not None
-            shown = bool(self._latest) and (self._latest == self._open() or beside) and here
+            # the open chat's - or (66.2) a chat open in a place beside it: the card is over that one; (66.3) a chat in
+            # a window of its own: its card is there, whatever the main window shows
+            there = self.app.pane_of(self._latest)
+            apart = there is not None and not there.group.main
+            beside = self.app.mode != "agent" and there is not None
+            shown = bool(self._latest) and (((self._latest == self._open() or beside) and here) or apart)
             if not shown:  # the open chat's card says it itself
                 self.app.flash(tr("{who} ждёт подтверждения — капсула наверху", who=who), ms=8000)
             self.requested.emit(tr("{who} ждёт подтверждения", who=who),
