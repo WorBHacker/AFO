@@ -7,6 +7,8 @@ import QtQuick.Controls.Basic
 // again. A chat dragged from the list onto an area's half opens beside it on that side.
 // (66.3) The window's places are `Panes` (app/ui/pane_group.py): the main window's, or a chat's own window's - each
 // window lays out its own; the shares the lines were dragged to are kept there, and come back after a restart.
+// (66.5) An area shows its place's chat - or, in the main window, a mode's own view: the project, the agent, the
+// Studio (the place's `shows`). Those views are Main.qml's, one of each: they stand in the area's `host` (`hostOf`).
 Item {
     id: panes
     objectName: "paneArea"
@@ -27,13 +29,25 @@ Item {
     readonly property var shares: Panes.shares
     readonly property var splits: Panes.splits
 
-    // the active place's area: Ctrl+L, the model's menu by the keyboard
+    // the active place's area: Ctrl+L, the model's menu by the keyboard - when it shows its chat
     readonly property Item activeArea: {
         const active = Panes.activePlace
         for (let i = 0; i < slots.count; ++i) {
             const slot = slots.itemAt(i)
             if (slot && slot.pane === active)
-                return slot.area
+                return slot.shows === "chat" ? slot.area : null
+        }
+        return null
+    }
+    // (66.5) where a mode's own view stands: the host of the area that shows it, null - none shows it. `made` counts
+    // the slots made and gone: a binding over `hostOf` looks again then (itemAt is no property it could watch)
+    property int made: 0
+    function hostOf(kind) {
+        made
+        for (let i = 0; i < slots.count; ++i) {
+            const slot = slots.itemAt(i)
+            if (slot && slot.shows === kind)
+                return slot.host
         }
         return null
     }
@@ -116,10 +130,15 @@ Item {
     Repeater {
         id: slots
         model: Panes.placeModel
+        onItemAdded: panes.made++
+        onItemRemoved: panes.made++
         delegate: Item {
             id: slot
             required property QtObject pane
             required property int index
+            readonly property string shows: pane ? pane.shows : "chat"
+            readonly property bool active: Panes.activePlace === pane
+            property alias host: host
             readonly property var cell: panes.cellOf(index)
             readonly property real upper: Math.round(panes.splitOf(cell.column) * panes.height)  // the top area's height
             objectName: "paneSlot"
@@ -129,6 +148,81 @@ Item {
             height: cell.rows === 1 ? panes.height : cell.row === 0 ? upper : panes.height - upper
             property Item area: null
             Component.onCompleted: area = Areas.make(slot, pane)
+            Binding {  // its chat's area while it shows the chat
+                target: slot.area
+                when: slot.area !== null
+                property: "visible"
+                value: slot.shows === "chat"
+            }
+            // (66.5) a mode's own view - Main.qml's, put here: under a head of its own beside other areas
+            Item {
+                id: host
+                objectName: "paneHost"
+                visible: slot.shows !== "chat"
+                y: hostHead.visible ? hostHead.height : 0
+                width: parent.width
+                height: parent.height - y
+            }
+            Item {
+                id: hostHead
+                objectName: "hostHead"
+                visible: slot.shows !== "chat" && Panes.count > 1
+                width: parent.width
+                height: 40
+                Text {
+                    objectName: "hostTitle"
+                    x: 18
+                    width: Math.max(0, hostClose.x - x - 8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: slot.shows === "projects" ? (Projects.currentName || qsTr("Проекты"))
+                          : slot.shows === "agent" ? (Autonomy.task.goal || qsTr("Автономный агент"))
+                          : slot.shows === "studio" ? qsTr("Студия") : ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: slot.active ? Theme.p.text : Theme.p.text_soft
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.md
+                    font.weight: slot.active ? Font.DemiBold : Font.Normal
+                }
+                IconButton {
+                    id: hostClose
+                    objectName: "hostClose"
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "close"
+                    tip: Theme.keys(qsTr("Закрыть эту часть окна (Ctrl+W)"))
+                    onClicked: App.closePane(slot.pane)
+                }
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    height: 1
+                    color: Theme.p.hairline
+                }
+            }
+            Rectangle {  // the active one of several: framed, as a chat's area is
+                objectName: "hostFrame"
+                z: 3
+                visible: slot.shows !== "chat" && Panes.count > 1 && slot.active
+                anchors.fill: parent
+                anchors.margins: 3
+                radius: Theme.radius.lg
+                color: "transparent"
+                border.width: 1.5
+                border.color: Theme.p.accent
+                opacity: 0.6
+            }
+            MouseArea {  // a press in it makes it the active one; the press goes on to what is under it
+                z: 4
+                visible: slot.shows !== "chat"
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+                onPressed: (mouse) => {
+                    App.activatePane(slot.pane)
+                    mouse.accepted = false
+                }
+            }
             Connections {
                 target: slot.area
                 function onModelMenuRequested(anchor) { panes.modelMenuRequested(anchor) }

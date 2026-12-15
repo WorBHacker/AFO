@@ -183,6 +183,8 @@ class PaneGroup(QObject):
             "shares": self._shares,
             "splits": self._splits,
         }
-        if not self.main:
+        if self.main:  # (66.5) what each area shows: chats, the project, the agent, the Studio
+            said["kinds"] = [p._kind for p in self.places]
+        else:
             said.update(geometry=self.geometry, maximized=self.maximized, pinned=self._pinned)
         return said

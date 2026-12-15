@@ -12,9 +12,9 @@ Item {
     // (66.2) "chats": over an area's conversation (ChatArea.qml), its place's card; "agent": over the agent's task
     property string where: "chats"
     // a project's session open in «Проекты» too: without its card a Claude Code session there seemed stuck (2026-10-28);
-    // (66.3) a chat's own window shows its chats whatever the main window's mode
-    readonly property bool here: where === "agent" ? App.mode === "agent"
-                                 : !Panes.main || App.mode === "chats" || App.showProjectChat
+    // (66.3) a chat's own window shows its chats whatever the main window's mode; (66.5) the area shows the chat -
+    // not another mode's view in its place -, the agent's card while an area shows the agent
+    readonly property bool here: where === "agent" ? App.agentShown : Chat.shows === "chat"
     readonly property bool wanted: Approvals.cardCount > 0 && here
     property var shown: ({})  // kept while the card fades out after the last answer
     signal finished()  // the last request is answered: the keyboard goes back to the composer

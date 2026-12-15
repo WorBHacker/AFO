@@ -599,3 +599,112 @@ def test_a_chats_own_window_comes_back_where_it_stood(quick, qapp):  # noqa: F81
         assert again.warnings == []
     finally:
         again.close()
+
+
+# ---------- 66.5: different modes side by side ----------
+
+
+def test_the_modes_stand_side_by_side_and_the_windows_mode_is_the_active_areas(app):  # noqa: F811
+    """An area shows chats, the project, the agent or the Studio - one of each beside the chats. The window's mode is
+    the active area's: the navigator serves it. A mode's tab goes to the area that shows it; with none, the active
+    area shows it, its chat kept for later - as with one area."""
+    opened(app)
+    first = app.pane
+    app.openModeBeside("studio")  # Alt+click on «Студия»
+    (_, studio) = app.main.places
+    assert app.pane is studio and app.mode == "studio" and first.kind == "chats" and first.current == "c1"
+    assert (first.shows, studio.shows) == ("chat", "studio") and app.shown("studio") and not app.agentShown
+    app.set_pane(first)  # a press in the chat's area: «Чаты»
+    assert app.mode == "chats"
+    app.setMode("studio")  # its tab: the area that shows it, no other
+    assert app.pane is studio and len(app.main.places) == 2
+    app.openModeBeside("studio")  # shown already: that area
+    assert len(app.main.places) == 2 and app.pane is studio
+    app.openModeBeside("projects")
+    project = app.pane
+    assert project.shows == "projects" and app.mode == "projects" and len(app.main.places) == 3
+    app.openChat("c0")  # an ordinary chat from «Проекты» (the palette): in the area of chats, the project stays
+    wait_until(lambda: not app.bg.busy)
+    assert app.pane is first and first.current == "c0" and project.shows == "projects" and app.mode == "chats"
+    app.set_pane(studio)
+    app.setMode("agent")  # no area shows the agent: the active one does now - the Studio's
+    assert studio.shows == "agent" and app.agentShown and not app.shown("studio") and app.mode == "agent"
+    app.close_pane(studio)
+    assert app.pane is first and not app.agentShown and app.mode == "chats"
+
+
+def test_the_modes_of_the_areas_come_back_after_a_restart(app, tmp_path):  # noqa: F811
+    """The chat, the Studio and the agent side by side: after a restart each area shows what it showed, the chat's
+    area the active one again."""
+    opened(app)
+    app.openModeBeside("studio")
+    app.openModeBeside("agent")
+    app.set_pane(app.main.places[0])
+    app.save_places()
+    app.settings.sync()
+    control = Controller(data_paths().ensure(), QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat),
+                         Theme("dark"))  # fmt: skip
+    control.attach(FakeClient(), start_events=False)
+    try:
+        wait_until(lambda: not control.bg.busy and control._restored)
+        assert [(p.current, p.kind) for p in control.main.places] == [("c1", "chats"), (None, "studio"),
+                                                                       (None, "agent")]  # fmt: skip
+        assert control.mode == "chats" and control.shown("studio") and control.agentShown
+    finally:
+        control.shutdown()
+
+
+def items_named(root, name):
+    """Every item below `root` by objectName, through the visual tree - a Repeater's items too."""
+    found = []
+    for child in root.childItems():
+        if child.objectName() == name:
+            found.append(child)
+        found += items_named(child, name)
+    return found
+
+
+def test_the_studio_and_the_agent_stand_beside_a_chat_in_the_window(quick):
+    """Alt+click on «Студия», then on «Агент»: each in an area of its own beside the chat - under its own head,
+    framed while active; the Studio's form in a column of its area (the navigator serves the active area). A plain
+    click on «Чаты» goes back to the chat's area; «×» closes an area and its view waits unseen."""
+    control, window = quick.controller, quick.window
+    root = window.contentItem()
+    window.resize(1920, 1000)
+    opened(control)
+    settle(quick)
+    sidebar = item_named(root, "sidebar")
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier,
+                     middle(item_named(sidebar, "tab-studio")))  # fmt: skip
+    wait_until(lambda: len(control.main.places) == 2 and control.mode == "studio")
+    settle(quick)
+    studio_view = item_named(root, "studioView")
+    slots = items_named(root, "paneSlot")
+    hosts = [item_named(s, "paneHost") for s in sorted(slots, key=lambda s: s.x())]
+    assert studio_view.parentItem() is hosts[1] and studio_view.isVisible()
+    chat_box, studio_box = box(shown_areas(quick)[0]), box(hosts[1].parentItem())
+    assert chat_box.right() <= studio_box.left() + 1 and shown_areas(quick)[0].isVisible()
+    form = studio_view.property("side")
+    assert form.x() < 0 and studio_box.left() <= studio_view.mapToScene(QPointF(form.x(), 0)).x()  # in its area
+    heads = [item_named(s, "hostHead") for s in slots if item_named(s, "hostHead").isVisible()]
+    assert [item_named(h, "hostTitle").property("text") for h in heads] == ["Студия"]
+
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     middle(item_named(sidebar, "tab-chats")))  # fmt: skip
+    wait_until(lambda: control.mode == "chats")
+    assert len(control.main.places) == 2 and control.pane.shows == "chat"
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier,
+                     middle(item_named(sidebar, "tab-agent")))  # fmt: skip
+    wait_until(lambda: len(control.main.places) == 3 and control.mode == "agent")
+    settle(quick)
+    agent = item_named(root, "agentPlace")
+    assert agent.isVisible() and agent.parentItem().objectName() == "paneHost"
+    slots = items_named(root, "paneSlot")
+    assert sum(item_named(s, "hostFrame").isVisible() for s in slots) == 1  # the agent's area, the active one
+
+    studio_slot = next(s for s in slots if s.property("shows") == "studio")
+    click(window, item_named(studio_slot, "hostClose"))
+    wait_until(lambda: len(control.main.places) == 2)
+    settle(quick)
+    assert not studio_view.isVisible() and not control.shown("studio")
+    assert quick.warnings == []

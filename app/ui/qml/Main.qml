@@ -167,10 +167,10 @@ Window {
                 onSearchRequested: palette.open()
                 onActivityRequested: activityList.open()
             }
-            // (66.2) the chats: an area for each place, side by side - one as before, more opened beside it
+            // (66.2) the chats: an area for each place, side by side - one as before, more opened beside it; (66.5) an
+            // area shows a mode's own view too - the project, the agent, the Studio below, one of each, put in its host
             PaneArea {
                 id: paneArea
-                visible: App.mode === "chats" || App.showProjectChat
                 y: titleBar.height
                 width: parent.width
                 height: parent.height - titleBar.height
@@ -182,38 +182,70 @@ Window {
                 onBoardRequested: tasksSheet.open()
                 onReviewRequested: sandboxSheet.open()
             }
-            AgentView {
-                visible: App.mode === "agent"
+            // where a mode's view waits while no area shows it: unseen, with what it had - as large as the work area,
+            // so that what it lays out and a popup of it opened meanwhile stand where they would (a popup's place by
+            // a view of no size was off the window)
+            Item {
+                id: parked
+                visible: false
                 y: titleBar.height
                 width: parent.width
                 height: parent.height - titleBar.height
-                reserveTop: approvalBanner.visible ? approvalBanner.height + 10 : 0
+            }
+            Item {  // the agent's task and its requests' card (D38) over its top
+                id: agentPlace
+                objectName: "agentPlace"
+                parent: paneArea.hostOf("agent") || parked
+                anchors.fill: parent
+                AgentView {
+                    anchors.fill: parent
+                    reserveTop: approvalBanner.visible ? approvalBanner.height + 10 : 0
+                }
+                ApprovalBanner {
+                    id: approvalBanner
+                    objectName: "agentApprovalBanner"
+                    where: "agent"
+                    z: 2
+                    column: Math.min(780, parent.width - 48)
+                    x: (parent.width - width) / 2
+                    y: 10
+                    room: parent.height - y - 130
+                }
             }
             StudioView {  // 48.7а: pictures and videos
-                visible: App.mode === "studio"
-                y: titleBar.height
-                width: parent.width
-                height: parent.height - titleBar.height
-                // its form stands in the navigator's empty room (Д4.1), in the Studio's own points
-                side: Qt.rect(sidebar.x - main.x, sidebar.y + sidebar.roomTop - y, sidebar.width,
-                              sidebar.roomBottom - sidebar.roomTop)
+                id: studioView
+                parent: paneArea.hostOf("studio") || parked
+                // alone in the work area its form stands in the navigator's empty room (Д4.1), in the Studio's own
+                // points; (66.5) beside another area - in a column of its own at the area's left
+                readonly property bool alone: App.paneCount === 1
+                readonly property int column: 280  // the Studio's narrowest navigator (controller.MODE_SIDEBAR)
+                x: alone ? 0 : column
+                width: parent.width - x
+                height: parent.height
+                side: alone ? Qt.rect(sidebar.x - main.x, sidebar.y + sidebar.roomTop - paneArea.y, sidebar.width,
+                                      sidebar.roomBottom - sidebar.roomTop)
+                            : Qt.rect(-column, 0, column, height)
             }
-            ProjectView {
-                visible: App.mode === "projects" && !App.showProjectChat
-                y: titleBar.height
-                width: parent.width
-                height: parent.height - titleBar.height - (terminalPanel.visible ? terminalPanel.height : 0)
-                onAddRequested: folderDialog.open()
-                onSettingsRequested: projectSheet.open()
-                onCardEditRequested: (text, draft) => cardSheet.openWith(text, draft)
-                onExportRequested: (anchor) => { Projects.loadExport(); exportMenu.openAt(anchor) }
-            }
-            TerminalPanel {
-                id: terminalPanel
-                visible: App.mode === "projects" && !App.showProjectChat && Projects.currentId !== "" && Terminals.panelOpen
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: Math.min(Terminals.panelHeight, parent.height - titleBar.height - 160)
+            Item {  // the project: its overview or a file, its terminals under it
+                id: projectPlace
+                objectName: "projectPlace"
+                parent: paneArea.hostOf("projects") || parked
+                anchors.fill: parent
+                ProjectView {
+                    width: parent.width
+                    height: parent.height - (terminalPanel.visible ? terminalPanel.height : 0)
+                    onAddRequested: folderDialog.open()
+                    onSettingsRequested: projectSheet.open()
+                    onCardEditRequested: (text, draft) => cardSheet.openWith(text, draft)
+                    onExportRequested: (anchor) => { Projects.loadExport(); exportMenu.openAt(anchor) }
+                }
+                TerminalPanel {
+                    id: terminalPanel
+                    visible: projectPlace.parent !== parked && Projects.currentId !== "" && Terminals.panelOpen
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    height: Math.min(Terminals.panelHeight, parent.height - 160)
+                }
             }
             // What stands in the work area ends with the sheet's rounded corners (Д15.8): a view that paints a ground
             // of its own to its edges - a project's file, the terminal under it - stood with square corners over
@@ -246,19 +278,6 @@ Window {
                 radius: Theme.radius.xl
                 color: "transparent"
                 border.color: Theme.p.hairline
-            }
-            // the agent task's requests: a card over the top of its view (D38); a chat's are over its area's
-            // conversation (ChatArea.qml)
-            ApprovalBanner {
-                id: approvalBanner
-                objectName: "agentApprovalBanner"
-                where: "agent"
-                z: 2
-                column: Math.min(780, parent.width - 48)
-                x: (parent.width - width) / 2
-                y: titleBar.height + 10
-                // down to the input's height (the chats' input, as it stood here before 66.2)
-                room: parent.height - y - (paneArea.activeArea ? paneArea.activeArea.composer.height : 120) - 10
             }
         }
     }
@@ -478,7 +497,7 @@ Window {
     }
     Shortcut {
         sequence: "Ctrl+W"
-        enabled: App.paneCount > 1 && (App.mode === "chats" || App.showProjectChat)
+        enabled: App.paneCount > 1  // (66.5) an area of any mode
         onActivated: App.closeActivePane()
     }
     Shortcut { sequence: "Ctrl+Shift+N"; onActivated: App.newWindow() }  // (66.3) a new chat in a window of its own

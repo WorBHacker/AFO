@@ -186,6 +186,7 @@ class ChatPane(QObject):
     chatRefusalChanged = Signal()  # the chat's model or its own choice of Strata's refusal vector
     chatQuestionChanged = Signal()  # the open chat's model asks (ask_user, Claude Code's AskUserQuestion)
     draftRestored = Signal(str)  # a message that did not go out comes back to the composer
+    kindChanged = Signal()  # (66.5) what its area shows: chats, projects, the agent, the Studio
     messageSent = Signal()  # the open chat's message went to the hub
     # a theme switch left the messages' HTML with the old colours: the chat view asks for its rows in sight (24.3)
     restyling = Signal()
@@ -239,6 +240,9 @@ class ChatPane(QObject):
         self._reader.looked.connect(self._file_looked)
         self.attached = RowModel(self, ATTACH_ROLES)  # the same rows for the composer, kept in place
         self._project_chat = False  # «Проекты»: the open session in the main area instead of the project's overview
+        # (66.5) what its area shows - a mode of the window: "chats", "projects" (a session, or the project's overview
+        # and file), "agent", "studio"; the main window's mode is its active place's (Controller.mode)
+        self._kind = "chats"
         self._new_home = ""  # a session not made yet: its project (it is made with its first message)
         # its own views of its chat, made by the controller with it (`Controller.add_pane`)
         self.mentions: Mentions
@@ -259,6 +263,7 @@ class ChatPane(QObject):
         app.modelChanged.connect(self.modelChanged)  # the models offered, the roles, the limits, the machine's state
         app.busyChanged.connect(self.busyChanged)
         app.projects.listChanged.connect(self.chatProjectsChanged)
+        app.projectChatChanged.connect(self.kindChanged)  # a session or the overview in its area: `shows`
 
     def _timer(self, interval: int, slot, *, single: bool = False) -> QTimer:
         timer = QTimer(self)
@@ -273,6 +278,18 @@ class ChatPane(QObject):
         self._reader.stop_all()
         self._render_timer.stop()
         self._think_timer.stop()
+
+    @Property(str, notify=kindChanged)
+    def kind(self) -> str:
+        return self._kind
+
+    @Property(str, notify=kindChanged)
+    def shows(self) -> str:
+        """(66.5) What its area shows now: "chat" - its chat (ordinary, or a project's session in «Проекты»), else the
+        mode's own view - "projects" (the overview or a file), "agent", "studio"."""
+        if self._kind == "chats" or (self._kind == "projects" and self._project_chat and self.app.projects.currentId):
+            return "chat"
+        return self._kind
 
     @Property(bool, notify=headerChanged)
     def chatReading(self) -> bool:

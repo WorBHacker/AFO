@@ -87,6 +87,10 @@ class ChatWindows(QObject):
         self.windows: dict[PaneGroup, QQuickWindow] = {}
         self._contexts: dict[PaneGroup, QQmlContext] = {}
         self._snaps: dict[PaneGroup, snap.SnapFrame] = {}
+        # the windows closed: held here till AFO closes. Let go at once, the window went later (deleteLater) - and with
+        # its Python side gone first, a sweep of Python's garbage after it crashed AFO (access violation; 2026-12-15,
+        # about every other run of the window's tests: a window closed by its cross, then any garbage sweep)
+        self._closed: list[QQuickWindow] = []
         self._layer = MacGlass(self)  # never installed: no picture of its own (66.9)
         controller.windowOpened.connect(self.open)
         controller.windowClosing.connect(self.close)
@@ -198,6 +202,7 @@ class ChatWindows(QObject):
         if window is not None and Shiboken.isValid(window):
             window.hide()
             window.deleteLater()
+            self._closed.append(window)
 
     def window_of(self, number: int) -> QQuickWindow | None:
         """A chat's own window by its group's number (the dialogs' frozen glass, ground.Frost)."""
@@ -218,4 +223,7 @@ class ChatWindows(QObject):
         for window in windows:
             if Shiboken.isValid(window):
                 window.hide()
+                Shiboken.delete(window)
+        for window in self._closed:  # closed, not gone yet: now, before the engine; held still (see `_closed`)
+            if Shiboken.isValid(window):
                 Shiboken.delete(window)

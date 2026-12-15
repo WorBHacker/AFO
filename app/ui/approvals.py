@@ -325,6 +325,7 @@ class Approvals(QObject):
         app.projectChatChanged.connect(self._refresh)
         app.chatsChanged.connect(self._refresh)  # a chat's name in the card
         app.modeChanged.connect(self._refresh)  # the card is the open chat's - or the open agent task's
+        app.areasChanged.connect(self._refresh)  # (66.5) an agent's area opened beside, or closed
 
     def _speakers(self) -> dict[str, str]:
         """Each chat's model by name (its latest answer's)."""
@@ -332,15 +333,16 @@ class Approvals(QObject):
                 for c in self.app.conversations if c.get("last_model_id")}  # fmt: skip
 
     def _open(self) -> str:
-        """What the card belongs to: the open chat, or in the Agent mode the open task (stage 9.2)."""
-        if self.app.mode == "agent":
+        """What the card belongs to: the open chat, or in the Agent mode the open task (stage 9.2) - (66.5) the agent
+        shown in an area of the window, beside a chat too: its card stands over it (Main.qml's agent banner)."""
+        if self.app.shown("agent"):
             return self.app.autonomy_view.selected() if hasattr(self.app, "autonomy_view") else ""
         return self.app.pane.current or ""
 
     def _tasks(self) -> dict[str, str]:
         """In the chats, the open coordinator's tasks' runs: their requests show here, under it (16.4)."""
         board = getattr(self.app, "tasks_view", None)
-        return board.run_ids() if board is not None and self.app.mode != "agent" else {}
+        return board.run_ids() if board is not None and not self.app.shown("agent") else {}
 
     def _rows(self, approvals: list[dict[str, Any]]) -> list[dict[str, Any]]:
         projects = {p["id"]: p for p in self.app.projects.items}
@@ -552,13 +554,11 @@ class Approvals(QObject):
             self._latest = approval.get("conversation_id") or ""
             (row,) = self._rows([approval])
             who = row["who"]
-            here = self.app.mode in ("chats", "agent") or self.app.showProjectChat  # where the chat's card shows
-            # the open chat's - or (66.2) a chat open in a place beside it: the card is over that one; (66.3) a chat in
-            # a window of its own: its card is there, whatever the main window shows
+            # its card stands over a chat shown in an area - (66.2) beside others, (66.3) in a window of its own -,
+            # or over the agent's task shown in an area (66.5: beside a chat too)
             there = self.app.pane_of(self._latest)
-            apart = there is not None and not there.group.main
-            beside = self.app.mode != "agent" and there is not None
-            shown = bool(self._latest) and (((self._latest == self._open() or beside) and here) or apart)
+            agent = self.app.shown("agent") and self._latest == self._open()
+            shown = bool(self._latest) and (agent or (there is not None and there.shows == "chat"))
             if not shown:  # the open chat's card says it itself
                 self.app.flash(tr("{who} ждёт подтверждения — капсула наверху", who=who), ms=8000)
             self.requested.emit(tr("{who} ждёт подтверждения", who=who),

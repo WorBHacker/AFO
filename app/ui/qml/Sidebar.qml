@@ -122,14 +122,23 @@ Glass {
                     id: tab
                     required property var modelData
                     readonly property bool chosen: App.mode === modelData.id
-                    readonly property string tip: modelData.name + " · " + Theme.keys(modelData.key)  // ⌘1 on a Mac (Д8.2)
+                    // ⌘1 on a Mac (Д8.2); (66.5) Alt+click - beside the area that is open
+                    readonly property string tip: modelData.name + " · " + Theme.keys(modelData.key) + "\n"
+                                                  + qsTr("Alt+щелчок — открыть рядом")
                     objectName: "tab-" + modelData.id
                     width: chosen ? tabs.open : tabs.shut
                     height: tabs.height - 6
                     text: modelData.name
                     hoverEnabled: true
                     clip: true
-                    onClicked: App.setMode(modelData.id)
+                    property string how: ""
+                    onClicked: {
+                        if (how === "beside") App.openModeBeside(modelData.id)
+                        else App.setMode(modelData.id)
+                        how = ""
+                    }
+                    onCanceled: how = ""
+                    HowClick { row: tab; how: "beside"; acceptedModifiers: Qt.AltModifier }
                     // the tab opens and the one before it shuts together: the row keeps its width
                     Behavior on width {
                         enabled: !Theme.still

@@ -183,6 +183,7 @@ class Controller(QObject):
     windowClosing = Signal(QObject)
     windowRaised = Signal(QObject)
     uiOpened = Signal()  # the view asked for a sheet (openUi): from a chat's own window the main one comes with it
+    areasChanged = Signal()  # (66.5) what the main window's areas show: an agent, a Studio, a project among them
 
     def __init__(self, paths: DataPaths, settings: QSettings, theme: Theme, parent: QObject | None = None):
         super().__init__(parent)
@@ -227,7 +228,7 @@ class Controller(QObject):
         self._model_names: dict[str, str] = {}  # every model's name seen so far: one not offered is named by it too
         self._roles_read = False  # what a new chat begins with is not known before
         mode = str(settings.value("ui/mode", "chats"))
-        self._mode = mode if mode in MODES else "chats"
+        start_mode = mode if mode in MODES else "chats"  # (66.5) the first place shows it - the window's mode
         self._flash_timer = self._timer(FLASH_MS, lambda: self._set_flash(""), single=True)
         self._drafts = _read_drafts(settings)  # chat id (NEW_CHAT for one not made yet) -> its unsent text
         self._drafts_timer = self._timer(DRAFT_SAVE_MS, self._save_drafts, single=True)
@@ -257,6 +258,7 @@ class Controller(QObject):
         self._restored = False  # (66.3) the places of the last run are back: from then on they are kept
         self._places_timer = self._timer(PLACES_SAVE_MS, self.save_places, single=True)
         self.pane = self.add_pane()
+        self.pane._kind = start_mode
         theme.changed.connect(self._restyle)
         for signal in (self.chatsChanged, self.modeChanged, self.projects.projectChanged):
             signal.connect(self.projectChatChanged)
@@ -385,6 +387,9 @@ class Controller(QObject):
     def _arrange_panes(self, group: PaneGroup | None = None) -> None:
         (group or self.main).arrange()
         self.panesChanged.emit()
+        self.areasChanged.emit()
+        if hasattr(self, "visual_view"):  # (66.5) the Studio alone or beside another: the navigator's width
+            self.sidebarWidthChanged.emit()
         if hasattr(self, "approvals"):  # each place's card: a place came with its chat
             self.approvals._refresh()
 
@@ -399,9 +404,12 @@ class Controller(QObject):
             group.activeChanged.emit()
             self.places_changed()
         if group.main and pane is not self.pane:
+            kind = self.pane._kind
             self.pane = pane
             self.paneChanged.emit()
             self.projectChatChanged.emit()
+            if pane._kind != kind:  # (66.5) the window's mode is the active area's: the navigator follows it
+                self._mode_moved()
 
     def show_place(self, pane: ChatPane) -> None:
         """The place active - and its window forward, a chat's own one (66.3)."""
@@ -439,8 +447,14 @@ class Controller(QObject):
         if len(self.main.places) >= MAX_PANES:
             self.flash(tr(NO_MORE_PANES))
             return
-        self.set_pane(self.add_pane(at))
-        self.openChat(conversation_id)
+        pane = self.add_pane(at)
+        home = self._home_of(conversation_id)  # (66.5) a project's session stands in an area of «Проекты»
+        pane._kind, pane._project_chat = ("projects", True) if home else ("chats", False)
+        if home and home != self.projects.currentId:
+            self.projects.openProject(home)
+        self.set_pane(pane)
+        pane._show_chat(conversation_id)
+        self.projectChatChanged.emit()
 
     @Slot(str)
     def openBeside(self, conversation_id: str) -> None:
@@ -479,6 +493,8 @@ class Controller(QObject):
         pane = self.add_pane(group.places.index(active) + 1 if active in group.places else None, group)
         if home:
             pane._new_chat(home)
+            if group.main:
+                pane._kind = "projects"
         self.set_pane(pane)
 
     @Slot(QObject)
@@ -501,6 +517,74 @@ class Controller(QObject):
     @Property(QObject, notify=paneChanged)
     def activePane(self) -> ChatPane:
         return self.pane
+
+    # ---------- (66.5) the modes side by side ----------
+
+    @property
+    def _mode(self) -> str:
+        """The window's mode: what its active area shows (66.5)."""
+        return self.pane._kind
+
+    def _mode_moved(self) -> None:
+        self.settings.setValue("ui/mode", self._mode)
+        self.modeChanged.emit()
+        self.sidebarWidthChanged.emit()  # each mode its own width (Д3.3)
+
+    def _set_kind(self, pane: ChatPane, kind: str) -> None:
+        """What `pane`'s area shows - its chat is kept for when it shows chats again."""
+        if pane._kind == kind:
+            return
+        pane._kind = kind
+        pane.kindChanged.emit()
+        if pane is self.pane:
+            self._mode_moved()
+        self.areasChanged.emit()
+        self.projectChatChanged.emit()
+        if hasattr(self, "approvals"):
+            self.approvals._refresh()
+        if kind == "studio":
+            self.load_studio()
+        self.places_changed()
+
+    def _area_for(self, mode: str) -> None:
+        """The main window shows `mode` in its active area: an area beside that shows it already becomes the active
+        one; else the active area shows it - as with one area, its chat kept."""
+        if self._mode == mode:
+            return
+        other = next((p for p in self.main.places if p is not self.pane and p._kind == mode), None)
+        if other is not None:
+            self.set_pane(other)
+        else:
+            self._set_kind(self.pane, mode)
+
+    def shown(self, mode: str) -> bool:
+        """An area of the main window shows `mode` - the agent's task, the Studio."""
+        return any(p._kind == mode for p in self.main.places)
+
+    @Property(bool, notify=areasChanged)
+    def agentShown(self) -> bool:
+        return self.shown("agent")
+
+    @Slot(str)
+    def openModeBeside(self, mode: str) -> None:
+        """Alt+click on a mode's tab: what it shows, in an area beside the active one - shown in an area already, that
+        one is the active one. «Чаты» - a new chat beside; «Проекты» - the project's overview."""
+        if mode not in MODES:
+            return
+        other = next((p for p in self.main.places if p._kind == mode), None)
+        if other is not None and mode != "chats":
+            self.set_pane(other)
+            return
+        if len(self.main.places) >= MAX_PANES:
+            self.flash(tr(NO_MORE_PANES))
+            return
+        pane = self.add_pane(self.main.places.index(self.pane) + 1)
+        pane._kind = mode
+        pane.kindChanged.emit()
+        self.set_pane(pane)
+        self.areasChanged.emit()
+        if mode == "studio":
+            self.load_studio()
 
     # ---------- (66.3) a chat's own window ----------
 
@@ -618,14 +702,37 @@ class Controller(QObject):
         return chats[:MAX_PANES]
 
     def _fill_places(self, group: PaneGroup, state: dict[str, Any], known: set[str]) -> None:
-        chats = self._kept_chats(state, known)
+        """(66.5) The main window's areas come back with what they showed - one of each mode beside the chats; one
+        that showed the project, the agent or the Studio keeps its chat if it is still there. A state of before 66.5
+        says no modes: the first area keeps the one the window started in."""
+        chats, kinds = state.get("chats") or [], state.get("kinds")
+        entries: list[tuple[str, str | None]] = []
         for at, cid in enumerate(chats):
+            if not isinstance(cid, str):
+                continue
+            kind = kinds[at] if isinstance(kinds, list) and at < len(kinds) and kinds[at] in MODES else None
+            if group.main and kind not in (None, "chats"):
+                if any(k == kind for _c, k in entries):
+                    continue
+                entries.append((cid if cid in known else "", kind))
+            elif not cid or cid in known:
+                entries.append((cid, kind if group.main else None))
+        entries = entries[:MAX_PANES]
+        for at, (cid, kind) in enumerate(entries):
             pane = group.places[at] if at < len(group.places) else self.add_pane(group=group)
             if cid and self.pane_of(cid) is None:
                 pane._show_chat(cid)
+            if kind is not None and kind != pane._kind:
+                pane._kind = kind
+                pane.kindChanged.emit()
         active = state.get("active")
-        if chats and isinstance(active, int) and 0 <= active < len(group.places) and len(chats) == len(state["chats"]):
+        if entries and isinstance(active, int) and 0 <= active < len(group.places) and len(entries) == len(chats):
             self.set_pane(group.places[active])
+        if group.main:
+            self._mode_moved()
+            self.areasChanged.emit()
+            if self.shown("studio"):
+                self.load_studio()
         for name, keep in (("shares", group._set_shares), ("splits", group._set_splits)):
             values = state.get(name)
             if isinstance(values, list) and all(isinstance(v, int | float) and 0 < v < 1 for v in values):
@@ -685,7 +792,7 @@ class Controller(QObject):
     @Property(bool, notify=projectChatChanged)
     def showProjectChat(self) -> bool:
         """«Проекты» shows the open session (or a new one being written) instead of the project's overview."""
-        return self._mode == "projects" and self.pane._project_chat and bool(self.projects.currentId)
+        return self.pane.shows == "chat" and self._mode == "projects"
 
     def _home_of(self, conversation_id: str | None) -> str:
         return next((c.get("home_project") or "" for c in self.conversations if c["id"] == conversation_id), "")
@@ -716,29 +823,36 @@ class Controller(QObject):
         self.settings.setValue("ui/sidebarWidth", max(SIDEBAR_MIN, min(width, SIDEBAR_MAX)))
         self.sidebarWidthChanged.emit()
 
+    @property
+    def _navigator(self) -> str:
+        """The mode whose width the navigator has: the shown one's - (66.5) but the Studio's form stands in the
+        navigator only while the Studio is alone in the window; beside another area it is in the Studio's own, and the
+        navigator is as narrow as the chats'."""
+        return "chats" if self._mode == "studio" and len(self.main.places) > 1 else self._mode
+
     @Property(int, notify=sidebarWidthChanged)
     def sidebarWidth(self) -> int:
         """The sidebar's width in the mode shown, as the user dragged its right edge (2026-10-28, the user's word) -
         each mode its own (Д3.3); kept between runs."""
-        own = self.sidebar_width_of(self._mode)
+        own = self.sidebar_width_of(self._navigator)
         if own is not None:
             return own
         start = self.sidebar_start()
-        return max(start, MODE_SIDEBAR[self._mode][0]) if self._mode in MODE_SIDEBAR else start
+        return max(start, MODE_SIDEBAR[self._navigator][0]) if self._navigator in MODE_SIDEBAR else start
 
     @Property(int, notify=sidebarWidthChanged)
     def sidebarMin(self) -> int:
         """The narrowest the sidebar goes in the mode shown (Д4.1: the Studio's form is in it)."""
-        return self.sidebar_least(self._mode)
+        return self.sidebar_least(self._navigator)
 
     @Slot(int)
     def setSidebarWidth(self, width: int) -> None:
         """The mode shown; 0: the usual width back (a double click on the edge)."""
         if width:
-            self.set_sidebar_width_of(self._mode, width)
+            self.set_sidebar_width_of(self._navigator, width)
         else:
-            usual = MODE_SIDEBAR.get(self._mode, (SIDEBAR_WIDTH, SIDEBAR_MIN))[0]
-            self.settings.setValue(f"ui/sidebarWidth/{self._mode}", usual)
+            usual = MODE_SIDEBAR.get(self._navigator, (SIDEBAR_WIDTH, SIDEBAR_MIN))[0]
+            self.settings.setValue(f"ui/sidebarWidth/{self._navigator}", usual)
             self.sidebarWidthChanged.emit()
 
     @Property(bool, notify=trayChanged)
@@ -1086,7 +1200,7 @@ class Controller(QObject):
         Studio's audit, А1): its QML asks for them only when it becomes visible - a window opened on «Студия», a hub
         that came back, a model installed from the empty Studio are no such change. Another screen shown: nothing -
         the Studio reads them itself when it is opened (up to 30 pictures come with them)."""
-        if self._mode == "studio" and self.client is not None:
+        if self.shown("studio") and self.client is not None:
             self.visual_view.load()
             self.audio_view.load()
             self.film_view.load()
@@ -1553,12 +1667,13 @@ class Controller(QObject):
         if home:  # a project's session opens in «Проекты», in its project
             if home != self.projects.currentId:
                 self.projects.openProject(home)
+            self._area_for("projects")  # (66.5) an area of «Проекты» beside - or the active one shows it
             self.pane._project_chat = True
-            self.setMode("projects")
         elif self._mode != "chats":  # an ordinary chat opened from «Проекты» (a card, the palette) - or from «Агент»,
-            self.pane._project_chat = False  # from «Студия» (Ч47: it opened behind them, unseen): «Чаты»
-            self.setMode("chats")
+            self._area_for("chats")  # from «Студия» (Ч47: it opened behind them, unseen): «Чаты» - an area beside
+            self.pane._project_chat = False  # that shows chats, or the active one
         self.pane._show_chat(conversation_id)
+        self.projectChatChanged.emit()
 
     @Slot(str, str)
     def renameChat(self, conversation_id: str, title: str) -> None:
@@ -2099,19 +2214,14 @@ class Controller(QObject):
 
     @Slot(str)
     def setMode(self, mode: str) -> None:
-        """Chats or projects in the main area."""
-        if mode in MODES and mode != self._mode:
-            self._mode = mode
-            self.settings.setValue("ui/mode", mode)
-            self.modeChanged.emit()
-            self.sidebarWidthChanged.emit()  # each mode its own width (Д3.3)
-            if mode == "chats" and self._is_session(self.pane):  # «Чаты» never shows a project's session in the
-                # active place: a place beside it with an ordinary chat is the active one then (66.2), else a new chat
-                other = next((p for p in self.main.places if not self._is_session(p)), None)
-                if other is not None:
-                    self.set_pane(other)
-                else:
-                    self.newChat()
+        """Chats, projects, the agent or the Studio in the main window. (66.5) An area beside that shows it already
+        becomes the active one; else the active area shows it. «Чаты» never shows a project's session in the active
+        area: an area beside with chats is the active one then (66.2), else a new chat."""
+        if mode not in MODES or mode == self._mode:
+            return
+        self._area_for(mode)
+        if mode == "chats" and self._is_session(self.pane):
+            self.newChat()
 
     def _is_session(self, pane: ChatPane) -> bool:
         return bool(self._home_of(pane.current) or pane._new_home)
