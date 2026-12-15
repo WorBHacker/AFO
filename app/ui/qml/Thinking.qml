@@ -87,7 +87,7 @@ Column {
             }
         }
         HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-        TapHandler { onTapped: App.toggleThinking(think.rowIndex) }
+        TapHandler { onTapped: Chat.toggleThinking(think.rowIndex) }
     }
 
     Row {

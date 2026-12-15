@@ -131,15 +131,15 @@ def test_the_proving_ground_in_the_window(qapp):  # noqa: F811
         assert [t["id"] for t in view.tasks] == ["fizzbuzz", "shop_bug"]
         assert view.tasks[0]["limit"] == "до 12 ходов, 20 мин"
         assert view.tasks[1]["checks"] == "проверок: 1 видимых, 1 скрытых"
-        assert view.workerName == NAMES[app.modelId] and view.exam["id"] == "e1" and not view.examGoing
+        assert view.workerName == NAMES[app.pane.modelId] and view.exam["id"] == "e1" and not view.examGoing
         assert [m["id"] for m in view.models] == [OPUS, CODER] and not any(m["chosen"] for m in view.models)
 
         # «Попробовать»: the chat's model on a fresh copy; the run's chat opens
-        worker = app.modelId
+        worker = app.pane.modelId
         view.tryTask("fizzbuzz")
         wait_until(lambda: not app.bg.busy and view.tries)
         assert client.proving_calls[-1] == ("try", "fizzbuzz", worker)
-        wait_until(lambda: app.currentId == "c1" and app.mode == "chats")
+        wait_until(lambda: app.pane.currentId == "c1" and app.mode == "chats")
         assert app.flashText.startswith("Задание на свежей копии")
         assert view.tries[0]["state"] == "идёт" and view.tries[0]["model"] == NAMES[worker]
         view.deleteRun("r9")
@@ -198,7 +198,7 @@ def test_the_proving_ground_in_the_window(qapp):  # noqa: F811
         assert client.proving_calls[-1] == ("delete exam", "e1") and len(view.exams) == 1
 
         view.openRun("c1")  # «Ход работы» of a cell: the run's chat
-        assert app.currentId == "c1"
+        assert app.pane.currentId == "c1"
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

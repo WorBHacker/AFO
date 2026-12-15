@@ -290,7 +290,7 @@ def test_the_goal_bar_leaves_the_chat_and_the_approval_card_their_room(qapp):  #
         wait_until(lambda: not app.bg.busy and app.projects.currentId == "p1")
         app.setMode("projects")
         app.openProjectChat("s1")
-        wait_until(lambda: not app.bg.busy and app.currentId == "s1" and app.showProjectChat)
+        wait_until(lambda: not app.bg.busy and app.pane.currentId == "s1" and app.showProjectChat)
         fits()
 
         editor = quick.window.findChild(QQuickItem, "goalStageEditor")
@@ -331,7 +331,7 @@ def test_the_goal_in_the_window(qapp):  # noqa: F811
         assert view.statusText == "проверяет модель"
 
         sent = len(client.sent)
-        app.send("Только в папке src")  # the goal works: a word for its next turn, not a message
+        app.pane.send("Только в папке src")  # the goal works: a word for its next turn, not a message
         wait_until(lambda: not app.bg.busy)
         assert client.goal_calls[-1] == ("steer", "c1", "Только в папке src") and len(client.sent) == sent
         assert app.flashText.startswith("Уточнение передано")
@@ -399,12 +399,12 @@ def test_the_goal_in_the_window(qapp):  # noqa: F811
 
         # «/цель …»: the card opens with the words; a model drafts; the contract is set
         sheet = quick.window.findChild(QObject, "goalSheet")
-        app.send("/цель сделай, чтобы тесты проходили")
+        app.pane.send("/цель сделай, чтобы тесты проходили")
         wait_until(lambda: sheet.property("opened"))
         assert view.editor["wish"] == "сделай, чтобы тесты проходили" and not view.editor["drafted"]
         view.draft()
         wait_until(lambda: not app.bg.busy and view.editor["drafted"])
-        assert client.goal_calls[-1] == ("draft", "c1", "сделай, чтобы тесты проходили", app.modelId)
+        assert client.goal_calls[-1] == ("draft", "c1", "сделай, чтобы тесты проходили", app.pane.modelId)
         assert view.editor["notes"] == ["команда «git push» убрана: проверка только смотрит"]
         view.setCriterion(0, "code", "ноль")
         view.start()
@@ -417,11 +417,11 @@ def test_the_goal_in_the_window(qapp):  # noqa: F811
         strong = next(i for i in view.strongItems if i["id"])  # 11.7: another model for the plan and the hard places
         assert quick.window.findChild(QObject, "goalStrong").property("visible") and view.strongName == "нет"
         view.setField("strong", strong["id"])
-        assert view.strongName == strong["name"] and strong["id"] != app.modelId
+        assert view.strongName == strong["name"] and strong["id"] != app.pane.modelId
         view.start()
         wait_until(lambda: not app.bg.busy and not sheet.property("opened"))
         _kind, cid, contract = client.goal_calls[-1]
-        assert cid == "c1" and contract["model_id"] == app.modelId and contract["limits"]["max_tokens"] == 200_000
+        assert cid == "c1" and contract["model_id"] == app.pane.modelId and contract["limits"]["max_tokens"] == 200_000
         assert contract["milestones"] == ["Тесты", "README"] and contract["strong_model_id"] == strong["id"]
         rules = [c.get("rule") for c in contract["criteria"]][1:]
         assert rules == ["README описывает запуск", "сборка без предупреждений"]
@@ -433,7 +433,7 @@ def test_the_goal_in_the_window(qapp):  # noqa: F811
         view.openEditor("новая цель")
         view.draft()
         wait_until(lambda: not app.bg.busy and view.editor["drafted"])
-        assert client.goal_calls[-1][:2] == ("draft", "c2") and app.currentId == "c2"
+        assert client.goal_calls[-1][:2] == ("draft", "c2") and app.pane.currentId == "c2"
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

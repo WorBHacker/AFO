@@ -289,7 +289,7 @@ Glass {
                 width: parent.width
                 iconName: "plus"
                 text: qsTr("Новый сеанс")
-                chosen: App.showProjectChat && App.currentId === ""
+                chosen: App.showProjectChat && Chat.currentId === ""
                 onClicked: App.newProjectChat()
             }
         }
@@ -316,7 +316,7 @@ Glass {
                 width: ListView.view.width
                 iconName: "chat"
                 text: title
-                chosen: App.showProjectChat && key === App.currentId
+                chosen: App.showProjectChat && key === Chat.currentId
                 onClicked: App.openProjectChat(key)
                 TapHandler {
                     acceptedButtons: Qt.RightButton
@@ -533,7 +533,7 @@ Glass {
             required property string title
             required property bool busy
             required property bool cloud
-            readonly property bool selected: key === App.currentId
+            readonly property bool selected: key === Chat.currentId
             width: chats.width
             height: 34
             hoverEnabled: true

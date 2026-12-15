@@ -26,6 +26,7 @@ from common.i18n import N_, plural, tr
 from .approvals import PREVIEW_LINES, preview_lines
 
 if TYPE_CHECKING:
+    from .chat_pane import ChatPane
     from .controller import Controller
 
 STATUS = {"added": N_("новый"), "deleted": N_("удалён"), "changed": N_("изменён")}
@@ -166,9 +167,10 @@ def more_text(project: dict[str, Any]) -> str:
 class SandboxView(QObject):
     changed = Signal()
 
-    def __init__(self, app: Controller):
-        super().__init__(app)
+    def __init__(self, app: Controller, pane: ChatPane):
+        super().__init__(pane)
         self.app = app
+        self.pane = pane  # the place whose chat it is (66.1)
         self._conversation = ""
         self._projects: list[dict[str, Any]] = []
         self._tasks: list[dict[str, Any]] = []  # a coordinator's tasks' sandboxes (16.2)
@@ -179,7 +181,7 @@ class SandboxView(QObject):
         self._busy = False
 
     def _own(self) -> bool:
-        return (self.app.contextSettings or {}).get("mode") == "sandbox"
+        return (self.pane.contextSettings or {}).get("mode") == "sandbox"
 
     @Property(bool, notify=changed)
     def active(self) -> bool:
@@ -276,14 +278,14 @@ class SandboxView(QObject):
     @Slot()
     def load(self) -> None:
         """The chat's own sandbox (in «Песочница») and, for a coordinator's run, its tasks' (16.2)."""
-        cid = self.app.current
+        cid = self.pane.current
         if self.app.client is None or not cid:
             self._conversation, self._projects, self._tasks = cid or "", [], []
             self.changed.emit()
             return
 
         def show(data: dict[str, Any]) -> None:
-            if cid == self.app.current:
+            if cid == self.pane.current:
                 if cid != self._conversation:
                     self._skipped.clear()
                     self._skipped_hunks.clear()
@@ -412,7 +414,7 @@ class SandboxView(QObject):
                       decide)  # fmt: skip
 
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
-        if payload.get("conversation_id") in (None, self.app.current):
+        if payload.get("conversation_id") in (None, self.pane.current):
             if kind == "sandbox.applied" and payload.get("after_turn"):  # what waited for the turn's end went (19.7)
                 self.app.flash(tr("После хода: {said}", said=applied_text(payload)))
             elif kind == "sandbox.apply_failed":

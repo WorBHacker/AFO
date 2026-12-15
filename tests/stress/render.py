@@ -166,7 +166,7 @@ def window(way: str, clip: str) -> None:
     wait(1.0)
     app.openChat("c1")
     deadline = time.perf_counter() + 60
-    while len(app.messages.rows) < PAIRS and time.perf_counter() < deadline:
+    while len(app.pane.messages.rows) < PAIRS and time.perf_counter() < deadline:
         wait(0.1)
     wait(3.0)
     late = Lateness()

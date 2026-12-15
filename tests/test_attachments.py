@@ -446,7 +446,7 @@ def test_the_window_sends_a_picture_the_size_a_service_takes(qapp, tmp_path):
     the side a model looks at, upright as its camera recorded; any heavy picture until it fits - a screenshot as PNG
     while that fits, else as JPEG on white. A picture already within a service's limits goes byte for byte."""
     from app.ui import pictures
-    from app.ui.controller import read_files
+    from app.ui.chat_pane import read_files
 
     photo = drawn(4000, 3000, grain=4000, quality=100)
     assert len(photo) > 8_000_000, f"the test's photograph weighs {len(photo)}: lighter than a camera's"
@@ -506,16 +506,16 @@ def test_a_row_says_at_once_what_the_hub_would_refuse(qapp, tmp_path):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         opened(app)
-        app.attachFiles([str(tmp_path / name) for name in made])
-        wait_until(lambda: not any(a["phase"] == "reading" for a in app.attachments))
-        assert [a["phase"] for a in app.attachments] == ["big", "big", "big", "ready", "ready"]
-        notes = [a["note"] for a in app.attachments]
+        app.pane.attachFiles([str(tmp_path / name) for name in made])
+        wait_until(lambda: not any(a["phase"] == "reading" for a in app.pane.attachments))
+        assert [a["phase"] for a in app.pane.attachments] == ["big", "big", "big", "ready", "ready"]
+        notes = [a["note"] for a in app.pane.attachments]
         assert notes[:3] == ["не текст и не картинка — не отправится", "пустой файл — не отправится",
                              "снимок HEIC или AVIF — сохраните его как JPEG"]  # fmt: skip
         assert notes[3].endswith("модель прочтёт первые 200\u00a0000 знаков") and notes[4] == ""
-        assert app.attachSummary == "2 из 5 готовы"
+        assert app.pane.attachSummary == "2 из 5 готовы"
         assert item_named(quick.window.contentItem(), "attachmentNote_3").property("text") == notes[3]
-        app.send("посмотри")
+        app.pane.send("посмотри")
         wait_until(lambda: not app.bg.busy and client.sent)
         assert [f["name"] for f in client.files_sent] == ["лог.txt", "рисунок.png"]
         drawing = base64.b64decode(client.files_sent[1]["data"])
@@ -523,8 +523,8 @@ def test_a_row_says_at_once_what_the_hub_would_refuse(qapp, tmp_path):
         assert pictures.fitted(b"BMW is a car", "a.txt") == (b"BMW is a car", "a.txt")  # a text, not a bitmap
 
         paper = {"path": "", "name": "a.txt", "size": 15 * 1024 * 1024, "picture": False, "state": "ready", "key": "k"}
-        app._set_files([{**paper, "key": str(n)} for n in range(3)])
-        assert app.attachWarning == "Вместе файлы больше 40 МБ — отправьте их по частям"
+        app.pane._set_files([{**paper, "key": str(n)} for n in range(3)])
+        assert app.pane.attachWarning == "Вместе файлы больше 40 МБ — отправьте их по частям"
         assert quick.warnings == []
     finally:
         quick.close()
@@ -583,34 +583,35 @@ def test_the_composer_takes_files_and_pictures(qapp, tmp_path):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         opened(app)
-        app.attachFiles([picture.as_uri(), str(notes), str(tmp_path / "нет.txt"), str(notes)])
-        assert [(a["name"], a["picture"]) for a in app.attachments] == [("кадр.png", True), ("notes.md", False)]
-        assert app.attachments[1]["size"] == "10 Б" and app.attachWarning == ""
+        app.pane.attachFiles([picture.as_uri(), str(notes), str(tmp_path / "нет.txt"), str(notes)])
+        assert [(a["name"], a["picture"]) for a in app.pane.attachments] == [("кадр.png", True), ("notes.md", False)]
+        assert app.pane.attachments[1]["size"] == "10 Б" and app.pane.attachWarning == ""
         assert quick.window.findChild(QObject, "attachments").property("visible")
-        app.models[app.modelId] = {**app.models[app.modelId], "capabilities": {"vision": False}}
+        app.models[app.pane.modelId] = {**app.models[app.pane.modelId], "capabilities": {"vision": False}}
         app.modelChanged.emit()
-        assert app.attachWarning.endswith("не видит картинки — выберите модель со зрением")
-        app.removeAttachment(1)
-        assert [a["name"] for a in app.attachments] == ["кадр.png"]
+        assert app.pane.attachWarning.endswith("не видит картинки — выберите модель со зрением")
+        app.pane.removeAttachment(1)
+        assert [a["name"] for a in app.pane.attachments] == ["кадр.png"]
         image = QImage(4, 4, QImage.Format.Format_RGB32)
         image.fill(0xFF0000)
         board = Clipboard(image)  # a stand-in: the user's own clipboard is never touched
         app._clipboard = lambda: board
-        assert app.pasteImage() and app.attachments[-1]["name"].startswith("картинка-")
-        before = len(app.attachments)
+        assert app.pane.pasteImage() and app.pane.attachments[-1]["name"].startswith("картинка-")
+        before = len(app.pane.attachments)
         board.said = "Март\t120\nАпрель\t95"  # Ч44: cells copied in Excel - their text, and a picture of them beside it
-        assert app.pasteImage() is False and len(app.attachments) == before  # on the old code: the picture went
+        # on the old code: the picture went
+        assert app.pane.pasteImage() is False and len(app.pane.attachments) == before
         board.said = ""
         board.held = QImage()  # text only on it
-        assert app.pasteImage() is False  # plain text is pasted as usual
+        assert app.pane.pasteImage() is False  # plain text is pasted as usual
         board.held, board.copied = QImage(), [notes.as_uri()]  # files copied in Explorer
-        assert app.pasteImage() and app.attachments[-1]["name"] == "notes.md"
-        app.removeAttachment(2)
-        app.send("")  # files only: they go
+        assert app.pane.pasteImage() and app.pane.attachments[-1]["name"] == "notes.md"
+        app.pane.removeAttachment(2)
+        app.pane.send("")  # files only: they go
         wait_until(lambda: not app.bg.busy and client.sent)
         names = [f["name"] for f in client.files_sent]
         assert names[0] == "кадр.png" and names[1].startswith("картинка-") and len(names) == 2
-        assert base64.b64decode(client.files_sent[0]["data"]) == PNG and app.attachments == []
+        assert base64.b64decode(client.files_sent[0]["data"]) == PNG and app.pane.attachments == []
         content = [{"type": "text", "text": "вот"}, {"type": "image", "name": "кадр.png"},
                    {"type": "file", "name": "a.md"}]  # fmt: skip
         row = rows.user_row({"id": 5, "role": "user", "content": content})

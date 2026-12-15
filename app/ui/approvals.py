@@ -286,7 +286,8 @@ class Approvals(QObject):
         # changes its own card only, so a comment being typed in another one stays
         self.loose = RowModel(self, roles=QUEUE_ROLES)
         self.changed.connect(self._refresh)
-        app.currentChanged.connect(self._refresh)
+        # (66.1) the card is the active place's: another chat opened in a place, another place active
+        app.projectChatChanged.connect(self._refresh)
         app.chatsChanged.connect(self._refresh)  # a chat's name in the card
         app.modeChanged.connect(self._refresh)  # the card is the open chat's - or the open agent task's
 
@@ -299,7 +300,7 @@ class Approvals(QObject):
         """What the card belongs to: the open chat, or in the Agent mode the open task (stage 9.2)."""
         if self.app.mode == "agent":
             return self.app.autonomy_view.selected() if hasattr(self.app, "autonomy_view") else ""
-        return self.app.current or ""
+        return self.app.pane.current or ""
 
     def _tasks(self) -> dict[str, str]:
         """In the chats, the open coordinator's tasks' runs: their requests show here, under it (16.4)."""
@@ -351,7 +352,7 @@ class Approvals(QObject):
     def waiting(self) -> list:
         projects = {p["id"]: p for p in self.app.projects.items}
         chats = {c["id"]: c.get("title") or "" for c in self.app.conversations}
-        return waiting_rows(self._pending, projects=projects, chats=chats, current=self.app.current or "",
+        return waiting_rows(self._pending, projects=projects, chats=chats, current=self.app.pane.current or "",
                             now=datetime.now(UTC), speakers=self._speakers())  # fmt: skip
 
     @Property(list, notify=changed)

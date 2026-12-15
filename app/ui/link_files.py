@@ -39,7 +39,7 @@ def site_of(link: str) -> str:
 def coming(what: str, fetch: dict[str, Any]) -> str:
     """A fetch going on, in words for a button or a line: `what` («Скачиваю картинку») and how much has come - of
     how much, when the site says how large its file is."""
-    from .controller import file_size  # the controller makes this module's object: not at its import
+    from .chat_pane import file_size  # that module imports this one: not at its import
 
     got, total = int(fetch.get("got") or 0), int(fetch.get("total") or 0)
     if total:

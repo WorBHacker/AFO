@@ -172,11 +172,11 @@ Column {
         PlainButton {
             id: goOn
             objectName: "continueAnswer"
-            visible: !!answer.row?.broken && !App.busyNow
+            visible: !!answer.row?.broken && !Chat.busyNow
             iconName: "send"
             text: qsTr("Продолжить")
             anchors.verticalCenter: parent.verticalCenter
-            onClicked: App.continueAnswer()
+            onClicked: Chat.continueAnswer()
         }
     }
 }

@@ -57,7 +57,7 @@ class ReleaseView(QObject):
 
     @Property(str, notify=changed)
     def text(self) -> str:
-        from .controller import file_size
+        from .chat_pane import file_size
 
         return status_text(self._state, file_size(int(self._state.get("size") or 0)))
 

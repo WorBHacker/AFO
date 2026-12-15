@@ -6,11 +6,11 @@ import QtQuick.Controls.Basic
 // project has its own instructions and the way it answers here, and nothing about projects (Ч42).
 Sheet {
     id: sheet
-    readonly property bool projects: App.chatProjects.length > 0
+    readonly property bool projects: Chat.chatProjects.length > 0
     objectName: "contextSheet"
     title: projects ? qsTr("Контекст чата") : qsTr("Указания чата")
     iconName: projects ? "layers" : "edit"
-    onAboutToShow: App.loadContext()
+    onAboutToShow: Chat.loadContext()
 
     Text {
         width: parent.width
@@ -26,7 +26,7 @@ Sheet {
 
     Text {
         visible: sheet.projects
-        text: App.contextTokens > 0 ? qsTr("В беседе ≈ %1 токенов контекста").arg(App.contextTokens) : qsTr("Контекста пока нет: он появится с первым сообщением")
+        text: Chat.contextTokens > 0 ? qsTr("В беседе ≈ %1 токенов контекста").arg(Chat.contextTokens) : qsTr("Контекста пока нет: он появится с первым сообщением")
         textFormat: Text.PlainText
         color: Theme.p.text
         font.family: Theme.uiFont
@@ -41,27 +41,27 @@ Sheet {
         OnOff {
             objectName: "contextMap"
             text: qsTr("Карта проектов")
-            checked: !!App.contextSettings.map
-            onSwitched: (on) => App.setContextLayer("map", on)
+            checked: !!Chat.contextSettings.map
+            onSwitched: (on) => Chat.setContextLayer("map", on)
         }
         OnOff {
             objectName: "contextLive"
             text: qsTr("Что происходит сейчас")
-            checked: !!App.contextSettings.live
-            onSwitched: (on) => App.setContextLayer("live", on)
+            checked: !!Chat.contextSettings.live
+            onSwitched: (on) => Chat.setContextLayer("live", on)
         }
     }
     // which projects the map tells the model of («Стабилизация», portion 5: not every project of AFO)
     Column {
         objectName: "contextMapProjects"
-        visible: sheet.projects && !!App.contextSettings.map && App.contextMapRows.length > 0
+        visible: sheet.projects && !!Chat.contextSettings.map && Chat.contextMapRows.length > 0
         width: parent.width
         spacing: Theme.gap.xxs
         Text {
             width: parent.width
             wrapMode: Text.Wrap
             lineHeight: 1.3
-            text: App.contextSettings.map_chosen ? qsTr("На карте — проекты, которые вы отметили.")
+            text: Chat.contextSettings.map_chosen ? qsTr("На карте — проекты, которые вы отметили.")
                   : qsTr("На карте — проекты этого чата и связанные с ними. Отметьте другие, если они касаются чата.")
             textFormat: Text.PlainText
             color: Theme.p.muted
@@ -69,7 +69,7 @@ Sheet {
             font.pixelSize: Theme.font.sm
         }
         Repeater {
-            model: App.contextMapRows
+            model: Chat.contextMapRows
             delegate: Tick {  // a project on or off the map: its name, what it is to the chat
                 required property var modelData
                 objectName: "mapProject_" + modelData.name
@@ -77,14 +77,14 @@ Sheet {
                 checked: modelData.on
                 text: modelData.name
                 note: modelData.note
-                onSwitched: App.toggleMapProject(modelData.id)
+                onSwitched: Chat.toggleMapProject(modelData.id)
             }
         }
         PlainButton {
             objectName: "mapDefault"
-            visible: !!App.contextSettings.map_chosen
+            visible: !!Chat.contextSettings.map_chosen
             text: qsTr("Как по умолчанию")
-            onClicked: App.resetMapProjects()
+            onClicked: Chat.resetMapProjects()
         }
     }
 
@@ -95,16 +95,16 @@ Sheet {
         width: parent.width
         options: [{ id: "read_only", name: qsTr("Только чтение") }, { id: "ask", name: qsTr("Спрашивать") },
                   { id: "sandbox", name: qsTr("Песочница") }, { id: "trusted", name: qsTr("Доверенный") }]
-        value: App.contextSettings.mode || "ask"
-        onPicked: (id) => App.setChatMode(id)
+        value: Chat.contextSettings.mode || "ask"
+        onPicked: (id) => Chat.setChatMode(id)
     }
     Text {
         visible: sheet.projects
         width: parent.width
         wrapMode: Text.Wrap
-        text: App.contextSettings.mode === "read_only" ? qsTr("Модель только читает: правки файлов она предложит словами.")
-              : App.contextSettings.mode === "trusted" ? qsTr("Модель правит файлы и запускает команды в прикреплённых проектах без вопроса. Удаление и необратимое не делает, пока вы не разрешите. Каждую правку можно откатить в обзоре проекта.")
-              : App.contextSettings.mode === "sandbox" ? qsTr("Модель правит без вопроса, но не сам проект, а его копию (git worktree от последнего коммита, своя ветка). Потом вы смотрите изменения и применяете их к проекту или отбрасываете. Нужен git-проект.")
+        text: Chat.contextSettings.mode === "read_only" ? qsTr("Модель только читает: правки файлов она предложит словами.")
+              : Chat.contextSettings.mode === "trusted" ? qsTr("Модель правит файлы и запускает команды в прикреплённых проектах без вопроса. Удаление и необратимое не делает, пока вы не разрешите. Каждую правку можно откатить в обзоре проекта.")
+              : Chat.contextSettings.mode === "sandbox" ? qsTr("Модель правит без вопроса, но не сам проект, а его копию (git worktree от последнего коммита, своя ветка). Потом вы смотрите изменения и применяете их к проекту или отбрасываете. Нужен git-проект.")
               : qsTr("Каждую правку файла модель показывает карточкой над чатом с diff и ждёт ответа.")
         textFormat: Text.PlainText
         color: Theme.p.muted
@@ -126,7 +126,7 @@ Sheet {
                 objectName: "chatInstructions"
                 placeholderText: qsTr("Только для этого чата — после общего промпта и промпта модели. Например: «пиши тесты на pytest»")
                 placeholderTextColor: Theme.p.faint
-                text: App.contextSettings.instructions || ""
+                text: Chat.contextSettings.instructions || ""
                 wrapMode: TextArea.Wrap
                 selectByMouse: true
                 color: Theme.p.text
@@ -136,7 +136,7 @@ Sheet {
                 font.pixelSize: Theme.font.md
                 padding: 10
                 background: null
-                onEditingFinished: App.setChatInstructions(text)
+                onEditingFinished: Chat.setChatInstructions(text)
             }
         }
     }
@@ -154,13 +154,13 @@ Sheet {
         width: parent.width
         options: [{ id: "", name: qsTr("как у модели") }, { id: "precise", name: qsTr("Точно") }, { id: "balanced", name: qsTr("Баланс") },
                   { id: "creative", name: qsTr("Творчески") }]
-        value: App.contextSettings.preset || ""
-        onPicked: (id) => App.setChatPreset(id)
+        value: Chat.contextSettings.preset || ""
+        onPicked: (id) => Chat.setChatPreset(id)
     }
 
     SectionTitle { visible: sheet.projects; text: qsTr("Закреплённые файлы") }
     Text {
-        visible: sheet.projects && (!App.contextSettings.pinned || App.contextSettings.pinned.length === 0)
+        visible: sheet.projects && (!Chat.contextSettings.pinned || Chat.contextSettings.pinned.length === 0)
         width: parent.width
         wrapMode: Text.Wrap
         text: qsTr("Нет. Закрепить файл — кнопка со скрепкой в просмотре файла проекта: его начало (до 200 строк) будет в контексте, и снова — когда файл изменится.")
@@ -170,7 +170,7 @@ Sheet {
         font.pixelSize: Theme.font.sm
     }
     Repeater {
-        model: App.contextSettings.pinned || []
+        model: Chat.contextSettings.pinned || []
         delegate: Item {
             id: pin
             required property var modelData
@@ -196,14 +196,14 @@ Sheet {
                 implicitHeight: 24
                 iconName: "close"
                 tip: qsTr("Открепить")
-                onClicked: App.unpinFile(pin.index)
+                onClicked: Chat.unpinFile(pin.index)
             }
         }
     }
 
-    SectionTitle { visible: sheet.projects || App.contextBlocks.length > 0; text: qsTr("Что модель уже получила") }
+    SectionTitle { visible: sheet.projects || Chat.contextBlocks.length > 0; text: qsTr("Что модель уже получила") }
     Repeater {
-        model: App.contextBlocks
+        model: Chat.contextBlocks
         delegate: Column {
             id: block
             required property var modelData
@@ -215,7 +215,7 @@ Sheet {
                 width: parent.width
                 height: 32
                 hoverEnabled: true
-                onClicked: App.toggleContextBlock(block.index)
+                onClicked: Chat.toggleContextBlock(block.index)
                 background: Rectangle { radius: Theme.radius.md; color: head.hovered ? Theme.p.item_hover : "transparent" }
                 contentItem: Item {
                     Icon {

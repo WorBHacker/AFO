@@ -195,7 +195,7 @@ class Rewriter(QObject):
         if quoted is not None:
             self.close()
             self.app.newProjectChat()
-            self.app.send(tr("Объясни этот код из {quoted}", quoted=quoted))
+            self.app.pane.send(tr("Объясни этот код из {quoted}", quoted=quoted))
 
     @Slot(str, int, int)
     def askInChat(self, key: str, start: int, end: int) -> None:

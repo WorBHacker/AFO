@@ -9,7 +9,7 @@ ListView {
     property bool autoScroll: false
     property real reserve: 0  // the approval card's room at the top: the first messages scroll out from under it
 
-    model: App.messageModel
+    model: Chat.messageModel
     spacing: Theme.gap.xl5
     topMargin: 28 + reserve
     // a conversation shorter than the view sits below the card; a longer one stays where it is
@@ -45,11 +45,11 @@ ListView {
         readonly property bool inSight: y + height > list.contentY - list.height && y < list.contentY + 2 * list.height
         // on the screen itself: a video in the row plays only then (2026-11-27, «лаги при прокрутке»)
         readonly property bool onScreen: y + height > list.contentY && y < list.contentY + list.height
-        onInSightChanged: if (inSight) App.restyleRow(index)
-        Component.onCompleted: if (inSight) App.restyleRow(index)
+        onInSightChanged: if (inSight) Chat.restyleRow(index)
+        Component.onCompleted: if (inSight) Chat.restyleRow(index)
         Connections {
-            target: App
-            function onRestyling() { if (slot.inSight) App.restyleRow(slot.index) }
+            target: Chat
+            function onRestyling() { if (slot.inSight) Chat.restyleRow(slot.index) }
         }
         // the last row grows while an answer streams: its end stays in view
         onHeightChanged: if (list.follow && index === list.count - 1) Qt.callLater(list.keepAtEnd)
@@ -57,7 +57,7 @@ ListView {
             if (loader.item && loader.item.reused)
                 loader.item.reused()
             if (inSight)
-                App.restyleRow(index)
+                Chat.restyleRow(index)
         }
         Loader {
             id: loader
@@ -122,7 +122,7 @@ ListView {
         Qt.callLater(keepAtEnd)  // a last row that was not laid out has its own height only now
     }
     Connections {
-        target: App
+        target: Chat
         function onCurrentChanged() { list.follow = true }
         function onMessageSent() { list.goToEnd() }  // one's own message and its answer are what is wanted now (Ч54)
     }
@@ -155,7 +155,7 @@ ListView {
     Column {
         anchors.centerIn: parent
         objectName: "emptyChat"
-        visible: list.count === 0 && !App.chatReading  // a chat being read is no new one (Ч73)
+        visible: list.count === 0 && !Chat.chatReading  // a chat being read is no new one (Ч73)
         spacing: Theme.gap.lg
         Icon { name: "chat"; size: 28; tint: Theme.p.faint; anchors.horizontalCenter: parent.horizontalCenter }
         Text {

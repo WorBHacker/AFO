@@ -405,7 +405,7 @@ def test_the_inspector_floats_rounded_a_margin_in_from_the_windows_edges(quick):
     window.show()
     app.openChat("c1")
     settle(quick)
-    app.toggleChatProject("p1")  # with a project the chat's context has all its sections (Ч42 of the «Чаты» audit)
+    app.pane.toggleChatProject("p1")  # with a project the chat's context has all its sections (Ч42 of the «Чаты» audit)
     settle(quick)
     margin, radius, normal = palette.GAPS["md"], palette.RADII["xl"], palette.WINDOWS["normal"]
     sheets = {o.metaObject().className().split("_QML")[0]: o

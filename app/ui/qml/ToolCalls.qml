@@ -75,7 +75,7 @@ Column {
                 hoverEnabled: true
                 // one at work opens once it has something to show: a helper's steps come as it takes them (Ч52)
                 enabled: !call.going || call.output !== ""
-                onClicked: App.toggleTool(calls.rowIndex, call.index)
+                onClicked: Chat.toggleTool(calls.rowIndex, call.index)
                 background: Rectangle { radius: Theme.radius.md; color: line.hovered ? Theme.p.item_hover : "transparent" }
                 contentItem: Item {
                     // a search going - the flashlight, a command - the fire in the hearth (Design.md, Д5.2)

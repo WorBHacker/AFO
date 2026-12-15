@@ -2196,8 +2196,8 @@ def listed(app) -> dict:
 
 def opened(app):
     app.openChat("c1")
-    wait_until(lambda: len(app.messages.rows) == 2)
-    return app.messages.rows
+    wait_until(lambda: len(app.pane.messages.rows) == 2)
+    return app.pane.messages.rows
 
 
 def send(app, event_type, payload):
@@ -2242,7 +2242,7 @@ def test_picker_lists_local_first_and_marks_what_is_in_vram():
 
 
 def test_models_chats_status_and_session(app):
-    assert app.modelName == "Coder" and not app.modelCloud  # local first by default
+    assert app.pane.modelName == "Coder" and not app.pane.modelCloud  # local first by default
     assert app.modelCountText == "2 модели"
     chats = app.chats
     assert [(c["title"], c["section"], c["cloud"]) for c in chats] == [
@@ -2314,11 +2314,11 @@ def test_history_title_meta_and_the_chats_model(app):
     assert [s["kind"] for s in answer["segments"]] == ["prose", "code", "prose"]
     assert 'border="0"' in answer["segments"][2]["html"]  # the table: no grid, its head on a soft ground (Д4.4)
     assert answer["footer"] == "30.0 т/с · 12 ток. · $0.0003"
-    assert app.currentTitle == "Первый"
-    assert app.currentMeta == "2 сообщения · Claude Opus 5.5 · $0.0003"
-    assert app.modelId == "anthropic/claude-opus-5-5"  # the chat continues with its model
-    app.toggleThinking(1)
-    assert app.messages.rows[1]["thinking"]["open"] is True
+    assert app.pane.currentTitle == "Первый"
+    assert app.pane.currentMeta == "2 сообщения · Claude Opus 5.5 · $0.0003"
+    assert app.pane.modelId == "anthropic/claude-opus-5-5"  # the chat continues with its model
+    app.pane.toggleThinking(1)
+    assert app.pane.messages.rows[1]["thinking"]["open"] is True
 
 
 def test_the_open_chat_read_anew_keeps_its_model_and_the_windows_mode(app):
@@ -2327,20 +2327,20 @@ def test_the_open_chat_read_anew_keeps_its_model_and_the_windows_mode(app):
     since (the next message could go to a paid model), and a reconnect took the window from «Проекты» to «Чаты». A
     chat takes its model once, as it is opened; read anew, it is not opened."""
     opened(app)
-    assert app.modelId == "anthropic/claude-opus-5-5"
-    app.chooseModel("llama-swap/coder")  # the next message is for the local one
+    assert app.pane.modelId == "anthropic/claude-opus-5-5"
+    app.pane.chooseModel("llama-swap/coder")  # the next message is for the local one
     app.openChat("c1")  # a click on the same chat
     wait_until(lambda: not app.bg.busy)
-    assert app.modelId == "llama-swap/coder"  # the old code: Claude Opus again
+    assert app.pane.modelId == "llama-swap/coder"  # the old code: Claude Opus again
     app._on_connected(False)
     app._on_connected(True)
     wait_until(lambda: not app.bg.busy)
-    assert app.modelId == "llama-swap/coder"
+    assert app.pane.modelId == "llama-swap/coder"
     app.busy.add("c1")  # an answer whose end did not reach the window: «Стоп» finds nothing at the hub
     app.client.cancel = lambda cid: False
-    app.stop()
+    app.pane.stop()
     wait_until(lambda: not app.bg.busy)
-    assert not app.busyNow and app.modelId == "llama-swap/coder" and len(app.messages.rows) == 2
+    assert not app.pane.busyNow and app.pane.modelId == "llama-swap/coder" and len(app.pane.messages.rows) == 2
 
     app.setMode("projects")  # the chat stays behind «Проекты»
     app._on_connected(False)
@@ -2351,26 +2351,26 @@ def test_the_open_chat_read_anew_keeps_its_model_and_the_windows_mode(app):
     app.setMode("chats")
     app.openChat("c0")  # another chat: it goes on with its model, as before
     wait_until(lambda: not app.bg.busy)
-    assert app.modelId == "anthropic/claude-opus-5-5"
+    assert app.pane.modelId == "anthropic/claude-opus-5-5"
 
 
 def test_a_streamed_answer(app):
     opened(app)
     on = app.on_event
     on(event("chat.run_started", model_id="llama-swap/coder"))
-    assert app.busyNow
-    live = app.messages.find("live")
-    assert live == 2 and app.messages.rows[live]["streaming"]
+    assert app.pane.busyNow
+    live = app.pane.messages.find("live")
+    assert live == 2 and app.pane.messages.rows[live]["streaming"]
     on(event("chat.loading", text="llama-swap loading model: coder\n"))
-    wait_until(lambda: app.messages.rows[live]["notice"].startswith("Загрузка модели"))
+    wait_until(lambda: app.pane.messages.rows[live]["notice"].startswith("Загрузка модели"))
     short = "сейчас свободно 0.4 ГБ видеопамяти из 6 — закройте лишние программы, иначе модель будет работать медленно"
     on(event("chat.loading", text="Done! (0.4s)\n", memory=short))  # other programs hold the memory (38.2)
-    wait_until(lambda: app.messages.rows[live]["notice"].endswith("Done! (0.4s)\n" + short))
+    wait_until(lambda: app.pane.messages.rows[live]["notice"].endswith("Done! (0.4s)\n" + short))
     on(event("chat.delta", kind="reasoning", text="хм"))
-    wait_until(lambda: (app.messages.rows[live]["thinking"] or {}).get("running") is True)
+    wait_until(lambda: (app.pane.messages.rows[live]["thinking"] or {}).get("running") is True)
     on(event("chat.delta", kind="content", text="Ответ `код`"))
-    wait_until(lambda: app.messages.rows[live]["segments"])
-    assert app.messages.rows[live]["thinking"]["running"] is False
+    wait_until(lambda: app.pane.messages.rows[live]["segments"])
+    assert app.pane.messages.rows[live]["thinking"]["running"] is False
     final = {
         "id": 3,
         "role": "assistant",
@@ -2380,11 +2380,11 @@ def test_a_streamed_answer(app):
     on(event("chat.message", message=final))
     usage = {"input_tokens": 40, "output_tokens": 2}
     on(event("chat.done", message_id=3, usage=usage, stats={"tok_s": 99.0}, cost_usd=0.0, cancelled=False))
-    assert app.messages.find("live") == -1 and app.messages.find("m3") == 2
-    assert app.messages.rows[2]["footer"] == "99.0 т/с · 2 ток."
+    assert app.pane.messages.find("live") == -1 and app.pane.messages.find("m3") == 2
+    assert app.pane.messages.rows[2]["footer"] == "99.0 т/с · 2 ток."
     # the subtitle follows the conversation: one question and what answered it, however many steps that took (Ч61)
-    assert app.currentMeta == "2 сообщения · Coder · $0.0003"
-    assert not app.busyNow
+    assert app.pane.currentMeta == "2 сообщения · Coder · $0.0003"
+    assert not app.pane.busyNow
     assert app.sessionText == "Сессия: 42 ток. · $0"
 
 
@@ -2396,21 +2396,21 @@ def test_a_run_that_ended_with_no_message_leaves_no_answering_row(app):
     opened(app)
     on = app.on_event
     on(event("chat.run_started", model_id="llama-swap/coder"))
-    assert app.messages.find("live") == 2
+    assert app.pane.messages.find("live") == 2
     on(event("chat.done", message_id=None, usage={}, stats={}, cancelled=True))
-    assert not app.busyNow
-    assert [row["key"] for row in app.messages.rows] == ["m1", "m2"]  # the old code: «live» after them
+    assert not app.pane.busyNow
+    assert [row["key"] for row in app.pane.messages.rows] == ["m1", "m2"]  # the old code: «live» after them
     question = {"id": 3, "role": "user", "model_id": None, "content": [{"type": "text", "text": "ещё раз"}]}
     on(event("chat.message", message=question))
     on(event("chat.run_started", model_id="llama-swap/coder"))
     on(event("chat.delta", kind="content", text="пол"))
-    app._render_live()
+    app.pane._render_live()
     # the old code: m1, m2, live, m3 - the answer over its question
-    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3", "live"]
+    assert [row["key"] for row in app.pane.messages.rows] == ["m1", "m2", "m3", "live"]
     on(event("chat.done", message_id=None, usage={}, stats={}, cancelled=True))  # stopped again, some of it written
-    cut = app.messages.rows[-1]
+    cut = app.pane.messages.rows[-1]
     assert cut["key"].startswith("cut") and cut["markdown"] == "пол" and not cut["streaming"] and len(
-        app.messages.rows) == 4  # fmt: skip
+        app.pane.messages.rows) == 4  # fmt: skip
 
 
 def test_an_answer_that_wrote_nothing_up_to_its_limit_says_the_model_looped(app):
@@ -2425,7 +2425,7 @@ def test_an_answer_that_wrote_nothing_up_to_its_limit_says_the_model_looped(app)
     on(event("chat.message", message=empty))
     usage = {"input_tokens": 2604, "output_tokens": 13780}
     on(event("chat.done", message_id=3, usage=usage, stats={}, cost_usd=0.0, cancelled=False, stop_reason="length"))
-    footer = app.messages.rows[app.messages.find("m3")]["footer"]
+    footer = app.pane.messages.rows[app.pane.messages.find("m3")]["footer"]
     assert "зациклилась" in footer and "обрезано по лимиту" not in footer, footer  # the old code: «обрезано по лимиту»
     kept = {**empty, "usage": {**usage, "stop_reason": "length"}}
     assert "зациклилась" in rows.assistant_row(kept, {})["footer"]  # opened again
@@ -2443,33 +2443,33 @@ def test_an_answer_the_hub_lost_does_not_keep_the_chat_busy(app):
     opened(app)
     app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
     app.on_event(event("chat.delta", kind="content", text="половина ответа"))
-    app._render_live()
-    assert app.busyNow
+    app.pane._render_live()
+    assert app.pane.busyNow
     app._on_connected(False)
     app._on_connected(True)  # back: the hub's status lists no running chat
-    wait_until(lambda: not app.busyNow)
+    wait_until(lambda: not app.pane.busyNow)
     wait_until(lambda: not app.bg.busy)  # the chat is read again, too: the mark survives that, whatever came first
-    assert app.messages.find("live") == -1
-    assert app.messages.rows[-1]["role"] == "error" and "прервался" in app.messages.rows[-1]["text"]
-    assert sum(row["role"] == "error" for row in app.messages.rows) == 1
+    assert app.pane.messages.find("live") == -1
+    assert app.pane.messages.rows[-1]["role"] == "error" and "прервался" in app.pane.messages.rows[-1]["text"]
+    assert sum(row["role"] == "error" for row in app.pane.messages.rows) == 1
     assert not app.live and app._stale_runs == set() and app._interrupted == set()
     for status_first in (True, False):  # the status and the chat come back in either order
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         app._stale_runs = {"c1"}
         steps = [lambda: app._show_status({**STATUS, "busy": []}),
-                 lambda: app._show_conversation("c1", copy.deepcopy(HISTORY))]  # fmt: skip
+                 lambda: app.pane._show_conversation("c1", copy.deepcopy(HISTORY))]  # fmt: skip
         for step in steps if status_first else steps[::-1]:
             step()
-        assert [row["role"] for row in app.messages.rows] == ["user", "assistant", "error"], status_first
-        assert not app.busyNow and not app._interrupted
+        assert [row["role"] for row in app.pane.messages.rows] == ["user", "assistant", "error"], status_first
+        assert not app.pane.busyNow and not app._interrupted
 
     app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
     app.on_event(event("chat.delta", kind="content", text="ещё"))
     app.refresh_status()  # a run that started after the break is the hub's: a status does not end it
     wait_until(lambda: not app.bg.busy)
-    assert app.busyNow
+    assert app.pane.busyNow
     send(app, "hub.stopping", {})
-    assert not app.busyNow and app.messages.find("live") == -1
+    assert not app.pane.busyNow and app.pane.messages.find("live") == -1
 
 
 def test_an_answer_that_ended_while_the_link_was_down_is_not_called_cut(app):
@@ -2481,7 +2481,7 @@ def test_an_answer_that_ended_while_the_link_was_down_is_not_called_cut(app):
     on = app.on_event
     on(event("chat.run_started", model_id="llama-swap/coder"))
     on(event("chat.delta", kind="content", text="половина"))
-    app._render_live()
+    app.pane._render_live()
     app._on_connected(False)
     final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "content": [{"type": "text", "text": "Всё"}]}
     app.client.histories["c1"] = {**HISTORY, "messages": [*HISTORY["messages"], final]}
@@ -2489,25 +2489,25 @@ def test_an_answer_that_ended_while_the_link_was_down_is_not_called_cut(app):
     on(event("chat.message", message=final))
     on(event("chat.done", message_id=3, usage={}, stats={}))
     wait_until(lambda: not app.bg.busy)
-    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3"]  # the old code: an error row after them
-    assert not app.busyNow and app._stale_runs == set() and app._interrupted == set()
+    assert [row["key"] for row in app.pane.messages.rows] == ["m1", "m2", "m3"]  # the old code: an error row after them
+    assert not app.pane.busyNow and app._stale_runs == set() and app._interrupted == set()
 
     # the status may come back before the replay does: the card it draws goes when the answer's own end comes
     on(event("chat.run_started", model_id="llama-swap/coder"))
     on(event("chat.delta", kind="content", text="половина"))
-    app._render_live()
+    app.pane._render_live()
     app._on_connected(False)
     last = {**final, "id": 4}
     app.client.histories["c1"] = {**HISTORY, "messages": [*HISTORY["messages"], final, last]}
     app._on_connected(True)
     app._show_status({**STATUS, "busy": []})  # the chat is free at the hub: the run looks lost
-    assert app.messages.rows[-1]["role"] == "error"
+    assert app.pane.messages.rows[-1]["role"] == "error"
     on(event("chat.message", message=last))
     on(event("chat.done", message_id=4, usage={}, stats={}))
     wait_until(lambda: not app.bg.busy)
     # the code before: the card again after m4, put back by the chat's read
-    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3", "m4"]
-    assert not app.busyNow and app._stale_runs == set() and app._interrupted == set()
+    assert [row["key"] for row in app.pane.messages.rows] == ["m1", "m2", "m3", "m4"]
+    assert not app.pane.busyNow and app._stale_runs == set() and app._interrupted == set()
 
 
 def test_a_chat_read_while_its_answer_ended_is_read_again(app):
@@ -2536,9 +2536,9 @@ def test_a_chat_read_while_its_answer_ended_is_read_again(app):
         held, client.slow = client.slow, None
         held.set()
         wait_until(lambda: not app.bg.busy)
-        shown = [(row["key"], row.get("notice") or "") for row in app.messages.rows][2:]
+        shown = [(row["key"], row.get("notice") or "") for row in app.pane.messages.rows][2:]
         # the old code: busy for good, [("live", "ответ идёт…")] in place of the answer
-        assert (app.busyNow, shown) == (False, [(f"m{n}", "") for n in range(3, message_id + 1)])
+        assert (app.pane.busyNow, shown) == (False, [(f"m{n}", "") for n in range(3, message_id + 1)])
         assert not app.live and client.read[reads:] == ["c1", "c1"]  # read once more, and no more than that
 
     ends_while_read(3)  # the chat is opened as its answer ends
@@ -2547,13 +2547,13 @@ def test_a_chat_read_while_its_answer_ended_is_read_again(app):
     # the list of chats, read as the answer ended, said the chat was answering: the chat's own read says it is free
     listed = {"conversations": app.conversations, "busy": ["c1"]}
     app._set_conversations(listed)
-    assert not app.busyNow  # the window has seen this answer end (Ч58)
+    assert not app.pane.busyNow  # the window has seen this answer end (Ч58)
     app._over.clear()  # an end it has not seen - the link was down -: the list is believed till the chat is read
     app._set_conversations(listed)
-    assert app.busyNow
+    assert app.pane.busyNow
     app.openChat("c1")
     wait_until(lambda: not app.bg.busy)
-    assert not app.busyNow and app.messages.find("live") == -1  # the old code: busy until «Стоп»
+    assert not app.pane.busyNow and app.pane.messages.find("live") == -1  # the old code: busy until «Стоп»
 
 
 def test_a_chat_read_before_its_answers_events_shows_the_answer_once(app):
@@ -2566,7 +2566,7 @@ def test_a_chat_read_before_its_answers_events_shows_the_answer_once(app):
     on = app.on_event
     on(event("chat.run_started", model_id="llama-swap/coder"))
     on(event("chat.delta", kind="content", text="Отв"))
-    app._render_live()
+    app.pane._render_live()
     said = [{"type": "text", "text": "Ответ"}]
     final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "content": said}
     app.client.histories["c1"] = {**HISTORY, "messages": [*HISTORY["messages"], final]}
@@ -2575,8 +2575,8 @@ def test_a_chat_read_before_its_answers_events_shows_the_answer_once(app):
     on(event("chat.message", message=final))
     on(event("chat.done", message_id=3, usage={"output_tokens": 2}, stats={"tok_s": 9.0}, cost_usd=0.0))
     # step 15's code before this: m1, m2, m3 and «cut1» with «Отв»; the code before step 15: m1, m2, m3, live
-    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3"] and not app.busyNow
-    assert "9.0 т/с" in app.messages.rows[2]["footer"]
+    assert [row["key"] for row in app.pane.messages.rows] == ["m1", "m2", "m3"] and not app.pane.busyNow
+    assert "9.0 т/с" in app.pane.messages.rows[2]["footer"]
 
 
 def test_the_answer_after_a_tool_step_keeps_its_model(app):
@@ -2588,8 +2588,8 @@ def test_the_answer_after_a_tool_step_keeps_its_model(app):
             "content": [{"type": "tool_call", "id": "t1", "name": "read_file", "input": {"path": "a.py"}}]}  # fmt: skip
     app.on_event(event("chat.message", message=step))
     app.on_event(event("chat.delta", kind="content", text="дальше"))
-    app._render_live()
-    live = app.messages.rows[app.messages.find("live")]
+    app.pane._render_live()
+    live = app.pane.messages.rows[app.pane.messages.find("live")]
     assert live["author"] == "Coder" and live["local"]
 
 
@@ -2602,23 +2602,23 @@ def test_a_paragraphs_words_keep_their_size_while_the_answer_streams(app):
     app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
 
     def shown():
-        app._render_live()
-        return "".join(s["html"] for s in app.messages.rows[app.messages.find("live")]["segments"])
+        app.pane._render_live()
+        return "".join(s["html"] for s in app.pane.messages.rows[app.pane.messages.find("live")]["segments"])
 
     for piece, heading in (("Вот варианты:\n-", "<h2"), ("Итог\n=", "<h1"), ("Итог\n  ---  ", "<h2")):
-        app.live[app.current].text = piece
+        app.live[app.pane.current].text = piece
         html = shown()
         assert heading not in html and ("Вот варианты:" in html or "Итог" in html), (piece, html)
-    app.live[app.current].text = "Вот варианты:\n- первый\n- второй"
+    app.live[app.pane.current].text = "Вот варианты:\n- первый\n- второй"
     html = shown()
     assert "<h2" not in html and "<li" in html and "первый" in html
-    live = {**app.messages.rows[app.messages.find("live")], "markdown": "Итог\n="}  # a theme switch meanwhile
+    live = {**app.pane.messages.rows[app.pane.messages.find("live")], "markdown": "Итог\n="}  # a theme switch meanwhile
     assert live["streaming"] and "<h1" not in "".join(s["html"] for s in rows.restyled(live)["segments"])
     assert "<h1" in rows.segments("Итог\n=")[0]["html"]  # whole: a heading
-    app.live[app.current].text = "Итог\n="
+    app.live[app.pane.current].text = "Итог\n="
     shown()
-    app._drop_live_row()  # cut off: what came stays, whole
-    assert "<h1" in app.messages.rows[-1]["segments"][0]["html"]
+    app.pane._drop_live_row()  # cut off: what came stays, whole
+    assert "<h1" in app.pane.messages.rows[-1]["segments"][0]["html"]
 
 
 def test_parallel_calls_each_get_their_result(app):
@@ -2639,7 +2639,7 @@ def test_parallel_calls_each_get_their_result(app):
     app.on_event(event("chat.message", message=call(10, "a", "a.py")))
     app.on_event(event("chat.message", message=call(11, "b", "b.py")))
     app.on_event(event("chat.message", message=results))
-    states = [t["state"] for row in app.messages.rows for t in row.get("tools") or []]
+    states = [t["state"] for row in app.pane.messages.rows for t in row.get("tools") or []]
     assert states == ["ok", "ok"]
 
 
@@ -2665,7 +2665,7 @@ def test_an_answer_cut_at_the_step_limit_says_so(app):
     app.on_event(event("chat.message", message=call))
     app.on_event(event("chat.message", message=refused))
     app.on_event(event("chat.done", message_id=10, limited=True, usage={}, stats={}))
-    last = app.messages.rows[-1]
+    last = app.pane.messages.rows[-1]
     assert last["role"] == "error" and last["title"] == "Модель остановилась на пределе шагов"
 
 
@@ -2698,11 +2698,11 @@ def test_a_new_message_is_not_a_chat_switch(app):
     reader scrolled up was pulled to the bottom by each step) and the composer's suggestions."""
     opened(app)
     switches = []
-    app.currentChanged.connect(lambda: switches.append(1))
+    app.pane.currentChanged.connect(lambda: switches.append(1))
     user = {"id": 5, "role": "user", "model_id": None, "content": [{"type": "text", "text": "ещё вопрос"}]}
     app.on_event(event("chat.message", message=user))
     app.on_event(event("chat.titled", title="Новое имя"))
-    assert switches == [] and app.currentTitle == "Новое имя" and app.currentMeta.startswith("3 сообщения")
+    assert switches == [] and app.pane.currentTitle == "Новое имя" and app.pane.currentMeta.startswith("3 сообщения")
     app.openChat("c2")
     assert switches == [1]
 
@@ -2710,12 +2710,12 @@ def test_a_new_message_is_not_a_chat_switch(app):
 def test_a_slow_render_is_rendered_less_often(app, monkeypatch):
     """A long answer costs more to render: the next render waits RENDER_SHARE times as long, up to a limit, so the
     window never spends all its time on it (it froze on long answers)."""
-    from app.ui import controller
+    from app.ui import chat_pane as controller
 
     opened(app)
     app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
-    app._render_live()
-    assert app._render_timer.interval() == controller.RENDER_INTERVAL_MS  # a quick render: the usual pace
+    app.pane._render_live()
+    assert app.pane._render_timer.interval() == controller.RENDER_INTERVAL_MS  # a quick render: the usual pace
     took = []
 
     def slow():  # how long it really took: a sleep of 0.05 s took 0.185 s on GitHub's Mac (M1.7)
@@ -2723,17 +2723,17 @@ def test_a_slow_render_is_rendered_less_often(app, monkeypatch):
         time.sleep(0.05)
         took.append(time.perf_counter() - started)
 
-    monkeypatch.setattr(app, "_render_live_row", slow)
-    app._render_live()
+    monkeypatch.setattr(app.pane, "_render_live_row", slow)
+    app.pane._render_live()
 
     def paced(seconds: float) -> int:  # the interval after a render of `seconds`
         return min(controller.RENDER_INTERVAL_MAX_MS, round(seconds * 1000 * controller.RENDER_SHARE))
 
     # the window's own measure holds the call too: up to 30 ms more on a busy machine
-    assert paced(took[0]) <= app._render_timer.interval() <= paced(took[0] + 0.03)
-    monkeypatch.setattr(app, "_render_live_row", lambda: time.sleep(0.4))
-    app._render_live()
-    assert app._render_timer.interval() == controller.RENDER_INTERVAL_MAX_MS
+    assert paced(took[0]) <= app.pane._render_timer.interval() <= paced(took[0] + 0.03)
+    monkeypatch.setattr(app.pane, "_render_live_row", lambda: time.sleep(0.4))
+    app.pane._render_live()
+    assert app.pane._render_timer.interval() == controller.RENDER_INTERVAL_MAX_MS
 
 
 def test_the_apps_own_fonts_and_icons(qapp):
@@ -3131,9 +3131,9 @@ def test_refusal_is_a_row_with_its_cost(app):
     app.on_event(event("chat.run_started", model_id="x"))
     payload = {"detail": "Claude declined.", "refusal": True, "cost_usd": 0.002, "usage": {"output_tokens": 5}}
     app.on_event(event("chat.error", **payload))
-    error = app.messages.rows[-1]
+    error = app.pane.messages.rows[-1]
     assert error["role"] == "error" and "$0.0020" in error["text"]
-    assert app.messages.find("live") == -1
+    assert app.pane.messages.find("live") == -1
     assert app.sessionText == "Сессия: 5 ток. · $0.0020"
 
 
@@ -3145,41 +3145,41 @@ def test_an_error_in_a_chat_that_is_not_open_is_said_and_shown_when_it_is_opened
     opened(app)
     app.on_event({"type": "chat.error", "payload": {"conversation_id": "c0", "detail": "llama-swap: 502"}})
     assert app.flashError and "Старый" in app.flashText, app.flashText
-    assert [r["role"] for r in app.messages.rows].count("error") == 0  # not the open chat's
+    assert [r["role"] for r in app.pane.messages.rows].count("error") == 0  # not the open chat's
     refused = {"detail": "Claude declined.", "refusal": True, "cost_usd": 0.002, "ts": "2026-12-05T10:00:00.000Z"}
     app.client.histories["c0"] = {**HISTORY, "id": "c0", "title": "Старый", "messages": HISTORY["messages"][:1],
                                   "error": refused}  # fmt: skip
     app.openChat("c0")
-    wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 2)
-    card = app.messages.rows[-1]
+    wait_until(lambda: not app.bg.busy and len(app.pane.messages.rows) == 2)
+    card = app.pane.messages.rows[-1]
     assert card["role"] == "error" and "Claude declined." in card["text"] and "$0.0020" in card["text"]
     app.openChat("c0")  # read anew in its place: the card is there once
     wait_until(lambda: not app.bg.busy)
-    assert [r["role"] for r in app.messages.rows] == ["user", "error"]
+    assert [r["role"] for r in app.pane.messages.rows] == ["user", "error"]
 
     # the open chat: the event draws the card, and the chat's read after it does not draw a second one
     app.client.histories["c1"] = {**HISTORY, "messages": HISTORY["messages"][:1]}
     app.openChat("c1")
-    wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 1)
+    wait_until(lambda: not app.bg.busy and len(app.pane.messages.rows) == 1)
     app.on_event(event("chat.run_started", model_id="x"))
     app.on_event(event("chat.error", detail="llama-swap: 502"))
-    drawn = app.messages.rows[-1]["key"]
+    drawn = app.pane.messages.rows[-1]["key"]
     app.client.histories["c1"] = {**app.client.histories["c1"], "error": {"detail": "llama-swap: 502"}}
     app.openChat("c1")
     wait_until(lambda: not app.bg.busy)
-    assert [(r["role"], r["key"]) for r in app.messages.rows][1:] == [("error", drawn)]
+    assert [(r["role"], r["key"]) for r in app.pane.messages.rows][1:] == [("error", drawn)]
 
     # an answer is being written (the read is older than its start): the last one's error is not put under it
     app.on_event(event("chat.run_started", model_id="x"))
     app.openChat("c1")
     wait_until(lambda: not app.bg.busy)
-    assert app.messages.rows[-1]["key"] == "live" and "error" not in [r["role"] for r in app.messages.rows]
+    assert app.pane.messages.rows[-1]["key"] == "live" and "error" not in [r["role"] for r in app.pane.messages.rows]
 
 
 def test_budget_question_then_confirmed_send(app):
     app.client.over_budget = True
-    app.chooseModel("anthropic/claude-opus-5-5")
-    app.send("дорогой вопрос")
+    app.pane.chooseModel("anthropic/claude-opus-5-5")
+    app.pane.send("дорогой вопрос")
     wait_until(lambda: bool(app.question))
     assert app.question["title"] == "Бюджет исчерпан"
     assert "$10.40 из $10.00" in app.question["text"]
@@ -3191,10 +3191,10 @@ def test_budget_question_then_confirmed_send(app):
 
 def test_declining_the_budget_restores_the_draft_and_removes_the_new_chat(app):
     drafts = []
-    app.draftRestored.connect(drafts.append)
+    app.pane.draftRestored.connect(drafts.append)
     app.client.over_budget = True
-    app.chooseModel("anthropic/claude-opus-5-5")
-    app.send("дорогой вопрос")
+    app.pane.chooseModel("anthropic/claude-opus-5-5")
+    app.pane.send("дорогой вопрос")
     wait_until(lambda: bool(app.question))
     app.answer(False)
     wait_until(lambda: app.client.deleted == ["c2"])
@@ -3220,13 +3220,13 @@ def test_a_chat_whose_turn_ended_before_the_hub_took_the_message_is_not_busy(app
     turn's `chat.error` (or `chat.done`), come before it over the events' link, left the chat «отвечает» for good."""
     opened(app)
     gate = held_sends(app.client)
-    app.send("вопрос")
+    app.pane.send("вопрос")
     app.on_event(event("chat.run_started", model_id="anthropic/claude-opus-5-5"))
     app.on_event(event("chat.error", detail="llama-swap: 502"))
-    assert not app.busyNow
+    assert not app.pane.busyNow
     gate.set()
-    wait_until(lambda: not app.bg.busy and not app.sendingNow)
-    assert not app.busyNow  # the old code: busy, with no run going at the hub
+    wait_until(lambda: not app.bg.busy and not app.pane.sendingNow)
+    assert not app.pane.busyNow  # the old code: busy, with no run going at the hub
 
 
 def test_a_new_chat_made_for_a_message_is_removed_when_the_resend_after_the_budget_fails(app):
@@ -3242,14 +3242,14 @@ def test_a_new_chat_made_for_a_message_is_removed_when_the_resend_after_the_budg
 
     client.send, client.over_budget = refusing, True
     drafts = []
-    app.draftRestored.connect(drafts.append)
-    app.chooseModel("anthropic/claude-opus-5-5")
-    app.send("дорогой вопрос")
+    app.pane.draftRestored.connect(drafts.append)
+    app.pane.chooseModel("anthropic/claude-opus-5-5")
+    app.pane.send("дорогой вопрос")
     wait_until(lambda: bool(app.question))
     app.answer(True)
-    wait_until(lambda: not app.bg.busy and not app.sendingNow)
+    wait_until(lambda: not app.bg.busy and not app.pane.sendingNow)
     assert client.deleted == ["c2"]  # the old code: []
-    assert drafts == ["дорогой вопрос"] and app.current is None
+    assert drafts == ["дорогой вопрос"] and app.pane.current is None
 
 
 def test_files_of_a_message_that_did_not_go_out_go_back_to_its_own_chat(app, tmp_path):
@@ -3258,17 +3258,17 @@ def test_files_of_a_message_that_did_not_go_out_go_back_to_its_own_chat(app, tmp
     paper = tmp_path / "отчёт.txt"
     paper.write_bytes(b"x")
     opened(app)
-    app.attachFiles([str(paper)])
+    app.pane.attachFiles([str(paper)])
     gate = held_sends(app.client)
     app.client.over_budget = False  # the hub refuses this one: a budget's hard limit
-    app.send("вот файл")
-    assert app.attachments == []
+    app.pane.send("вот файл")
+    assert app.pane.attachments == []
     app.openChat("c0")
     gate.set()
-    wait_until(lambda: not app.bg.busy and app.current == "c0")
-    assert app.attachments == []  # the old code: the file in «Старый»'s composer
+    wait_until(lambda: not app.bg.busy and app.pane.current == "c0")
+    assert app.pane.attachments == []  # the old code: the file in «Старый»'s composer
     app.openChat("c1")
-    assert [f["name"] for f in app.attachments] == ["отчёт.txt"]
+    assert [f["name"] for f in app.pane.attachments] == ["отчёт.txt"]
 
 
 def test_files_chosen_for_a_message_stay_with_the_chat_they_were_chosen_in(app, tmp_path):
@@ -3282,28 +3282,28 @@ def test_files_chosen_for_a_message_stay_with_the_chat_they_were_chosen_in(app, 
     table.write_bytes(b"a,b")
 
     def names():
-        return [f["name"] for f in app.attachments]
+        return [f["name"] for f in app.pane.attachments]
 
     opened(app)
-    app.attachFiles([str(paper)])
+    app.pane.attachFiles([str(paper)])
     app.openChat("c0")
     wait_until(lambda: not app.bg.busy)
     assert names() == []  # the old code: «отчёт.txt» in «Старый»'s composer
-    app.attachFiles([str(table)])
-    app.chooseModel("llama-swap/coder")
-    app.send("вопрос про таблицу")
+    app.pane.attachFiles([str(table)])
+    app.pane.chooseModel("llama-swap/coder")
+    app.pane.send("вопрос про таблицу")
     wait_until(lambda: not app.bg.busy and app.client.sent)
     assert app.client.sent[-1][:2] == ("c0", "вопрос про таблицу")
     assert [f["name"] for f in app.client.files_sent] == ["таблица.csv"]  # the old code: the report went along
     app.openChat("c1")
     assert names() == ["отчёт.txt"]
-    wait_until(lambda: app.attachments[0]["phase"] == "ready")  # read again: its row does not stay «читается»
+    wait_until(lambda: app.pane.attachments[0]["phase"] == "ready")  # read again: its row does not stay «читается»
 
     app.newChat()  # a chat not made yet keeps its files as it keeps its text
     assert names() == []
-    app.attachFiles([str(table)])
-    app.attachLink("https://cloud.example/s/scan")
-    key = app._files[1]["key"]
+    app.pane.attachFiles([str(table)])
+    app.pane.attachLink("https://cloud.example/s/scan")
+    key = app.pane._files[1]["key"]
     wait_until(lambda: not app.bg.busy)
     app.openChat("c1")
     assert names() == ["отчёт.txt"]
@@ -3313,13 +3313,13 @@ def test_files_chosen_for_a_message_stay_with_the_chat_they_were_chosen_in(app, 
     assert names() == ["отчёт.txt"]  # the fetched file is the new chat's, not the open one's
     app.newChat()
     assert names() == ["таблица.csv", "скан.png"]
-    wait_until(lambda: app.attachments[1]["phase"] == "ready")  # read as one chosen from the disk is (Ч43)
-    assert app.attachments[1]["picture"]
+    wait_until(lambda: app.pane.attachments[1]["phase"] == "ready")  # read as one chosen from the disk is (Ч43)
+    assert app.pane.attachments[1]["picture"]
 
     app.openChat("c1")
     app.askDeleteChat("c1")
     app.answer(True)
-    wait_until(lambda: app.client.deleted == ["c1"] and app.current is None)
+    wait_until(lambda: app.client.deleted == ["c1"] and app.pane.current is None)
     assert names() == ["таблица.csv", "скан.png"] and "c1" not in app._held_files  # the deleted chat's file is gone
 
 
@@ -3327,18 +3327,18 @@ def test_blocks_opened_by_hand_stay_open_when_the_chat_is_read_anew(app):
     """«План исправлений мелочей», step О3 г: the open chat read anew (the link back, a click on it in the list) put
     each row's thinking and tool calls back as the history makes them - closed: what the reader had opened shut."""
     opened(app)
-    app.toggleThinking(1)
+    app.pane.toggleThinking(1)
     reads = len(app.client.read)
-    app._read_chat("c1")
+    app.pane._read_chat("c1")
     wait_until(lambda: len(app.client.read) > reads and not app.bg.busy)
-    assert app.messages.rows[1]["thinking"]["open"] is True  # the old code: False
+    assert app.pane.messages.rows[1]["thinking"]["open"] is True  # the old code: False
     app.openChat("ct")
-    wait_until(lambda: len(app.messages.rows) == 3 and not app.bg.busy)
-    app.toggleTool(1, 0)
+    wait_until(lambda: len(app.pane.messages.rows) == 3 and not app.bg.busy)
+    app.pane.toggleTool(1, 0)
     reads = len(app.client.read)
-    app._read_chat("ct")
+    app.pane._read_chat("ct")
     wait_until(lambda: len(app.client.read) > reads and not app.bg.busy)
-    assert [t["open"] for t in app.messages.rows[1]["tools"]] == [True, False]  # the old code: [False, False]
+    assert [t["open"] for t in app.pane.messages.rows[1]["tools"]] == [True, False]  # the old code: [False, False]
 
 
 def test_the_chat_lists_dot_follows_the_busy_chats(app):
@@ -3357,15 +3357,15 @@ def test_a_model_chosen_while_the_chat_is_read_stays_chosen(app):
 
     app.client.slow = threading.Event()
     app.openChat("c1")  # its last answer is Claude Opus 5.5's
-    app.chooseModel("llama-swap/coder")
+    app.pane.chooseModel("llama-swap/coder")
     app.client.slow.set()
-    wait_until(lambda: len(app.messages.rows) == 2 and not app.bg.busy)
-    assert app.modelId == "llama-swap/coder"  # the old code: anthropic/claude-opus-5-5
+    wait_until(lambda: len(app.pane.messages.rows) == 2 and not app.bg.busy)
+    assert app.pane.modelId == "llama-swap/coder"  # the old code: anthropic/claude-opus-5-5
     app.openChat("c0")  # opened with nothing chosen meanwhile: its last answer's model, as before
-    wait_until(lambda: app.current == "c0" and not app.bg.busy)
+    wait_until(lambda: app.pane.current == "c0" and not app.bg.busy)
     app.openChat("c1")
-    wait_until(lambda: app.current == "c1" and not app.bg.busy)
-    assert app.modelId == "anthropic/claude-opus-5-5"
+    wait_until(lambda: app.pane.current == "c1" and not app.bg.busy)
+    assert app.pane.modelId == "anthropic/claude-opus-5-5"
 
 
 def test_a_new_chat_begins_with_the_model_chosen_for_it(app):
@@ -3373,15 +3373,15 @@ def test_a_new_chat_begins_with_the_model_chosen_for_it(app):
     window starts with was overwritten by opening any old chat - so the first chat after a start went to the model of
     the old chat read last, a paid one it may be. What a chat goes on with is the chat's; what new chats begin with
     is what the person chose: for them, or last by hand."""
-    app.chooseModel("llama-swap/coder")
+    app.pane.chooseModel("llama-swap/coder")
     opened(app)
-    assert app.modelId == "anthropic/claude-opus-5-5"  # the old chat's
+    assert app.pane.modelId == "anthropic/claude-opus-5-5"  # the old chat's
     assert app.settings.value("chat/model") == "llama-swap/coder"  # on the old code: Claude's
     app.newChat()
-    assert app.modelId == "llama-swap/coder"
-    app.chooseModel("anthropic/claude-opus-5-5")  # chosen in the new chat: the list read anew leaves it
+    assert app.pane.modelId == "llama-swap/coder"
+    app.pane.chooseModel("anthropic/claude-opus-5-5")  # chosen in the new chat: the list read anew leaves it
     app._set_models(app.model_list)
-    assert app.modelId == "anthropic/claude-opus-5-5"
+    assert app.pane.modelId == "anthropic/claude-opus-5-5"
 
     client = FakeClient()
     client.model_settings = lambda _model_id: {"settings": {"roles": {"chat": "llama-swap/coder"}}}
@@ -3389,7 +3389,7 @@ def test_a_new_chat_begins_with_the_model_chosen_for_it(app):
     try:
         again.attach(client, start_events=False)
         wait_until(lambda: not again.bg.busy and again.roles)
-        assert again.current is None and again.modelId == "llama-swap/coder"  # on the old code: Claude's
+        assert again.pane.current is None and again.pane.modelId == "llama-swap/coder"  # on the old code: Claude's
         assert again.flashText == ""
     finally:
         again.shutdown()
@@ -3403,29 +3403,29 @@ def test_a_model_gone_from_the_list_is_said_and_never_becomes_a_paid_one(app):
     local = [m for m in everything if m["locality"] == "local"]
     cloud = [m for m in everything if m["locality"] != "local"]
     app._set_roles({})
-    app.chooseModel("llama-swap/coder")
+    app.pane.chooseModel("llama-swap/coder")
     app._set_models(cloud)  # the engine is off: only paid ones are left
-    assert app.modelId == "" and app.modelName == "Выберите модель"  # on the old code: a paid one
+    assert app.pane.modelId == "" and app.pane.modelName == "Выберите модель"  # on the old code: a paid one
     assert "«Coder» сейчас нет" in app.flashText and app.flashError
     restored = []
-    app.draftRestored.connect(restored.append)
-    app.send("привет")
+    app.pane.draftRestored.connect(restored.append)
+    app.pane.send("привет")
     assert "Выберите модель" in app.flashText and not app.client.sent
     app._set_models(everything)  # the engine is back, and so is the chat's model
-    assert app.modelId == "llama-swap/coder"
+    assert app.pane.modelId == "llama-swap/coder"
 
     app.newChat()
     app.openChat("c1")
-    wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 2)
-    assert app.modelId == "anthropic/claude-opus-5-5"
+    wait_until(lambda: not app.bg.busy and len(app.pane.messages.rows) == 2)
+    assert app.pane.modelId == "anthropic/claude-opus-5-5"
     app._set_models(local)  # the key is gone: what new chats begin with stands in, and the person is told
-    assert app.modelId == "llama-swap/coder" and "вместо неё «Coder»" in app.flashText
+    assert app.pane.modelId == "llama-swap/coder" and "вместо неё «Coder»" in app.flashText
     app._set_models(everything)
-    assert app.modelId == "anthropic/claude-opus-5-5"
+    assert app.pane.modelId == "anthropic/claude-opus-5-5"
     app._set_models(local)
-    app.chooseModel("llama-swap/coder")  # chosen: the other one does not come back over it
+    app.pane.chooseModel("llama-swap/coder")  # chosen: the other one does not come back over it
     app._set_models(everything)
-    assert app.modelId == "llama-swap/coder"
+    assert app.pane.modelId == "llama-swap/coder"
 
 
 def test_a_chat_with_no_project_has_its_instructions_too(qapp):
@@ -3441,13 +3441,13 @@ def test_a_chat_with_no_project_has_its_instructions_too(qapp):
     try:
         app, client, window = quick.controller, FakeClient(), quick.window
         app.attach(client, start_events=False)
-        wait_until(lambda: not app.bg.busy and app.modelId)
+        wait_until(lambda: not app.bg.busy and app.pane.modelId)
         window.show()
         params = window.findChild(QObject, "chatParamsPanel")
         QMetaObject.invokeMethod(params, "open")
         wait_until(lambda: params.property("opened"))
         chip = window.findChild(QObject, "contextChip")
-        assert app.current is None and chip.property("visible") and chip.property("text") == "Указания чата"
+        assert app.pane.current is None and chip.property("visible") and chip.property("text") == "Указания чата"
         QMetaObject.invokeMethod(chip, "click")
         sheet = window.findChild(QObject, "contextSheet")
         wait_until(lambda: sheet.property("opened"))
@@ -3459,9 +3459,9 @@ def test_a_chat_with_no_project_has_its_instructions_too(qapp):
         area.setProperty("text", "Отвечай кратко")
         QMetaObject.invokeMethod(sheet, "close")  # the input gives the words up as it loses the keyboard
         wait_until(lambda: not sheet.property("visible"))
-        app.setChatPreset("precise")
-        assert app.contextSettings["instructions"] == "Отвечай кратко" and chip.property("text") == "Свои указания"
-        app.send("привет")
+        app.pane.setChatPreset("precise")
+        assert app.pane.contextSettings["instructions"] == "Отвечай кратко" and chip.property("text") == "Свои указания"
+        app.pane.send("привет")
         wait_until(lambda: not app.bg.busy and client.sent)
         told = [entry for entry in client.log if entry[0] == "context"]
         assert [entry[2] for entry in told] == [{"instructions": "Отвечай кратко", "preset": "precise"}]
@@ -3477,11 +3477,11 @@ def test_a_chat_chosen_in_the_palette_comes_from_behind_the_agent_and_the_studio
     for mode in ("agent", "studio", "projects"):
         app.setMode(mode)
         app.runCommand("chat:c1")
-        assert app.mode == "chats" and app.current == "c1"  # the old code: «Агент»
+        assert app.mode == "chats" and app.pane.current == "c1"  # the old code: «Агент»
         app.newChat()
-    app.send("привет")
+    app.pane.send("привет")
     app.setMode("studio")  # gone to the Studio while the hub takes the message
-    wait_until(lambda: app.current == "c2" and not app.bg.busy)
+    wait_until(lambda: app.pane.current == "c2" and not app.bg.busy)
     assert app.mode == "studio"
 
 
@@ -3495,17 +3495,18 @@ def test_a_message_of_a_new_chat_does_not_take_the_session_opened_since(app):
     client.own_ids, client.making = True, threading.Event()
     wait_until(lambda: app.projects.items)
     app.projects.openProject("p1")
-    app.send("первое")
+    app.pane.send("первое")
     wait_until(lambda: client.created == 1)
     app.setMode("projects")
     app.newProjectChat()
-    assert not app.sendingNow  # the session waits for no one
-    app.keepDraft("о проекте")
+    assert not app.pane.sendingNow  # the session waits for no one
+    app.pane.keepDraft("о проекте")
     client.making.set()
     wait_until(lambda: not app.bg.busy and client.sent)
-    assert app.current is None and app.draftFor("") == "о проекте"  # the old code: the session became that chat
+    # the old code: the session became that chat
+    assert app.pane.current is None and app.pane.draftFor("") == "о проекте"
     app.setMode("chats")
-    assert app.draftFor("") == ""
+    assert app.pane.draftFor("") == ""
 
 
 def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
@@ -3518,45 +3519,46 @@ def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
     client = app.client
     client.own_ids, client.making = True, threading.Event()
     restored = []
-    app.draftRestored.connect(restored.append)
-    app.send("первое")
+    app.pane.draftRestored.connect(restored.append)
+    app.pane.send("первое")
     wait_until(lambda: client.created == 1)
-    app.send("второе")  # Enter again before the hub answered
+    app.pane.send("второе")  # Enter again before the hub answered
     held, client.making = client.making, None
     held.set()
     wait_until(lambda: not app.bg.busy)
     # the old code: two chats, «второе» sent to the second one
     assert (client.created, [sent[:2] for sent in client.sent]) == (1, [("c2", "первое")])
-    assert restored == ["второе"] and app.current == "c2" and not app.sendingNow
+    assert restored == ["второе"] and app.pane.current == "c2" and not app.pane.sendingNow
 
     app.newChat()  # a goal before any message has the chat made, too: one chat for all that ask meanwhile
     client.making, got = threading.Event(), []
-    app.ensure_chat(got.append, got.append)
-    assert app.sendingNow
-    app.ensure_chat(got.append, got.append)
-    app.send("и сообщение")
+    app.pane.ensure_chat(got.append, got.append)
+    assert app.pane.sendingNow
+    app.pane.ensure_chat(got.append, got.append)
+    app.pane.send("и сообщение")
     held, client.making = client.making, None
     held.set()
     wait_until(lambda: not app.bg.busy)
     assert client.created == 2 and got == ["c3", "c3"] and len(client.sent) == 1
-    assert restored == ["второе", "и сообщение"] and app.current == "c3" and not app.sendingNow
+    assert restored == ["второе", "и сообщение"] and app.pane.current == "c3" and not app.pane.sendingNow
 
     app.newChat()  # and the other way round: the chat is being made for a message when the goal's card asks for it
     client.making = threading.Event()
-    app.send("сначала сообщение")
-    app.ensure_chat(got.append, got.append)
+    app.pane.send("сначала сообщение")
+    app.pane.ensure_chat(got.append, got.append)
     held, client.making = client.making, None
     held.set()
     wait_until(lambda: not app.bg.busy)
-    assert client.created == 3 and got[2:] == ["c4"] and app.current == "c4" and not app.sendingNow
+    assert client.created == 3 and got[2:] == ["c4"] and app.pane.current == "c4" and not app.pane.sendingNow
     del got[2:]
 
     app.newChat()  # the chat could not be made: all that asked for it hear so, and the new chat is free again
     client.create_conversation = lambda **_: (_ for _ in ()).throw(HubError("хаб занят"))
-    app.ensure_chat(got.append, got.append)
-    app.ensure_chat(got.append, got.append)
+    app.pane.ensure_chat(got.append, got.append)
+    app.pane.ensure_chat(got.append, got.append)
     wait_until(lambda: not app.bg.busy)
-    assert [str(e) for e in got[2:]] == ["хаб занят", "хаб занят"] and not app.sendingNow and app.current is None
+    assert [str(e) for e in got[2:]] == ["хаб занят", "хаб занят"]
+    assert not app.pane.sendingNow and app.pane.current is None
 
 
 def test_a_message_that_did_not_go_out_comes_back_to_its_own_chat(app):
@@ -3564,47 +3566,47 @@ def test_a_message_that_did_not_go_out_comes_back_to_its_own_chat(app):
     input of whatever chat was open by then - words typed meanwhile cost the message, and after a switch it landed
     in another chat. It comes back to the chat it was written in, before what was typed there since."""
     restored = []
-    app.draftRestored.connect(restored.append)
+    app.pane.draftRestored.connect(restored.append)
     opened(app)
     app.client.over_budget = False  # the hub refuses: a budget's hard limit
-    app.send("вопрос")
-    app.keepDraft("мысль вдогонку")  # typed before the refusal came
+    app.pane.send("вопрос")
+    app.pane.keepDraft("мысль вдогонку")  # typed before the refusal came
     wait_until(lambda: not app.bg.busy)
     # the old code: «вопрос» alone, for an input that had to be empty to take it
-    assert restored == ["вопрос\nмысль вдогонку"] and app.draftFor("c1") == "вопрос\nмысль вдогонку"
-    assert not app.sendingNow
-    app.keepDraft("")
-    app.send("другой вопрос")
+    assert restored == ["вопрос\nмысль вдогонку"] and app.pane.draftFor("c1") == "вопрос\nмысль вдогонку"
+    assert not app.pane.sendingNow
+    app.pane.keepDraft("")
+    app.pane.send("другой вопрос")
     app.openChat("c0")  # the user went to another chat before the refusal came
     wait_until(lambda: not app.bg.busy)
     assert len(restored) == 1  # the old code: «другой вопрос» into the input of the other chat
-    assert app.draftFor("c1") == "другой вопрос" and app.draftFor("c0") == ""
+    assert app.pane.draftFor("c1") == "другой вопрос" and app.pane.draftFor("c0") == ""
 
 
 def test_each_chat_keeps_its_draft_through_switches_and_a_restart(app, tmp_path):
     """The composer's text is the open chat's draft (D46): another chat has its own, a new chat too, and app.ini keeps
     them all - a crash or a restart loses at most the last moment of typing."""
-    app.keepDraft("для нового чата")
+    app.pane.keepDraft("для нового чата")
     opened(app)
-    assert app.draftFor("c1") == "" and app.draftFor("") == "для нового чата"
-    app.keepDraft("про первый")
+    assert app.pane.draftFor("c1") == "" and app.pane.draftFor("") == "для нового чата"
+    app.pane.keepDraft("про первый")
     app.newChat()
-    assert app.draftFor(app.currentId) == "для нового чата" and app.draftFor("c1") == "про первый"
+    assert app.pane.draftFor(app.pane.currentId) == "для нового чата" and app.pane.draftFor("c1") == "про первый"
     wait_until(lambda: not app._drafts_timer.isActive())  # saved a moment after the last key
     again = Controller(data_paths().ensure(), QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat),
                        app.theme)  # fmt: skip
-    assert again.draftFor("c1") == "про первый" and again.draftFor("") == "для нового чата"
+    assert again.pane.draftFor("c1") == "про первый" and again.pane.draftFor("") == "для нового чата"
 
     app.askDeleteChat("c1")  # a deleted chat's draft goes with it
     app.answer(True)
     wait_until(lambda: app.client.deleted == ["c1"])
-    assert app.draftFor("c1") == ""
+    assert app.pane.draftFor("c1") == ""
 
-    app.keepDraft("")  # sent from a new chat: the composer let its text go, and the next words are typed at once
-    app.send("вопрос")
-    app.keepDraft("следующий")
-    wait_until(lambda: app.current == "c2")
-    assert app.draftFor("c2") == "следующий" and app.draftFor("") == ""  # they belong to the chat made for it
+    app.pane.keepDraft("")  # sent from a new chat: the composer let its text go, and the next words are typed at once
+    app.pane.send("вопрос")
+    app.pane.keepDraft("следующий")
+    wait_until(lambda: app.pane.current == "c2")
+    assert app.pane.draftFor("c2") == "следующий" and app.pane.draftFor("") == ""  # they belong to the chat made for it
 
 
 def test_the_composer_shows_each_chats_draft(qapp):
@@ -3681,10 +3683,10 @@ def test_the_stand_in_hub_answers_what_a_window_asks_on_its_clicks(qapp, caplog)
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.openChat("c1")
-        wait_until(lambda: not app.bg.busy and len(app.messages.rows) >= 2)
+        wait_until(lambda: not app.bg.busy and len(app.pane.messages.rows) >= 2)
         app.openChat("cb")
-        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows))
-        app.continueAnswer()
+        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.pane.messages.rows))
+        app.pane.continueAnswer()
         app.syncModels()
         app.model_setup.open("llama-swap/coder")
         wait_until(lambda: not app.bg.busy)
@@ -3724,7 +3726,7 @@ def test_the_composer_holds_the_next_message_while_one_is_on_its_way(qapp):
         held, client.making = client.making, None
         held.set()
         wait_until(lambda: not app.bg.busy)
-        assert client.created == 1 and app.current == "c2" and area.property("text") == "второе"
+        assert client.created == 1 and app.pane.current == "c2" and area.property("text") == "второе"
 
         area.setProperty("text", "вопрос")
         client.over_budget = False  # the hub refuses this one: a budget's hard limit
@@ -3762,8 +3764,8 @@ def test_a_chat_is_laid_out_off_the_windows_thread(app, monkeypatch):
     monkeypatch.setattr(rows, "rows_for", made_then_switched)
     app.newChat()
     app.openChat("c1")
-    wait_until(lambda: len(app.messages.rows) == 2)
-    assert palette.LIGHT.text_soft in app.messages.rows[1]["segments"][0]["html"]
+    wait_until(lambda: len(app.pane.messages.rows) == 2)
+    assert palette.LIGHT.text_soft in app.pane.messages.rows[1]["segments"][0]["html"]
 
 
 def test_the_language_switch_keeps_the_choice_tells_the_hub_and_opens_the_window_again(app):
@@ -4003,10 +4005,10 @@ def test_theme_switch_rerenders_the_html(app):
     opened(app)
     app.setTheme("light")
     assert palette.current() is palette.LIGHT
-    assert palette.LIGHT.text_soft not in app.messages.rows[1]["segments"][0]["html"]  # not in sight: not yet
-    app.restyleRow(1)
-    assert palette.LIGHT.text_soft in app.messages.rows[1]["segments"][0]["html"]
-    app.restyleRow(1)  # once is enough
+    assert palette.LIGHT.text_soft not in app.pane.messages.rows[1]["segments"][0]["html"]  # not in sight: not yet
+    app.pane.restyleRow(1)
+    assert palette.LIGHT.text_soft in app.pane.messages.rows[1]["segments"][0]["html"]
+    app.pane.restyleRow(1)  # once is enough
     assert app.theme.p["window"] == palette.LIGHT.window
     assert app.settings.value("ui/theme") == "light"
 
@@ -4035,7 +4037,7 @@ def test_a_theme_switch_renders_again_only_the_rows_in_sight(qapp, monkeypatch):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.openChat("c1")
-        wait_until(lambda: len(app.messages.rows) == 300)
+        wait_until(lambda: len(app.pane.messages.rows) == 300)
         for _ in range(30):
             QApplication.processEvents()
         made = []
@@ -4046,7 +4048,7 @@ def test_a_theme_switch_renders_again_only_the_rows_in_sight(qapp, monkeypatch):
             QApplication.processEvents()
 
         def light(index: int) -> bool:  # an answer's row: its words in the light theme's colour
-            return palette.LIGHT.text_soft in app.messages.rows[index]["segments"][0]["html"]
+            return palette.LIGHT.text_soft in app.pane.messages.rows[index]["segments"][0]["html"]
 
         assert 0 < len(made) < 40 and light(299) and not light(1)  # the end in sight, the start not
         conversation = next(o for o in quick.window.findChildren(QObject)
@@ -4081,11 +4083,11 @@ def test_the_qml_window_shows_history_and_a_stream_without_warnings(qapp, tmp_pa
         app.attach(FakeClient(), start_events=False)
         wait_until(lambda: not app.bg.busy)
         opened(app)
-        app.toggleThinking(1)
+        app.pane.toggleThinking(1)
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         app.on_event(event("chat.delta", kind="reasoning", text="хм"))
         app.on_event(event("chat.delta", kind="content", text="Ответ\n\n```js\nlet a = 1\n```"))
-        wait_until(lambda: app.messages.rows[-1]["segments"])
+        wait_until(lambda: app.pane.messages.rows[-1]["segments"])
         app.setTheme("light")
         for _ in range(30):
             QApplication.processEvents()
@@ -4158,8 +4160,8 @@ def test_open_reasoning_streams_in_parts_that_add_up_to_it(qapp):
 
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         app.on_event(event("chat.delta", kind="reasoning", text="Старт.\n"))
-        app._render_live()
-        app.toggleThinking(app.messages.find("live"))
+        app.pane._render_live()
+        app.pane.toggleThinking(app.pane.messages.find("live"))
         rng, sent = random.Random(3), "Старт.\n"
         for n in range(120):  # lines, blank lines, and a stretch with no line end at all
             piece = rng.choice(["строка рассуждения " * rng.randint(1, 30), "\n", "\n\n", "x" * 900]) + rng.choice(
@@ -4168,23 +4170,23 @@ def test_open_reasoning_streams_in_parts_that_add_up_to_it(qapp):
             sent += piece
             app.on_event(event("chat.delta", kind="reasoning", text=piece))
             if n % 7 == 0:
-                app._render_live()
+                app.pane._render_live()
                 quick.window.grabWindow()
-        app._render_live()
+        app.pane._render_live()
         for _ in range(5):
             QApplication.processEvents()
         shown = parts()
         assert len(shown) > 3 and "\n".join(shown) == sent
-        live = app.messages.find("live")
-        app.toggleThinking(live)  # folded and opened again: built anew, the same text
-        app.toggleThinking(live)
+        live = app.pane.messages.find("live")
+        app.pane.toggleThinking(live)  # folded and opened again: built anew, the same text
+        app.pane.toggleThinking(live)
         for _ in range(5):
             QApplication.processEvents()
         assert "\n".join(parts()) == sent
 
         # the answer begins: the reasoning is finished - one text, selected through (24.2)
         app.on_event(event("chat.delta", kind="text", text="Ответ."))
-        app._render_live()
+        app.pane._render_live()
         for _ in range(5):
             QApplication.processEvents()
         assert parts() == [sent]
@@ -4201,8 +4203,8 @@ def test_open_reasoning_streams_in_parts_that_add_up_to_it(qapp):
              "content": [{"type": "reasoning", "text": "Старт.\n" + long}, {"type": "text", "text": "Ответ."}]},
         ]}  # fmt: skip
         app.openChat("c2")
-        wait_until(lambda: len(app.messages.rows) == 2)
-        app.toggleThinking(1)
+        wait_until(lambda: len(app.pane.messages.rows) == 2)
+        app.pane.toggleThinking(1)
         for _ in range(5):
             QApplication.processEvents()
         shown = parts()
@@ -4235,7 +4237,7 @@ def test_the_window_rests_while_an_answer_waits_and_after_it(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.openChat("c1")
-        wait_until(lambda: len(app.messages.rows) == 1000, timeout=30)
+        wait_until(lambda: len(app.pane.messages.rows) == 1000, timeout=30)
         swapped = []
         quick.window.frameSwapped.connect(lambda: swapped.append(1))
 
@@ -4253,10 +4255,10 @@ def test_the_window_rests_while_an_answer_waits_and_after_it(qapp):
         assert frames_in_a_second() == 0
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         app.on_event(event("chat.delta", kind="content", text="Ответ идёт"))
-        app._render_live()
+        app.pane._render_live()
         assert frames_in_a_second() <= 5  # the answer waits: the sidebar's dot steps
         app.on_event(event("chat.done", message_id=1001))
-        app._render_live()
+        app.pane._render_live()
         assert frames_in_a_second() <= 2
         assert quick.warnings == []
     finally:
@@ -4280,7 +4282,7 @@ def test_a_long_chat_with_tools_rests_at_its_end(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.openChat("c1")
-        wait_until(lambda: len(app.messages.rows) > 10)
+        wait_until(lambda: len(app.pane.messages.rows) > 10)
         view = next(o for o in quick.window.findChildren(QObject) if o.metaObject().className().startswith("ChatView"))
 
         def gap() -> float:
@@ -4309,12 +4311,12 @@ def test_a_long_chat_with_tools_rests_at_its_end(qapp):
                     found.setdefault(text, []).append(shiboken6.getCppPointer(item)[0])
             return found
 
-        last_step = max(i for i, row in enumerate(app.messages.rows) if row.get("tools"))
-        labels = [tool["label"] for tool in app.messages.rows[last_step]["tools"]]
+        last_step = max(i for i, row in enumerate(app.pane.messages.rows) if row.get("tools"))
+        labels = [tool["label"] for tool in app.pane.messages.rows[last_step]["tools"]]
         before = texts()
         output = "страница\nстраница"  # a result itself, not its one-line summary
         assert not any(output in text for text in before)  # every result folded: no output text at all
-        app.toggleTool(last_step, 1)
+        app.pane.toggleTool(last_step, 1)
         for _ in range(10):
             QApplication.processEvents()
         after = texts()
@@ -4341,7 +4343,7 @@ def test_the_open_chat_read_anew_keeps_the_readers_place(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.openChat("c1")
-        wait_until(lambda: len(app.messages.rows) > 10)
+        wait_until(lambda: len(app.pane.messages.rows) > 10)
         view = next(o for o in quick.window.findChildren(QObject) if o.metaObject().className().startswith("ChatView"))
 
         def settle() -> float:
@@ -4362,11 +4364,11 @@ def test_the_open_chat_read_anew_keeps_the_readers_place(qapp):
         assert abs(settle() - place) < 1
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         app.on_event(event("chat.delta", kind="content", text="Ответ идёт"))
-        app._render_live()
+        app.pane._render_live()
         client.histories["c1"] = {**client.histories["c1"], "busy": True}
         app.openChat("c1")
         assert abs(settle() - place) < 1
-        assert app.messages.rows[-1]["markdown"] == "Ответ идёт"  # the answer being written keeps its row
+        assert app.pane.messages.rows[-1]["markdown"] == "Ответ идёт"  # the answer being written keeps its row
         assert quick.warnings == []
     finally:
         quick.close()
@@ -4401,11 +4403,11 @@ def test_a_streamed_answer_redraws_only_its_last_piece(qapp):
 
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         app.on_event(event("chat.delta", kind="content", text="Сначала код:\n\n```js\nlet streamed = 1\n```\n\nпотом"))
-        wait_until(lambda: len(app.messages.rows[-1]["segments"]) == 3)
+        wait_until(lambda: len(app.pane.messages.rows[-1]["segments"]) == 3)
         wait_until(lambda: len(pieces()) == 3)
         before = pieces()
         app.on_event(event("chat.delta", kind="content", text=" ещё текст"))
-        wait_until(lambda: "ещё текст" in app.messages.rows[-1]["segments"][-1]["html"])
+        wait_until(lambda: "ещё текст" in app.pane.messages.rows[-1]["segments"][-1]["html"])
         for _ in range(10):
             QApplication.processEvents()
         after = pieces()
@@ -4451,9 +4453,9 @@ def test_commands_open_panels_and_act(app):
     app.runCommand("action:budgets")
     app.runCommand("action:key")
     app.runCommand("model:anthropic/claude-opus-5-5")
-    assert asked == ["budgets", "connections"] and app.modelId == "anthropic/claude-opus-5-5"
+    assert asked == ["budgets", "connections"] and app.pane.modelId == "anthropic/claude-opus-5-5"
     app.runCommand("chat:c1")
-    wait_until(lambda: len(app.messages.rows) == 2)
+    wait_until(lambda: len(app.pane.messages.rows) == 2)
     app.runCommand("action:theme:light")
     assert app.theme.mode == "light"
     app.runCommand("action:rename")
@@ -4952,7 +4954,7 @@ def test_rename_and_delete_a_chat(app):
     assert app.question["title"] == "Удалить чат «Первый»?"
     app.answer(True)
     wait_until(lambda: app.client.deleted == ["c1"])
-    wait_until(lambda: app.current is None)  # the open chat was the deleted one
+    wait_until(lambda: app.pane.current is None)  # the open chat was the deleted one
 
 
 def item_named(root, name):
@@ -5185,7 +5187,7 @@ def test_the_questions_and_the_menus_take_the_keyboard(qapp):
     try:
         app, client, window = quick.controller, FakeClient(), quick.window
         app.attach(client, start_events=False)
-        wait_until(lambda: not app.bg.busy and app.modelId)
+        wait_until(lambda: not app.bg.busy and app.pane.modelId)
         window.show()
         window.requestActivate()
         opened(app)
@@ -5227,12 +5229,12 @@ def test_the_questions_and_the_menus_take_the_keyboard(qapp):
         QMetaObject.invokeMethod(chip, "click")
         menu = window.findChild(QObject, "chatModeMenu")
         wait_until(lambda: menu.property("opened"))
-        rights = [i["id"] for i in app.chatModeItems]
-        assert app.contextSettings["mode"] == "ask" and menu.property("at_row") == rights.index("ask")
+        rights = [i["id"] for i in app.pane.chatModeItems]
+        assert app.pane.contextSettings["mode"] == "ask" and menu.property("at_row") == rights.index("ask")
         QTest.keyClick(window, Qt.Key.Key_Up)
         QTest.keyClick(window, Qt.Key.Key_Return)
         wait_until(lambda: not menu.property("visible"))
-        assert app.contextSettings["mode"] == rights[rights.index("ask") - 1]
+        assert app.pane.contextSettings["mode"] == rights[rights.index("ask") - 1]
         wait_until(lambda: not app.bg.busy)
         QTest.keyClick(window, Qt.Key.Key_Escape)
         closed(params)
@@ -5295,9 +5297,9 @@ def test_f2_renames_a_chat_made_by_its_first_message(qapp):
 
         assert not f2()  # a chat not made yet: nothing to rename
         switches = []
-        app.currentChanged.connect(lambda: switches.append(1))
-        app.send("привет")
-        wait_until(lambda: app.current == "c2" and not app.bg.busy)
+        app.pane.currentChanged.connect(lambda: switches.append(1))
+        app.pane.send("привет")
+        wait_until(lambda: app.pane.current == "c2" and not app.bg.busy)
         assert switches == []  # the same chat, made: not another one opened (the view, the input stay as they are)
         assert f2(), "F2 does nothing in a chat just made"  # the old code: nothing
         assert dialog.property("chatId") == "c2" and quick.warnings == []
@@ -5392,7 +5394,7 @@ def test_the_card_on_top_of_the_chat(qapp):
         listed = quick.window.findChild(QObject, "approvalsList")
         drawn(lambda: listed.property("opened") and item_named(listed.property("contentItem"), "waiting_other"))
         item_named(listed.property("contentItem"), "waiting_other").clicked.emit()
-        assert app.mode == "chats" and app.current == "other"
+        assert app.mode == "chats" and app.pane.current == "other"
         drawn(lambda: not listed.property("visible") and app.approvals.card.get("id") == "ap9")
         assert quick.warnings == []
     finally:
@@ -5734,10 +5736,10 @@ def test_the_picker_leaves_hidden_models_out_and_a_model_sets_its_depth(app):
     assert [i["id"] for i in items if i["id"]] == ["llama-swap/coder"]
     assert "anthropic/claude-opus-5-5" in [i["id"] for i in rows.picker_items(hidden, set(), MODELS[0]["id"])]
     app._set_models(hidden)
-    app.chooseEffort("max")
-    app.chooseModel("anthropic/claude-opus-5-5")
-    app.chooseModel("llama-swap/coder")
-    assert app._effort == "low"  # the model's own depth (D39)
+    app.pane.chooseEffort("max")
+    app.pane.chooseModel("anthropic/claude-opus-5-5")
+    app.pane.chooseModel("llama-swap/coder")
+    assert app.pane._effort == "low"  # the model's own depth (D39)
 
 
 def test_the_depth_menu_offers_what_the_model_takes(app):
@@ -5747,19 +5749,19 @@ def test_the_depth_menu_offers_what_the_model_takes(app):
     qwen = {"id": "llama-swap/qwen38", "model_ref": "qwen38", "name": "Qwen3.8", "locality": "local", "prices": {},
             "capabilities": {"efforts": ["low", "medium", "xhigh"]}}  # fmt: skip
     app._set_models([*MODELS, qwen])
-    app.chooseModel("anthropic/claude-opus-5-5")
-    app.chooseEffort("max")
-    assert len(app.efforts) == 5
-    app.chooseModel("llama-swap/qwen38")
-    assert [e["value"] for e in app.efforts] == ["low", "medium", "xhigh"]
-    assert (app.effort, app.effortLabel) == ("xhigh", "очень высокая")
-    app.send("привет")
+    app.pane.chooseModel("anthropic/claude-opus-5-5")
+    app.pane.chooseEffort("max")
+    assert len(app.pane.efforts) == 5
+    app.pane.chooseModel("llama-swap/qwen38")
+    assert [e["value"] for e in app.pane.efforts] == ["low", "medium", "xhigh"]
+    assert (app.pane.effort, app.pane.effortLabel) == ("xhigh", "очень высокая")
+    app.pane.send("привет")
     wait_until(lambda: app.client.sent)
     assert app.client.sent[-1][2:4] == ("llama-swap/qwen38", "xhigh")
-    app.chooseEffort("high")  # not one of its own: as near as it takes
-    assert app.effort == "medium"
-    app.chooseModel("anthropic/claude-opus-5-5")
-    assert app.effort == "high" and len(app.efforts) == 5  # the depth chosen, as it was
+    app.pane.chooseEffort("high")  # not one of its own: as near as it takes
+    assert app.pane.effort == "medium"
+    app.pane.chooseModel("anthropic/claude-opus-5-5")
+    assert app.pane.effort == "high" and len(app.pane.efforts) == 5  # the depth chosen, as it was
     # the models sheet's own depth for a model: «as in the chat» and the ones it takes
     from app import presenter
 
@@ -6509,24 +6511,24 @@ def test_a_chat_with_a_project_warns_of_a_model_that_takes_no_tools_or_little_co
             app._set_models([{**m, "capabilities": these} if m["id"] == coder["id"] else m for m in app.model_list])
 
         caps(tools=False, context=32768)
-        app.chooseModel("llama-swap/coder")
+        app.pane.chooseModel("llama-swap/coder")
         note = quick.window.findChild(QObject, "projectWarning")
-        assert app.projectWarning == "" and not note.property("visible")  # no project yet
+        assert app.pane.projectWarning == "" and not note.property("visible")  # no project yet
 
         def local_note():  # in the section of local models, not the advice's
-            return [i for i in app.pickerItems if i.get("id") == "llama-swap/coder"][-1]["note"]
+            return [i for i in app.pane.pickerItems if i.get("id") == "llama-swap/coder"][-1]["note"]
 
         assert local_note().endswith(" · без инструментов")  # the old code: no word of it
-        app.toggleChatProject("p1")
-        assert app.projectWarning.startswith("«Coder» не умеет вызывать инструменты")
+        app.pane.toggleChatProject("p1")
+        assert app.pane.projectWarning.startswith("«Coder» не умеет вызывать инструменты")
         wait_until(lambda: note.property("visible") and note.property("height") > 0)
         caps(tools=True, context=8192)
-        assert app.projectWarning.startswith("У «Coder» 8 тыс. контекста")
+        assert app.pane.projectWarning.startswith("У «Coder» 8 тыс. контекста")
         assert local_note().endswith(" · с инструментами")
         caps(tools=True, context=32768)
-        wait_until(lambda: app.projectWarning == "" and not note.property("visible"))
-        app.chooseModel("anthropic/claude-opus-5-5")  # a cloud one: its tools are its provider's
-        assert app.projectWarning == "" and quick.warnings == []
+        wait_until(lambda: app.pane.projectWarning == "" and not note.property("visible"))
+        app.pane.chooseModel("anthropic/claude-opus-5-5")  # a cloud one: its tools are its provider's
+        assert app.pane.projectWarning == "" and quick.warnings == []
     finally:
         quick.close()
 
@@ -6534,43 +6536,44 @@ def test_a_chat_with_a_project_warns_of_a_model_that_takes_no_tools_or_little_co
 def test_chat_projects_and_tool_calls(app):
     client = app.client
     wait_until(lambda: app.projects.items)
-    assert [c["id"] for c in app.chatProjectChoices] == ["p1"] and app.chatProjects == []
+    assert [c["id"] for c in app.pane.chatProjectChoices] == ["p1"] and app.pane.chatProjects == []
     # a new chat: the project is attached with its first message, before it goes out
-    app.toggleChatProject("p1")
-    assert [p["name"] for p in app.chatProjects] == ["LocalChat"] and client.log == []
-    app.chooseModel("anthropic/claude-opus-5-5")
-    assert app.chatProjects[0]["hidden"] is True  # a cloud model, a local-only project
-    app.chooseModel("llama-swap/coder")
-    assert app.chatProjects[0]["hidden"] is False
-    app.send("что в README?")
+    app.pane.toggleChatProject("p1")
+    assert [p["name"] for p in app.pane.chatProjects] == ["LocalChat"] and client.log == []
+    app.pane.chooseModel("anthropic/claude-opus-5-5")
+    assert app.pane.chatProjects[0]["hidden"] is True  # a cloud model, a local-only project
+    app.pane.chooseModel("llama-swap/coder")
+    assert app.pane.chatProjects[0]["hidden"] is False
+    app.pane.send("что в README?")
     wait_until(lambda: client.sent)
     assert client.log[:2] == [("projects", "c2", ["p1"]), ("send", "c2", "что в README?")]
 
     # a chat with tool calls: they show under the answer that made them, results joined
     app.openChat("ct")
-    wait_until(lambda: len(app.messages.rows) == 3)
-    assert app.chatProjects[0]["id"] == "p1" and app.currentMeta.startswith("2 сообщения")  # its steps - one answer
-    tools = app.messages.rows[1]["tools"]
+    wait_until(lambda: len(app.pane.messages.rows) == 3)
+    assert app.pane.chatProjects[0]["id"] == "p1"
+    assert app.pane.currentMeta.startswith("2 сообщения")  # its steps - one answer
+    tools = app.pane.messages.rows[1]["tools"]
     assert [t["state"] for t in tools] == ["ok", "error"]
-    app.toggleTool(1, 0)
-    assert app.messages.rows[1]["tools"][0]["open"] is True
-    app.toggleChatProject("p1")  # an existing chat: the hub hears at once
+    app.pane.toggleTool(1, 0)
+    assert app.pane.messages.rows[1]["tools"][0]["open"] is True
+    app.pane.toggleChatProject("p1")  # an existing chat: the hub hears at once
     wait_until(lambda: client.log[-1] == ("projects", "ct", []))
     send(app, "chat.projects", {"conversation_id": "ct", "projects": ["p1"]})
-    assert [p["id"] for p in app.chatProjects] == ["p1"]
+    assert [p["id"] for p in app.pane.chatProjects] == ["p1"]
 
     # live: an answer asking for a tool, then its result
     call = {"type": "tool_call", "id": "c9", "name": "git_status", "input": {"project": "LocalChat"}}
     send(app, "chat.message", {"conversation_id": "ct", "message": {"id": 21, "role": "assistant",
          "model_id": "llama-swap/coder", "content": [call]}})  # fmt: skip
-    assert app.messages.rows[-1]["tools"][0]["state"] == "running"
+    assert app.pane.messages.rows[-1]["tools"][0]["state"] == "running"
     result = {"type": "tool_result", "id": "c9", "name": "git_status", "output": "branch main"}
     send(app, "chat.message", {"conversation_id": "ct", "message": {"id": 22, "role": "tool", "content": [result]}})
-    assert app.messages.rows[-1]["tools"][0]["summary"] == "branch main" and len(app.messages.rows) == 4
+    assert app.pane.messages.rows[-1]["tools"][0]["summary"] == "branch main" and len(app.pane.messages.rows) == 4
 
     app.newChatAbout("p1")  # a session of the project: it stays in «Проекты» (2026-10-28, the user's word)
-    assert app.mode == "projects" and app.showProjectChat and app.currentId == ""
-    assert [p["id"] for p in app.chatProjects] == ["p1"]
+    assert app.mode == "projects" and app.showProjectChat and app.pane.currentId == ""
+    assert [p["id"] for p in app.pane.chatProjects] == ["p1"]
     app.setMode("chats")
 
 
@@ -6582,21 +6585,21 @@ def test_the_context_inspector(app):
                                             "Инструменты и правила"]  # fmt: skip
     assert blocks[1]["local"] is True and blocks[0]["tokens"] == 10
     app.openChat("ct")
-    wait_until(lambda: app.contextBlocks)
-    assert app.contextTokens > 20 and app.contextSettings["map"] is True
-    app.toggleContextBlock(1)
-    assert app.contextBlocks[1]["open"] is True
-    app.setContextLayer("live", False)
+    wait_until(lambda: app.pane.contextBlocks)
+    assert app.pane.contextTokens > 20 and app.pane.contextSettings["map"] is True
+    app.pane.toggleContextBlock(1)
+    assert app.pane.contextBlocks[1]["open"] is True
+    app.pane.setContextLayer("live", False)
     wait_until(lambda: ("context", "ct", {"live": False}) in client.log)
-    assert app.contextSettings["live"] is False
-    app.pinFile("p1", "src/app.py")
+    assert app.pane.contextSettings["live"] is False
+    app.pane.pinFile("p1", "src/app.py")
     wait_until(lambda: any(e[0] == "context" and e[2].get("pinned") for e in client.log))
-    assert app.contextSettings["pinned"][0]["name"] == "LocalChat/src/app.py"
-    app.unpinFile(0)
+    assert app.pane.contextSettings["pinned"][0]["name"] == "LocalChat/src/app.py"
+    app.pane.unpinFile(0)
     wait_until(lambda: client.log[-1] == ("context", "ct", {"pinned": []}))
     app.newChat()
-    app.pinFile("p1", "x.py")  # no chat yet: nothing to pin to
-    assert app.flashError and app.contextBlocks == []
+    app.pane.pinFile("p1", "x.py")  # no chat yet: nothing to pin to
+    assert app.flashError and app.pane.contextBlocks == []
 
 
 def test_the_maps_projects_are_ticked_in_the_context_sheet(qapp):
@@ -6622,12 +6625,12 @@ def test_the_maps_projects_are_ticked_in_the_context_sheet(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy and len(app.projects.items) == 3)
         app.openChat("ct")
-        wait_until(lambda: not app.bg.busy and app.currentId == "ct" and app.contextSettings.get("map_shown"))
+        wait_until(lambda: not app.bg.busy and app.pane.currentId == "ct" and app.pane.contextSettings.get("map_shown"))
         sheet = quick.window.findChild(QObject, "contextSheet")
         QMetaObject.invokeMethod(sheet, "open")
         wait_until(lambda: sheet.property("opened") and not app.bg.busy)
         assert quick.window.findChild(QQuickItem, "contextMap").property("text") == "Карта проектов"
-        assert [(r["name"], r["on"], r["note"]) for r in app.contextMapRows] == [
+        assert [(r["name"], r["on"], r["note"]) for r in app.pane.contextMapRows] == [
             ("LocalChat", True, "проект чата"),
             ("Архив", False, ""),
             ("Бэкенд", True, "связан с проектом чата"),
@@ -6641,14 +6644,16 @@ def test_the_maps_projects_are_ticked_in_the_context_sheet(qapp):
 
         click(quick.window, tick("Архив"))
         wait_until(lambda: ("context", "ct", {"map_projects": ["p1", "p2", "p3"]}) in client.log and not app.bg.busy)
-        assert [r["on"] for r in app.contextMapRows] == [True, True, True] and app.contextSettings["map_chosen"]
-        assert [r["note"] for r in app.contextMapRows] == ["проект чата", "", ""]  # ticked: «linked» is not said
+        assert [r["on"] for r in app.pane.contextMapRows] == [True, True, True]
+        assert app.pane.contextSettings["map_chosen"]
+        assert [r["note"] for r in app.pane.contextMapRows] == ["проект чата", "", ""]  # ticked: «linked» is not said
         wait_until(lambda: reset.isVisible())
         click(quick.window, tick("Бэкенд"))
         wait_until(lambda: ("context", "ct", {"map_projects": ["p1", "p3"]}) in client.log and not app.bg.busy)
         click(quick.window, reset)
         wait_until(lambda: ("context", "ct", {"map_default": True}) in client.log and not app.bg.busy)
-        assert not app.contextSettings["map_chosen"] and [r["on"] for r in app.contextMapRows] == [True, False, True]
+        assert not app.pane.contextSettings["map_chosen"]
+        assert [r["on"] for r in app.pane.contextMapRows] == [True, False, True]
     finally:
         quick.close()
 
@@ -6658,7 +6663,7 @@ def test_project_cards(app):
     projects.openProject("p1")
     wait_until(lambda: projects.currentId == "p1")
     wait_until(lambda: projects.card.get("state") == "none")
-    app.chooseModel("anthropic/claude-opus-5-5")  # a cloud model chosen: the draft still goes to a local one
+    app.pane.chooseModel("anthropic/claude-opus-5-5")  # a cloud model chosen: the draft still goes to a local one
     projects.draftCard()
     wait_until(lambda: any(e[0] == "draft" for e in client.log))
     assert ("draft", "p1", "llama-swap/coder") in client.log and projects.card["state"] == "drafting"
@@ -6676,7 +6681,7 @@ def test_project_cards(app):
     first = projects.card
     projects.cardChanged.emit()  # a theme switch, say: same inputs, same card
     assert projects.card is first
-    app.chooseModel("llama-swap/coder")  # the writer is part of the card: a new one
+    app.pane.chooseModel("llama-swap/coder")  # the writer is part of the card: a new one
     assert projects.card is not first and projects.card["writer"] == "Coder"
     send(app, "card.failed", {"project_id": "p1", "detail": "модель молчит"})
     wait_until(lambda: app.flashError)
@@ -6759,12 +6764,12 @@ def test_mentions_in_the_composer(app):
     app.newChat()  # another chat: offered again
     assert mentions.suggestions == [{"id": "p1", "name": "LocalChat"}]
     mentions.attachSuggested()
-    assert [p["id"] for p in app.chatProjects] == ["p1"] and mentions.suggestions == []
+    assert [p["id"] for p in app.pane.chatProjects] == ["p1"] and mentions.suggestions == []
     assert client.log == []  # a new chat: the project goes with its first message
 
     # @project attaches, @project/file pins the file - both before the message goes out
     app.newChat()
-    app.send("глянь @LocalChat/src/app.py, что там?")
+    app.pane.send("глянь @LocalChat/src/app.py, что там?")
     wait_until(lambda: client.sent)
     assert client.log == [
         ("projects", "c2", ["p1"]),
@@ -7432,8 +7437,8 @@ def test_the_projects_view_without_warnings(qapp):
         # a chat whose answer used tools: the lines render, one opens
         app.setMode("chats")
         app.openChat("ct")
-        wait_until(lambda: len(app.messages.rows) == 3)
-        app.toggleTool(1, 0)
+        wait_until(lambda: len(app.pane.messages.rows) == 3)
+        app.pane.toggleTool(1, 0)
         params = quick.window.findChild(QObject, "chatParamsPanel")  # «Параметры» of the input (Д4.4)
         QMetaObject.invokeMethod(params, "open")
         wait_until(lambda: params.property("opened"))
@@ -7444,7 +7449,7 @@ def test_the_projects_view_without_warnings(qapp):
         QMetaObject.invokeMethod(params, "close")
         wait_until(lambda: not params.property("visible"))
         # a project named in the draft: the offer to attach it shows above the composer
-        app.toggleChatProject("p1")
+        app.pane.toggleChatProject("p1")
         app.mentions.typed("почему LocalChat упал?", 3)
         for _ in range(10):
             QApplication.processEvents()
@@ -7456,8 +7461,8 @@ def test_the_projects_view_without_warnings(qapp):
         assert not bar.property("visible")
         context_sheet = quick.window.findChild(QObject, "contextSheet")
         QMetaObject.invokeMethod(context_sheet, "open")
-        wait_until(lambda: context_sheet.property("opened") and app.contextBlocks)
-        app.toggleContextBlock(0)
+        wait_until(lambda: context_sheet.property("opened") and app.pane.contextBlocks)
+        app.pane.toggleContextBlock(0)
         for _ in range(20):
             QApplication.processEvents()
         QMetaObject.invokeMethod(context_sheet, "close")
@@ -7651,7 +7656,7 @@ def test_a_call_at_work_says_what_goes_on_in_it(qapp):
         app, client, window = quick.controller, FakeClient(), quick.window
         client.approvals = list  # nothing waits yet
         app.attach(client, start_events=False)
-        wait_until(lambda: not app.bg.busy and app.modelId)
+        wait_until(lambda: not app.bg.busy and app.pane.modelId)
         window.show()
         opened(app)
         send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "claude-code/default"})
@@ -7690,13 +7695,13 @@ def test_a_call_at_work_says_what_goes_on_in_it(qapp):
         send(app, "chat.subagent", {"conversation_id": "c1", "parent": "h1", "step": step})
         assert said()[3] == "→ Читаю tests/test_x.py"  # the old code: «…»
         click(window, lines("toolLabel")[3])
-        at = app.messages.find("m90")
-        assert app.messages.rows[at]["tools"][3]["open"]  # the old code: the line did not take a click
+        at = app.pane.messages.find("m90")
+        assert app.pane.messages.rows[at]["tools"][3]["open"]  # the old code: the line did not take a click
 
         send(app, "chat.message", {"conversation_id": "c1", "message": result("w2", "x" * 15_000 + "конец")})
-        assert app.messages.rows[at]["tools"][1]["output"].endswith("xконец")
+        assert app.pane.messages.rows[at]["tools"][1]["output"].endswith("xконец")
         send(app, "chat.message", {"conversation_id": "c1", "message": result("w1", "x" * 20_000)})
-        assert app.messages.rows[at]["tools"][0]["output"].endswith("x\n… и ещё 4000 знаков")
+        assert app.pane.messages.rows[at]["tools"][0]["output"].endswith("x\n… и ещё 4000 знаков")
         film = "ef" * 32
         send(app, "chat.message", {"conversation_id": "c1", "message": result("v1", "Filmed", blob=film,
                                                                               media_type="image/webp")})  # fmt: skip
@@ -7722,7 +7727,7 @@ def test_the_feed_goes_to_ones_own_message_and_has_a_way_back_to_its_end(qapp):
         app, client, window = quick.controller, FakeClient(), quick.window
         client.histories |= {"c1": long}
         app.attach(client, start_events=False)
-        wait_until(lambda: not app.bg.busy and app.modelId)
+        wait_until(lambda: not app.bg.busy and app.pane.modelId)
         window.show()
         app.openChat("c1")
         feed, down = window.findChild(QObject, "chatView"), window.findChild(QObject, "chatToEnd")
@@ -7732,7 +7737,7 @@ def test_the_feed_goes_to_ones_own_message_and_has_a_way_back_to_its_end(qapp):
             return feed.property("originY") + feed.property("contentHeight") + feed.property("bottomMargin") - (
                 feed.property("contentY") + feed.property("height"))  # fmt: skip
 
-        wait_until(lambda: len(app.messages.rows) == 40 and abs(left()) < 3)
+        wait_until(lambda: len(app.pane.messages.rows) == 40 and abs(left()) < 3)
         assert down is not None and not down.property("visible")  # the old code: no such button
 
         def up():
@@ -7749,7 +7754,7 @@ def test_the_feed_goes_to_ones_own_message_and_has_a_way_back_to_its_end(qapp):
         wait_until(lambda: abs(left()) < 3 and not down.property("visible"))
         app.on_event(event("chat.done", cancelled=True, usage={}, cost_usd=0.0, message_id=None))
         up()
-        app.send("ещё вопрос")
+        app.pane.send("ещё вопрос")
         wait_until(lambda: not app.bg.busy and client.sent)
         wait_until(lambda: abs(left()) < 3)  # the old code: where it was
         assert quick.warnings == []
@@ -7908,15 +7913,15 @@ def test_model_writes_in_the_project_view(app):
 
 def test_the_chats_rights_mode(app):
     opened(app)
-    assert app.contextSettings["mode"] == "ask"
-    app.setChatMode("trusted")
+    assert app.pane.contextSettings["mode"] == "ask"
+    app.pane.setChatMode("trusted")
     assert app.question["confirm"] == "Включить"  # said in words first (0.1.17)
     app.answer(True)
     wait_until(lambda: not app.bg.busy)
     assert client_log_has(app, ("context", "c1", {"mode": "trusted"}))
-    assert app.contextSettings["mode"] == "trusted"
-    app.setChatMode("root")  # not a mode: ignored
-    assert app.contextSettings["mode"] == "trusted"
+    assert app.pane.contextSettings["mode"] == "trusted"
+    app.pane.setChatMode("root")  # not a mode: ignored
+    assert app.pane.contextSettings["mode"] == "trusted"
 
 
 def client_log_has(app, entry):
@@ -8115,7 +8120,7 @@ def test_the_window_notifies_about_requests_and_runs(qapp):
         ]
         app.setMode("projects")
         quick.notifier.opened.emit()  # the notice clicked: the window comes forward with that chat and its card
-        assert app.mode == "chats" and app.current == "other"
+        assert app.mode == "chats" and app.pane.current == "other"
         wait_until(lambda: app.approvals.cardCount == 1 and not app.bg.busy)
         opened = []
         app.uiRequested.connect(opened.append)
@@ -8150,10 +8155,10 @@ def test_model_stats_and_the_forecast(app):
 def test_the_advice_in_the_model_picker(app):
     opened(app)
     wait_until(lambda: app.client.advice_calls)
-    wait_until(lambda: app.pickerItems[0].get("section") == "Рекомендуется для этого чата")
-    first = app.pickerItems[1]
+    wait_until(lambda: app.pane.pickerItems[0].get("section") == "Рекомендуется для этого чата")
+    first = app.pane.pickerItems[1]
     assert first["id"] == "llama-swap/coder" and first["note"] == "уже в видеопамяти · 102 т/с здесь · бесплатно"
-    opus = next(i for i in app.pickerItems[2:] if i["id"] == "anthropic/claude-opus-5-5")
+    opus = next(i for i in app.pane.pickerItems[2:] if i["id"] == "anthropic/claude-opus-5-5")
     assert opus["enabled"] is False and opus["note"] == "недоступна: «LocalChat» — только для локальных моделей (D10)"
     app.setPriority("price")
     wait_until(lambda: app.client.advice_calls[-1][2] == "price")
@@ -8235,12 +8240,12 @@ def test_reloading_the_open_chat_leaves_no_warnings(qapp):
         app.attach(FakeClient(), start_events=False)
         wait_until(lambda: not app.bg.busy)
         opened(app)
-        wait_until(lambda: app.messages.rowCount() > 0)
+        wait_until(lambda: app.pane.messages.rowCount() > 0)
         for _ in range(20):
             QApplication.processEvents()
-        app.messages.reset([])  # what a reload does first
-        app.openChat(app.current)
-        wait_until(lambda: app.messages.rowCount() > 0)
+        app.pane.messages.reset([])  # what a reload does first
+        app.openChat(app.pane.current)
+        wait_until(lambda: app.pane.messages.rowCount() > 0)
         for _ in range(20):
             QApplication.processEvents()
         assert [w for w in quick.warnings if "Message.qml" in w] == []
@@ -8355,7 +8360,7 @@ def test_the_chat_list_keeps_its_place_when_an_answer_starts_and_ends(qapp):
         whole = rows_in_sight()[1]  # (the first is half out of sight: a click would be scrolled to it)
         click(window, whole)  # and a row opens its own chat
         settle()
-        assert app.chats[[c["title"] for c in app.chats].index(said(whole))]["id"] == app.current
+        assert app.chats[[c["title"] for c in app.chats].index(said(whole))]["id"] == app.pane.current
         assert whole.property("selected") is True and place() == before
 
         app.projects.openProject("p1")  # the project's sessions: the same kind of list
@@ -8365,7 +8370,7 @@ def test_the_chat_list_keeps_its_place_when_an_answer_starts_and_ends(qapp):
         row = item_saying(window.contentItem(), "Сеанс проекта")
         assert row is not None
         click(window, row)
-        wait_until(lambda: not app.bg.busy and app.current == "s1")
+        wait_until(lambda: not app.bg.busy and app.pane.current == "s1")
         assert app.showProjectChat and quick.warnings == []
     finally:
         quick.close()
@@ -8373,14 +8378,14 @@ def test_the_chat_list_keeps_its_place_when_an_answer_starts_and_ends(qapp):
 
 def test_a_chats_own_instructions_and_preset(app):
     opened(app)
-    app.setChatInstructions("  Пиши тесты на pytest. ")
-    app.setChatPreset("precise")
-    app.setChatPreset("wild")  # not a preset: nothing sent
+    app.pane.setChatInstructions("  Пиши тесты на pytest. ")
+    app.pane.setChatPreset("precise")
+    app.pane.setChatPreset("wild")  # not a preset: nothing sent
     wait_until(lambda: not app.bg.busy)
     sent = [entry[2] for entry in app.client.log if entry[0] == "context"]
     # the two go out in the background: in either order
     assert {"instructions": "Пиши тесты на pytest."} in sent[-2:] and {"preset": "precise"} in sent[-2:]
-    assert app.contextSettings["preset"] == "precise"
+    assert app.pane.contextSettings["preset"] == "precise"
 
 
 def test_an_older_answer_never_undoes_a_newer_choice(app, monkeypatch):
@@ -8389,13 +8394,13 @@ def test_an_older_answer_never_undoes_a_newer_choice(app, monkeypatch):
     opened(app)
     sent = []
     monkeypatch.setattr(app, "_call", lambda fn, on_done=None, on_error=None: sent.append((fn, on_done)) or True)
-    app.setChatInstructions("Пиши тесты")
-    app.setChatPreset("precise")
-    app.setChatPreset("creative")
+    app.pane.setChatInstructions("Пиши тесты")
+    app.pane.setChatPreset("precise")
+    app.pane.setChatPreset("creative")
     answers = [(fn(), on_done) for fn, on_done in sent]  # the hub answered each with what it saved
     for settings, on_done in reversed(answers):  # the earliest answer comes back last
         on_done(settings)
-    assert app.contextSettings["preset"] == "creative" and app.contextSettings["instructions"] == "Пиши тесты"
+    assert app.pane.contextSettings["preset"] == "creative" and app.pane.contextSettings["instructions"] == "Пиши тесты"
 
 
 def test_a_model_writing_russian_with_errors_does_not_write_cards():
@@ -8415,7 +8420,7 @@ def test_a_model_writing_russian_with_errors_does_not_write_cards():
 
     def writer(chosen, models, role=""):
         app = SimpleNamespace(role_model=lambda _r: role, models={m["id"]: m for m in models}, model_list=models,
-                              modelId=chosen)  # fmt: skip
+                              pane=SimpleNamespace(modelId=chosen))  # fmt: skip
         return Projects._card_writer(SimpleNamespace(app=app))
 
     assert writer("l/coder", [opus, coder, qwen]) == "l/qwen"  # the chosen one writes Russian with errors
@@ -8437,9 +8442,9 @@ def test_roles_in_the_window(app):
     app.load_models()
     wait_until(lambda: not app.bg.busy and app.roles)
     assert app.role_model("fallback") == ""  # not offered now: no role here
-    app.chooseModel("anthropic/claude-opus-5-5")
+    app.pane.chooseModel("anthropic/claude-opus-5-5")
     app.newChat()
-    assert app.modelId == "llama-swap/coder"  # the model for new chats
+    assert app.pane.modelId == "llama-swap/coder"  # the model for new chats
     assert app.projects._card_writer() == "anthropic/claude-opus-5-5"
     app.agents.newProfile()
     assert app.agents.draft["model_id"] == "llama-swap/coder"
@@ -9031,7 +9036,7 @@ def test_the_agent_mode_in_the_window(qapp):
         for _ in range(10):
             QApplication.processEvents()
         assert quick.window.findChild(QObject, "agentForm").property("visible")
-        assert view.draft["model_id"] == app.modelId  # no executor role: the chat's model
+        assert view.draft["model_id"] == app.pane.modelId  # no executor role: the chat's model
         view.applyTemplate("tests")
         assert view.draft["done_when"].startswith("все тесты проходят")
         view.setField("goal", "Починить тесты в LocalChat")
@@ -10643,7 +10648,7 @@ def test_a_sandbox_chat_in_the_window(qapp):
             {"path": "src/app.py", "status": "changed"}, {"path": "docs.md", "status": "added"}],
             "diff": "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-print('hi')\n+print('привет')\n",
             "exists": True}]  # fmt: skip
-        app.setChatMode("sandbox")
+        app.pane.setChatMode("sandbox")
         wait_until(lambda: not app.bg.busy and view.count == 2)
         assert view.active and bar.property("visible") and view.summary.startswith("Песочница: изменено 2 файла")
         row = view.projects[0]
@@ -10692,7 +10697,7 @@ def test_a_sandbox_chat_in_the_window(qapp):
         app.on_event({"type": "sandbox.discarded", "payload": gone | {"after_turn": True}})
         assert app.flashText == "После хода: правки песочницы отброшены"
         wait_until(lambda: not app.bg.busy and view.count == 0)
-        app.setChatMode("ask")
+        app.pane.setChatMode("ask")
         wait_until(lambda: not view.active)
 
         # a coordinator's run (16.2, D50): its tasks left changes in sandboxes of their own
@@ -11773,7 +11778,7 @@ def test_the_agent_input_as_a_chat(qapp):
         assert view.draft["autonomy"] == "each_step" and app.settings.value(LEVEL_KEY) == "each_step"
         view.setField("model_id", "")
         assert view.submit("Посчитать строки") is False and view.error.startswith("Выберите модель")  # stays
-        view.setField("model_id", app.modelId)
+        view.setField("model_id", app.pane.modelId)
         assert view.submit("   ") is False
         assert view.submit(" Посчитать строки в README ") is True
         wait_until(lambda: not app.bg.busy and client.auto_calls)
@@ -11889,29 +11894,30 @@ def test_the_refusal_switch_in_a_chat(qapp):
         wait_until(lambda: not app.bg.busy and "llama-swap/flash" in app.models)
         app.setMode("chats")
         app.newChat()
-        app.chooseModel("anthropic/claude-opus-5-5")
-        assert not app.chatRefusalShown
-        app.chooseModel("llama-swap/flash")
+        app.pane.chooseModel("anthropic/claude-opus-5-5")
+        assert not app.pane.chatRefusalShown
+        app.pane.chooseModel("llama-swap/flash")
         params = quick.window.findChild(QObject, "chatParamsPanel")  # «Параметры» of the input (Д4.4): the key there
         QMetaObject.invokeMethod(params, "open")
         wait_until(lambda: params.property("opened"))
         for _ in range(10):
             QApplication.processEvents()
         chip = quick.window.findChild(QObject, "chatRefusal")
-        assert app.chatRefusalShown and chip.property("visible") and chip.property("text") == "Снятие отказов: выкл"
+        assert app.pane.chatRefusalShown and chip.property("visible")
+        assert chip.property("text") == "Снятие отказов: выкл"
         QMetaObject.invokeMethod(params, "close")
-        items = app.chatRefusalItems
+        items = app.pane.chatRefusalItems
         assert items[0]["section"].endswith("для этого чата") and items[1]["note"] == "Сейчас там: выключено."
-        app.setChatRefusal("on")  # a chat not made yet: with its first message
-        assert app.chatRefusalName == "Снятие отказов: вкл" and not [e for e in client.log if e[0] == "context"]
-        app.send("привет")
+        app.pane.setChatRefusal("on")  # a chat not made yet: with its first message
+        assert app.pane.chatRefusalName == "Снятие отказов: вкл" and not [e for e in client.log if e[0] == "context"]
+        app.pane.send("привет")
         wait_until(lambda: not app.bg.busy and client.sent)
-        assert ("context", "c2", {"refusal_vector": "on"}) in client.log and app.current == "c2"
-        app.setChatRefusal("model")  # an open chat: saved at once
+        assert ("context", "c2", {"refusal_vector": "on"}) in client.log and app.pane.current == "c2"
+        app.pane.setChatRefusal("model")  # an open chat: saved at once
         wait_until(lambda: not app.bg.busy and ("context", "c2", {"refusal_vector": ""}) in client.log)
-        assert app.chatRefusalName == "Снятие отказов: выкл"
+        assert app.pane.chatRefusalName == "Снятие отказов: выкл"
         app.newChat()  # a new chat starts from the model's setting again
-        assert app.chatRefusalName == "Снятие отказов: выкл" and app.chatRefusalItems[1]["selected"]
+        assert app.pane.chatRefusalName == "Снятие отказов: выкл" and app.pane.chatRefusalItems[1]["selected"]
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
@@ -12119,8 +12125,8 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
             {"id": 24, "role": "assistant", "model_id": "llama-swap/coder", "usage": None,
              "content": [{"type": "text", "text": "Готово: лиса в снегу."}]}]}  # fmt: skip
         app.openChat("cp")
-        wait_until(lambda: len(app.messages.rows) == 3)
-        assert app.messages.rows[1]["tools"][0]["picture"] == f"image://pictures/blob/{blob}"
+        wait_until(lambda: len(app.pane.messages.rows) == 3)
+        assert app.pane.messages.rows[1]["tools"][0]["picture"] == f"image://pictures/blob/{blob}"
         wait_until(lambda: ("picture", blob) in client.visual_calls)  # the frame asked the hub for it
         assert view.provider.requestImage(f"blob/{blob}", QSize(), QSize()).width() == 32
         for _ in range(10):
@@ -12445,7 +12451,7 @@ def test_a_chats_video_card_plays_on_the_same_player_and_keeps_no_frames(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.openChat("cv")
-        wait_until(lambda: len(app.messages.rows) == 3 and made == [blob])  # shown: the hub is asked for its MP4
+        wait_until(lambda: len(app.pane.messages.rows) == 3 and made == [blob])  # shown: the hub is asked for its MP4
         quick.window.grabWindow()
         card = item_named(quick.window.contentItem(), "toolVideo")
         player = item_named(card, "toolVideoPlayer")
@@ -12568,7 +12574,7 @@ def test_a_chats_video_scrolled_out_of_sight_pauses_and_goes_on_from_there(qapp)
         wait_until(lambda: not app.bg.busy)
         quick.window.resize(1280, 820)
         app.openChat("cv")
-        wait_until(lambda: len(app.messages.rows) == 8)
+        wait_until(lambda: len(app.pane.messages.rows) == 8)
         quick.window.grabWindow()
         chat = next(i for i in walk(quick.window.contentItem()) if i.metaObject().className().startswith("ChatView"))
         player = item_named(chat, "toolVideoPlayer")
@@ -13296,7 +13302,7 @@ def test_draw_from_a_chat_opens_the_picture_mode_by_hand(qapp):
             wait_until(lambda: not app.bg.busy)
             app.setMode("chats")
             app.openChat("cp")
-            wait_until(lambda: len(app.messages.rows) == 3 and not studio.property("visible"))
+            wait_until(lambda: len(app.pane.messages.rows) == 3 and not studio.property("visible"))
 
         def by_hand_a_picture():
             wait_until(lambda: app.mode == "studio" and studio.property("visible") and not app.bg.busy)
@@ -13911,7 +13917,7 @@ def test_the_studios_sample_comes_by_a_link(qapp, tmp_path):
     картинке…» - the link given in its dialog, the hub fetches the picture (within a picture's limit) and the button
     says how far; fetched, the picture is the sample as one chosen from the disk, and its fetched copy is not kept.
     One that did not come - why, in words; one that is no picture - as a file that does not open."""
-    from app.ui.controller import file_size
+    from app.ui.chat_pane import file_size
     from app.ui.main import QuickApp
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
@@ -13979,7 +13985,7 @@ def test_a_films_photo_and_music_come_by_a_link(qapp, tmp_path):
     film keeps its own, the music's path goes to the hub with «Собрать сценарий»."""
     from PySide6.QtCore import QObject
 
-    from app.ui.controller import file_size
+    from app.ui.chat_pane import file_size
     from app.ui.main import QuickApp
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
@@ -14654,7 +14660,7 @@ def test_a_chats_picture_is_read_at_the_size_it_is_shown(qapp):
         window.resize(1200, 800)
         window.show()
         app.openChat("cp")
-        wait_until(lambda: len(app.messages.rows) == 3)
+        wait_until(lambda: len(app.pane.messages.rows) == 3)
         found = []
 
         def shown():
@@ -14712,7 +14718,7 @@ def test_a_chats_picture_opens_large_in_the_chat(qapp, tmp_path):
         window.resize(1200, 800)
         window.show()
         app.openChat("cp")
-        wait_until(lambda: len(app.messages.rows) == 3)
+        wait_until(lambda: len(app.pane.messages.rows) == 3)
         chat = app.mode
 
         def drawn(name):
@@ -15744,7 +15750,7 @@ def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
             assert item_saying(body, words) is not None, words
         app.setMode("projects")
         click(window, item_named(body, "activity-chat-c1"))  # the chat that answers - from another mode too
-        wait_until(lambda: not listed_.property("visible") and app.mode == "chats" and app.currentId == "c1")
+        wait_until(lambda: not listed_.property("visible") and app.mode == "chats" and app.pane.currentId == "c1")
 
         click(window, capsule)
         wait_until(lambda: listed_.property("opened"))
@@ -16028,7 +16034,7 @@ def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_g
         assert not clock._timer.isActive()  # nothing goes: the clock stands
 
         app.openChat("ct")  # a search going: the flashlight, till its result comes
-        wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 3)
+        wait_until(lambda: not app.bg.busy and len(app.pane.messages.rows) == 3)
         call = {"type": "tool_call", "id": "c9", "name": "search_code", "input": {"query": "def main"}}
         send(app, "chat.message", {"conversation_id": "ct", "message": {"id": 21, "role": "assistant",
              "model_id": "llama-swap/coder", "content": [call]}})  # fmt: skip
@@ -16553,11 +16559,12 @@ def test_an_answer_to_the_model_that_the_hub_did_not_take_is_not_lost(qapp):
         QMetaObject.invokeMethod(composer, "submit")
         refused()
         assert area.property("text") == "тот, что в папке docs"  # the old code: an empty input
-        assert app.chatQuestion.get("id") == "q7" and card.property("visible")  # the old code: no card to answer in
+        # the old code: no card to answer in
+        assert app.pane.chatQuestion.get("id") == "q7" and card.property("visible")
         client.answer_question = took  # sent again: taken this time
         QMetaObject.invokeMethod(composer, "submit")
         wait_until(lambda: not app.bg.busy and ("answer", "c1", "q7", "тот, что в папке docs") in client.auto_calls)
-        assert area.property("text") == "" and app.chatQuestion == {} and app.flashText == "Ответ передан модели"
+        assert area.property("text") == "" and app.pane.chatQuestion == {} and app.flashText == "Ответ передан модели"
 
         # the question is over at the hub - the answer was stopped meanwhile: no card, the words stay to be sent
         waiting.clear()
@@ -16566,16 +16573,16 @@ def test_an_answer_to_the_model_that_the_hub_did_not_take_is_not_lost(qapp):
         area.setProperty("text", "дальше тесты")
         QMetaObject.invokeMethod(composer, "submit")
         refused()
-        assert area.property("text") == "дальше тесты" and app.chatQuestion == {} and not card.property("visible")
+        assert area.property("text") == "дальше тесты" and app.pane.chatQuestion == {} and not card.property("visible")
 
         # a button's answer: the card with its buttons is back, the input as it was
         area.setProperty("text", "")
         waiting.append({"id": "q9", "question": "Какой файл?", "options": files, "status": "pending"})
         send(app, "run.question", {"run_id": "c1", "id": "q9", "question": "Какой файл?", "options": files})
         app.flash("")
-        app.answerChat("README.md")
+        app.pane.answerChat("README.md")
         refused()
-        assert app.chatQuestion.get("id") == "q9" and card.property("visible") and area.property("text") == ""
+        assert app.pane.chatQuestion.get("id") == "q9" and card.property("visible") and area.property("text") == ""
         assert quick.warnings == []
     finally:
         quick.close()
@@ -16605,7 +16612,7 @@ def test_enter_in_an_empty_input_does_not_stop_the_answer_that_asks(qapp):
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         send(app, "run.question", {"run_id": "c1", "id": "q7", "question": "Какой файл?", "options": []})
         QMetaObject.invokeMethod(composer, "focusInput")
-        wait_until(lambda: area.property("activeFocus") and card.property("visible") and app.busyNow)
+        wait_until(lambda: area.property("activeFocus") and card.property("visible") and app.pane.busyNow)
 
         def enter():
             QTest.keyClick(window, Qt.Key.Key_Return)
@@ -16615,14 +16622,14 @@ def test_enter_in_an_empty_input_does_not_stop_the_answer_that_asks(qapp):
 
         enter()
         assert client.cancelled == [], "Enter in an empty input stopped the answer"
-        assert app.busyNow and app.chatQuestion.get("id") == "q7" and area.property("text") == ""
+        assert app.pane.busyNow and app.pane.chatQuestion.get("id") == "q7" and area.property("text") == ""
         area.setProperty("text", "   ")  # spaces alone are nothing typed
         enter()
-        assert client.cancelled == [] and app.chatQuestion.get("id") == "q7"
+        assert client.cancelled == [] and app.pane.chatQuestion.get("id") == "q7"
         area.setProperty("text", "README.md")
         enter()
         wait_until(lambda: ("answer", "c1", "q7", "README.md") in client.auto_calls)
-        assert client.cancelled == [] and area.property("text") == "" and app.chatQuestion == {}
+        assert client.cancelled == [] and area.property("text") == "" and app.pane.chatQuestion == {}
         assert quick.warnings == []
     finally:
         quick.close()
@@ -16654,17 +16661,17 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
         QMetaObject.invokeMethod(composer, "focusInput")
         wait_until(lambda: area.property("activeFocus"))
 
-        app.attachFiles([str(paper)])
+        app.pane.attachFiles([str(paper)])
         wait_until(lambda: item_named(composer, "removeAttachment_0") is not None)
         click(window, item_named(composer, "removeAttachment_0"))  # a file's cross
-        assert app.attachments == [] and area.property("activeFocus"), "the cross took the keyboard from the input"
+        assert app.pane.attachments == [] and area.property("activeFocus"), "the cross took the keyboard from the input"
 
         area.setProperty("text", "первый вопрос")
         click(window, item_named(composer, "sendButton"))
         wait_until(lambda: not app.bg.busy and client.sent)
         assert area.property("text") == "" and area.property("activeFocus"), "«Отправить» took the keyboard"
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))  # the model answers: the button is «Стоп»
-        wait_until(lambda: app.busyNow)
+        wait_until(lambda: app.pane.busyNow)
         for key in (Qt.Key.Key_A, Qt.Key.Key_Space, Qt.Key.Key_B):  # the next message is typed meanwhile
             QTest.keyClick(window, key)
         for _ in range(10):
@@ -16674,7 +16681,7 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
         assert area.property("text") == "a b"
 
         app.on_event(event("chat.done", cancelled=False, usage={}, cost_usd=0.0, message_id=None))
-        wait_until(lambda: not app.busyNow)
+        wait_until(lambda: not app.pane.busyNow)
         chip = item_named(composer, "chatParams")  # a chip of the input: its panel has the keys while it is open (Ч45),
         click(window, chip)  # and the input - not the chip - has them again after
         params = window.findChild(QObject, "chatParamsPanel")
@@ -16760,11 +16767,11 @@ def test_nothing_a_model_writes_makes_the_window_fetch_a_picture(qapp):
         wait_until(lambda: not app.bg.busy)
         app.setMode("chats")
         app.openChat("c1")
-        wait_until(lambda: len(app.messages.rows) >= 3 and not app.bg.busy)
-        for row, shown in enumerate(app.messages.rows):  # each call's result open, the thinking too
+        wait_until(lambda: len(app.pane.messages.rows) >= 3 and not app.bg.busy)
+        for row, shown in enumerate(app.pane.messages.rows):  # each call's result open, the thinking too
             for index in range(len(shown.get("tools") or [])):
-                app.toggleTool(row, index)
-            app.toggleThinking(row)
+                app.pane.toggleTool(row, index)
+            app.pane.toggleThinking(row)
         options = [{"label": tag("option"), "description": tag("described")}]
         send(app, "run.question", {"run_id": "c1", "id": "q1", "question": tag("question"), "options": options})
         window = quick.window
@@ -16886,31 +16893,32 @@ def test_the_models_question_in_a_chat_and_the_chats_rights_chip(qapp):
         for _ in range(10):
             QApplication.processEvents()
         card = quick.window.findChild(QObject, "chatQuestion")
-        assert card.property("visible") and app.chatQuestion["question"] == "Какой файл?"
-        assert [o["label"] for o in app.chatQuestion["options"]] == ["README.md", "notes.txt"]  # its buttons
+        assert card.property("visible") and app.pane.chatQuestion["question"] == "Какой файл?"
+        assert [o["label"] for o in app.pane.chatQuestion["options"]] == ["README.md", "notes.txt"]  # its buttons
         assert not [c for c in client.auto_calls if c[0] == "answer"]
-        app.answerChat("README.md")  # a button
+        app.pane.answerChat("README.md")  # a button
         wait_until(lambda: not app.bg.busy and ("answer", "c1", "q7", "README.md") in client.auto_calls)
-        assert app.chatQuestion == {} and app.flashText == "Ответ передан модели"
+        assert app.pane.chatQuestion == {} and app.flashText == "Ответ передан модели"
         send(app, "run.question", {"run_id": "c1", "id": "q8", "question": "А дальше?", "options": []})
-        app.send("  своими словами  ")  # the input answers it
+        app.pane.send("  своими словами  ")  # the input answers it
         wait_until(lambda: not app.bg.busy and ("answer", "c1", "q8", "своими словами") in client.auto_calls)
         send(app, "run.question", {"run_id": "other", "id": "q9", "question": "?", "options": []})
-        assert app.chatQuestion == {} and app.flashText.startswith("Модель спрашивает в «")  # another chat's
+        assert app.pane.chatQuestion == {} and app.flashText.startswith("Модель спрашивает в «")  # another chat's
 
-        assert app.chatModeName == "Спрашивать"
-        items = app.chatModeItems
+        assert app.pane.chatModeName == "Спрашивать"
+        items = app.pane.chatModeItems
         assert [i["id"] for i in items[1:]] == ["read_only", "ask", "sandbox", "trusted"] and all(
             i["note"] for i in items[1:]) and items[2]["selected"]  # fmt: skip
         assert quick.window.findChild(QObject, "chatModeChip").property("text") == "Спрашивать"
-        app.setChatMode("trusted")  # an open chat: saved at once - after «Включить» (0.1.17)
+        app.pane.setChatMode("trusted")  # an open chat: saved at once - after «Включить» (0.1.17)
         app.answer(True)
         wait_until(lambda: not app.bg.busy and ("context", "c1", {"mode": "trusted"}) in client.log)
-        assert app.chatModeName == "Доверенный"
+        assert app.pane.chatModeName == "Доверенный"
         app.newChat()
-        app.setChatMode("read_only")  # a chat not made yet: with its first message
-        assert app.chatModeName == "Только чтение" and not [e for e in client.log if e[0] == "context" and e[1] == "c2"]
-        app.send("привет")
+        app.pane.setChatMode("read_only")  # a chat not made yet: with its first message
+        assert app.pane.chatModeName == "Только чтение"
+        assert not [e for e in client.log if e[0] == "context" and e[1] == "c2"]
+        app.pane.send("привет")
         wait_until(lambda: not app.bg.busy and client.sent)
         assert ("context", "c2", {"mode": "read_only"}) in client.log
 
@@ -16984,7 +16992,7 @@ def test_a_projects_sessions_stay_in_projects(qapp):
         assert block.property("height") == natural
         app.settings.remove("projects/chatsHeight")
         app.openProjectChat("s1")  # opens in «Проекты», in place of the overview
-        wait_until(lambda: not app.bg.busy and app.currentId == "s1")
+        wait_until(lambda: not app.bg.busy and app.pane.currentId == "s1")
         assert app.mode == "projects" and app.showProjectChat
         # its requests show over it, as in «Чаты» (2026-10-28: a Claude Code session waited unseen)
         banner = quick.window.findChild(QObject, "approvalBanner")
@@ -17003,21 +17011,21 @@ def test_a_projects_sessions_stay_in_projects(qapp):
         assert not app.showProjectChat and app.mode == "projects"
 
         app.newProjectChat()  # «Новый сеанс»
-        assert app.mode == "projects" and app.showProjectChat and app.currentId == ""
-        app.send("что в этом проекте?")
+        assert app.mode == "projects" and app.showProjectChat and app.pane.currentId == ""
+        app.pane.send("что в этом проекте?")
         wait_until(lambda: not app.bg.busy and client.sent)
         assert ("create", "p1") in client.log  # made as the project's session
-        assert app.mode == "projects" and app.showProjectChat and app.currentId == "c2"  # it stayed in «Проекты»
+        assert app.mode == "projects" and app.showProjectChat and app.pane.currentId == "c2"  # it stayed in «Проекты»
 
         app.newChatAbout("p1")  # the overview's chat button: a session, still in «Проекты»
-        assert app.mode == "projects" and app.showProjectChat and app.currentId == ""
+        assert app.mode == "projects" and app.showProjectChat and app.pane.currentId == ""
         app.setMode("chats")  # «Чаты» never shows a project's session
-        assert app.currentId == "" and not app.showProjectChat
+        assert app.pane.currentId == "" and not app.showProjectChat
         app.openChat("s1")  # a session opened from elsewhere (a card, the palette): in its project
-        wait_until(lambda: not app.bg.busy and app.currentId == "s1")
+        wait_until(lambda: not app.bg.busy and app.pane.currentId == "s1")
         assert app.mode == "projects" and app.showProjectChat
         app.openChat("c1")  # an ordinary chat from «Проекты»: back to «Чаты»
-        wait_until(lambda: not app.bg.busy and app.currentId == "c1")
+        wait_until(lambda: not app.bg.busy and app.pane.currentId == "c1")
         assert app.mode == "chats" and not app.showProjectChat
         for _ in range(10):
             QApplication.processEvents()
@@ -17060,10 +17068,10 @@ def test_back_in_projects_no_session_stands_that_is_not_the_projects(qapp):
             return app.mode == "projects" and not app.bg.busy
 
         app.openProjectChat("s1")
-        wait_until(lambda: in_projects() and app.currentId == "s1")
+        wait_until(lambda: in_projects() and app.pane.currentId == "s1")
         assert app.showProjectChat and composer.property("visible")
         app.setMode("chats")  # «Чаты» never shows a project's session: a new chat
-        assert app.currentId == "" and app.mode == "chats"
+        assert app.pane.currentId == "" and app.mode == "chats"
         app.setMode("projects")
         assert in_projects()
         assert not app.showProjectChat, "a session that is not the project's stands in «Проекты»"
@@ -17071,15 +17079,15 @@ def test_back_in_projects_no_session_stands_that_is_not_the_projects(qapp):
 
         app.newProjectChat()  # «Новый сеанс» is the project's still
         assert in_projects() and app.showProjectChat and composer.property("visible")
-        app.send("что в этом проекте?")
+        app.pane.send("что в этом проекте?")
         wait_until(lambda: not app.bg.busy and client.sent)
         assert ("create", "p1") in client.log and app.mode == "projects" and app.showProjectChat
 
         app.openProjectChat("s1")
-        wait_until(lambda: in_projects() and app.currentId == "s1")
+        wait_until(lambda: in_projects() and app.pane.currentId == "s1")
         app.askDeleteChat("s1")
         app.answer(True)
-        wait_until(lambda: client.deleted == ["s1"] and app.currentId == "" and not app.bg.busy)
+        wait_until(lambda: client.deleted == ["s1"] and app.pane.currentId == "" and not app.bg.busy)
         assert in_projects() and not app.showProjectChat  # the old code: the same empty session after a deletion
         assert not composer.property("visible")
         for _ in range(10):
@@ -17719,7 +17727,7 @@ def test_the_chats_input_its_approval_card_and_its_tables_are_quiet(qapp):
         assert item_named(card, "approveChat").isVisible() and item_named(card, "approvalComment").isVisible()
         assert item_named(card, "approvalDetails").property("text") == "Свернуть"
 
-        answer = next(r for r in app.messages.rows if r["role"] == "assistant")
+        answer = next(r for r in app.pane.messages.rows if r["role"] == "assistant")
         table = next(s["html"] for s in answer["segments"] if "<table" in s.get("html", ""))
         assert 'border="1"' not in table and 'border="0"' in table and 'width="100%" bgcolor=' in table
         assert quick.warnings == []
@@ -18313,13 +18321,13 @@ def test_how_full_the_models_context_is_under_the_input(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         line = quick.window.findChild(QObject, "contextFill")
-        assert app.contextFill == {} and not line.property("visible")  # a new chat: nothing answered yet
+        assert app.pane.contextFill == {} and not line.property("visible")  # a new chat: nothing answered yet
         app.openChat("cf")
-        wait_until(lambda: not app.bg.busy and app.modelId == "llama-swap/big")
+        wait_until(lambda: not app.bg.busy and app.pane.modelId == "llama-swap/big")
         for _ in range(10):
             QApplication.processEvents()
-        assert app.contextFill["text"] == "Контекст: 12,4 тыс. из 32 тыс." and app.contextFill["tone"] == ""
-        assert line.property("visible") and line.property("text") == app.contextFill["text"]
+        assert app.pane.contextFill["text"] == "Контекст: 12,4 тыс. из 32 тыс." and app.pane.contextFill["tone"] == ""
+        assert line.property("visible") and line.property("text") == app.pane.contextFill["text"]
 
         def done(used, **fill):
             send(app, "chat.done", {"conversation_id": "cf", "message_id": 2, "usage": {}, "cost_usd": 0,
@@ -18328,26 +18336,26 @@ def test_how_full_the_models_context_is_under_the_input(qapp):
             wait_until(lambda: not app.bg.busy)
 
         done(27000)  # 82 %: before fit's own threshold (87.5 % of 32K), the window warns
-        assert app.contextFill["tone"] == "warn" and "сожмёт" in app.contextFill["tip"]
-        app.chooseModel("llama-swap/small")  # the next request goes to a smaller model
-        assert app.contextFill["text"] == "Контекст: 27 тыс. из 8 тыс." and app.contextFill["tone"] == "error"
+        assert app.pane.contextFill["tone"] == "warn" and "сожмёт" in app.pane.contextFill["tip"]
+        app.pane.chooseModel("llama-swap/small")  # the next request goes to a smaller model
+        assert app.pane.contextFill["text"] == "Контекст: 27 тыс. из 8 тыс." and app.pane.contextFill["tone"] == "error"
         done(6200)  # 76 % of 8K: fit shortens from 6144 already - the warning comes before it, not after
-        assert app.contextFill["tone"] == "warn"
+        assert app.pane.contextFill["tone"] == "warn"
         done(6200, shortened=True)
-        assert "уже сжаты" in app.contextFill["tip"]
-        app.chooseModel("llama-swap/own")
-        assert app.contextFill["text"] == "Контекст: 6,2 тыс." and "укажите" in app.contextFill["tip"]
-        app.chooseModel("claude-code/default")
-        assert app.contextFill == {}
+        assert "уже сжаты" in app.pane.contextFill["tip"]
+        app.pane.chooseModel("llama-swap/own")
+        assert app.pane.contextFill["text"] == "Контекст: 6,2 тыс." and "укажите" in app.pane.contextFill["tip"]
+        app.pane.chooseModel("claude-code/default")
+        assert app.pane.contextFill == {}
         # a click: the model's settings, at its context - llama-swap's launch of a local model
         sheet = quick.window.findChild(QObject, "modelsSheet")
-        app.chooseModel("llama-swap/big")
+        app.pane.chooseModel("llama-swap/big")
         QMetaObject.invokeMethod(quick.window.findChild(QObject, "composer"), "fillRequested")
         wait_until(lambda: sheet.property("opened") and sheet.property("contextShown"))
         assert sheet.property("contextShown") == "launch_context"
         QMetaObject.invokeMethod(sheet, "close")
         wait_until(lambda: not sheet.property("visible"))
-        app.chooseModel("anthropic/claude-opus-5-5")  # a cloud model: the window the hub takes for it
+        app.pane.chooseModel("anthropic/claude-opus-5-5")  # a cloud model: the window the hub takes for it
         QMetaObject.invokeMethod(quick.window.findChild(QObject, "composer"), "fillRequested")
         wait_until(lambda: sheet.property("opened") and sheet.property("contextShown"))
         assert sheet.property("contextShown") == "field_context"
@@ -18711,7 +18719,7 @@ def test_the_sandbox_hunks_in_the_window(qapp):
         conf_py = {"path": "conf.py", "status": "changed", "hunks": PARTED_HUNKS}
         client.sandboxed = [{"project_id": "p1", "name": "LocalChat", "exists": True, "diff": "",
                              "files": [conf_py, {"path": "new.md", "status": "added", "hunks": one}]}]  # fmt: skip
-        app.setChatMode("sandbox")
+        app.pane.setChatMode("sandbox")
         wait_until(lambda: not app.bg.busy and view.count == 2)
         row = view.projects[0]
         conf, new = row["files"]
@@ -19817,13 +19825,13 @@ def test_a_long_list_of_models_does_not_hold_the_window(qapp):
         wait_until(lambda: menu.property("opened"))
         pump()
         assert 0 < len(rows_of(view)) <= 60, len(rows_of(view))
-        last = [i["id"] for i in app.pickerItems if i.get("id") and not i.get("section")][-1]
+        last = [i["id"] for i in app.pane.pickerItems if i.get("id") and not i.get("section")][-1]
         QMetaObject.invokeMethod(view, "positionViewAtEnd")
         pump()
         row = item_named(view, "menuItem_" + last)
         assert row is not None and len(rows_of(view)) <= 60
         QMetaObject.invokeMethod(row, "clicked")
-        wait_until(lambda: app.modelId == last and not menu.property("visible"))
+        wait_until(lambda: app.pane.modelId == last and not menu.property("visible"))
 
         QMetaObject.invokeMethod(menu, "open")  # again: the chosen one in sight
         wait_until(lambda: menu.property("opened"))
@@ -19841,7 +19849,7 @@ def test_a_long_list_of_models_does_not_hold_the_window(qapp):
         wait_until(lambda: menu.property("opened"))
         pump()
         built = rows_of(view)
-        assert len(built) == len(app.pickerItems) + 3
+        assert len(built) == len(app.pane.pickerItems) + 3
         assert abs(sum(r.height() for r in built) - view.height()) <= 1 and not view.property("interactive")
         menu.close()
         assert quick.warnings == []
@@ -20458,9 +20466,9 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
             elif kind == "ContextSheet":  # a chat with a project: what the hub tells of it has its switches (Ч42)
                 app.openChat("c1")
                 wait_until(lambda: not app.bg.busy)
-                if not app.chatProjects:
-                    app.toggleChatProject("p1")
-                    wait_until(lambda: not app.bg.busy and app.chatProjects)
+                if not app.pane.chatProjects:
+                    app.pane.toggleChatProject("p1")
+                    wait_until(lambda: not app.bg.busy and app.pane.chatProjects)
             elif kind == "ProvingSheet":  # the exam's tasks: a tick each (Д0.3в)
                 exam_task = {"id": "fizzbuzz", "title": "FizzBuzz с тестами", "level": "лёгкое", "about": "Тесты.",
                              "objective": "…", "limits": {"max_turns": 12, "max_minutes": 20},
@@ -20476,8 +20484,8 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                                     {"project_id": "p2", "name": "Сайт", "exists": True,  # a hub that sends no hunks
                                      "diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n",
                                      "files": [{"path": "x", "status": "changed"}]}]  # fmt: skip
-                mode = app.contextSettings.get("mode") or "ask"
-                app.setChatMode("sandbox")
+                mode = app.pane.contextSettings.get("mode") or "ask"
+                app.pane.setChatMode("sandbox")
                 wait_until(lambda: not app.bg.busy and len(app.sandbox_view.projects) == 2)
             QMetaObject.invokeMethod(sheet, "open")
             wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
@@ -20506,7 +20514,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
             wait_until(lambda s=sheet: not s.property("visible"))
             if kind == "SandboxSheet":
                 client.sandboxed = []
-                app.setChatMode(mode)
+                app.pane.setChatMode(mode)
                 wait_until(lambda: not app.bg.busy)
 
         assert broken == []
@@ -20680,24 +20688,24 @@ def test_turning_trusted_on_says_once_what_the_model_may_do(qapp):
         opened(app)
         dialog = quick.window.findChild(QObject, "confirmDialog")
         saved = lambda: [e for e in client.log if e[0] == "context"]  # noqa: E731
-        app.setChatMode("trusted")  # what the chip's menu and the sheet's switch call
+        app.pane.setChatMode("trusted")  # what the chip's menu and the sheet's switch call
         settle()
-        assert dialog.property("visible") and saved() == [] and app.contextSettings["mode"] == "ask"
+        assert dialog.property("visible") and saved() == [] and app.pane.contextSettings["mode"] == "ask"
         assert app.question == {"title": "Включить «Доверенный»?",
                                 "text": "Модель сможет менять файлы и запускать команды в проекте без вопросов. "
                                         "Команды могут затронуть и остальной компьютер.",
                                 "confirm": "Включить", "other": ""}  # fmt: skip
         click(quick.window, item_saying(dialog.property("contentItem"), "Отмена"))  # the button itself (Д0.3б)
         wait_until(lambda: not dialog.property("visible"))
-        assert saved() == [] and app.chatModeName == "Спрашивать"
-        app.setChatMode("trusted")
+        assert saved() == [] and app.pane.chatModeName == "Спрашивать"
+        app.pane.setChatMode("trusted")
         settle()
         click(quick.window, item_saying(dialog.property("contentItem"), "Включить"))
         wait_until(lambda: not app.bg.busy and saved() == [("context", "c1", {"mode": "trusted"})])
-        assert app.chatModeName == "Доверенный" and not dialog.property("visible")
-        app.setChatMode("trusted")  # on already: nothing to say
-        app.setChatMode("ask")  # back: nothing to say either
-        wait_until(lambda: not app.bg.busy and app.chatModeName == "Спрашивать")
+        assert app.pane.chatModeName == "Доверенный" and not dialog.property("visible")
+        app.pane.setChatMode("trusted")  # on already: nothing to say
+        app.pane.setChatMode("ask")  # back: nothing to say either
+        wait_until(lambda: not app.bg.busy and app.pane.chatModeName == "Спрашивать")
         assert app.question == {} and quick.warnings == []
     finally:
         quick.close()
@@ -24568,7 +24576,7 @@ def test_the_sandbox_shows_what_git_does_not_see(qapp):
         only_hidden = {"project_id": "p1", "name": "LocalChat", "exists": True, "diff": "", "files": [],
                        "hidden": [env]}  # fmt: skip
         client.sandboxed = [only_hidden]
-        app.setChatMode("sandbox")
+        app.pane.setChatMode("sandbox")
         wait_until(lambda: not app.bg.busy and view.active)
         wait_until(lambda: len(view.projects) == 1)  # a copy with nothing but such a file is shown too
         bar = quick.window.findChild(QObject, "sandboxReview")
@@ -24748,7 +24756,7 @@ def test_the_windows_in_the_middle_are_rows_and_cards_with_one_main_button(qapp)
         opened(app)
         app.on_event({"type": "run.tasks", "payload": {"run_id": "c1"}})
         wait_until(lambda: not app.bg.busy and len(app.tasks_view.rows) == 3)
-        app.setChatMode("sandbox")
+        app.pane.setChatMode("sandbox")
         view = app.sandbox_view
         wait_until(lambda: not app.bg.busy and view.count == 2 and view.taskCount == 1)
 
@@ -25319,7 +25327,7 @@ def test_some_of_a_list_is_chosen_by_one_tick_its_check_in_the_middle(qapp):
         wait_until(lambda: not sheet.property("visible"))
 
         view = app.sandbox_view
-        app.setChatMode("sandbox")  # the chat writes to a copy: its files and hunks wait for the ticks
+        app.pane.setChatMode("sandbox")  # the chat writes to a copy: its files and hunks wait for the ticks
         wait_until(lambda: not app.bg.busy and view.projects)
         view.tickHunk(view.projects[0]["files"][0]["key"], 1)  # two hunks of three: the file's tick says «a part»
         sheet = window.findChild(QObject, "sandboxSheet")
@@ -25342,8 +25350,8 @@ def test_some_of_a_list_is_chosen_by_one_tick_its_check_in_the_middle(qapp):
         QMetaObject.invokeMethod(sheet, "close")
         wait_until(lambda: not sheet.property("visible"))
 
-        app.setContextLayer("map", True)  # the projects on the chat's map, each with its tick
-        wait_until(lambda: not app.bg.busy and app.contextSettings.get("map") and app.contextMapRows)
+        app.pane.setContextLayer("map", True)  # the projects on the chat's map, each with its tick
+        wait_until(lambda: not app.bg.busy and app.pane.contextSettings.get("map") and app.pane.contextMapRows)
         sheet = window.findChild(QObject, "contextSheet")
         QMetaObject.invokeMethod(sheet, "open")
         wait_until(lambda: sheet.property("opened") and not app.bg.busy)
@@ -25395,7 +25403,7 @@ def test_a_long_answer_without_code_streams_a_piece_a_paragraph(qapp):
         def stream(part: str) -> None:
             for at in range(0, len(part), 9):
                 app.on_event(event("chat.delta", kind="content", text=part[at : at + 9]))
-                app._render_live()
+                app.pane._render_live()
             for _ in range(5):
                 QApplication.processEvents()
 
@@ -25409,21 +25417,21 @@ def test_a_long_answer_without_code_streams_a_piece_a_paragraph(qapp):
         middle = text.index(blocks[6]) + 20
         stream(text[:middle])  # the seventh paragraph begun
         # the answer's row stands a moment after its words in a long run of tests (DirectorIssues, problem 223)
-        wait_until(lambda: len(pieces()) == len(app.messages.rows[-1]["segments"]))
+        wait_until(lambda: len(pieces()) == len(app.pane.messages.rows[-1]["segments"]))
         before = pieces()
-        assert len(before) == len(app.messages.rows[-1]["segments"]) == 5, len(before)  # the old code: one piece
+        assert len(before) == len(app.pane.messages.rows[-1]["segments"]) == 5, len(before)  # the old code: one piece
         laid = Counter()
         for n, piece in enumerate(before):
             QObject.connect(piece, SIGNAL("textChanged()"), lambda n=n: laid.update([n]))
         QMetaObject.invokeMethod(before[0], "selectAll")  # a paragraph chosen while the answer goes on
         stream(text[middle:])
-        wait_until(lambda: len(pieces()) == len(app.messages.rows[-1]["segments"]))
+        wait_until(lambda: len(pieces()) == len(app.pane.messages.rows[-1]["segments"]))
         after = pieces()
         assert [shiboken6.getCppPointer(p)[0] for p in after[:4]] == [shiboken6.getCppPointer(p)[0] for p in before[:4]]
         assert laid[4] and not any(laid[n] for n in range(4)), laid  # only the piece being written was laid out
         assert "Абзац 0" in after[0].property("selectedText")  # still chosen (one piece: gone with the next word)
         QMetaObject.invokeMethod(after[0], "deselect")
-        assert len(after) == len(app.messages.rows[-1]["segments"]) == 10
+        assert len(after) == len(app.pane.messages.rows[-1]["segments"]) == 10
         split, place = shot(after), after[0].mapToScene(QPointF(0, 0))
 
         final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "usage": None,
@@ -26723,17 +26731,17 @@ def test_a_chat_is_free_once_its_answer_has_ended_whatever_the_list_says(app):
     send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "llama-swap/coder"})
     app.load_conversations()
     wait_until(lambda: not app.bg.busy)
-    assert app.busyNow  # at work, and the list does not say otherwise
+    assert app.pane.busyNow  # at work, and the list does not say otherwise
     app.on_event(event("chat.done", usage={}, cost_usd=0.0, message_id=None))
     wait_until(lambda: not app.bg.busy)
-    assert not app.busyNow and not any(c["busy"] for c in app.chats)  # the old code: at work for good
+    assert not app.pane.busyNow and not any(c["busy"] for c in app.chats)  # the old code: at work for good
     app.openChat("c1")
     wait_until(lambda: not app.bg.busy)
-    assert not app.busyNow and app.messages.find("live") < 0
+    assert not app.pane.busyNow and app.pane.messages.find("live") < 0
     send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "llama-swap/coder"})  # the next one
     app.load_conversations()
     wait_until(lambda: not app.bg.busy)
-    assert app.busyNow
+    assert app.pane.busyNow
 
 
 def test_a_window_that_comes_in_the_middle_of_an_answer_shows_its_beginning(app):
@@ -26746,11 +26754,11 @@ def test_a_window_that_comes_in_the_middle_of_an_answer_shows_its_beginning(app)
 
     said(4, "два ")  # heard before the chat's read comes: in the middle
     app.openChat("c1")
-    wait_until(lambda: not app.bg.busy and app.messages.find("live") >= 0)
+    wait_until(lambda: not app.bg.busy and app.pane.messages.find("live") >= 0)
 
     def live():
-        app._render_live()
-        return app.messages.rows[app.messages.find("live")]
+        app.pane._render_live()
+        return app.pane.messages.rows[app.pane.messages.find("live")]
 
     assert live()["markdown"] == "Раз два " and live()["thinking"]["text"] == "думаю"  # the old code: «два »
     said(4, "два ")  # one the read had already, late on its way
@@ -26779,11 +26787,11 @@ def test_messages_are_counted_as_the_person_sees_them(app):
     shown = [said(1, "user"), step, result, said(4, "assistant"), note, said(6, "assistant")]
     app.client.histories["c1"] = {**HISTORY, "messages": shown}
     app.openChat("c1")
-    wait_until(lambda: app.messages.rows and not app.bg.busy)
-    assert app.currentMeta.startswith("3 сообщения")  # the old code: five
+    wait_until(lambda: app.pane.messages.rows and not app.bg.busy)
+    assert app.pane.currentMeta.startswith("3 сообщения")  # the old code: five
     for message in (said(7, "user"), {**step, "id": 8}, said(9, "assistant")):
         app.on_event(event("chat.message", message=message))
-    assert app.currentMeta.startswith("5 сообщений")
+    assert app.pane.currentMeta.startswith("5 сообщений")
 
 
 def test_the_question_of_a_chat_goes_with_it_and_a_folder_is_not_met_with_silence(app, tmp_path):
@@ -26792,28 +26800,28 @@ def test_the_question_of_a_chat_goes_with_it_and_a_folder_is_not_met_with_silenc
 
     opened(app)
     app._chat_question_event("run.question", {"run_id": "c1", "id": "q1", "question": "Какой файл?", "options": []})
-    assert app.chatQuestion.get("id") == "q1"
+    assert app.pane.chatQuestion.get("id") == "q1"
     app.client.slow = threading.Event()  # the other chat is being read
     try:
         app.openChat("c0")
-        assert app.chatQuestion == {}  # the old code: the first chat's
+        assert app.pane.chatQuestion == {}  # the old code: the first chat's
     finally:
         app.client.slow.set()
     wait_until(lambda: not app.bg.busy)
     folder = tmp_path / "Отчёты"
     folder.mkdir()
-    app.attachFiles([str(folder)])
-    assert app.attachments == [] and "Отчёты" in app.flashText and "папка" in app.flashText
+    app.pane.attachFiles([str(folder)])
+    assert app.pane.attachments == [] and "Отчёты" in app.flashText and "папка" in app.flashText
 
 
 def test_near_the_subscriptions_limit_is_a_warning_and_reached_an_error(app):
     """Ч75: «лимит близко» came as the red card «Ошибка», in the middle of an answer that went on."""
     opened(app)
     app.on_event(event("claude_code.limit", info={"status": "allowed_warning"}))
-    near = app.messages.rows[-1]
+    near = app.pane.messages.rows[-1]
     assert near["mild"] and near["title"] == "Подписка" and "близко" in near["text"]
     app.on_event(event("claude_code.limit", info={"status": "rejected"}))
-    assert not app.messages.rows[-1].get("mild") and "исчерпан" in app.messages.rows[-1]["text"]
+    assert not app.pane.messages.rows[-1].get("mild") and "исчерпан" in app.pane.messages.rows[-1]["text"]
 
 
 def test_a_goals_note_counts_what_its_check_found_and_odd_calls_do_not_break_the_chat():
@@ -26864,7 +26872,7 @@ def test_the_small_things_of_the_chats_view(qapp):
         client.chat_list = [{"id": "c1", "title": "Первый", "updated_at": now},
                             {"id": "s1", "title": "Сеанс", "updated_at": now, "home_project": "p1"}]  # fmt: skip
         app.attach(client, start_events=False)
-        wait_until(lambda: not app.bg.busy and app.modelId)
+        wait_until(lambda: not app.bg.busy and app.pane.modelId)
         window.resize(1100, 1400)
         window.show()
         empty = item_named(window.contentItem(), "emptyChat")
@@ -26872,10 +26880,10 @@ def test_the_small_things_of_the_chats_view(qapp):
         client.slow = threading.Event()
         app.openChat("c1")
         QApplication.processEvents()
-        assert not app.messages.rows and not empty.isVisible()  # the old code: «Новый разговор» over an old chat
+        assert not app.pane.messages.rows and not empty.isVisible()  # the old code: «Новый разговор» over an old chat
         client.slow.set()
         feed = window.findChild(QObject, "chatView")
-        wait_until(lambda: len(app.messages.rows) == 4 and not app.bg.busy)
+        wait_until(lambda: len(app.pane.messages.rows) == 4 and not app.bg.busy)
         window.grabWindow()
 
         def row(n):
@@ -26958,7 +26966,7 @@ def test_the_persons_chatgpt_subscription_in_the_window(qapp):
         assert row.property("hint") == "план Plus · 1 модель · 5 часов — 12 %"
         assert not item_named(row, "getProgram_chatgpt").property("visible")
 
-        (listed,) = [i for i in app.pickerItems if i.get("id") == "chatgpt/gpt-6-luna"]
+        (listed,) = [i for i in app.pane.pickerItems if i.get("id") == "chatgpt/gpt-6-luna"]
         assert listed["note"] == "подписка ChatGPT · 5 часов — 12 % · контекст 258K" and listed["enabled"]
         send(app, "chatgpt.limits", {"limits": [{**five, "used": 0.9, "status": "allowed_warning"}]})
         wait_until(lambda: "90 %" in row.property("hint"))

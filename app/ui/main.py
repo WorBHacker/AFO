@@ -204,6 +204,8 @@ class QuickApp:
         self.engine.addImageProvider("pictures", self.controller.visual_view.provider)  # «Нарисовать» (29.5)
         context = self.engine.rootContext()
         context.setContextProperty("App", self.controller)
+        # (66.1) the open chat: its history, model, files, draft - the window's first place for now
+        context.setContextProperty("Chat", self.controller.pane)
         context.setContextProperty("Projects", self.controller.projects)
         context.setContextProperty("Terminals", self.controller.terminals)
         context.setContextProperty("Feed", self.controller.feed)

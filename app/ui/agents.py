@@ -174,7 +174,7 @@ class Agents(QObject):
     @Property(list, notify=changed)
     def modelChoices(self) -> list:
         """The models an agent may have: the hub's, not Claude Code (an agent of its own)."""
-        return [m for m in self.app.pickerItems if not str(m.get("id", "")).startswith("claude-code/")]
+        return [m for m in self.app.pane.pickerItems if not str(m.get("id", "")).startswith("claude-code/")]
 
     # ================= loading =================
 

@@ -138,7 +138,7 @@ def test_the_trays_menu_does_what_the_window_would(qapp):  # noqa: F811
         assert opened[-1] == "stopped"
 
         menu.new_chat.trigger()
-        assert app.mode == "chats" and app.current is None
+        assert app.mode == "chats" and app.pane.current is None
         quick.window.hide()
         menu.quit.trigger()
         wait_until(lambda: quits == [1])

@@ -1266,7 +1266,7 @@ Item {
                     !view.file.binary ? { id: "history", icon: "history", name: qsTr("История файла") } : null,
                     !!view.file.outline && !view.file.diffMode && !view.file.missing
                         ? { id: "outline", icon: "outline", name: qsTr("Структура файла") } : null,
-                    !view.file.binary && !view.file.missing && App.currentId !== ""
+                    !view.file.binary && !view.file.missing && Chat.currentId !== ""
                         ? { id: "pin", icon: "pin", name: qsTr("Закрепить в контексте чата") } : null,
                     !view.file.missing ? { id: "code", icon: "code", name: qsTr("Открыть в VS Code") } : null,
                     { id: "folder", icon: "external",
@@ -1275,7 +1275,7 @@ Item {
                 onChosen: (id) => {
                     if (id === "history") view.showHistory(view.file.path)
                     else if (id === "outline") { Projects.loadOutline(); outlinePopup.open() }
-                    else if (id === "pin") App.pinFile(Projects.currentId, view.file.path)
+                    else if (id === "pin") Chat.pinFile(Projects.currentId, view.file.path)
                     else if (id === "code") Projects.openInCode(view.editing ? Editor.line : (view.file.gotoLine || 1))
                     else if (id === "folder") Projects.openFolder(view.file.path)
                 }

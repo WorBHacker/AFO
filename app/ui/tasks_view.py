@@ -17,6 +17,7 @@ from common.i18n import N_, tr
 from .. import presenter
 
 if TYPE_CHECKING:
+    from .chat_pane import ChatPane
     from .controller import Controller
 
 STATUS = {"pending": N_("ждёт очереди"), "running": N_("идёт"), "waiting": N_("ждёт вас"),
@@ -89,9 +90,10 @@ def board_summary(tasks: list[dict[str, Any]]) -> str:
 class TasksView(QObject):
     changed = Signal()
 
-    def __init__(self, app: Controller):
-        super().__init__(app)
+    def __init__(self, app: Controller, pane: ChatPane):
+        super().__init__(pane)
         self.app = app
+        self.pane = pane  # the place whose chat it is (66.1)
         self._conversation = ""
         self._tasks: list[dict[str, Any]] = []
 
@@ -120,7 +122,7 @@ class TasksView(QObject):
 
     @Slot()
     def load(self) -> None:
-        cid = self.app.current
+        cid = self.pane.current
         if self.app.client is None or not cid:
             self._set(cid or "", [])
             return
@@ -128,7 +130,7 @@ class TasksView(QObject):
                        lambda _e: self._set(cid, []))  # fmt: skip
 
     def _set(self, cid: str, tasks: list[dict[str, Any]]) -> None:
-        if cid != (self.app.current or ""):
+        if cid != (self.pane.current or ""):
             return
         if (cid, tasks) != (self._conversation, self._tasks):
             self._conversation, self._tasks = cid, tasks
@@ -141,7 +143,7 @@ class TasksView(QObject):
             self.app.openChat(run_id)
 
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
-        current = self.app.current or ""
+        current = self.pane.current or ""
         if not current:
             return
         mine = (kind == "run.tasks" and payload.get("run_id") == current) or (

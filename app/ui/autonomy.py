@@ -447,7 +447,7 @@ class AutonomyView(QObject):
     @Property(list, notify=changed)
     def modelChoices(self) -> list:
         """The models an autonomous task may have (Claude Code is an agent of its own)."""
-        return [m for m in self.app.pickerItems if not str(m.get("id", "")).startswith("claude-code/")]
+        return [m for m in self.app.pane.pickerItems if not str(m.get("id", "")).startswith("claude-code/")]
 
     @Property(list, notify=changed)
     def projectChoices(self) -> list:
@@ -509,7 +509,7 @@ class AutonomyView(QObject):
     @Slot()
     def newTask(self) -> None:
         self._selected, self._detail, self._error = "", {}, ""
-        model = self.app.role_model("executor") or self.app.modelId
+        model = self.app.role_model("executor") or self.app.pane.modelId
         self._draft = {**BLANK, "model_id": model, "planner_model_id": self.app.role_model("planner"),
                        "autonomy": self._level()}  # fmt: skip
         self.loadAccess()  # the switch the new task starts with: whether the cloud sees programs' windows (22.3)

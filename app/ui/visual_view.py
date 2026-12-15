@@ -1341,8 +1341,8 @@ class VisualView(QObject):
         """A job to the hub: on the canvas - or (48.7в) one already drawn there, into the hub's queue, the canvas
         kept; the queue shows it."""
         queued = self.busy
-        if self.app.currentId:
-            spec["conversation_id"] = self.app.currentId
+        if self.app.pane.currentId:
+            spec["conversation_id"] = self.app.pane.currentId
         if not queued:
             self._show({"status": "queued", "prompt": spec["prompt"], **({"kind": "video"} if video else {})})
             self.changed.emit()

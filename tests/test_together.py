@@ -937,7 +937,7 @@ def test_a_phones_photograph_reaches_claude_the_size_it_takes(hub, qapp, tmp_pat
     sent: that message and every later one of the chat. The window now reads it for the message at the size a
     service takes (app/ui/pictures.py); the hub, which passes on nothing a service refuses, takes it, and Claude's
     request carries it."""
-    from app.ui.controller import read_files
+    from app.ui.chat_pane import read_files
 
     (tmp_path / "снимок.jpg").write_bytes(drawn(4000, 3000, grain=4000, quality=100))
     assert (tmp_path / "снимок.jpg").stat().st_size > 10_000_000
@@ -3430,7 +3430,7 @@ def test_a_file_by_its_link_goes_with_a_message_as_one_from_the_disk(hub, qapp, 
     of a file at once; the hub fetches the file and the row says how far, as of a file being read; fetched, it goes
     with the message as a file from the disk does. One still coming holds the message - it would go without the
     file; one that did not come says why and is fetched again or cleared; a row taken away stops its fetch."""
-    from app.ui.controller import file_size
+    from app.ui.chat_pane import file_size
     from tests.test_chat import FakeProvider, default_script
 
     quicker_asking(monkeypatch)
@@ -3440,48 +3440,50 @@ def test_a_file_by_its_link_goes_with_a_message_as_one_from_the_disk(hub, qapp, 
         window, app = quick.window, quick.controller
         root = window.contentItem()
         past_the_wizard(quick)
-        app.chooseModel("fake/echo")
+        app.pane.chooseModel("fake/echo")
 
         by_link(quick, "attachLink", f"{link_cloud}/drip")  # a file that comes a byte at a time
-        assert [a["phase"] for a in app.attachments] == ["reading"]  # a row at once: on the old code - no button
-        key = app.attachments[0]["key"]
-        assert app.attachments[0]["name"] == "127.0.0.1" and app.attachments[0]["note"] == "скачивается"
-        wait_until(lambda: app.attachments[0]["name"] == "drip" and " из " in app.attachments[0]["note"], timeout=10)
-        assert app.attachSummary == "Скачиваю 1 из 1"
+        assert [a["phase"] for a in app.pane.attachments] == ["reading"]  # a row at once: on the old code - no button
+        key = app.pane.attachments[0]["key"]
+        assert app.pane.attachments[0]["name"] == "127.0.0.1" and app.pane.attachments[0]["note"] == "скачивается"
+        wait_until(
+            lambda: app.pane.attachments[0]["name"] == "drip" and " из " in app.pane.attachments[0]["note"], timeout=10
+        )
+        assert app.pane.attachSummary == "Скачиваю 1 из 1"
         # the hub's own word of it, over the events' link: how far, in the row
         coming = {**hub.get(f"/v1/fetches/{key}").json()["fetch"], "got": 50_000, "total": 100_000}
         app.on_event({"type": "fetch.changed", "payload": {"fetch": coming}})
-        assert app.attachments[0]["note"] == f"скачивается: {file_size(50_000)} из {file_size(100_000)}"
-        assert app.attachments[0]["percent"] == 50
-        app.send("вот файл")  # it would go without the file: held, the words back in the input
-        assert "ещё скачивается" in app.flashText and app.flashError and len(app.attachments) == 1
+        assert app.pane.attachments[0]["note"] == f"скачивается: {file_size(50_000)} из {file_size(100_000)}"
+        assert app.pane.attachments[0]["percent"] == 50
+        app.pane.send("вот файл")  # it would go without the file: held, the words back in the input
+        assert "ещё скачивается" in app.flashText and app.flashError and len(app.pane.attachments) == 1
         assert hub.get("/v1/conversations").json()["conversations"] == []
         click(window, item_named(root, "removeAttachment_0"))  # not wanted: the hub stops fetching it
-        assert app.attachments == []
+        assert app.pane.attachments == []
         wait(lambda: hub.get(f"/v1/fetches/{key}").status_code == 404)
         wait(lambda: left(isolated_data_dir) == [])
 
         by_link(quick, "attachLink", f"{link_cloud}/page")  # a page, not a file: said in the row, in red
         by_link(quick, "attachLink", f"{link_cloud}/old")
-        wait_until(lambda: [a["phase"] for a in app.attachments] == ["failed", "ready"], timeout=10)
-        assert app.attachments[0]["note"].startswith("не скачался: по ссылке открылась страница, а не файл")
+        wait_until(lambda: [a["phase"] for a in app.pane.attachments] == ["failed", "ready"], timeout=10)
+        assert app.pane.attachments[0]["note"].startswith("не скачался: по ссылке открылась страница, а не файл")
         assert item_named(root, "retryAttachment_0").property("visible")
-        assert app.attachments[1]["name"] == "report.txt" and app.attachments[1]["note"] == ""
+        assert app.pane.attachments[1]["name"] == "report.txt" and app.pane.attachments[1]["note"] == ""
         assert item_named(root, "attachmentNote_1").property("text") == file_size(len(REPORT))
         wait_until(lambda: item_named(root, "attachmentDone_1").property("visible"))  # ✓ by its name, as of one read
         click(window, item_named(root, "retryAttachment_0"))  # «прочитать снова»: fetched again - the same page
-        wait_until(lambda: [a["phase"] for a in app.attachments] == ["failed", "ready"] and not app.bg.busy,
+        wait_until(lambda: [a["phase"] for a in app.pane.attachments] == ["failed", "ready"] and not app.bg.busy,
                    timeout=10)  # fmt: skip
         click(window, item_named(root, "clearUnsent"))
-        assert [a["name"] for a in app.attachments] == ["report.txt"] and app.attachSummary == ""
+        assert [a["name"] for a in app.pane.attachments] == ["report.txt"] and app.pane.attachSummary == ""
 
-        app.send("вот отчёт")
-        wait_until(lambda: not app.bg.busy and not app.sendingNow and app.current is not None, timeout=20)
-        sent = hub.get(f"/v1/conversations/{app.current}").json()["messages"][0]["content"]
+        app.pane.send("вот отчёт")
+        wait_until(lambda: not app.bg.busy and not app.pane.sendingNow and app.pane.current is not None, timeout=20)
+        sent = hub.get(f"/v1/conversations/{app.pane.current}").json()["messages"][0]["content"]
         assert {(b["type"], b.get("name")) for b in sent} == {("text", None), ("file", "report.txt")}
         went = next(b for b in sent if b["type"] == "file")
         assert went["text"].startswith("Отчёт за ноябрь") and went["size"] == len(REPORT)
-        assert app.attachments == []
+        assert app.pane.attachments == []
         wait(lambda: left(isolated_data_dir) == [])  # the hub keeps what went: the fetched copy is gone
         assert quick.warnings == []
 
@@ -3501,12 +3503,12 @@ def test_stop_when_the_hub_has_no_answer_going_on_frees_the_chat(hub, qapp):  # 
         app.openChat(cid)
         wait_until(lambda: not app.bg.busy, timeout=10)
         app.on_event({"type": "chat.run_started", "payload": {"conversation_id": cid, "model_id": "fake/echo"}})
-        assert app.busyNow
+        assert app.pane.busyNow
         hub.app.state.db.call(lambda c: store.add_message(c, cid, "assistant", [{"type": "text", "text": "Готово"}],
                                                           model_id="fake/echo"))  # fmt: skip
-        app.stop()  # the hub: nothing goes on there
-        wait_until(lambda: not app.busyNow, timeout=10)
-        wait_until(lambda: any("Готово" in str(r) for r in app.messages.rows), timeout=10)
+        app.pane.stop()  # the hub: nothing goes on there
+        wait_until(lambda: not app.pane.busyNow, timeout=10)
+        wait_until(lambda: any("Готово" in str(r) for r in app.pane.messages.rows), timeout=10)
 
 
 @pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
@@ -3572,7 +3574,7 @@ def test_the_continue_button_writes_a_broken_off_answer_on_in_its_row(hub, qapp,
         wait_until(lambda: not wizard.property("visible"))
         app.load_models()
         app.openChat(cid)
-        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows), timeout=10)
+        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.pane.messages.rows), timeout=10)
 
         def drawn():
             window.grabWindow()
@@ -3581,9 +3583,9 @@ def test_the_continue_button_writes_a_broken_off_answer_on_in_its_row(hub, qapp,
 
         wait_until(drawn, timeout=10)
         click(window, drawn())
-        live = app.messages.find("live")
-        assert live == len(app.messages.rows) - 1 and app.messages.rows[live]["markdown"] == BrokeOff.PIECE
-        wait_until(lambda: app.busyNow and not app.bg.busy, timeout=10)
+        live = app.pane.messages.find("live")
+        assert live == len(app.pane.messages.rows) - 1 and app.pane.messages.rows[live]["markdown"] == BrokeOff.PIECE
+        wait_until(lambda: app.pane.busyNow and not app.bg.busy, timeout=10)
         wait_until(lambda: not hub.get(f"/v1/conversations/{cid}").json()["busy"], timeout=10)
 
         def kept(conn):
@@ -3595,13 +3597,13 @@ def test_the_continue_button_writes_a_broken_off_answer_on_in_its_row(hub, qapp,
         app.on_event({"type": "chat.run_started", "payload": {"conversation_id": cid, "model_id": "cut/coder"}})
         for kind, payload in said[-2:]:  # the answer that went on, and its end
             app.on_event({"type": kind, "payload": payload})
-        answers = [r for r in app.messages.rows if r["role"] == "assistant"]
-        assert [r["markdown"] for r in answers] == ["Привет!"] and app.messages.find("live") < 0
-        assert not answers[0]["broken"] and "оборван" not in answers[0]["footer"] and not app.busyNow
+        answers = [r for r in app.pane.messages.rows if r["role"] == "assistant"]
+        assert [r["markdown"] for r in answers] == ["Привет!"] and app.pane.messages.find("live") < 0
+        assert not answers[0]["broken"] and "оборван" not in answers[0]["footer"] and not app.pane.busyNow
         wait_until(lambda: drawn() is None, timeout=10)
         app.openChat(cid)  # opened again: the same one answer
         wait_until(lambda: not app.bg.busy, timeout=10)
-        assert [r["markdown"] for r in app.messages.rows if r["role"] == "assistant"] == ["Привет!"]
+        assert [r["markdown"] for r in app.pane.messages.rows if r["role"] == "assistant"] == ["Привет!"]
         assert quick.warnings == []
 
 
@@ -3643,7 +3645,7 @@ def test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_
         app.load_models()
 
         def answers():
-            return [r for r in app.messages.rows if r["role"] == "assistant"]
+            return [r for r in app.pane.messages.rows if r["role"] == "assistant"]
 
         def drawn():
             window.grabWindow()
@@ -3651,10 +3653,10 @@ def test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_
             return item if item is not None and item.isVisible() else None
 
         def started(cid):
-            wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows), timeout=10)
+            wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.pane.messages.rows), timeout=10)
             wait_until(drawn, timeout=10)
             click(window, drawn())
-            wait_until(lambda: app.busyNow and not app.bg.busy, timeout=10)
+            wait_until(lambda: app.pane.busyNow and not app.bg.busy, timeout=10)
             app.on_event({"type": "chat.run_started", "payload": {"conversation_id": cid, "model_id": "cut/coder"}})
 
         # the server writes the rest slowly: the chat is read anew meanwhile (a click on it in the list, the link back)
@@ -3664,11 +3666,11 @@ def test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_
         wait_until(lambda: hub.get(f"/v1/conversations/{first}").json()["busy"], timeout=10)
         piece = {"conversation_id": first, "kind": "content", "text": Stalled.PIECE}
         app.on_event({"type": "chat.delta", "payload": piece})  # the hub's deltas are not kept: as it sent them
-        app._render_live()
+        app.pane._render_live()
         for again in (lambda: app.openChat(first), lambda: (app.openChat(second), app.openChat(first))):
             again()  # read anew in its place, and opened again from another chat
-            wait_until(lambda: not app.bg.busy and app.messages.find("live") >= 0, timeout=10)
-            app._render_live()
+            wait_until(lambda: not app.bg.busy and app.pane.messages.find("live") >= 0, timeout=10)
+            app.pane._render_live()
             # the old code: «При» under the question and «ПриНачало ответа» after it
             assert [r["markdown"] for r in answers()] == [BrokeOff.PIECE + Stalled.PIECE]
             assert drawn() is None  # nothing to «Продолжить» while it is written on
@@ -3678,14 +3680,14 @@ def test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_
         # the model's server is gone: the writing on fails, and the answer is as it was, «Продолжить» under it
         hub.app.state.gateway.register(OpenAICompatProvider("cut", nobody))
         app.openChat(second)
-        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows), timeout=10)
+        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.pane.messages.rows), timeout=10)
         was = dict(answers()[-1])
         started(second)
         wait_until(lambda: not hub.get(f"/v1/conversations/{second}").json()["busy"], timeout=30)
         failed = kept(second, "chat.error")
         assert failed, "the hub said no chat.error"
         app.on_event({"type": "chat.error", "payload": failed[-1][1]})
-        assert not app.busyNow and app.messages.find("live") < 0
+        assert not app.pane.busyNow and app.pane.messages.find("live") < 0
         now = answers()[-1]
         # the old code: the key «cut1», not broken, no line under it - and no button
         assert (now["key"], now["broken"], now["markdown"], now["footer"]) == (
@@ -3696,12 +3698,12 @@ def test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_
         broke_off.whole, broke_off.piece = True, "вет!"
         hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
         started(second)
-        live = app.messages.rows[-1]  # the card of the failure went: the answer is written on at the chat's end
+        live = app.pane.messages.rows[-1]  # the card of the failure went: the answer is written on at the chat's end
         assert (live["key"], live["markdown"]) == ("live", BrokeOff.PIECE)
         wait_until(lambda: not hub.get(f"/v1/conversations/{second}").json()["busy"], timeout=10)
         for kind, payload in kept(second, "chat.message", "chat.done")[-2:]:  # the answer that went on, and its end
             app.on_event({"type": kind, "payload": payload})
-        assert [(r["markdown"], r["broken"]) for r in answers()] == [("Привет!", False)] and not app.busyNow
+        assert [(r["markdown"], r["broken"]) for r in answers()] == [("Привет!", False)] and not app.pane.busyNow
         assert quick.warnings == []
 
 
@@ -3739,16 +3741,16 @@ def test_an_error_in_a_chat_that_is_not_open_is_said_and_stays_under_its_questio
         assert said, "the hub said no chat.error"
         app.on_event({"type": "chat.error", "payload": said[-1]})  # as the hub sent it
         assert app.flashError and "Отчёт" in app.flashText, app.flashText  # the old code: no word of it
-        assert app.messages.rows == []  # the open chat is another
+        assert app.pane.messages.rows == []  # the open chat is another
 
         app.openChat(failed)
-        wait_until(lambda: not app.bg.busy and app.messages.rows, timeout=10)
+        wait_until(lambda: not app.bg.busy and app.pane.messages.rows, timeout=10)
         # the old code: the question alone
-        assert [r["role"] for r in app.messages.rows] == ["user", "error"]
-        assert said[-1]["detail"] in app.messages.rows[-1]["text"]
+        assert [r["role"] for r in app.pane.messages.rows] == ["user", "error"]
+        assert said[-1]["detail"] in app.pane.messages.rows[-1]["text"]
         app.openChat(failed)  # read anew in its place
         wait_until(lambda: not app.bg.busy)
-        assert [r["role"] for r in app.messages.rows] == ["user", "error"]
+        assert [r["role"] for r in app.pane.messages.rows] == ["user", "error"]
 
         # the server is back: the next message is answered, and the chat no longer says the error
         broke_off.whole, broke_off.piece = True, "Привет!"
@@ -3758,8 +3760,8 @@ def test_an_error_in_a_chat_that_is_not_open_is_said_and_stays_under_its_questio
         assert hub.get(f"/v1/conversations/{failed}").json()["error"] is None
         app.openChat(other)
         app.openChat(failed)
-        wait_until(lambda: not app.bg.busy and app.messages.rows, timeout=10)
-        assert [r["role"] for r in app.messages.rows] == ["user", "user", "assistant"]
+        wait_until(lambda: not app.bg.busy and app.pane.messages.rows, timeout=10)
+        assert [r["role"] for r in app.pane.messages.rows] == ["user", "user", "assistant"]
         assert quick.warnings == []
 
 

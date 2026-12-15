@@ -1322,7 +1322,7 @@ def test_files_going_with_a_message_are_read_each_in_its_row(qapp, tmp_path):  #
     many are still read and how much of them, then how many are ready; «Очистить» takes away those that will not go."""
     from PySide6.QtCore import QMetaObject
 
-    from app.ui.controller import MAX_FILE_BYTES, file_size
+    from app.ui.chat_pane import MAX_FILE_BYTES, file_size
     from app.ui.main import QuickApp
     from tests.test_ui import FakeClient, click, item_named, opened
 
@@ -1342,10 +1342,10 @@ def test_files_going_with_a_message_are_read_each_in_its_row(qapp, tmp_path):  #
         wait_until(lambda: not app.bg.busy)
         opened(app)
         window.show()
-        app.attachFiles([notes.as_uri(), str(big), str(held)])
-        assert [a["phase"] for a in app.attachments] == ["reading", "big", "reading"]  # rows at once, read after
-        assert app.attachSummary.startswith("Читаю 2 из 3 · ")  # the too large one is not read
-        wait_until(lambda: [a["phase"] for a in app.attachments] == ["ready", "big", "failed"])
+        app.pane.attachFiles([notes.as_uri(), str(big), str(held)])
+        assert [a["phase"] for a in app.pane.attachments] == ["reading", "big", "reading"]  # rows at once, read after
+        assert app.pane.attachSummary.startswith("Читаю 2 из 3 · ")  # the too large one is not read
+        wait_until(lambda: [a["phase"] for a in app.pane.attachments] == ["ready", "big", "failed"])
         wait_until(lambda: item_named(root, "attachmentLine_0").property("opacity") == 0)  # read: its line fades
         assert item_named(root, "attachmentNote_0").property("text") == file_size(notes.stat().st_size)
         assert item_named(root, "attachmentNote_1").property("text") == "больше 20 МБ — не отправится"
@@ -1358,37 +1358,38 @@ def test_files_going_with_a_message_are_read_each_in_its_row(qapp, tmp_path):  #
         assert kinds == ["MD", "MP4", "XLSX"]  # one icon, the file's own kind written on it
         assert item_named(root, "attachmentDone_0").property("visible")  # read: ✓ by its name
         assert not item_named(root, "attachmentDone_2").property("visible")
-        assert app.attachSummary == "1 из 3 готовы" and item_named(root, "clearUnsent").property("visible")
+        assert app.pane.attachSummary == "1 из 3 готовы" and item_named(root, "clearUnsent").property("visible")
         assert item_named(root, "attachTrouble").property("visible")
 
         holder.kill()  # the other program let it go
         holder.wait()
         click(window, item_named(root, "retryAttachment_2"))  # «прочитать снова»
-        wait_until(lambda: [a["phase"] for a in app.attachments] == ["ready", "big", "ready"])
-        assert app.attachSummary == "2 из 3 готовы"
+        wait_until(lambda: [a["phase"] for a in app.pane.attachments] == ["ready", "big", "ready"])
+        assert app.pane.attachSummary == "2 из 3 готовы"
         click(window, item_named(root, "clearUnsent"))
-        assert [a["name"] for a in app.attachments] == ["notes.md", "таблица.xlsx"] and app.attachSummary == ""
+        assert [a["name"] for a in app.pane.attachments] == ["notes.md", "таблица.xlsx"]
+        assert app.pane.attachSummary == ""
 
-        app.attachFiles([str(film)])  # how far it is read: in its row and under the rows, before it is all read
-        key = app.attachments[2]["key"]
-        app._reader.read.emit(key, 1 << 20, "")  # the reader's word of a megabyte, before its thread's words come
+        app.pane.attachFiles([str(film)])  # how far it is read: in its row and under the rows, before it is all read
+        key = app.pane.attachments[2]["key"]
+        app.pane._reader.read.emit(key, 1 << 20, "")  # the reader's word of a megabyte, before its thread's words come
         QMetaObject.invokeMethod(item_named(root, "attachmentRows"), "forceLayout")  # its row made, events not run
         note = f"{file_size(1 << 20)} из {file_size(2 << 20)}"
-        assert app.attachments[2]["note"] == note and app.attachments[2]["percent"] == 50
+        assert app.pane.attachments[2]["note"] == note and app.pane.attachments[2]["percent"] == 50
         assert item_named(root, "attachmentNote_2").property("text") == note
-        assert app.attachSummary == f"Читаю 1 из 3 · {note}"  # of those still read
-        wait_until(lambda: app.attachments[2]["phase"] == "ready")
+        assert app.pane.attachSummary == f"Читаю 1 из 3 · {note}"  # of those still read
+        wait_until(lambda: app.pane.attachments[2]["phase"] == "ready")
         began = time.monotonic() - 2  # read a quarter in two seconds: six more to go, at that pace
         entry, said = {"size": 4 << 20, "got": 1 << 20, "began": began}, f"{file_size(1 << 20)} из {file_size(4 << 20)}"
-        assert type(app)._reading_note(entry) == said + " · 6 с"
-        assert type(app)._reading_note({**entry, "got": (4 << 20) - 1000}).endswith(" · почти готово")
-        assert type(app)._reading_note({**entry, "began": time.monotonic()}) == said  # its pace not known yet
+        assert type(app.pane)._reading_note(entry) == said + " · 6 с"
+        assert type(app.pane)._reading_note({**entry, "got": (4 << 20) - 1000}).endswith(" · почти готово")
+        assert type(app.pane)._reading_note({**entry, "began": time.monotonic()}) == said  # its pace not known yet
 
-        app.attachFiles([str(big)])  # too large: it stays out of the message
-        app.send("")
+        app.pane.attachFiles([str(big)])  # too large: it stays out of the message
+        app.pane.send("")
         wait_until(lambda: not app.bg.busy and client.sent)
         assert [f["name"] for f in client.files_sent] == ["notes.md", "таблица.xlsx", "сцена.mov"]
-        assert app.attachments == []
+        assert app.pane.attachments == []
         for _ in range(10):
             qapp.processEvents()
         assert quick.warnings == []
@@ -1446,7 +1447,7 @@ def test_files_dragged_over_the_composer_show_where_to_let_them_go(qapp, tmp_pat
 
         enter()
         QGuiApplication.sendEvent(window, QDropEvent(QPointF(point), copy, data, left, none))
-        assert [a["name"] for a in app.attachments] == ["a.txt", "b.png"]
+        assert [a["name"] for a in app.pane.attachments] == ["a.txt", "b.png"]
         wait_until(lambda: not zone.property("visible"))
 
         def settled():  # the last fan's spring, still running when less motion comes, at rest - not crossing nought

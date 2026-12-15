@@ -437,9 +437,9 @@ class TransferView(QObject):
             elif key == "chat/priority":
                 self.app.setPriority(value)
             elif key == "chat/effort":
-                self.app.chooseEffort(value)
+                self.app.pane.chooseEffort(value)
             elif key == "chat/model":
-                self.app.chooseModel(value)
+                self.app.pane.chooseModel(value)
             elif key == "quick/maximized" and self._maximize is not None:  # the window itself, not only app.ini (Н66)
                 self._maximize(value == "true")
             else:

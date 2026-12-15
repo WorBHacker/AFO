@@ -234,7 +234,7 @@ class Shots:
         from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
         from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent
 
-        from app.ui.controller import MAX_FILE_BYTES
+        from app.ui.chat_pane import MAX_FILE_BYTES
         from tests.test_ui import item_named
 
         app, window = self.app, self.quick.window
@@ -247,12 +247,12 @@ class Shots:
             for name, size in zip(names, (380_000, 4_400_000, 12_000, MAX_FILE_BYTES + 1), strict=True):
                 with (folder / name).open("wb") as handle:
                     handle.truncate(size)
-            app.attachFiles([str(folder / name) for name in names])
+            app.pane.attachFiles([str(folder / name) for name in names])
             self.settle()
-            files = app._files  # one being read (a cloud file downloading), one another program holds
+            files = app.pane._files  # one being read (a cloud file downloading), one another program holds
             files[1] = {**files[1], "state": "reading", "got": 1_900_000}
             files[2] = {**files[2], "state": "failed", "why": "файл занят другой программой"}
-            app.attachmentsChanged.emit()
+            app.pane.attachmentsChanged.emit()
             for theme, name in (("dark", "V8-files-dark"), ("light", "V9-files-light")):
                 app.setTheme(theme)
                 self.settle()
@@ -273,8 +273,8 @@ class Shots:
             finally:
                 app.setMotion("off")
         finally:
-            app._reader.stop_all()
-            app._set_files([])
+            app.pane._reader.stop_all()
+            app.pane._set_files([])
             self.settle()
             shutil.rmtree(folder, ignore_errors=True)
 

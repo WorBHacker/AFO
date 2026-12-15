@@ -1640,7 +1640,7 @@ class ModelSetup(QObject):
         """A model's settings (GENERAL: the general row; '': the chat's model). Another model than the one shown: its
         fields are emptied at once - the other's draft stayed when the hub did not answer, and «Сохранить» wrote it
         into this model (the settings' audit, Н24)."""
-        wanted = model_id or self.app.modelId or GENERAL
+        wanted = model_id or self.app.pane.modelId or GENERAL
         if wanted != GENERAL and wanted not in self.app.models:
             wanted = GENERAL
         another = wanted != self._model  # the same model read again (changed elsewhere): what is typed stays

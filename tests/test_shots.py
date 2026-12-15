@@ -82,7 +82,7 @@ def test_on_a_mac_the_shots_fake_hub_answers_as_a_macs_hub(qapp, tmp_path):  # n
             taking.settle()
             menu, sheet = (quick.window.findChild(QObject, name) for name in ("modelMenu", "programsSheet"))
             taking.one_popup(menu, "modelMenu")
-            said = [(i.get("section") or i["name"], i.get("note", "")) for i in app.pickerItems]
+            said = [(i.get("section") or i["name"], i.get("note", "")) for i in app.pane.pickerItems]
             taking.one_popup(sheet, "programsSheet")
             memory = item_named(quick.window.contentItem(), "machineMemory").property("text")
             if sys.platform != "darwin":

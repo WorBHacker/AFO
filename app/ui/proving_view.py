@@ -168,7 +168,7 @@ class ProvingView(QObject):
 
     @Property(str, notify=changed)
     def workerName(self) -> str:
-        model = self.app.models.get(self.app._model_id) or {}
+        model = self.app.models.get(self.app.pane._model_id) or {}
         return model.get("name") or tr("модель не выбрана")
 
     def _exam_id(self) -> str:
@@ -224,7 +224,7 @@ class ProvingView(QObject):
     @Slot(str)
     def tryTask(self, task_id: str) -> None:
         """«Попробовать»: the task on a fresh copy with the chat's model; its chat opens, the goal at work."""
-        model_id = self.app._model_id
+        model_id = self.app.pane._model_id
         if model_id not in self.app.models:
             self.app.show_error(tr("Выберите модель внизу чата: она и будет решать задание"))
             return

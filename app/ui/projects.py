@@ -193,7 +193,7 @@ class Projects(QObject):
     def card(self) -> dict:
         """The card for the overview: state (none / drafting / draft / confirmed), texts, version, outdated paths.
         QML reads it once per binding (the overview and the card sheet: about twenty), so it is built once."""
-        inputs = (self._card, self._card_error, self.app.model_list, self.app.modelId, palette.current().name)
+        inputs = (self._card, self._card_error, self.app.model_list, self.app.pane.modelId, palette.current().name)
         return self._memo("card", inputs, self._card_view)
 
     @Property("QVariantMap", notify=linksChanged)
@@ -843,12 +843,12 @@ class Projects(QObject):
         (D24: local by default) - one the user marked as writing Russian with errors only when no other is (25.5)."""
         if self.app.role_model("cards"):
             return self.app.role_model("cards")
-        chosen = self.app.models.get(self.app.modelId)
+        chosen = self.app.models.get(self.app.pane.modelId)
         local = [m for m in self.app.model_list if m.get("locality") == "local"]
         if chosen and chosen.get("locality") == "local":
             local = [chosen, *(m for m in local if m["id"] != chosen["id"])]
         best = next((m for m in local if not m.get("weak_russian")), local[0] if local else None)
-        return best["id"] if best else self.app.modelId
+        return best["id"] if best else self.app.pane.modelId
 
     @Slot()
     def updateCard(self) -> None:

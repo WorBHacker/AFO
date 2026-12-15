@@ -16,6 +16,7 @@ from common.i18n import tr
 from . import mentions
 
 if TYPE_CHECKING:
+    from .chat_pane import ChatPane
     from .controller import Controller
 
 FILES_DELAY_MS = 150
@@ -25,19 +26,20 @@ class Mentions(QObject):
     menuChanged = Signal()
     suggestionsChanged = Signal()
 
-    def __init__(self, app: Controller):
-        super().__init__(app)
+    def __init__(self, app: Controller, pane: ChatPane):
+        super().__init__(pane)
         self.app = app
+        self.pane = pane  # the place whose chat it is (66.1)
         self._start = -1  # where the @ being typed is
         self._items: list[dict[str, Any]] = []
         self._files_for: tuple[dict[str, Any], str] | None = None  # (project, part) waiting for the hub
         self._files_gen = 0
-        self._files_timer = app._timer(FILES_DELAY_MS, self._ask_files, single=True)
+        self._files_timer = pane._timer(FILES_DELAY_MS, self._ask_files, single=True)
         self._draft = ""
         self._suggested: list[dict[str, Any]] = []
         self._waved: set[str] = set()  # projects the user did not want suggested in this chat
-        app.currentChanged.connect(self._new_chat)
-        app.chatProjectsChanged.connect(lambda: self._suggest(self._draft))
+        pane.currentChanged.connect(self._new_chat)
+        pane.chatProjectsChanged.connect(lambda: self._suggest(self._draft))
 
     # ================= properties for QML =================
 
@@ -103,7 +105,7 @@ class Mentions(QObject):
 
     def _suggest(self, text: str) -> None:
         self._draft = text
-        attached = set(self.app._chat_projects)
+        attached = set(self.pane._chat_projects)
         explicit, _files = mentions.mentioned(text, self.app.projects.items)
         found = mentions.named(text, self.app.projects.items, attached | self._waved | set(explicit))
         if found != self._suggested:
@@ -112,8 +114,8 @@ class Mentions(QObject):
 
     @Slot()
     def attachSuggested(self) -> None:
-        ids = [*self.app._chat_projects, *(p["id"] for p in self._suggested)]
-        self.app._set_chat_projects(list(dict.fromkeys(ids)), push=self.app.current is not None)
+        ids = [*self.pane._chat_projects, *(p["id"] for p in self._suggested)]
+        self.pane._set_chat_projects(list(dict.fromkeys(ids)), push=self.pane.current is not None)
         names = ", ".join(p["name"] for p in self._suggested)
         self.app.flash(tr("Подключено к чату: {names}", names=names))
 

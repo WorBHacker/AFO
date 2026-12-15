@@ -256,7 +256,7 @@ Window {
                 onEffortMenuRequested: (anchor) => effortMenu.openAt(anchor)
                 onProjectMenuRequested: (anchor) => chatProjectMenu.openAt(anchor)
                 onContextRequested: contextSheet.open()
-                onFillRequested: modelsSheet.openAtContext(App.modelId)
+                onFillRequested: modelsSheet.openAtContext(Chat.modelId)
             }
             // What stands in the work area ends with the sheet's rounded corners (Д15.8): a view that paints a ground
             // of its own to its edges - a project's file, the terminal under it - stood with square corners over
@@ -310,23 +310,23 @@ Window {
         id: modelMenu
         objectName: "modelMenu"
         menuWidth: 430
-        // read once (0.1.16 step 10): `App.pickerItems.concat(…)` read the whole list again from Python for each of
+        // read once (0.1.16 step 10): `Chat.pickerItems.concat(…)` read the whole list again from Python for each of
         // its rows - 327 models, 330 lists built, 0,3 s of the window each time the models came
         items: {
-            const models = App.pickerItems
+            const models = Chat.pickerItems
             return models.concat([{ section: " ", id: "" },
                                   { id: "+settings", name: qsTr("Настроить модели…"), icon: "sliders" },
                                   { id: "+install", name: qsTr("Установить локальную модель…"), icon: "download" }])
         }
-        onChosen: (id) => id === "+settings" ? modelsSheet.openFor(App.modelId)
-                        : id === "+install" ? installSheet.open() : App.chooseModel(id)
+        onChosen: (id) => id === "+settings" ? modelsSheet.openFor(Chat.modelId)
+                        : id === "+install" ? installSheet.open() : Chat.chooseModel(id)
         function openAt(item) { anchor = item; open() }
     }
     MenuPopup {
         id: effortMenu
         menuWidth: 260
-        items: App.efforts.map(e => ({ id: e.value, name: e.label, icon: "sparkle", selected: e.value === App.effort }))
-        onChosen: (id) => App.chooseEffort(id)
+        items: Chat.efforts.map(e => ({ id: e.value, name: e.label, icon: "sparkle", selected: e.value === Chat.effort }))
+        onChosen: (id) => Chat.chooseEffort(id)
         function openAt(item) { anchor = item; open() }
     }
     MenuPopup {
@@ -353,8 +353,8 @@ Window {
     MenuPopup {
         id: chatProjectMenu
         menuWidth: 340
-        items: [{ section: qsTr("Проекты этого чата"), id: "" }].concat(App.chatProjectChoices)
-        onChosen: (id) => App.toggleChatProject(id)
+        items: [{ section: qsTr("Проекты этого чата"), id: "" }].concat(Chat.chatProjectChoices)
+        onChosen: (id) => Chat.toggleChatProject(id)
         function openAt(item) { anchor = item; open() }
     }
     MenuPopup {
@@ -464,7 +464,7 @@ Window {
             else if (what === "memory") memorySheet.open()
             else if (what === "agent-access") accessSheet.open()
             else if (what === "connections") connectionsSheet.open()
-            else if (what === "rename") renameDialog.openFor(App.currentId)
+            else if (what === "rename") renameDialog.openFor(Chat.currentId)
             else if (what === "models") modelMenu.openAt(composer.modelChip)
             else if (what === "add-project") folderDialog.open()
             else if (what === "search-project") Qt.callLater(sidebar.focusProjectSearch)
@@ -507,7 +507,7 @@ Window {
     Shortcut { sequence: "Ctrl+Shift+G"; onActivated: agentsSheet.open() }
     Shortcut { sequence: "Ctrl+Shift+K"; onActivated: connectionsSheet.open() }
     Shortcut { sequence: "Ctrl+,"; enabled: !root.mac; onActivated: settingsWindow.showSettings() }  // a Mac: the menu bar's ⌘,
-    Shortcut { sequence: "F2"; enabled: App.currentId !== ""; onActivated: renameDialog.openFor(App.currentId) }
+    Shortcut { sequence: "F2"; enabled: Chat.currentId !== ""; onActivated: renameDialog.openFor(Chat.currentId) }
     Shortcut { sequence: "Ctrl+Shift+U"; onActivated: App.unloadLocal() }
 
     // ---------- resizing a frameless window from its edges ----------

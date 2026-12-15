@@ -18,7 +18,7 @@ Item {
     property alias modelChip: modelChip
     property int mentionIndex: 0
     // how many of «Параметры» are not as a new chat has them: projects attached, a goal at work
-    readonly property int paramsSet: (App.chatProjects.length > 0 ? 1 : 0) + (Goal.shown ? 1 : 0)
+    readonly property int paramsSet: (Chat.chatProjects.length > 0 ? 1 : 0) + (Goal.shown ? 1 : 0)
     // under the card - its room to the work area's own bottom edge, which stands a margin in from the window's (Д15.8:
     // the card kept its place in the window)
     implicitHeight: card.y + card.height + Theme.gap.xl
@@ -46,32 +46,32 @@ Item {
     function submit() {
         area.forceActiveFocus()  // whatever was pressed for it, the next words are typed here (Ч29)
         const message = area.text
-        if (App.chatQuestion.id && message.trim() !== "") {  // the model asked: the input answers it -
+        if (Chat.chatQuestion.id && message.trim() !== "") {  // the model asked: the input answers it -
             area.text = ""                                   // its words come back if the hub does not take them
-            App.send(message)
+            Chat.send(message)
             return
         }
         if (Goal.steering && message.trim() !== "") {  // the goal works: a word to it, read at its next turn
             area.text = ""
-            App.send(message)
+            Chat.send(message)
             return
         }
-        if (!App.busyNow) {
-            if (message.trim() === "" && App.attachments.length === 0) return
-            if (App.sendingNow) return  // the message before this one is still on its way: these words wait here
+        if (!Chat.busyNow) {
+            if (message.trim() === "" && Chat.attachments.length === 0) return
+            if (Chat.sendingNow) return  // the message before this one is still on its way: these words wait here
             area.text = ""
         }
-        App.send(message)
+        Chat.send(message)
     }
 
     Connections {
-        target: App
+        target: Chat
         // a message that did not go out: its words, and after them what was typed here since - the window joined them
         function onDraftRestored(text) { composer.put(text) }
         // each chat has its own draft: another chat opened, its text in the input
-        function onCurrentChanged() { composer.put(App.draftFor(App.currentId)) }
+        function onCurrentChanged() { composer.put(Chat.draftFor(Chat.currentId)) }
     }
-    Component.onCompleted: put(App.draftFor(App.currentId))  // typed before the window closed or crashed
+    Component.onCompleted: put(Chat.draftFor(Chat.currentId))  // typed before the window closed or crashed
     // a text that is not typed here: the cursor after it, where it goes on (it stood at the text's start: Ч46)
     function put(text) {
         if (area.text === text) return
@@ -83,7 +83,7 @@ Item {
     Rectangle {
         id: asked
         objectName: "chatQuestion"
-        visible: !!App.chatQuestion.id
+        visible: !!Chat.chatQuestion.id
         x: (parent.width - composer.column) / 2
         y: 4
         width: composer.column
@@ -112,7 +112,7 @@ Item {
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: App.chatQuestion.question || ""
+                text: Chat.chatQuestion.question || ""
                 textFormat: Text.PlainText
                 color: Theme.p.text
                 font.family: Theme.uiFont
@@ -121,16 +121,16 @@ Item {
             Flow {
                 width: parent.width
                 spacing: Theme.gap.sm
-                visible: (App.chatQuestion.options || []).length > 0
+                visible: (Chat.chatQuestion.options || []).length > 0
                 Repeater {
-                    model: App.chatQuestion.options || []
+                    model: Chat.chatQuestion.options || []
                     delegate: PlainButton {
                         focusPolicy: composer.keys
                         required property var modelData
                         required property int index
                         objectName: "chatAnswer_" + index
                         text: modelData.label
-                        onClicked: App.answerChat(modelData.label)
+                        onClicked: Chat.answerChat(modelData.label)
                         ToolTip.visible: hovered && !!modelData.description
                         ToolTip.delay: 400
                         ToolTip.text: modelData.description || ""
@@ -140,7 +140,7 @@ Item {
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: (App.chatQuestion.options || []).length ? qsTr("Или напишите свой ответ в поле ниже — Enter отправит его")
+                text: (Chat.chatQuestion.options || []).length ? qsTr("Или напишите свой ответ в поле ниже — Enter отправит его")
                                                               : qsTr("Ответьте в поле ниже — Enter отправит ответ")
                 textFormat: Text.PlainText
                 color: Theme.p.faint
@@ -294,57 +294,57 @@ Item {
     Text {
         id: fillLine
         objectName: "contextFill"
-        visible: !!App.contextFill.text
+        visible: !!Chat.contextFill.text
         anchors.top: card.bottom
         anchors.topMargin: 3
         anchors.right: card.right
         anchors.rightMargin: 10
-        text: App.contextFill.text || ""
+        text: Chat.contextFill.text || ""
         textFormat: Text.PlainText
-        color: App.contextFill.tone === "error" ? Theme.p.error
-               : App.contextFill.tone === "warn" ? Theme.p.warn : (fillMouse.hovered ? Theme.p.muted : Theme.p.faint)
+        color: Chat.contextFill.tone === "error" ? Theme.p.error
+               : Chat.contextFill.tone === "warn" ? Theme.p.warn : (fillMouse.hovered ? Theme.p.muted : Theme.p.faint)
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.xs
         HoverHandler { id: fillMouse; cursorShape: Qt.PointingHandCursor }
         TapHandler { onTapped: composer.fillRequested() }
         ToolTip.visible: fillMouse.hovered
         ToolTip.delay: 400
-        ToolTip.text: App.contextFill.tip || ""
+        ToolTip.text: Chat.contextFill.tip || ""
     }
 
     FileDialog {
         id: fileDialog
         title: qsTr("Файлы и картинки для модели")
         fileMode: FileDialog.OpenFiles
-        onAccepted: App.attachFiles(selectedFiles)
+        onAccepted: Chat.attachFiles(selectedFiles)
     }
     MenuPopup {
         id: modeMenu
         objectName: "chatModeMenu"
         menuWidth: 440
         wrapNotes: true
-        items: App.chatModeItems
-        onChosen: (id) => App.setChatMode(id)
+        items: Chat.chatModeItems
+        onChosen: (id) => Chat.setChatMode(id)
     }
     MenuPopup {
         id: refusalMenu
         objectName: "chatRefusalMenu"
         menuWidth: 420
         wrapNotes: true
-        items: App.chatRefusalItems
-        onChosen: (id) => App.setChatRefusal(id)
+        items: Chat.chatRefusalItems
+        onChosen: (id) => Chat.setChatRefusal(id)
     }
 
     // («Стабилизация», portion 6) a chat with a project: its local model takes no tools, or has too little context
     Text {
         id: projectNote
         objectName: "projectWarning"
-        visible: App.projectWarning !== ""
+        visible: Chat.projectWarning !== ""
         x: card.x + 10
         y: suggestion.visible ? suggestion.y + suggestion.height + 6 : (asked.visible ? asked.height + 10 : 4)
         width: composer.column - 20
         wrapMode: Text.Wrap
-        text: App.projectWarning
+        text: Chat.projectWarning
         textFormat: Text.PlainText
         color: Theme.p.warn
         font.family: Theme.uiFont
@@ -361,7 +361,7 @@ Item {
                 focusPolicy: composer.keys
                 id: effortChip
                 iconName: "sparkle"
-                text: qsTr("Глубина: %1").arg(App.effortLabel)
+                text: qsTr("Глубина: %1").arg(Chat.effortLabel)
                 onClicked: composer.effortMenuRequested(effortChip)
             }
         }
@@ -372,7 +372,7 @@ Item {
                 id: modeChip
                 objectName: "chatModeChip"
                 iconName: "shield"
-                text: App.chatModeName
+                text: Chat.chatModeName
                 onClicked: { modeMenu.anchor = modeChip; modeMenu.open() }
                 ToolTip.visible: hovered && !modeMenu.visible
                 ToolTip.delay: 600
@@ -407,21 +407,21 @@ Item {
         }
         PanelRow {
             label: qsTr("Проект")
-            visible: App.chatProjectChoices.length > 0
+            visible: Chat.chatProjectChoices.length > 0
             Chip {
                 focusPolicy: composer.keys
                 id: projectChip
                 objectName: "chatProjects"
-                readonly property var hidden: App.chatProjects.filter(p => p.hidden).map(p => p.name)
-                iconName: App.chatProjects.length ? "folder" : "folder-plus"
-                active: App.chatProjects.length > 0
-                text: App.chatProjects.length ? App.chatProjects.map(p => p.name).join(", ") : qsTr("Проект")
+                readonly property var hidden: Chat.chatProjects.filter(p => p.hidden).map(p => p.name)
+                iconName: Chat.chatProjects.length ? "folder" : "folder-plus"
+                active: Chat.chatProjects.length > 0
+                text: Chat.chatProjects.length ? Chat.chatProjects.map(p => p.name).join(", ") : qsTr("Проект")
                 onClicked: composer.projectMenuRequested(projectChip)
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
                 ToolTip.text: hidden.length
                               ? qsTr("Облачная модель увидит только название: %1 (в настройках проекта облако не разрешено)").arg(hidden.join(", "))
-                              : App.chatProjects.length ? qsTr("Модель читает эти проекты инструментами хаба")
+                              : Chat.chatProjects.length ? qsTr("Модель читает эти проекты инструментами хаба")
                                                         : qsTr("Прикрепить проект: модель сможет читать его файлы, git, терминалы")
             }
         }
@@ -429,16 +429,16 @@ Item {
             // (Ч42 of the «Чаты» audit, 2026-12-14) the chat's own instructions and the way it answers are in the same
             // sheet, and the button to it stood only in a chat with a project: in any chat now, a new one too
             id: contextRow
-            readonly property bool projects: App.chatProjects.length > 0
+            readonly property bool projects: Chat.chatProjects.length > 0
             label: projects ? qsTr("О проектах") : qsTr("Указания")
             Chip {
                 focusPolicy: composer.keys
                 objectName: "contextChip"
                 iconName: contextRow.projects ? "layers" : "edit"
                 menu: false
-                active: !!App.contextSettings.instructions || !!App.contextSettings.preset
+                active: !!Chat.contextSettings.instructions || !!Chat.contextSettings.preset
                 text: !contextRow.projects ? (active ? qsTr("Свои указания") : qsTr("Указания чата"))
-                      : App.contextTokens > 0 ? qsTr("О проектах ≈ %1").arg(App.contextTokensText) : qsTr("О проектах")
+                      : Chat.contextTokens > 0 ? qsTr("О проектах ≈ %1").arg(Chat.contextTokensText) : qsTr("О проектах")
                 onClicked: { params.close(); composer.contextRequested() }
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
@@ -448,13 +448,13 @@ Item {
         }
         PanelRow {
             label: qsTr("Снятие отказов")
-            visible: App.chatRefusalShown
+            visible: Chat.chatRefusalShown
             Chip {
                 focusPolicy: composer.keys
                 id: refusalChip
                 objectName: "chatRefusal"
                 iconName: "key"
-                text: App.chatRefusalName
+                text: Chat.chatRefusalName
                 onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
                 ToolTip.visible: hovered && !refusalMenu.visible
                 ToolTip.delay: 600
@@ -520,7 +520,7 @@ Item {
                 dropHere.coming = urls.length
                 dropHere.kinds = urls.slice(0, 2).map(u => String(u))
             }
-            onDropped: (drop) => { if (drop.hasUrls) App.attachFiles(drop.urls) }
+            onDropped: (drop) => { if (drop.hasUrls) Chat.attachFiles(drop.urls) }
         }
 
         // the files and pictures going with the next message: a row each, as in the user's example (Design.md, Д10.7) -
@@ -530,7 +530,7 @@ Item {
         Column {
             id: attached
             objectName: "attachments"
-            visible: App.attachments.length > 0
+            visible: Chat.attachments.length > 0
             x: 10
             y: 8
             width: parent.width - 20
@@ -542,7 +542,7 @@ Item {
                 interactive: contentHeight > height
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: App.attachedModel
+                model: Chat.attachedModel
                 add: Transition {  // rows come in one after another
                     id: coming
                     SequentialAnimation {
@@ -662,7 +662,7 @@ Item {
                             implicitHeight: 24
                             iconName: "refresh"
                             tip: qsTr("Прочитать снова")
-                            onClicked: App.retryAttachment(row.index)
+                            onClicked: Chat.retryAttachment(row.index)
                         }
                         IconButton {
                             focusPolicy: composer.keys
@@ -671,7 +671,7 @@ Item {
                             implicitHeight: 24
                             iconName: "close"
                             tip: qsTr("Не отправлять этот файл")
-                            onClicked: App.removeAttachment(row.index)
+                            onClicked: Chat.removeAttachment(row.index)
                         }
                     }
                     Rectangle {  // between two rows
@@ -685,7 +685,7 @@ Item {
             }
             // how many are still read and how much of them; then how many are ready, «Очистить» the others
             Item {
-                visible: App.attachSummary !== ""
+                visible: Chat.attachSummary !== ""
                 width: parent.width
                 height: 30
                 Rectangle {  // the line above it
@@ -701,12 +701,12 @@ Item {
                         name: "alert"
                         size: 14
                         tint: Theme.p.warn
-                        visible: !App.attachments.some(a => a.phase === "reading")
+                        visible: !Chat.attachments.some(a => a.phase === "reading")
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         objectName: "attachSummary"
-                        text: App.attachSummary
+                        text: Chat.attachSummary
                         textFormat: Text.PlainText
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
@@ -719,20 +719,20 @@ Item {
                     objectName: "clearUnsent"
                     kind: "quiet"
                     text: qsTr("Очистить")
-                    visible: App.attachments.some(a => a.phase === "failed" || a.phase === "big")
+                    visible: Chat.attachments.some(a => a.phase === "failed" || a.phase === "big")
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    onClicked: App.clearUnsent()
+                    onClicked: Chat.clearUnsent()
                     ToolTip.visible: hovered
                     ToolTip.delay: 600
                     ToolTip.text: qsTr("Убрать файлы, которые не отправятся")
                 }
             }
             Text {
-                visible: App.attachWarning !== ""
+                visible: Chat.attachWarning !== ""
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: App.attachWarning
+                text: Chat.attachWarning
                 textFormat: Text.PlainText
                 color: Theme.p.warn
                 font.family: Theme.uiFont
@@ -814,7 +814,7 @@ Item {
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: qsTr("Картинки, текст и код, Word, PDF · до %1 МБ каждый").arg(App.attachLimitMb)
+                    text: qsTr("Картинки, текст и код, Word, PDF · до %1 МБ каждый").arg(Chat.attachLimitMb)
                     textFormat: Text.PlainText
                     color: Theme.p.faint
                     font.family: Theme.uiFont
@@ -835,8 +835,8 @@ Item {
                 objectName: "composerInput"
                 wrapMode: TextArea.Wrap
                 placeholderText: Goal.steering ? qsTr("Цель в работе: напишите уточнение — модель прочтёт его в начале следующего хода, не прерывая этот")
-                                 : App.busyNow ? qsTr("Пока модель отвечает, можно набирать следующий вопрос…")
-                                 : App.sendingNow ? qsTr("Сообщение отправляется…")
+                                 : Chat.busyNow ? qsTr("Пока модель отвечает, можно набирать следующий вопрос…")
+                                 : Chat.sendingNow ? qsTr("Сообщение отправляется…")
                                  : qsTr("Спросите что-нибудь…  @ — проект или файл, /цель — работать до результата, Enter — отправить, Shift+Enter — новая строка")
                 placeholderTextColor: Theme.p.faint
                 color: Theme.p.text
@@ -852,13 +852,13 @@ Item {
                 // a keystroke changes the text and the cursor: one look at the draft after both, not one per change
                 onTextChanged: {
                     mentionsLook.restart()
-                    App.keepDraft(area.text)
+                    Chat.keepDraft(area.text)
                 }
                 onCursorPositionChanged: mentionsLook.restart()
                 Timer { id: mentionsLook; interval: 0; onTriggered: Mentions.typed(area.text, area.cursorPosition) }
                 onActiveFocusChanged: if (!activeFocus) Mentions.close()
                 Keys.onPressed: (event) => {
-                    if (event.matches(StandardKey.Paste) && App.pasteImage()) {  // a picture or files: attached
+                    if (event.matches(StandardKey.Paste) && Chat.pasteImage()) {  // a picture or files: attached
                         event.accepted = true
                         return
                     }
@@ -885,7 +885,7 @@ Item {
                         event.accepted = true
                         // while the model answers Enter takes only words - an answer to its question, a word to
                         // the goal: with nothing typed it would be a press of the button, which is «Стоп» then (Ч28)
-                        if (!App.busyNow || (area.text.trim() !== "" && (App.chatQuestion.id || Goal.steering)))
+                        if (!Chat.busyNow || (area.text.trim() !== "" && (Chat.chatQuestion.id || Goal.steering)))
                             composer.submit()
                     }
                 }
@@ -906,8 +906,8 @@ Item {
                 Chip {
                     focusPolicy: composer.keys
                     id: modelChip
-                    iconName: App.modelCloud ? "cloud" : "cpu"
-                    text: App.modelName
+                    iconName: Chat.modelCloud ? "cloud" : "cpu"
+                    text: Chat.modelName
                     onClicked: composer.modelMenuRequested(modelChip)
                 }
                 Chip {  // the rest of the chat's choices, on glass over the input
@@ -947,7 +947,7 @@ Item {
                     iconName: "link"
                     tip: qsTr("Приложить файл по ссылке — из облака или с сайта")
                     onClicked: attachLink.openUp()
-                    LinkDialog { id: attachLink; objectName: "attachLink"; onTaken: (link) => App.attachLink(link) }
+                    LinkDialog { id: attachLink; objectName: "attachLink"; onTaken: (link) => Chat.attachLink(link) }
                 }
                 PlainButton {
                     focusPolicy: composer.keys
@@ -955,14 +955,14 @@ Item {
                     objectName: "sendButton"
                     // stops the answer - unless the model asked and the input holds the user's answer to it, or the
                     // goal works and the input holds a word for it
-                    readonly property bool stops: App.busyNow && area.text.trim() === "" || App.busyNow
-                                                  && !App.chatQuestion.id && !Goal.steering
+                    readonly property bool stops: Chat.busyNow && area.text.trim() === "" || Chat.busyNow
+                                                  && !Chat.chatQuestion.id && !Goal.steering
                     width: 32
                     height: 32
                     kind: send.stops ? "danger" : "primary"
                     iconName: send.stops ? "stop" : "send"
                     // not while the message before is on its way to the hub: the next one waits in the input
-                    enabled: send.stops || !App.sendingNow && (area.text.trim() !== "" || App.attachments.length > 0)
+                    enabled: send.stops || !Chat.sendingNow && (area.text.trim() !== "" || Chat.attachments.length > 0)
                     onClicked: composer.submit()
                     ToolTip.visible: hovered
                     ToolTip.delay: 600

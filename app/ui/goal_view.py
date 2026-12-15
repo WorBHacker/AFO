@@ -23,6 +23,7 @@ from common.i18n import N_, decimal, plural, tr
 from hub import shellwords
 
 if TYPE_CHECKING:
+    from .chat_pane import ChatPane
     from .controller import Controller
 
 STATUS = {"active": N_("идёт"), "paused": N_("на паузе"), "blocked": N_("ждёт вас"), "budget": N_("у предела"),
@@ -224,9 +225,10 @@ class GoalView(QObject):
     started = Signal()  # the goal is set: the card closes
     noticed = Signal(str, str)  # a goal met / waiting / at its limit: for the notifier
 
-    def __init__(self, app: Controller):
-        super().__init__(app)
+    def __init__(self, app: Controller, pane: ChatPane):
+        super().__init__(pane)
         self.app = app
+        self.pane = pane  # the place whose chat it is (66.1)
         self._conversation = ""
         self._goal: dict[str, Any] | None = None
         self._checks: list[dict[str, Any]] = []
@@ -348,7 +350,7 @@ class GoalView(QObject):
     @Property(bool, notify=changed)
     def steering(self) -> bool:
         """The goal works: the composer's words go to it, not as a message of their own."""
-        return self.status == "active" and self._conversation == (self.app.current or "")
+        return self.status == "active" and self._conversation == (self.pane.current or "")
 
     @Slot()
     def toggle(self) -> None:
@@ -362,7 +364,7 @@ class GoalView(QObject):
             self.changed.emit()
 
     def load(self) -> None:
-        cid = self.app.current or ""
+        cid = self.pane.current or ""
         self._asked += 1
         asked = self._asked
         if self.app.client is None or not cid:
@@ -371,7 +373,7 @@ class GoalView(QObject):
         self.app._call(lambda: self.app.client.goal(cid), lambda data: self._show(cid, data, asked), lambda _e: None)
 
     def _show(self, cid: str, data: dict[str, Any], asked: int) -> None:
-        if cid != (self.app.current or "") or asked != self._asked:  # another chat, or a newer answer is coming
+        if cid != (self.pane.current or "") or asked != self._asked:  # another chat, or a newer answer is coming
             return
         if cid != self._conversation:
             self._expanded = False
@@ -437,9 +439,9 @@ class GoalView(QObject):
             goal = payload.get("goal") or {}
             notice = tr(LIMIT_NOTICE) if waits else tr(NOTICES[payload["status"]])
             self.noticed.emit(notice, f"{goal.get('objective', '')}\n{payload.get('detail', '')}")
-            if cid != (self.app.current or ""):
+            if cid != (self.pane.current or ""):
                 self.app.flash(tr("{notice}: «{objective}»", notice=notice, objective=goal.get("objective", "")[:60]))
-        if cid != (self.app.current or ""):
+        if cid != (self.pane.current or ""):
             return
         if kind == "goal.turn":  # a turn began: no check now, nothing waited for
             self._checking, self._waiting, self._running = "", "", int(payload.get("turn") or 0)
@@ -483,16 +485,16 @@ class GoalView(QObject):
     @Property(list, notify=editorChanged)
     def projectNames(self) -> list:
         names = {p["id"]: p["name"] for p in self.app.projects.items}
-        return [names[pid] for pid in self.app._chat_projects if pid in names]
+        return [names[pid] for pid in self.pane._chat_projects if pid in names]
 
     @Property(str, notify=editorChanged)
     def cost(self) -> str:
-        return cost_text(self.app.models.get(self.app._model_id), self._editor.get("tokens", ""))
+        return cost_text(self.app.models.get(self.pane._model_id), self._editor.get("tokens", ""))
 
     @Property(str, notify=editorChanged)
     def workerName(self) -> str:
-        model = self.app.models.get(self.app._model_id) or {}
-        return model.get("name") or self.app._model_id or tr("модель не выбрана")
+        model = self.app.models.get(self.pane._model_id) or {}
+        return model.get("name") or self.pane._model_id or tr("модель не выбрана")
 
     @Property(list, notify=editorChanged)
     def judgeItems(self) -> list:
@@ -512,16 +514,16 @@ class GoalView(QObject):
 
     @Property(list, notify=editorChanged)
     def strongItems(self) -> list:
-        return strong_items(self.app.models, self.app._model_id, self._editor.get("strong", ""))
+        return strong_items(self.app.models, self.pane._model_id, self._editor.get("strong", ""))
 
     @Property(str, notify=editorChanged)
     def strongName(self) -> str:
-        return strong_name(self.app.models, self.app._model_id, self._editor.get("strong", ""))
+        return strong_name(self.app.models, self.pane._model_id, self._editor.get("strong", ""))
 
     @Property(bool, notify=editorChanged)
     def strongShown(self) -> bool:
         """Claude Code works on a goal alone (11.7): no strong model with it."""
-        return (self.app.models.get(self.app._model_id) or {}).get("provider") != "claude-code"
+        return (self.app.models.get(self.pane._model_id) or {}).get("provider") != "claude-code"
 
     @Property(str, notify=editorChanged)
     def judgeName(self) -> str:
@@ -585,7 +587,7 @@ class GoalView(QObject):
             self._error = tr("Напишите, чего хотите добиться")
             self.editorChanged.emit()
             return
-        model_id = self.app._model_id
+        model_id = self.pane._model_id
         self._drafting = True
         self._error = ""
         self.editorChanged.emit()
@@ -600,13 +602,13 @@ class GoalView(QObject):
             self._editor = editor_of_draft(self._editor, found)
             self.editorChanged.emit()
 
-        self.app.ensure_chat(lambda cid: self.app.call_or_fail(
+        self.pane.ensure_chat(lambda cid: self.app.call_or_fail(
             lambda: self.app.client.draft_goal(cid, wish, model_id), drafted, failed), failed)  # fmt: skip
 
     @Slot()
     def start(self) -> None:
         """«Подтвердить и запустить»: the goal is set (its commands approved), its first turn starts."""
-        contract, wrong = contract_of(self._editor, self.app._model_id, self.app._depth())
+        contract, wrong = contract_of(self._editor, self.pane._model_id, self.pane._depth())
         if contract is None:
             self._error = wrong
             self.editorChanged.emit()
@@ -635,5 +637,5 @@ class GoalView(QObject):
                 self.app.flash(tr("Цель поставлена, но {status}", status=tr(STATUS.get(status, status))))
             self.load()
 
-        self.app.ensure_chat(lambda cid: self.app.call_or_fail(
+        self.pane.ensure_chat(lambda cid: self.app.call_or_fail(
             lambda: self.app.client.set_goal(cid, contract), started, failed), failed)  # fmt: skip

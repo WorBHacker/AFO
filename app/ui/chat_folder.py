@@ -16,6 +16,7 @@ from PySide6.QtGui import QDesktopServices
 from common.i18n import plural, tr
 
 if TYPE_CHECKING:
+    from .chat_pane import ChatPane
     from .controller import Controller
 
 NAMED = 3  # the newest files named in the bar
@@ -33,15 +34,16 @@ def summary(listing: dict[str, Any]) -> str:
 class ChatFolder(QObject):
     changed = Signal()
 
-    def __init__(self, app: Controller):
-        super().__init__(app)
+    def __init__(self, app: Controller, pane: ChatPane):
+        super().__init__(pane)
         self.app = app
+        self.pane = pane  # the place whose chat it is (66.1)
         self._conversation = ""
         self._listing: dict[str, Any] = {}
 
     @Property(bool, notify=changed)
     def shown(self) -> bool:
-        return self._conversation == (self.app.current or "") and bool(self._listing.get("count"))
+        return self._conversation == (self.pane.current or "") and bool(self._listing.get("count"))
 
     @Property(str, notify=changed)
     def summary(self) -> str:
@@ -53,7 +55,7 @@ class ChatFolder(QObject):
 
     @Slot()
     def load(self) -> None:
-        cid = self.app.current or ""
+        cid = self.pane.current or ""
         if cid != self._conversation:
             self._conversation, self._listing = cid, {}
             self.changed.emit()
@@ -61,7 +63,7 @@ class ChatFolder(QObject):
             return
 
         def show(listing: dict[str, Any]) -> None:
-            if cid == (self.app.current or ""):
+            if cid == (self.pane.current or ""):
                 self._listing = listing
                 self.changed.emit()
 
@@ -69,7 +71,7 @@ class ChatFolder(QObject):
 
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
         """An answer of the open chat ended: Claude Code may have made files."""
-        if kind in ("chat.done", "chat.error") and payload.get("conversation_id") == (self.app.current or ""):
+        if kind in ("chat.done", "chat.error") and payload.get("conversation_id") == (self.pane.current or ""):
             self.load()
 
     @Slot()

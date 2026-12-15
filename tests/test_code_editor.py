@@ -1167,18 +1167,18 @@ def test_the_model_edits_the_selection_and_explains_it(app):  # noqa: F811
     assert said.startswith("Объясни этот код из `src/total.py`, строки 2–4:\n```python\n    total = 0")
     assert ("create", "p1") in client.log
     rewriter.askInChat(key, 0, 0)  # the input holds it, for the person's question
-    assert app.draftFor("").startswith("Про код из `src/total.py`, строка 1:\n```python\n#def total")
+    assert app.pane.draftFor("").startswith("Про код из `src/total.py`, строка 1:\n```python\n#def total")
 
     # (Ч46) what is typed in a new chat and not sent yet stays: the ordinary new chat's, the project's next session's
     app.newChat()
-    assert app.draftFor("") == ""  # not the session's: the old code gave every new chat the one text
-    app.keepDraft("недописанный вопрос о погоде")
+    assert app.pane.draftFor("") == ""  # not the session's: the old code gave every new chat the one text
+    app.pane.keepDraft("недописанный вопрос о погоде")
     app.newProjectChat()
-    app.keepDraft("мысль о сеансе")
+    app.pane.keepDraft("мысль о сеансе")
     rewriter.askInChat(key, 0, 0)
-    assert app.draftFor("").startswith("мысль о сеансе\n\nПро код из `src/total.py`, строка 1:")
+    assert app.pane.draftFor("").startswith("мысль о сеансе\n\nПро код из `src/total.py`, строка 1:")
     app.newChat()
-    assert app.draftFor("") == "недописанный вопрос о погоде"  # the old code: the quoted code in its place
+    assert app.pane.draftFor("") == "недописанный вопрос о погоде"  # the old code: the quoted code in its place
 
 
 # --- a character Qt counts twice (the audit of internal errors, ВО49) ---

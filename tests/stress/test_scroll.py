@@ -69,7 +69,7 @@ def test_scrolling_the_chat_and_the_settings(qapp):
         app.attach(fake, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.openChat("c1")
-        wait_until(lambda: len(app.messages.rows) >= PAIRS, timeout=60)
+        wait_until(lambda: len(app.pane.messages.rows) >= PAIRS, timeout=60)
         chat = next(i for i in walk(window.contentItem()) if i.metaObject().className().startswith("ChatView"))
         first = frames(qapp, window, chat)
         again = frames(qapp, window, chat)

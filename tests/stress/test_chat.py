@@ -98,9 +98,9 @@ def test_a_long_answer_without_code_streams(qapp):
         step = 60  # ~80 ms of a model that writes ~50 tokens a second
         for end in range(step, len(text) + step, step):
             app.on_event(event("chat.delta", kind="content", text=text[end - step : end]))
-            app._render_timer.stop()
+            app.pane._render_timer.stop()
             began = time.perf_counter()
-            app._render_live()
+            app.pane._render_live()
             updates.append(time.perf_counter() - began)
             swapped.clear()
             began = time.perf_counter()
@@ -112,7 +112,7 @@ def test_a_long_answer_without_code_streams(qapp):
             laid.append(len(again))
             chars.append(sum(len(h) for h in again))
             before = after
-        pieces_streamed = len(app.messages.rows[-1]["segments"])
+        pieces_streamed = len(app.pane.messages.rows[-1]["segments"])
         with Clock() as parsed:
             for _ in range(10):
                 rows.live_segments(text)
@@ -120,7 +120,7 @@ def test_a_long_answer_without_code_streams(qapp):
                  "content": [{"type": "text", "text": text}]}  # fmt: skip
         with Clock() as ended:
             app.on_event(event("chat.message", message=final))
-        assert len(app.messages.rows[-1]["segments"]) == 1
+        assert len(app.pane.messages.rows[-1]["segments"]) == 1
         last = len(updates) // 10  # the answer at its longest
         note("окно: ответ в 40 абзацев без кода пишется — обновление, в среднем", 1000 * sum(updates) / len(updates),
              "мс", 30)  # fmt: skip
@@ -157,13 +157,13 @@ def test_long_reasoning_opened_as_one_text(qapp):
         app.attach(fake, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.openChat("c1")
-        wait_until(lambda: len(app.messages.rows) == 2)
+        wait_until(lambda: len(app.pane.messages.rows) == 2)
         for _ in range(10):
             QApplication.processEvents()
         swapped = []
         quick.window.frameSwapped.connect(lambda: swapped.append(time.perf_counter()))
         began = time.perf_counter()
-        app.toggleThinking(1)
+        app.pane.toggleThinking(1)
         wait_until(lambda: swapped, timeout=10)
 
         def one() -> bool:
@@ -208,7 +208,7 @@ def test_the_window_rests_while_an_answer_waits(qapp):
         app.attach(fake, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.openChat("c1")
-        wait_until(lambda: len(app.messages.rows) >= PAIRS, timeout=60)
+        wait_until(lambda: len(app.pane.messages.rows) >= PAIRS, timeout=60)
         swapped = []
         quick.window.frameSwapped.connect(lambda: swapped.append(1))
 
@@ -226,10 +226,10 @@ def test_the_window_rests_while_an_answer_waits(qapp):
 
         app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
         app.on_event(event("chat.delta", kind="content", text="Ответ идёт"))
-        app._render_live()
+        app.pane._render_live()
         waiting, waiting_cpu = quiet()
         app.on_event(event("chat.done", message_id=PAIRS * 2 + 1))
-        app._render_live()
+        app.pane._render_live()
         after, after_cpu = quiet()
         note("окно: ответ ждёт, нового нет — кадров в секунду", waiting, "шт", 5)
         note("  CPU окна, % ядра", waiting_cpu, "%", 25)
@@ -270,16 +270,16 @@ def test_a_long_chat_from_the_hub_and_in_the_window(qapp):
         render._highlighted.cache_clear()  # another chat's code: nothing of it coloured yet
 
         shown = Clock()
-        real = app._show_conversation
+        real = app.pane._show_conversation
 
         def timed(*args):
             with shown:
                 real(*args)
 
-        app._show_conversation = timed
+        app.pane._show_conversation = timed
         with Clock() as opened:
             app.openChat("c1")
-            wait_until(lambda: len(app.messages.rows) >= PAIRS, timeout=60)
+            wait_until(lambda: len(app.pane.messages.rows) >= PAIRS, timeout=60)
         note("окно: открыть чат, всего", opened.s * 1000, "мс", 4000)
         note("окно: из них поток окна занят", shown.s * 1000, "мс", 300)
 
