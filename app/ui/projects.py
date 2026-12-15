@@ -513,8 +513,9 @@ class Projects(QObject):
         project = self.list.find(project_id)
         if project is None:
             return
-        if project_id != self.currentId and not self.app.editor.leave(lambda: self.openProject(project_id)):
-            return  # the tabs of the project shown before: unsaved edits asked about first (D47)
+        if project_id != self.currentId and not self.app.editor.leave(self, lambda: self.openProject(project_id)):
+            return  # the tabs of the project shown before: unsaved edits asked about first (D47) - (66.7) unless
+            # another place shows it still
         self.current = project
         self.app.settings.setValue("projects/current", project_id)
         self._reset_view()
@@ -652,9 +653,13 @@ class Projects(QObject):
 
     @Slot(str, bool)
     def openFile(self, path: str, diff: bool = False) -> None:
+        # its tab, when it has one (14.4): the others keep their edits - (66.7) its tab shown in another place: that
+        # place is the active one, this one keeps what it showed
+        if (there := self.app.editor.show(self, path)) is not None:
+            self.app.show_place(there.pane)
+            return
         self._rail = path  # the person went to this file: the rail's dot goes to its row at once
         self.railChanged.emit()
-        self.app.editor.show(self.currentId, path)  # its tab, when it has one (14.4): the others keep their edits
         self.app.show_project_view()  # over a session of the project, the file shows (2026-10-29)
         if self._goto is not None and self._goto[0] != path:
             self._goto = None  # a file opened from the tree starts at its top
@@ -757,7 +762,12 @@ class Projects(QObject):
 
     @Slot()
     def closeView(self) -> None:
-        """Back to the project's overview; the tabs stay."""
+        """Back to the project's overview; the tabs stay - (66.7) shown in no place, till one goes to its file."""
+        editor = getattr(self.app, "editor", None)
+        if editor is not None:
+            editor.release(self)
+            if self is self.app.projects:
+                editor.follow(self)
         self._file_gen += 1
         self._file, self._file_data, self._diff_text, self._shown = {}, None, "", {}
         self.fileChanged.emit()
@@ -878,9 +888,12 @@ class Projects(QObject):
     @Slot(str, int)
     def openFileAt(self, path: str, line: int) -> None:
         """Opens the file (or keeps it open) and shows the line - in its editor's tab too, when it has one."""
+        if (there := self.app.editor.show(self, path)) is not None:  # (66.7) its tab is another place's
+            self.app.show_place(there.pane)
+            self.app.editor.goto(self.currentId, path, line)
+            return
         self._rail = path  # gone to from a search or a list: the rail's dot goes to its row as from the tree
         self.railChanged.emit()
-        self.app.editor.show(self.currentId, path)
         self.app.editor.goto(self.currentId, path, line)
         self.app.show_project_view()
         self._goto_seq += 1

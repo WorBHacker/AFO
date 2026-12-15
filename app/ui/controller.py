@@ -410,6 +410,8 @@ class Controller(QObject):
             self._front = (front, pid)
             self.terminals.set_project(pid)
             self.feed.set_project(pid)
+        if hasattr(self, "editor"):  # the tab shown is the active area's
+            self.editor.follow(front)
 
     def show_project(self, project_id: str) -> None:
         """(66.7) The project in «Проекты»: the area that shows it (the active one first), else the window's area of
@@ -481,6 +483,7 @@ class Controller(QObject):
             return
         at = group.places.index(pane)
         pane.close()
+        self.editor.release(pane.project)  # (66.7) the tab it showed waits for a place that goes to its file
         group.places.remove(pane)
         self.panes.remove(pane)
         if group.active is pane:

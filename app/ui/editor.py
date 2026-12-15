@@ -12,6 +12,11 @@ A tab with unsaved edits is not let go without asking - closing it, another proj
 «Не сохранять», «Отмена». Within DRAFT_MS of an edit its text goes to a draft in <data>/editor/drafts/; a window that
 went without closing its tabs (a crash) finds them there: the tabs open again, «восстановлено».
 
+(66.7) Projects side by side: the tabs of every project shown are here, each shown in one place at a time (`_where`)
+- its text lives in its own TextEdit; a place that goes to a file another place edits makes that place the active one.
+The tab shown is the active area's (`follow`). Another project in a place closes the tabs of the one it showed,
+unless another place still shows that one.
+
 Not edited here: a file larger than EDIT_LIMIT (1 MB - step 13.7 measured its colouring), a binary or cut file, one
 with characters a TextEdit would turn into line ends (U+2028, U+2029, a lone CR) - saving would change them.
 """
@@ -48,6 +53,7 @@ from .units import from_utf16
 
 if TYPE_CHECKING:
     from .controller import Controller
+    from .projects import Projects
 
 # bytes: a bigger file opens in the viewer only, in pieces (D47; 1 MB is coloured in 1.1 s, 13.7; laid out in
 # 0.4 s, 24.1)
@@ -247,7 +253,8 @@ class EditorView(QObject):
         self.app = app
         self._tabs = RowModel(self, TAB_ROLES)
         self._buffers: dict[str, Buffer] = {}
-        self._active = ""
+        self._active = ""  # the tab the active area shows (66.7: `follow`) - "" none
+        self._where: dict[str, Projects] = {}  # (66.7) the place each tab is shown in: one at a time
         self._opening = False  # a file being read for a new tab
         self._closing = False  # the window's edits are decided: it closes
         self.finder = Finder(app, self._text)  # find and replace (14.3), in the tab shown
@@ -353,6 +360,11 @@ class EditorView(QObject):
         b = self.current()
         return b.unit if b else "    "
 
+    @Slot(str, result=int)
+    def countOf(self, project_id: str) -> int:
+        """(66.7) How many tabs the project has: the strip of its place shows those."""
+        return sum(1 for b in self._buffers.values() if b.project_id == project_id)
+
     @Slot(str, result=str)
     def unitOf(self, key: str) -> str:
         """A tab's step of indentation: its TextEdit's tab stops."""
@@ -387,8 +399,10 @@ class EditorView(QObject):
     def open(self, project_id: str, path: str) -> None:
         """«Править»: the file in a tab of its own - or its tab, when it has one."""
         key = f"{project_id}:{path}"
+        place = self.app.projects  # (66.7) the area whose «Править» it is: the active one
         if key in self._buffers:
-            self._activate(key)
+            if (there := self.show(place, path)) is not None:
+                self.app.show_place(there.pane)
             return
         if self._opening:
             return
@@ -399,6 +413,9 @@ class EditorView(QObject):
                 self.changed.emit()
                 self.app.show_error(tr("Файл не правится здесь: {reason}", reason=reason))
                 return
+            if place.currentId == project_id and place.openPath == path:
+                self.release(place)
+                self._where[key] = place
             self._add(project_id, path, data)
 
         def failed(error: Exception) -> None:
@@ -438,9 +455,44 @@ class EditorView(QObject):
         self.changed.emit()
         self.moved.emit()
 
-    def show(self, project_id: str, path: str) -> None:
-        """The window shows this file: its tab, when it has one, comes forward."""
-        self._activate(f"{project_id}:{path}")
+    def show(self, place: Projects, path: str) -> Projects | None:
+        """`place` goes to its project's file `path`: its tab, when it has one, is shown there - and comes forward, the
+        place being the active area's. (66.7) A tab shown in another place stays there: that place is returned, and
+        `place` keeps what it showed."""
+        key = f"{place.currentId}:{path}"
+        there = self._where.get(key)
+        elsewhere = there is not None and there is not place and there in self.app.project_list.places()
+        if key in self._buffers and elsewhere:
+            return there
+        self.release(place)
+        if key in self._buffers:
+            self._where[key] = place
+            if place is self.app.projects:
+                self._activate(key)
+        return None
+
+    def release(self, place: Projects) -> None:
+        """`place` shows no tab now (another file, its overview, another project, or it closed)."""
+        for key in [k for k, p in self._where.items() if p is place]:
+            del self._where[key]
+
+    def shown_in(self, place: Projects) -> str:
+        """The tab `place` shows - "" none."""
+        return next((k for k, p in self._where.items() if p is place), "")
+
+    def place_of(self, key: str) -> Projects | None:
+        return self._where.get(key)
+
+    def follow(self, place: Projects) -> None:
+        """(66.7) The window serves `place` now (the active area): the tab shown is its tab - none, if it has none."""
+        key = self.shown_in(place)
+        if key:
+            self._activate(key)
+        elif self._active:
+            self.finder.detach()
+            self._active = ""
+            self.changed.emit()
+            self.moved.emit()
 
     def has(self, project_id: str, path: str) -> bool:
         return f"{project_id}:{path}" in self._buffers
@@ -501,31 +553,38 @@ class EditorView(QObject):
         if self.rewriter.key == b.key:
             self.rewriter.close()
         del self._buffers[b.key]
+        self._where.pop(b.key, None)
         self._tabs.remove(at)  # its CodeEditor goes, its document with it
         self.changed.emit()
         if then is not None:
             then(beside["path"] if beside else "")
 
-    def leave(self, then) -> bool:
-        """Before another project: the tabs close. True when they could at once (no unsaved edits); otherwise asked
-        - «Сохранить» saves them all (and stays if one is refused), «Не сохранять», «Отмена» - and `then` runs once
-        they are closed."""
-        for b in self.buffers():
+    def leave(self, place: Projects, then) -> bool:
+        """Before another project in `place`: the tabs of the one it showed close - (66.7) unless another place still
+        shows that project. True when they could at once (no unsaved edits); otherwise asked - «Сохранить» saves them
+        all (and stays if one is refused), «Не сохранять», «Отмена» - and `then` runs once they are closed."""
+        project_id = place.currentId
+        self.release(place)
+        if any(p is not place and p.currentId == project_id for p in self.app.project_list.places()):
+            return True
+        going = [b for b in self.buffers() if b.project_id == project_id]
+        for b in going:
             self._check(b)
-        dirty = [b for b in self.buffers() if b.dirty]
+        dirty = [b for b in going if b.dirty]
         if not dirty:
-            for b in self.buffers():
+            for b in going:
                 self._drop(b)
             return True
 
         def closed() -> None:
-            for b in self.buffers():
-                self._drop(b)
+            for b in going:
+                if b.key in self._buffers:
+                    self._drop(b)
             then()
 
         def decide(choice: bool | None) -> None:
             if choice is True:
-                self._save_all(closed)
+                self._save_all(closed, among=going)
             elif choice is None:
                 closed()
 
@@ -671,18 +730,18 @@ class EditorView(QObject):
         self.app.call_or_fail(lambda: self.app.client.save_file(b.project_id, b.path, text, encoding, base), done,
                               failed)  # fmt: skip
 
-    def _save_all(self, then, refused=None) -> None:
-        """Every tab with unsaved edits, one after another; `then` once all are written. One refused: it is shown
-        with its bar, the rest wait, and `refused` runs - («мелочи», found by О8 в) the window's closing stays
-        undone, and «Выход» or «Остановить хаб» is not left waiting for the next close."""
-        dirty = [b for b in self.buffers() if b.dirty]
+    def _save_all(self, then, refused=None, among: list[Buffer] | None = None) -> None:
+        """Every tab with unsaved edits (of `among`), one after another; `then` once all are written. One refused: it
+        is shown with its bar, the rest wait, and `refused` runs - («мелочи», found by О8 в) the window's closing
+        stays undone, and «Выход» or «Остановить хаб» is not left waiting for the next close."""
+        dirty = [b for b in (self.buffers() if among is None else among) if b.dirty]
         if not dirty:
             then()
             return
 
         def next_one(ok: bool) -> None:
             if not ok:
-                self.app.projects.openFile(dirty[0].path, False)
+                self._bring(dirty[0])
                 self.app.show_error(
                     tr("Не сохранено: {name} — см. полосу над ним", name=dirty[0].path.rsplit("/", 1)[-1])
                 )
@@ -696,6 +755,15 @@ class EditorView(QObject):
                 then()
 
         self._save(dirty[0], next_one)
+
+    def _bring(self, b: Buffer) -> None:
+        """The tab shown with its bar: in the place that shows it, or one that shows its project (66.7)."""
+        places = self.app.project_list.places()
+        front = self.app.projects
+        place = self._where.get(b.key) or next((p for p in (front, *places) if p.currentId == b.project_id), None)
+        if place is not None:
+            place.openFile(b.path, False)
+            self.app.show_place(place.pane)
 
     # ---------------------------------------------------------------- the disk
 
@@ -870,7 +938,8 @@ class EditorView(QObject):
                 raise
 
         def done(data: dict[str, Any]) -> None:
-            if f"{pid}:{path}" in self._buffers or self.app.projects.currentId != pid:
+            places = [p for p in (self.app.projects, *self.app.project_list.places()) if p.currentId == pid]
+            if f"{pid}:{path}" in self._buffers or not places:
                 return
             if why_not(data) and not data.get("missing"):
                 log.warning("draft of %s kept, not restored: %s", path, why_not(data))
@@ -881,7 +950,7 @@ class EditorView(QObject):
             b = self._add(pid, path, data, draft)
             if data.get("missing"):
                 self._disagree(b, "gone", None)
-            self.app.projects.openFile(path, False)
+            places[0].openFile(path, False)  # (66.7) a place that shows its project
             self.app.flash(tr("Восстановлены несохранённые правки: {name}", name=path.rsplit("/", 1)[-1]))
             self.tell()
 

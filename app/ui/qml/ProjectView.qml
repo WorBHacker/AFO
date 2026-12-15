@@ -1152,13 +1152,15 @@ Item {
         visible: Projects.currentId !== "" && !!view.file.path
         anchors.fill: parent
 
-        // the editor's tabs (D47, 14.4): the files open for editing, a dot on those with unsaved edits
+        // the editor's tabs (D47, 14.4): the files open for editing, a dot on those with unsaved edits - (66.7) of
+        // this project: the editor holds the tabs of every project shown
         Rectangle {
             id: tabBar
             objectName: "editorTabs"
+            readonly property int own: { tabList.count; return Editor.countOf(Projects.currentId) }
             width: parent.width
-            height: tabList.count > 0 ? 32 : 0
-            visible: tabList.count > 0
+            height: own > 0 ? 32 : 0
+            visible: own > 0
             color: Theme.p.panel
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.p.hairline }
             ListView {
@@ -1171,6 +1173,7 @@ Item {
                 delegate: Rectangle {
                     id: tabItem
                     required property string key
+                    required property string projectId
                     required property string path
                     required property string name
                     required property string folder
@@ -1178,7 +1181,8 @@ Item {
                     required property bool restored
                     readonly property bool shown: view.editing && Editor.active === key
                     objectName: "editorTab"
-                    width: tabRow.implicitWidth + 20
+                    visible: projectId === Projects.currentId
+                    width: visible ? tabRow.implicitWidth + 20 : 0
                     height: tabList.height
                     color: shown ? Theme.p.code_bg : tabMouse.containsMouse ? Theme.p.item_hover : "transparent"
                     Rectangle { visible: tabItem.shown; width: parent.width; height: 2; color: Theme.p.accent }

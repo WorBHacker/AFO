@@ -727,7 +727,7 @@ def test_tabs_and_the_question_before_edits_go(app):  # noqa: F811
     typed(tabs[APP], "z\n", 0)
     view.check(APP)
     went = []
-    assert not view.leave(lambda: went.append("another project"))
+    assert not view.leave(app.projects, lambda: went.append("another project"))
     app.answerOther()  # «Не сохранять»
     assert went == ["another project"] and view.tabs.rows == [] and client.files["src/app.py"].startswith("y = 2")
     assert view.mayClose()  # nothing unsaved: the window goes
@@ -785,15 +785,15 @@ def test_drafts_and_tabs_restored_after_a_crash(app):  # noqa: F811
         "src/app.py": (True, True), "README.md": (True, True), "old.txt": (True, True)}  # fmt: skip
     assert restored[APP].toPlainText() == "x = 1\n" + FILES["src/app.py"]
     assert restored[README].toPlainText() == "# Новое\n" + FILES["README.md"]
-    again.show("p1", "src/app.py")
+    again.show(app.projects, "src/app.py")
     assert not again.conflict and again.restored
-    again.show("p1", "README.md")
+    again.show(app.projects, "README.md")
     assert again.conflict["reason"] == "changed"  # the bar: take the disk's, compare, keep mine
-    again.show("p1", "old.txt")
+    again.show(app.projects, "old.txt")
     assert again.conflict["reason"] == "gone"
     again.settle()
     assert not (again.drafts / editor.draft_name("p1:src/deep/x.txt")).exists()  # nothing was lost: only removed
-    again.show("p1", "src/app.py")
+    again.show(app.projects, "src/app.py")
     again.save()
     wait_until(lambda: not again.busy)
     again.settle()
@@ -930,7 +930,7 @@ def test_completing_and_going_to_a_definition(app, monkeypatch):  # noqa: F811
     completer.define(APP, call + 2)  # its own, unsaved definition: line 1 of this tab
     wait_until(lambda: placed)
     assert placed[-1] == (APP, 0)
-    view.show("p1", "src/util.py")
+    view.show(app.projects, "src/util.py")
     completer.define(util, client.files["src/util.py"].index("run(") + 1)  # not its own: the index's
     wait_until(lambda: projects.file.get("path") == "src/app.py" and projects.file.get("gotoLine") == 2)
     assert placed[-1] == (APP, tabs[APP].findBlockByNumber(1).position())
@@ -938,7 +938,7 @@ def test_completing_and_going_to_a_definition(app, monkeypatch):  # noqa: F811
     two = [{"path": "src/a.py", "name": "run", "kind": "function", "line": 3, "signature": "def run():"},
            {"path": "src/b.py", "name": "run", "kind": "method", "line": 9, "signature": "def run(self):"}]  # fmt: skip
     monkeypatch.setattr(client, "symbols", lambda pid, **_k: {"symbols": two, "total": 2, "complete": True})
-    view.show("p1", "src/util.py")
+    view.show(app.projects, "src/util.py")
     completer.define(util, client.files["src/util.py"].index("run(") + 1)  # several: a list
     wait_until(lambda: len(completer.places) == 2)
     completer.goTo(1)

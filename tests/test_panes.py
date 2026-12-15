@@ -976,3 +976,53 @@ def test_a_session_opens_in_the_area_that_shows_its_project(app):  # noqa: F811
     third = app.pane
     wait_until(lambda: not app.bg.busy and third.current == "s2")
     assert third.project.currentId == "p2" and third.shows == "chat" and first.project.currentId == "p1"
+
+
+def test_the_editors_tabs_of_two_projects_each_shown_in_one_place(app):  # noqa: F811
+    """66.7б: the editor holds the tabs of every project shown, each tab shown in one place; the tab shown is the
+    active area's. Another project in a place closes the tabs of the one it showed - asked about unsaved edits -,
+    unless another place still shows that one. A file whose tab another place shows: that place is the active one."""
+    from tests.test_code_editor import Tabs, typed
+
+    two_projects(app)
+    view = app.editor
+    tabs = Tabs(view)
+    app.setMode("projects")
+    first = app.pane
+    first.project.openProject("p1")
+    second = app.add_pane()
+    app.set_pane(second)
+    app._set_kind(second, "projects")
+    second.project.openProject("p2")
+    second.project.openFile("README.md")
+    wait_until(lambda: not app.bg.busy and second.project.openPath == "README.md")
+    view.open("p2", "README.md")  # «Править» in the second, the active area
+    wait_until(lambda: view.has("p2", "README.md") and not view.busy)
+    app.set_pane(first)
+    first.project.openFile("src/app.py")
+    wait_until(lambda: not app.bg.busy and first.project.openPath == "src/app.py")
+    view.open("p1", "src/app.py")
+    wait_until(lambda: view.has("p1", "src/app.py") and not view.busy)
+    assert (view.countOf("p1"), view.countOf("p2")) == (1, 1) and view.active == "p1:src/app.py"
+    assert (view.shown_in(first.project), view.shown_in(second.project)) == ("p1:src/app.py", "p2:README.md")
+    app.set_pane(second)
+    assert view.active == "p2:README.md" and view.path == "README.md"  # the active area's tab
+    typed(tabs["p2:README.md"], "x\n", 0)
+    view.check("p2:README.md")
+
+    second.project.openProject("p1")  # «Site» leaves the second and is shown nowhere: its unsaved tab is asked about
+    assert app.question["confirm"] == "Сохранить" and second.project.currentId == "p2"
+    app.answerOther()  # «Не сохранять»
+    wait_until(lambda: second.project.currentId == "p1")
+    assert view.countOf("p2") == 0 and view.has("p1", "src/app.py")  # the first's tab stays
+    second.project.openFile("src/app.py")  # the first edits it: the first is the active area, the second stays
+    assert app.pane is first and second.project.openPath == "" and view.shown_in(first.project) == "p1:src/app.py"
+    app.set_pane(second)
+    assert view.active == ""  # the second shows no tab
+    app.set_pane(first)
+    first.project.openProject("p2")  # the first leaves «LocalChat» - the second shows it still: no question
+    assert app.question == {} and view.has("p1", "src/app.py") and view.shown_in(first.project) == ""
+    app.set_pane(second)
+    second.project.openFile("src/app.py")  # shown nowhere now: the second takes it
+    wait_until(lambda: not app.bg.busy and second.project.openPath == "src/app.py")
+    assert view.shown_in(second.project) == "p1:src/app.py" and view.active == "p1:src/app.py"
