@@ -140,8 +140,7 @@ class TrayMenu(QObject):
         self._show()
 
     def _open_project(self, project_id: str) -> None:
-        self.app.setMode("projects")
-        self.app.projects.openProject(project_id)
+        self.app.show_project(project_id)  # (66.7) the area that shows it, or the window's area of «Проекты»
         self._show()
 
     def _unload(self) -> None:

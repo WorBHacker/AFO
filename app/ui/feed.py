@@ -39,7 +39,7 @@ class Feed(QObject):
     # ================= properties for QML =================
 
     def _names(self) -> tuple[dict[str, str], dict[str, str]]:
-        projects = {p["id"]: p["name"] for p in self.app.projects.items}
+        projects = {p["id"]: p["name"] for p in self.app.project_list.items}
         chats = {c["id"]: c.get("title") or "" for c in self.app.conversations}
         return projects, chats
 

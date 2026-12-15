@@ -169,7 +169,7 @@ class Agents(QObject):
     @Property(list, notify=draftChanged)
     def projectChoices(self) -> list:
         chosen = set(self._draft["project_ids"])
-        return [{"id": p["id"], "name": p["name"], "selected": p["id"] in chosen} for p in self.app.projects.items]
+        return [{"id": p["id"], "name": p["name"], "selected": p["id"] in chosen} for p in self.app.project_list.items]
 
     @Property(list, notify=changed)
     def modelChoices(self) -> list:

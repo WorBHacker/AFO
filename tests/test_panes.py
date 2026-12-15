@@ -889,3 +889,90 @@ def test_two_agent_tasks_stand_side_by_side_in_the_window(quick):
     assert quick.areas.agent_of(places[2]) is None and views[0].isVisible() and views[1].isVisible()
     assert [p.autonomy_view.selectedId for p in control.main.places] == ["auto1", ""]
     assert quick.warnings == []
+
+
+# ---------- 66.7: projects side by side ----------
+
+
+def two_projects(app):  # noqa: F811
+    """The fake hub's «LocalChat» (p1) and a second project, «Site» (p2)."""
+    app.client.project_list.append({"id": "p2", "name": "Site", "path": "D:/Code/Site", "exists": True})
+    app.project_list.load()
+    wait_until(lambda: not app.bg.busy and len(app.project_list.items) == 2)
+
+
+def test_each_area_of_projects_has_its_own_open_project(app):  # noqa: F811
+    """66.7а: each place has its own open project - its tree, its file, its search; the list is everyone's. The window
+    serves the active area's project (the navigator, the terminals); a project's own events go to every place it is
+    open in; a project removed leaves every place it was open in. One project may be open in two places, each with
+    its own file."""
+    two_projects(app)
+    app.setMode("projects")
+    first = app.pane
+    app.projects.openProject("p1")
+    wait_until(lambda: not app.bg.busy and len(first.project.tree.rows) == 3)
+    second = app.add_pane()
+    app.set_pane(second)
+    app._set_kind(second, "projects")  # an area of «Проекты» beside: the project chosen last
+    assert second.project.currentId == "p1" and second.project is not first.project
+    second.project.openProject("p2")
+    wait_until(lambda: not app.bg.busy and len(second.project.tree.rows) == 3)
+    assert (first.project.currentId, second.project.currentId) == ("p1", "p2")
+    assert first.project.tree is not second.project.tree and first.project.items is second.project.items
+    assert app.projects is second.project and app.terminals._project == "p2"  # the active area's
+    app.set_pane(first)
+    assert app.projects is first.project and app.terminals._project == "p1"
+    assert [p["selected"] for p in first.project.projectList] == [True, False]
+
+    first.project.openFile("README.md")
+    second.project.openFile("src/app.py")
+    wait_until(lambda: not app.bg.busy and first.project.file.get("path") and second.project.file.get("path"))
+    assert (first.project.file["path"], second.project.file["path"]) == ("README.md", "src/app.py")
+    first.project.search("print", False, False)
+    assert first.project.searchActive and not second.project.searchActive
+
+    send(app, "project.git", {"project_id": "p2", "branch": "dev", "changes": [], "log": []})  # p2's own: the second's
+    assert second.project.git.get("branch") == "dev" and first.project.git.get("branch") != "dev"
+
+    second.project.openProject("p1")  # the same project in both, each its own file
+    wait_until(lambda: not app.bg.busy and len(second.project.tree.rows) == 3)
+    second.project.openFile("src/app.py")
+    wait_until(lambda: not app.bg.busy and second.project.file.get("path") == "src/app.py")
+    assert first.project.file["path"] == "README.md"
+    second.project.openProject("p2")
+    send(app, "project.removed", {"id": "p2"})  # gone: every place it was open in shows none
+    assert second.project.currentId == "" and first.project.currentId == "p1"
+    assert [p["id"] for p in app.project_list.items] == ["p1"]
+
+
+def test_a_session_opens_in_the_area_that_shows_its_project(app):  # noqa: F811
+    """66.7а: a project's session opens in the area of «Проекты» that shows its project, not in the active one of
+    another project; a session opened beside stands in an area of its own project."""
+    two_projects(app)
+    plain = app.client.conversations
+
+    def conversations():
+        found = plain()
+        session = {"id": "s2", "title": "Сеанс сайта", "updated_at": "2026-12-15T01:00:00Z", "home_project": "p2",
+                   "last_model_id": "llama-swap/coder"}  # fmt: skip
+        return {**found, "conversations": [session, *found["conversations"]]}
+
+    app.client.conversations = conversations
+    app.load_conversations()
+    wait_until(lambda: not app.bg.busy and any(c["id"] == "s2" for c in app.conversations))
+    app.setMode("projects")
+    first = app.pane
+    first.project.openProject("p1")
+    second = app.add_pane()
+    app.set_pane(second)
+    app._set_kind(second, "projects")
+    second.project.openProject("p2")
+    app.set_pane(first)
+    app.openChat("s2")  # from the palette: the area of «Site»
+    wait_until(lambda: not app.bg.busy and second.current == "s2")
+    assert app.pane is second and second.shows == "chat" and first.project.currentId == "p1"
+    app.closePane(second)
+    app.openBeside("s2")  # beside the first («LocalChat»): an area of its own project
+    third = app.pane
+    wait_until(lambda: not app.bg.busy and third.current == "s2")
+    assert third.project.currentId == "p2" and third.shows == "chat" and first.project.currentId == "p1"

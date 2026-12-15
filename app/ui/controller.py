@@ -58,7 +58,7 @@ from .model_setup import ModelSetup
 from .models import CHAT_ROLES, RowModel
 from .pane_group import MAX_PANES, NO_MORE_PANES, PaneGroup
 from .programs import Programs
-from .projects import Projects
+from .projects import ProjectList, Projects
 from .proving_view import ProvingView
 from .reader import Readers
 from .release_view import ReleaseView
@@ -184,6 +184,7 @@ class Controller(QObject):
     windowRaised = Signal(QObject)
     uiOpened = Signal()  # the view asked for a sheet (openUi): from a chat's own window the main one comes with it
     areasChanged = Signal()  # (66.5) what the main window's areas show: an agent, a Studio, a project among them
+    projectsMoved = Signal()  # (66.7) the place whose project the window serves (`projects`) is another
 
     def __init__(self, paths: DataPaths, settings: QSettings, theme: Theme, parent: QObject | None = None):
         super().__init__(parent)
@@ -243,10 +244,11 @@ class Controller(QObject):
         self._over: set[str] = set()  # chats whose last turn the window saw end (Ч58)
         # (step О2 в) the files of a message that did not go out, by the drafts' keys: back when their chat is opened
         self._held_files: dict[str, list[dict[str, Any]]] = {}
-        self.projects = Projects(self)
+        # (66.7) the list of projects - everyone's; each place's open project is its `project` (`_project_parts`)
+        self.project_list = ProjectList(self)
         self.terminals = Terminals(self)
-        self.projects.projectChanged.connect(lambda: self.terminals.set_project(self.projects.currentId))
         self.feed = Feed(self)
+        self._front: tuple[Projects | None, str] = (None, "")  # the place's project the window serves, and its id
         # (66.1) the places with a chat open in them, in every window - `pane` is the main window's active one: the
         # navigator, Ctrl+N, the palette and the tray are for it; (66.3) each window's own, in the order it lays them
         # out, are its group's (`PaneGroup.places`): the main window's - `main`, a chat's own window's - in `windows`
@@ -260,8 +262,10 @@ class Controller(QObject):
         self.pane = self.add_pane()
         self.pane._kind = start_mode
         theme.changed.connect(self._restyle)
-        for signal in (self.chatsChanged, self.modeChanged, self.projects.projectChanged):
+        for signal in (self.chatsChanged, self.modeChanged):
             signal.connect(self.projectChatChanged)
+        for signal in (self.paneChanged, self.areasChanged, self.modeChanged):  # the window serves another place
+            signal.connect(self._front_moved)
         # chats whose broken-off answer is written on now (Э2): its row as it was - the run's text starts with it
         self._going_on: dict[str, dict[str, Any]] = {}
         self.links = LinkFiles(self)  # the files fetched by their links: the composer's, the Studio's, a film's
@@ -274,8 +278,6 @@ class Controller(QObject):
         # (step О3 д) which chats answer changes with `busyChanged` alone too (the hub's status, a chat's read): the dot
         self.busyChanged.connect(lambda: self.chat_list.arrange(self.chats))
         self.busyChanged.connect(lambda: self.session_list.arrange(self.projectChats))
-        self.projects.projectChanged.connect(self._project_switched)
-        self.projects.projectChanged.connect(lambda: self.feed.set_project(self.projects.currentId))
         self.approvals = Approvals(self)
         self.approvals.changed.connect(self._mark_waiting)
         self.agents = Agents(self)  # the hub's own agents (stage 5, D16)
@@ -342,6 +344,10 @@ class Controller(QObject):
         pane.group = group  # (66.3) the window it stands in, for its life
         pane.currentChanged.connect(self.projectChatChanged)
         pane.approval_card = PaneCard(pane)  # (66.2) its chat's approval card, over its own conversation
+        pane.project = Projects(self, pane)  # (66.7) its open project: the tree, the file, the search, the card
+        pane.project.projectChanged.connect(self.projectChatChanged)
+        pane.project.projectChanged.connect(lambda: self._project_switched(pane))
+        pane.project.projectChanged.connect(self._front_moved)
         # its own views of its chat - read through the controller (`goal_view`…) they are the active place's
         pane.mentions = Mentions(self, pane)  # the input's @project and @file
         pane.sandbox_view = SandboxView(self, pane)  # «Песочница»: a chat's changes in its worktree (D17, 9.4b)
@@ -382,6 +388,40 @@ class Controller(QObject):
         chosen."""
         shown = next((p for p in self.main.places if p._kind == "agent"), self.pane)
         return (self.pane if self.pane._kind == "agent" else shown).autonomy_view
+
+    @property
+    def projects(self) -> Projects:
+        """The open project the window serves (66.7): the active area's - or, the active area showing no project, the
+        first area of the main window in «Проекты»; with none, the active area's own, which it shows once «Проекты» is
+        chosen. The navigator, the title, the terminals' panel and the feed are for it."""
+        shown = next((p for p in self.main.places if p._kind == "projects"), self.pane)
+        return (self.pane if self.pane._kind == "projects" else shown).project
+
+    def _front_moved(self) -> None:
+        """The window may serve another place's project now: the terminals and the feed follow its project."""
+        if not hasattr(self, "terminals"):
+            return
+        front = self.projects
+        pid = front.currentId
+        if front is not self._front[0]:
+            self._front = (front, self._front[1])
+            self.projectsMoved.emit()
+        if pid != self._front[1]:
+            self._front = (front, pid)
+            self.terminals.set_project(pid)
+            self.feed.set_project(pid)
+
+    def show_project(self, project_id: str) -> None:
+        """(66.7) The project in «Проекты»: the area that shows it (the active one first), else the window's area of
+        «Проекты» (`_area_for`), which opens it."""
+        places = (self.pane, *self.main.places)
+        shown = [p for p in places if p._kind == "projects" and p.project.currentId == project_id]
+        if shown:
+            self.set_pane(shown[0])
+            return
+        self._area_for("projects")
+        if self.pane.project.currentId != project_id:
+            self.pane.project.openProject(project_id)
 
     @property
     def schedule_form(self) -> ScheduleForm:
@@ -514,9 +554,9 @@ class Controller(QObject):
             return
         pane = self.add_pane(at)
         home = self._home_of(conversation_id)  # (66.5) a project's session stands in an area of «Проекты»
+        if home:  # (66.7) of its own project - before it shows the session: another project shows its overview
+            pane.project.openProject(home)
         pane._kind, pane._project_chat = ("projects", True) if home else ("chats", False)
-        if home and home != self.projects.currentId:
-            self.projects.openProject(home)
         self.set_pane(pane)
         pane._show_chat(conversation_id)
         self.projectChatChanged.emit()
@@ -556,7 +596,7 @@ class Controller(QObject):
             return
         active = group.active
         if group.main:
-            home = self.projects.currentId if self.showProjectChat else ""
+            home = self.pane.project.currentId if self.showProjectChat else ""
         else:
             home = (self._home_of(active.current) or active._new_home) if active is not None else ""
         pane = self.add_pane(group.places.index(active) + 1 if active in group.places else None, group)
@@ -564,6 +604,7 @@ class Controller(QObject):
             pane._new_chat(home)
             if group.main:
                 pane._kind = "projects"
+                pane.project.openProject(home)  # (66.7) its area's project
         self.set_pane(pane)
 
     @Slot(QObject)
@@ -617,6 +658,8 @@ class Controller(QObject):
         self.projectChatChanged.emit()
         if kind == "studio":
             self.load_studio()
+        if kind == "projects":  # (66.7) its own project - none yet: the one chosen last
+            pane.project.open_last()
         self.places_changed()
 
     def _area_for(self, mode: str) -> None:
@@ -1016,10 +1059,12 @@ class Controller(QObject):
             self.pane._project_chat = False
             self.projectChatChanged.emit()
 
-    def _project_switched(self) -> None:
-        """Another project chosen: its overview, unless the open session is its own."""
-        if self.pane._project_chat and self._home_of(self.pane.current) != self.projects.currentId:
-            self.pane._project_chat = False
+    def _project_switched(self, pane: ChatPane) -> None:
+        """Another project chosen in a place: its overview, unless the open session - or the new one being written -
+        is its own."""
+        home = self._home_of(pane.current) if pane.current else pane._new_home
+        if pane._project_chat and home != pane.project.currentId:
+            pane._project_chat = False
 
     @Property(str, notify=subscriptionChanged)
     def subscriptionLine(self) -> str:
@@ -1258,7 +1303,7 @@ class Controller(QObject):
         self.refresh_usage()
         self.load_limits()
         self.load_secrets()
-        self.projects.load()
+        self.project_list.load()
         self.terminals.load()
         self.approvals.load()
         self.programs.load()
@@ -1729,9 +1774,7 @@ class Controller(QObject):
     @Slot(str)
     def newChatAbout(self, project_id: str) -> None:
         """A new session of this project (from its overview): it stays in «Проекты» (2026-10-28, the user's word)."""
-        if project_id != self.projects.currentId:
-            self.projects.openProject(project_id)
-        self.setMode("projects")
+        self.show_project(project_id)  # (66.7) the area that shows it, or the window's area of «Проекты»
         self.newProjectChat()
 
     @Slot(str)
@@ -1746,10 +1789,8 @@ class Controller(QObject):
         if there is not None:
             self.set_pane(there)
         home = self._home_of(conversation_id)
-        if home:  # a project's session opens in «Проекты», in its project
-            if home != self.projects.currentId:
-                self.projects.openProject(home)
-            self._area_for("projects")  # (66.5) an area of «Проекты» beside - or the active one shows it
+        if home:  # a project's session opens in «Проекты», in its project: (66.7) the area that shows it, or (66.5) an
+            self.show_project(home)  # area of «Проекты» beside - or the active one shows it
             self.pane._project_chat = True
         elif self._mode != "chats":  # an ordinary chat opened from «Проекты» (a card, the palette) - or from «Агент»,
             self._area_for("chats")  # from «Студия» (Ч47: it opened behind them, unseen): «Чаты» - an area beside
@@ -1838,7 +1879,7 @@ class Controller(QObject):
             models=self.model_list,
             budgets=self.budgets,
             has_current=self.pane.current is not None,
-            projects=self.projects.items,
+            projects=self.project_list.items,
         )
 
     @Slot(str)
@@ -1857,8 +1898,7 @@ class Controller(QObject):
         elif kind == "budget":
             self.uiRequested.emit("budgets")
         elif kind == "project":
-            self.setMode("projects")
-            self.projects.openProject(value)
+            self.show_project(value)
         elif kind == "action":
             if value == "new":
                 self.setMode("chats")
@@ -2142,7 +2182,7 @@ class Controller(QObject):
         elif kind == "system.status":
             self._show_status(payload)
         elif kind.startswith(("project.", "processes.", "card.", "note.", "link", "file.", "rules.", "history.")):
-            self.projects.on_event(kind, payload)
+            self.project_list.on_event(kind, payload)
             if kind == "project.removed":
                 self.agents.on_event(kind, payload)  # an agent's draft keeps no project that is gone (#7)
                 self.agent_runs.project_removed(str(payload.get("id") or ""))  # nor the «Агент» forms' (A4)

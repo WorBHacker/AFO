@@ -350,7 +350,7 @@ class Approvals(QObject):
         return self._of(self.app.pane)[1]
 
     def _rows(self, approvals: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        projects = {p["id"]: p for p in self.app.projects.items}
+        projects = {p["id"]: p for p in self.app.project_list.items}
         chats = {c["id"]: c.get("title") or "" for c in self.app.conversations}
         return approval_rows(approvals, projects=projects, chats=chats, speakers=self._speakers(), tasks=self._tasks(),
                              skipped=self._skipped)  # fmt: skip
@@ -397,14 +397,14 @@ class Approvals(QObject):
 
     @Property(list, notify=changed)
     def waiting(self) -> list:
-        projects = {p["id"]: p for p in self.app.projects.items}
+        projects = {p["id"]: p for p in self.app.project_list.items}
         chats = {c["id"]: c.get("title") or "" for c in self.app.conversations}
         return waiting_rows(self._pending, projects=projects, chats=chats, current=self.app.pane.current or "",
                             now=datetime.now(UTC), speakers=self._speakers())  # fmt: skip
 
     @Property(list, notify=changed)
     def blocked(self) -> list:
-        projects = {p["id"]: p for p in self.app.projects.items}
+        projects = {p["id"]: p for p in self.app.project_list.items}
         chats = {c["id"]: c.get("title") or "" for c in self.app.conversations}
         return blocked_rows(self._blocked, projects=projects, chats=chats, now=datetime.now(UTC),
                             speakers=self._speakers())  # fmt: skip

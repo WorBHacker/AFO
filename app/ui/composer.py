@@ -67,11 +67,11 @@ class Mentions(QObject):
             return
         at, query = word
         self._start = mentions.to_utf16(text, at)  # where QML replaces the word
-        files = mentions.file_query(query, self.app.projects.items)
+        files = mentions.file_query(query, self.app.project_list.items)
         if files is None:
             self._files_timer.stop()
             self._files_for = None
-            self._items = mentions.project_choices(query, self.app.projects.items)
+            self._items = mentions.project_choices(query, self.app.project_list.items)
         else:
             self._files_for = files
             self._files_timer.start()
@@ -106,8 +106,8 @@ class Mentions(QObject):
     def _suggest(self, text: str) -> None:
         self._draft = text
         attached = set(self.pane._chat_projects)
-        explicit, _files = mentions.mentioned(text, self.app.projects.items)
-        found = mentions.named(text, self.app.projects.items, attached | self._waved | set(explicit))
+        explicit, _files = mentions.mentioned(text, self.app.project_list.items)
+        found = mentions.named(text, self.app.project_list.items, attached | self._waved | set(explicit))
         if found != self._suggested:
             self._suggested = found
             self.suggestionsChanged.emit()

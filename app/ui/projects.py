@@ -5,6 +5,10 @@ opened. The hub watches the folders (hub/watch.py) and says what changed: `proje
 and the open file, `project.git` the marks and the overview, `processes.changed` what runs in each project. The
 tree is updated row by row, so the list keeps its place. Answers that come back late (an older file, an older
 tree) are dropped by a generation count.
+
+(66.7) Projects side by side: each place of the window has its own open project - its tree, file, search, outline,
+card, notes, what models wrote there (`Projects`, a place's). The list of projects, what runs in each and the links
+between them are everyone's (`ProjectList`). One project may be open in two places: a file of it beside another.
 """
 
 from __future__ import annotations
@@ -24,12 +28,158 @@ from . import editor, links_text, project_rows, rows
 from .models import RowModel, TreeModel
 
 if TYPE_CHECKING:
+    from .chat_pane import ChatPane
     from .controller import Controller
 
 SEARCH_DELAY_MS = 250  # typing pauses this long before the search goes out
 
 
+class ProjectList(QObject):
+    """(66.7) What every place's «Проекты» shares: the hub's list of projects, the processes of each, the links between
+    them. A project's own things are its place's (`Projects`)."""
+
+    listChanged = Signal()
+    processesChanged = Signal()
+    linksChanged = Signal()
+
+    def __init__(self, app: Controller):
+        super().__init__(app)
+        self.app = app
+        self.items: list[dict[str, Any]] = []
+        self._processes: dict[str, list[dict[str, Any]]] = {}  # project id -> its processes, from the hub
+        self._links: list[dict[str, Any]] = []  # every link, as the hub lists them
+        self._scanning = False
+
+    def places(self) -> list[Projects]:
+        """Every place's project, in every window."""
+        return [p.project for p in self.app.panes if getattr(p, "project", None) is not None]
+
+    def find(self, project_id: str) -> dict[str, Any] | None:
+        return next((p for p in self.items if p["id"] == project_id), None)
+
+    def load(self, *, catch_up: bool = True) -> None:
+        """The project list from the hub; each place reopens its project. `catch_up`: also read the open projects
+        again (after a break in the event stream their changes were missed)."""
+
+        def show(found: list[dict[str, Any]]) -> None:
+            self.items = found
+            self.listChanged.emit()
+            ids = {p["id"]: p for p in found}
+            for place in self.places():
+                place.listed(ids, catch_up=catch_up)
+
+        self.app._call(lambda: self.app.client.projects(), show)
+        self.app._call(lambda: self.app.client.processes(), self._set_processes, lambda _e: None)
+
+    def addProject(self, folder: str, place: Projects) -> None:
+        """`folder` is a path or a file:// URL (what a folder dialog gives); the project opens in `place`."""
+        path = QUrl(folder).toLocalFile() if folder.startswith("file:") else folder
+        if not path:
+            return
+
+        def done(project: dict[str, Any]) -> None:
+            self.app.flash(tr("Проект «{name}» добавлен", name=project["name"]))
+            if all(p["id"] != project["id"] for p in self.items):  # the hub's event may have listed it already
+                self.items = sorted([*self.items, project], key=lambda p: p["name"].casefold())
+                self.listChanged.emit()
+            place.openProject(project["id"])
+
+        self.app._call(
+            lambda: self.app.client.add_project(path),
+            done,
+            lambda error: self.app.show_error(tr("Проект не добавлен: {error}", error=error)),
+        )
+
+    def updated(self, project: dict[str, Any]) -> None:
+        """A project's settings saved: the list and every place it is open in."""
+        pid = project["id"]
+        self.items = sorted([project if p["id"] == pid else p for p in self.items], key=lambda p: p["name"].casefold())
+        for place in self.places():
+            if place.currentId == pid:
+                place.current = project
+                place.projectChanged.emit()
+        self.listChanged.emit()
+
+    def askRemoveProject(self, project_id: str) -> None:
+        project = self.find(project_id)
+        if project is None:
+            return
+        pid = project_id
+
+        def decide(yes: bool) -> None:
+            if yes:
+                self.app._call(lambda: self.app.client.remove_project(pid), lambda _r: self._forget(pid))
+
+        def ask(terminals: list) -> None:  # ВО37: its terminals end with it - said before the answer, with how many
+            going = sum(1 for t in terminals if t.get("status") == "running")
+            words = tr("Папка и файлы останутся на месте.")
+            if going:
+                words += " " + tr("Работающие терминалы проекта ({count}) закроются вместе с тем, что в них запущено.",
+                                  count=going)  # fmt: skip
+            self.app._ask(tr("Убрать проект «{name}» из списка?", name=project["name"]), words, tr("Убрать"), decide)
+
+        self.app._call(lambda: self.app.client.terminals(pid), ask, lambda _e: ask([]))
+
+    def _forget(self, project_id: str) -> None:
+        self.items = [p for p in self.items if p["id"] != project_id]
+        self.listChanged.emit()
+        for place in self.places():  # every place it was open in: its overview is gone
+            if place.currentId == project_id:
+                place._clear()
+
+    def on_event(self, kind: str, payload: dict[str, Any]) -> None:
+        if kind == "project.removed":
+            self._forget(payload.get("id", ""))
+        elif kind in ("project.added", "project.changed", "project.moved", "project.missing", "project.found"):
+            self.load(catch_up=False)
+        elif kind == "processes.changed":
+            self._set_processes(payload.get("projects") or {})
+        elif kind in ("links.changed", "link.confirmed"):
+            self.load_links()
+        else:  # a project's own: each place it is open in
+            for place in self.places():
+                place.on_event(kind, payload)
+
+    def _set_processes(self, found: dict[str, list[dict[str, Any]]]) -> None:
+        if found != self._processes:
+            self._processes = found
+            self.processesChanged.emit()
+
+    # ================= links between projects (D25) =================
+
+    def load_links(self) -> None:
+        if self.app.client is None:
+            return
+
+        def show(found: list[dict[str, Any]]) -> None:
+            self._links = found
+            self.linksChanged.emit()
+
+        self.app._call(lambda: self.app.client.links(), show, lambda _e: None)
+
+    def scanLinks(self) -> None:
+        self._scanning = True
+        self.linksChanged.emit()
+
+        def done(result: dict[str, Any]) -> None:
+            self._scanning = False
+            self._links = result["links"]
+            self.linksChanged.emit()
+            added = result["added"]
+            self.app.flash(tr("Найдено новых связей: {count}", count=added) if added else tr("Новых связей не найдено"))
+
+        def failed(error: Exception) -> None:
+            self._scanning = False
+            self.linksChanged.emit()
+            self.app.show_error(tr("Поиск связей не удался: {error}", error=error))
+
+        self.app.call_or_fail(lambda: self.app.client.scan_links(), done, failed)
+
+
 class Projects(QObject):
+    """A place's «Проекты» (66.7): its open project - the tree, the file, the search, the card, the notes. What all
+    places share is the list's (`ProjectList`): read through here too, by the names one view had before."""
+
     listChanged = Signal()
     projectChanged = Signal()
     gitChanged = Signal()
@@ -45,11 +195,13 @@ class Projects(QObject):
     searchChanged = Signal()
     outlineChanged = Signal()
 
-    def __init__(self, app: Controller):
-        super().__init__(app)
+    def __init__(self, app: Controller, pane: ChatPane):
+        super().__init__(pane)
         self.app = app
-        self.items: list[dict[str, Any]] = []
+        self.pane = pane  # the place whose area shows it (66.7)
+        self.list = app.project_list
         self.current: dict[str, Any] | None = None
+        self._wanted = ""  # the project the place showed before a restart: opened once the list has it
         self.tree = TreeModel(self)
         for moved in (self.tree.rowsInserted, self.tree.rowsRemoved, self.tree.modelReset):  # the dot's row (Д10.4)
             moved.connect(self.railChanged)
@@ -61,7 +213,6 @@ class Projects(QObject):
         self._file_data: dict[str, Any] | None = None  # the hub's answer, kept to colour again on a theme switch
         self._shown: dict[str, Any] = {}  # what the viewer shows: see fileShown
         self._diff_text = ""
-        self._processes: dict[str, list[dict[str, Any]]] = {}  # project id -> its processes, from the hub
         self._tree_gen = 0
         self._search: dict[str, Any] | None = None  # the hub's last answer
         self._search_args: tuple[str, bool, bool] = ("", False, False)
@@ -79,11 +230,17 @@ class Projects(QObject):
         self._changes: list[dict[str, Any]] = []  # what models wrote in the open project (D17)
         self._rules: list[dict[str, Any]] = []
         self._history: list[dict[str, Any]] = []  # the open project's files that have a history (stage 26)
-        self._links: list[dict[str, Any]] = []  # every link, as the hub lists them
-        self._scanning = False
         self._memos: dict[str, tuple[tuple, Any]] = {}  # computed properties, built once per change (_memo)
         self._file_gen = 0
         app.theme.changed.connect(self._restyle)
+        self.list.listChanged.connect(self.listChanged)
+        self.list.linksChanged.connect(self.linksChanged)
+        self.list.processesChanged.connect(self.processesChanged)
+
+    @property
+    def items(self) -> list[dict[str, Any]]:
+        """The list's projects - everyone's."""
+        return self.list.items
 
     # ================= properties for QML =================
 
@@ -198,7 +355,7 @@ class Projects(QObject):
 
     @Property("QVariantMap", notify=linksChanged)
     def links(self) -> dict:
-        inputs = (self._links, self.currentId, self._scanning)
+        inputs = (self.list._links, self.currentId, self.list._scanning)
         return self._memo("links", inputs, lambda: {**links_text.project_links(*inputs[:2]), "scanning": inputs[2]})
 
     def _memo(self, name: str, inputs: tuple, build: Callable[[], Any]) -> Any:
@@ -255,58 +412,53 @@ class Projects(QObject):
 
     @Property(list, notify=processesChanged)
     def processes(self) -> list:
-        found = self._processes.get(self.currentId, [])
+        found = self.list._processes.get(self.currentId, [])
         rows = project_rows.process_rows(found)  # the hub runs under one (ВО95): no «Завершить» there, as on its own
         return [{**row, "holds_hub": bool(p.get("holds_hub"))} for row, p in zip(rows, found, strict=True)]
 
     @Property(str, notify=processesChanged)
     def processesSummary(self) -> str:
-        return project_rows.processes_summary(self._processes.get(self.currentId, []))
+        return project_rows.processes_summary(self.list._processes.get(self.currentId, []))
 
     # ================= the list =================
 
     def load(self, *, catch_up: bool = True) -> None:
-        """The project list from the hub; reopens the project open last time. `catch_up`: also read the open
-        project again (after a break in the event stream its changes were missed)."""
+        """The project list from the hub - everyone's; each place reopens its project."""
+        self.list.load(catch_up=catch_up)
 
-        def show(found: list[dict[str, Any]]) -> None:
-            self.items = found
-            self.listChanged.emit()
-            ids = {p["id"]: p for p in found}
-            if self.current and self.current["id"] in ids:
-                self.current = ids[self.current["id"]]
-                self.projectChanged.emit()
-                if catch_up:
-                    self.refresh()
-            elif self.current:
-                self._clear()
-            if self.current is None:
-                last = str(self.app.settings.value("projects/current") or "")
-                if last in ids:
-                    self.openProject(last)
+    def listed(self, ids: dict[str, dict[str, Any]], *, catch_up: bool) -> None:
+        """The hub's list read: this place's project as the hub has it now, read again (`catch_up`) - or gone; one the
+        place showed before a restart opens; a place of «Проекты» with none opens the one chosen last."""
+        if self.current and self.current["id"] in ids:
+            self.current = ids[self.current["id"]]
+            self.projectChanged.emit()
+            if catch_up:
+                self.refresh()
+        elif self.current:
+            self._clear()
+        wanted, self._wanted = self._wanted, ""
+        if self.current is None and wanted in ids:
+            self.openProject(wanted)
+        elif self.current is None and self.pane._kind == "projects":
+            self.open_last()
 
-        self.app._call(lambda: self.app.client.projects(), show)
-        self.app._call(lambda: self.app.client.processes(), self._set_processes, lambda _e: None)
+    def open_last(self) -> None:
+        """The project chosen last, anywhere - the place shows «Проекты» and has none."""
+        last = str(self.app.settings.value("projects/current") or "")
+        if self.current is None and self.list.find(last) is not None:
+            self.openProject(last)
+
+    def restore(self, project_id: str) -> None:
+        """(66.7) The project this place showed before a restart - once the list has it."""
+        if self.list.find(project_id) is not None:
+            self.openProject(project_id)
+        else:
+            self._wanted = project_id
 
     @Slot(str)
     def addProject(self, folder: str) -> None:
-        """`folder` is a path or a file:// URL (what a folder dialog gives)."""
-        path = QUrl(folder).toLocalFile() if folder.startswith("file:") else folder
-        if not path:
-            return
-
-        def done(project: dict[str, Any]) -> None:
-            self.app.flash(tr("Проект «{name}» добавлен", name=project["name"]))
-            if all(p["id"] != project["id"] for p in self.items):  # the hub's event may have listed it already
-                self.items = sorted([*self.items, project], key=lambda p: p["name"].casefold())
-                self.listChanged.emit()
-            self.openProject(project["id"])
-
-        self.app._call(
-            lambda: self.app.client.add_project(path),
-            done,
-            lambda error: self.app.show_error(tr("Проект не добавлен: {error}", error=error)),
-        )
+        """`folder` is a path or a file:// URL (what a folder dialog gives): it opens here."""
+        self.list.addProject(folder, self)
 
     @Slot(str, str, bool)
     def saveSettings(self, name: str, description: str, cloud_ok: bool) -> None:
@@ -319,43 +471,14 @@ class Projects(QObject):
                    "cloud_ok": cloud_ok}  # fmt: skip
 
         def done(project: dict[str, Any]) -> None:
-            self.items = sorted(
-                [project if p["id"] == pid else p for p in self.items], key=lambda p: p["name"].casefold()
-            )
-            if self.currentId == pid:
-                self.current = project
-                self.projectChanged.emit()
-            self.listChanged.emit()
+            self.list.updated(project)
             self.app.flash(tr("Настройки проекта сохранены"))
 
         self.app._call(lambda: self.app.client.update_project(pid, **changes), done)
 
     @Slot(str)
     def askRemoveProject(self, project_id: str) -> None:
-        pid = project_id or self.currentId
-        project = next((p for p in self.items if p["id"] == pid), None)
-        if project is None:
-            return
-
-        def decide(yes: bool) -> None:
-            if yes:
-                self.app._call(lambda: self.app.client.remove_project(pid), lambda _r: self._forget(pid))
-
-        def ask(terminals: list) -> None:  # ВО37: its terminals end with it - said before the answer, with how many
-            going = sum(1 for t in terminals if t.get("status") == "running")
-            words = tr("Папка и файлы останутся на месте.")
-            if going:
-                words += " " + tr("Работающие терминалы проекта ({count}) закроются вместе с тем, что в них запущено.",
-                                  count=going)  # fmt: skip
-            self.app._ask(tr("Убрать проект «{name}» из списка?", name=project["name"]), words, tr("Убрать"), decide)
-
-        self.app._call(lambda: self.app.client.terminals(pid), ask, lambda _e: ask([]))
-
-    def _forget(self, project_id: str) -> None:
-        self.items = [p for p in self.items if p["id"] != project_id]
-        self.listChanged.emit()
-        if self.current and self.current["id"] == project_id:
-            self._clear()
+        self.list.askRemoveProject(project_id or self.currentId)
 
     def _clear(self) -> None:
         self.current = None
@@ -387,7 +510,7 @@ class Projects(QObject):
 
     @Slot(str)
     def openProject(self, project_id: str) -> None:
-        project = next((p for p in self.items if p["id"] == project_id), None)
+        project = self.list.find(project_id)
         if project is None:
             return
         if project_id != self.currentId and not self.app.editor.leave(lambda: self.openProject(project_id)):
@@ -650,15 +773,8 @@ class Projects(QObject):
     # ================= what the hub says =================
 
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
-        if kind == "project.removed":
-            self._forget(payload.get("id", ""))
-        elif kind in ("project.added", "project.changed", "project.moved", "project.missing", "project.found"):
-            self.load(catch_up=False)
-        elif kind == "processes.changed":
-            self._set_processes(payload.get("projects") or {})
-        elif kind in ("links.changed", "link.confirmed"):
-            self.load_links()
-        elif kind == "note.changed":
+        """A project's own event (`ProjectList.on_event`): this place's when it is its project."""
+        if kind == "note.changed":
             if payload.get("project_id") == self.currentId:
                 self.load_notes()
         elif kind.startswith(("file.", "rules.", "history.")):
@@ -898,49 +1014,28 @@ class Projects(QObject):
             pid = self.current["id"]
             self.app._call(lambda: self.app.client.drop_card_draft(pid), lambda _r: self.load_card())
 
-    # ================= links between projects (D25) =================
+    # ================= links between projects (D25): everyone's =================
 
     def load_links(self) -> None:
-        if self.app.client is None:
-            return
-
-        def show(found: list[dict[str, Any]]) -> None:
-            self._links = found
-            self.linksChanged.emit()
-
-        self.app._call(lambda: self.app.client.links(), show, lambda _e: None)
+        self.list.load_links()
 
     @Slot()
     def scanLinks(self) -> None:
-        self._scanning = True
-        self.linksChanged.emit()
-
-        def done(result: dict[str, Any]) -> None:
-            self._scanning = False
-            self._links = result["links"]
-            self.linksChanged.emit()
-            added = result["added"]
-            self.app.flash(tr("Найдено новых связей: {count}", count=added) if added else tr("Новых связей не найдено"))
-
-        def failed(error: Exception) -> None:
-            self._scanning = False
-            self.linksChanged.emit()
-            self.app.show_error(tr("Поиск связей не удался: {error}", error=error))
-
-        self.app.call_or_fail(lambda: self.app.client.scan_links(), done, failed)
+        self.list.scanLinks()
 
     @Slot(int, str)
     def confirmLink(self, link_id: int, description: str) -> None:
         self.app._call(lambda: self.app.client.set_link(link_id, status="confirmed", description=description),
-                       lambda _r: self.load_links())  # fmt: skip
+                       lambda _r: self.list.load_links())  # fmt: skip
 
     @Slot(int)
     def rejectLink(self, link_id: int) -> None:
-        self.app._call(lambda: self.app.client.set_link(link_id, status="rejected"), lambda _r: self.load_links())
+        self.app._call(lambda: self.app.client.set_link(link_id, status="rejected"),
+                       lambda _r: self.list.load_links())  # fmt: skip
 
     @Slot(int)
     def deleteLink(self, link_id: int) -> None:
-        self.app._call(lambda: self.app.client.delete_link(link_id), lambda _r: self.load_links())
+        self.app._call(lambda: self.app.client.delete_link(link_id), lambda _r: self.list.load_links())
 
     # ================= what models wrote (stage 5, D17) =================
 
@@ -1029,15 +1124,9 @@ class Projects(QObject):
 
     # ================= processes =================
 
-    def _set_processes(self, found: dict[str, list[dict[str, Any]]]) -> None:
-        before = self._processes.get(self.currentId)
-        self._processes = found
-        if found.get(self.currentId) != before:
-            self.processesChanged.emit()
-
     @Slot(int)
     def askStopProcess(self, pid: int) -> None:
-        process = next((p for p in self._processes.get(self.currentId, []) if p["pid"] == pid), None)
+        process = next((p for p in self.list._processes.get(self.currentId, []) if p["pid"] == pid), None)
         if process is None or process.get("hub") or process.get("holds_hub"):  # the hub refuses both (ВО41, ВО95)
             return
 

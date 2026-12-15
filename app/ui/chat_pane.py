@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from .controller import Controller
     from .goal_view import GoalView
     from .pane_group import PaneGroup
+    from .projects import Projects
     from .sandbox_view import SandboxView
     from .schedule_view import ScheduleForm
     from .tasks_view import TasksView
@@ -256,6 +257,7 @@ class ChatPane(QObject):
         # (66.6) its agent: the task its area shows in «Агент», or its new task's form, and the form's «Когда»
         self.autonomy_view: AutonomyView
         self.schedule_form: ScheduleForm
+        self.project: Projects  # (66.7) its open project in «Проекты»: the tree, the file, the search, the card
         self.group: PaneGroup  # (66.3) the window it stands in: the main one's places, or a chat's own window's
         self.attachmentsChanged.connect(lambda: self.attached.sync(self.attachments))
         self.modelChanged.connect(self.attachmentsChanged)  # «sees pictures?» is the model's
@@ -267,7 +269,7 @@ class ChatPane(QObject):
         self.chatQuestionChanged.connect(self._mark_waiting)
         app.modelChanged.connect(self.modelChanged)  # the models offered, the roles, the limits, the machine's state
         app.busyChanged.connect(self.busyChanged)
-        app.projects.listChanged.connect(self.chatProjectsChanged)
+        app.project_list.listChanged.connect(self.chatProjectsChanged)
         app.projectChatChanged.connect(self.kindChanged)  # a session or the overview in its area: `shows`
 
     def _timer(self, interval: int, slot, *, single: bool = False) -> QTimer:
@@ -297,7 +299,7 @@ class ChatPane(QObject):
     def shows(self) -> str:
         """(66.5) What its area shows now: "chat" - its chat (ordinary, or a project's session in «Проекты»), else the
         mode's own view - "projects" (the overview or a file), "agent", "studio"."""
-        if self._kind == "chats" or (self._kind == "projects" and self._project_chat and self.app.projects.currentId):
+        if self._kind == "chats" or (self._kind == "projects" and self._project_chat and self.project.currentId):
             return "chat"
         return self._kind
 
@@ -371,7 +373,7 @@ class ChatPane(QObject):
     def chatProjects(self) -> list:
         """The chat's projects: {id, name, hidden} - hidden when the chosen model is a cloud one and the project
         is local-only (the model then gets its name and nothing more, D10)."""
-        known = {p["id"]: p for p in self.app.projects.items}
+        known = {p["id"]: p for p in self.app.project_list.items}
         cloud = self.modelCloud
         return [
             {"id": pid, "name": known[pid]["name"], "hidden": cloud and not known[pid].get("cloud_ok")}
@@ -500,7 +502,7 @@ class ChatPane(QObject):
 
     @Property("QVariantMap", notify=contextChanged)
     def contextSettings(self) -> dict:
-        names = {p["id"]: p["name"] for p in self.app.projects.items}
+        names = {p["id"]: p["name"] for p in self.app.project_list.items}
         pinned = [
             {**p, "name": f"{names.get(p['project_id'], '?')}/{p['path']}"} for p in self._context_settings["pinned"]
         ]
@@ -521,7 +523,7 @@ class ChatPane(QObject):
             return tr("связан с проектом чата") if pid in shown and not chosen else ""
 
         rows = [{"id": p["id"], "name": p["name"], "on": p["id"] in shown, "note": note(p["id"])}
-                for p in self.app.projects.items]  # fmt: skip
+                for p in self.app.project_list.items]  # fmt: skip
         return sorted(rows, key=lambda r: (r["id"] not in own, r["name"].casefold()))
 
     @Slot(str)
@@ -565,7 +567,7 @@ class ChatPane(QObject):
         return [
             {"id": p["id"], "name": p["name"], "note": p.get("description") or p["path"], "icon": "folder",
              "selected": p["id"] in attached}
-            for p in self.app.projects.items
+            for p in self.app.project_list.items
         ]  # fmt: skip
 
     def load_advice(self) -> None:
@@ -1265,7 +1267,7 @@ class ChatPane(QObject):
             self._set_files([])
         # @project attaches the project, @project/file also pins the file (D27) - before the message goes out, so
         # the context stored with it already has them
-        ids, files = mentions.mentioned(text, self.app.projects.items)
+        ids, files = mentions.mentioned(text, self.app.project_list.items)
         added = [pid for pid in ids if pid not in self._chat_projects]
         if added:
             self._chat_projects = [*self._chat_projects, *added]
@@ -1278,7 +1280,7 @@ class ChatPane(QObject):
             self._context_settings = {**self._context_settings, "pinned": pinned}
             self.contextChanged.emit()
         if added or wanted:
-            names = {p["id"]: p["name"] for p in self.app.projects.items}
+            names = {p["id"]: p["name"] for p in self.app.project_list.items}
             said = [tr("проект {name}", name=names[pid]) for pid in added]
             said += [tr("файл {path}", path=path) for _pid, path in files]
             self.app.flash(tr("В контексте чата: {items}", items=", ".join(said)))

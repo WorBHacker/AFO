@@ -212,6 +212,8 @@ class QuickApp:
         context.setContextProperty("Panes", self.controller.main)  # (66.3) this window's places (app/ui/pane_group.py)
         self.areas = Areas(self.engine, self.controller, QML_DIR / "ChatArea.qml")
         context.setContextProperty("Areas", self.areas)
+        # (66.7) the open project the window serves - the navigator, the title, the project's view: the active area's,
+        # or the area in «Проекты» beside it (`Controller.projects`); each place has its own
         context.setContextProperty("Projects", self.controller.projects)
         context.setContextProperty("Terminals", self.controller.terminals)
         context.setContextProperty("Feed", self.controller.feed)
@@ -259,6 +261,7 @@ class QuickApp:
         context.setContextProperty("Live", self.live)  # the clock of the living elements (Д10)
         context.setContextProperty("StartHidden", hidden)
         self.controller.paneChanged.connect(self._follow_pane)
+        self.controller.projectsMoved.connect(self._follow_projects)
         if self.theme.systemGlass:  # the desktop under the side panel (Д15.1; a Mac's trial, Д8.4): see-through
             see_through_surface()
         if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics: its letters' way (Д15.7, Д15.12)
@@ -335,6 +338,11 @@ class QuickApp:
         for name, value in place_names(self.controller.pane).items():
             if name not in WINDOWS_OWN:  # the window's queue (the shield's list; its card is the active place's
                 context.setContextProperty(name, value)  # already - Approvals.card), the schedules' list
+
+    def _follow_projects(self) -> None:
+        """(66.7) The window serves another place's project: the window's own `Projects` is that one."""
+        if self.engine is not None:
+            self.engine.rootContext().setContextProperty("Projects", self.controller.projects)
 
     def _in_front(self) -> bool:
         main = self.window is not None and self.window.isVisible() and self.window.isActive()

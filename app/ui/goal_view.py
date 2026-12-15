@@ -484,7 +484,7 @@ class GoalView(QObject):
 
     @Property(list, notify=editorChanged)
     def projectNames(self) -> list:
-        names = {p["id"]: p["name"] for p in self.app.projects.items}
+        names = {p["id"]: p["name"] for p in self.app.project_list.items}
         return [names[pid] for pid in self.pane._chat_projects if pid in names]
 
     @Property(str, notify=editorChanged)

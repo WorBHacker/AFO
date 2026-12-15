@@ -505,7 +505,7 @@ class AutonomyView(QObject):
     def draft(self) -> dict:
         models = self.app.models
         d = self._draft
-        names = {p["id"]: p["name"] for p in self.app.projects.items}
+        names = {p["id"]: p["name"] for p in self.app.project_list.items}
         screen = d.get("screen_cloud")
         return {**d, "screenCloud": bool(self.runs._access.get("screen_cloud")) if screen is None else screen,
                 "modelName": model_name(models, d["model_id"]) if d["model_id"] else tr("выберите модель"),
@@ -560,7 +560,7 @@ class AutonomyView(QObject):
         """The projects chip's menu: a click adds or removes one."""
         chosen = set(self._draft["project_ids"])
         rows = [{"id": p["id"], "name": p["name"], "icon": "folder", "selected": p["id"] in chosen}
-                for p in self.app.projects.items]  # fmt: skip
+                for p in self.app.project_list.items]  # fmt: skip
         nothing = {"id": "", "name": tr("Проектов нет"), "note": tr("агент будет работать без файлов проектов"),
                    "enabled": False}  # fmt: skip
         return [{"section": tr("Проекты — агент видит и меняет только их"), "id": ""}] + (rows or [nothing])
@@ -617,7 +617,7 @@ class AutonomyView(QObject):
 
     @Property(str, notify=changed)
     def projectsText(self) -> str:
-        names = {p["id"]: p["name"] for p in self.app.projects.items}
+        names = {p["id"]: p["name"] for p in self.app.project_list.items}
         chosen = [names.get(p, p) for p in self._draft["project_ids"]]
         return ", ".join(chosen) if chosen else tr("Без проектов")
 
@@ -685,7 +685,7 @@ class AutonomyView(QObject):
     @Property(list, notify=changed)
     def projectChoices(self) -> list:
         chosen = set(self._draft["project_ids"])
-        return [{"id": p["id"], "name": p["name"], "selected": p["id"] in chosen} for p in self.app.projects.items]
+        return [{"id": p["id"], "name": p["name"], "selected": p["id"] in chosen} for p in self.app.project_list.items]
 
     # ================= loading =================
 
