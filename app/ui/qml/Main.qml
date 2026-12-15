@@ -168,7 +168,8 @@ Window {
                 onActivityRequested: activityList.open()
             }
             // (66.2) the chats: an area for each place, side by side - one as before, more opened beside it; (66.5) an
-            // area shows a mode's own view too - the project, the agent, the Studio below, one of each, put in its host
+            // area shows a mode's own view too - the project and the Studio below, one of each, put in its host; (66.6)
+            // the agent - each area of it its own task (AgentArea.qml, made by the area)
             PaneArea {
                 id: paneArea
                 y: titleBar.height
@@ -191,26 +192,6 @@ Window {
                 y: titleBar.height
                 width: parent.width
                 height: parent.height - titleBar.height
-            }
-            Item {  // the agent's task and its requests' card (D38) over its top
-                id: agentPlace
-                objectName: "agentPlace"
-                parent: paneArea.hostOf("agent") || parked
-                anchors.fill: parent
-                AgentView {
-                    anchors.fill: parent
-                    reserveTop: approvalBanner.visible ? approvalBanner.height + 10 : 0
-                }
-                ApprovalBanner {
-                    id: approvalBanner
-                    objectName: "agentApprovalBanner"
-                    where: "agent"
-                    z: 2
-                    column: Math.min(780, parent.width - 48)
-                    x: (parent.width - width) / 2
-                    y: 10
-                    room: parent.height - y - 130
-                }
             }
             StudioView {  // 48.7а: pictures and videos
                 id: studioView
@@ -492,7 +473,7 @@ Window {
     // (66.2) a new chat beside the active one; the active one closed while another is beside it
     Shortcut {
         sequence: "Ctrl+\\"
-        enabled: App.mode === "chats" || App.showProjectChat
+        enabled: App.mode === "chats" || App.showProjectChat || App.mode === "agent"  // (66.6) a task's form beside
         onActivated: App.splitPane()
     }
     Shortcut {

@@ -32,12 +32,14 @@ from .models import ATTACH_ROLES, RowModel
 
 if TYPE_CHECKING:
     from .approvals import PaneCard
+    from .autonomy import AutonomyView
     from .chat_folder import ChatFolder
     from .composer import Mentions
     from .controller import Controller
     from .goal_view import GoalView
     from .pane_group import PaneGroup
     from .sandbox_view import SandboxView
+    from .schedule_view import ScheduleForm
     from .tasks_view import TasksView
 
 RENDER_INTERVAL_MS = 80  # a streamed answer is re-rendered at most ~12 times a second
@@ -251,6 +253,9 @@ class ChatPane(QObject):
         self.goal_view: GoalView
         self.tasks_view: TasksView
         self.approval_card: PaneCard  # (66.2) its chat's requests: the card over its conversation
+        # (66.6) its agent: the task its area shows in «Агент», or its new task's form, and the form's «Когда»
+        self.autonomy_view: AutonomyView
+        self.schedule_form: ScheduleForm
         self.group: PaneGroup  # (66.3) the window it stands in: the main one's places, or a chat's own window's
         self.attachmentsChanged.connect(lambda: self.attached.sync(self.attachments))
         self.modelChanged.connect(self.attachmentsChanged)  # «sees pictures?» is the model's
@@ -282,6 +287,11 @@ class ChatPane(QObject):
     @Property(str, notify=kindChanged)
     def kind(self) -> str:
         return self._kind
+
+    @Property(QObject, constant=True)
+    def agent(self) -> AutonomyView:
+        """(66.6) Its agent's task or form: an area's head names the task."""
+        return self.autonomy_view
 
     @Property(str, notify=kindChanged)
     def shows(self) -> str:

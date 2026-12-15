@@ -496,10 +496,22 @@ Glass {
         delegate: AbstractButton {
             id: taskRow
             required property var modelData
+            objectName: "agentTaskRow"
             width: tasks.width
             height: 46
             hoverEnabled: true
-            onClicked: Autonomy.select(modelData.id)
+            // (66.6) Alt+click - in an area of its own beside the open one; a task open in another area - that area
+            property string how: ""
+            onClicked: {
+                if (how === "beside") App.openTaskBeside(modelData.id)
+                else Autonomy.select(modelData.id)
+                how = ""
+            }
+            onCanceled: how = ""
+            HowClick { row: taskRow; how: "beside"; acceptedModifiers: Qt.AltModifier }
+            ToolTip.visible: hovered
+            ToolTip.delay: 900
+            ToolTip.text: modelData.title + "\n" + qsTr("Alt+щелчок — открыть рядом")
             background: Rectangle {
                 radius: Theme.radius.md
                 color: taskRow.modelData.selected ? Theme.p.item_selected : (taskRow.hovered ? Theme.p.item_hover : "transparent")

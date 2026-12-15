@@ -9056,7 +9056,7 @@ def test_the_agent_mode_in_the_window(qapp):
             "Считать пустые?",
         )
         # a run's error in plain words above its technical text (2026-10-28: an 8K model's context ran out)
-        run = next(r for r in view._runs if r["id"] == "auto1")
+        run = next(r for r in app.agent_runs._runs if r["id"] == "auto1")
         run["detail"] = "llama-swap: HTTP 400: request (15961 tokens) exceeds the available context size (8192 tokens)"
         assert view.task["detailPlain"].startswith("Разговор не помещается в модель — ")
         assert "Запуск модели → Контекст" in view.task["detailPlain"]  # the card's name (193)
@@ -9552,29 +9552,29 @@ def test_schedules_in_the_window(qapp, tmp_path):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         app.setMode("agent")
-        view, schedules = app.autonomy_view, app.schedules_view
+        view, form, schedules = app.autonomy_view, app.schedule_form, app.schedules_view
         view.newTask()
         view.setField("goal", "Разобрать новые счета")
         assert quick.window.findChild(QObject, "schedulePanel") is not None
-        schedules.setField("when", "event")
-        schedules.create()
-        assert schedules.error == "Выберите папку, в которой ждать новые файлы"
-        schedules.setField("folder", str(tmp_path))
-        schedules.setField("pattern", "*.pdf")
-        schedules.setComputer(True)
-        schedules.create()
+        form.setField("when", "event")
+        form.create()
+        assert form.error == "Выберите папку, в которой ждать новые файлы"
+        form.setField("folder", str(tmp_path))
+        form.setField("pattern", "*.pdf")
+        form.setComputer(True)
+        form.create()
         wait_until(lambda: not app.bg.busy and schedules.items)
         _kind, body = client.schedule_calls[0]
         assert body["trigger"] == {"kind": "file", "folder": str(tmp_path), "pattern": "*.pdf"}
         assert body["computer"] is True and body["goal"]["goal"] == "Разобрать новые счета"
         assert app.flashText.startswith("Запланировано: новый файл *.pdf в ")
-        assert schedules.draft["when"] == "now"  # the form is back to «now»
-        schedules.setField("when", "time")
-        schedules.setField("every", "weekdays")
-        schedules.toggleDay(1)  # Monday off
-        schedules.toggleDay(6)  # Saturday on
-        schedules.setField("at", "7:45")
-        schedules.create()
+        assert form.draft["when"] == "now"  # the form is back to «now»
+        form.setField("when", "time")
+        form.setField("every", "weekdays")
+        form.toggleDay(1)  # Monday off
+        form.toggleDay(6)  # Saturday on
+        form.setField("at", "7:45")
+        form.create()
         wait_until(lambda: not app.bg.busy and len(schedules.items) == 2)
         assert client.schedule_calls[1][1]["trigger"] == {"kind": "time", "every": "weekdays", "at": "7:45",
                                                           "days": [2, 3, 4, 5, 6]}  # fmt: skip
@@ -9691,10 +9691,10 @@ def test_the_agents_mailbox_in_the_window(qapp):
         app.setMode("agent")
         app.autonomy_view.newTask()
         app.autonomy_view.setField("goal", "Разобрать счёт из письма")
-        schedules.setField("when", "event")
-        schedules.setField("event", "mail")
-        schedules.setField("words", "счёт")
-        schedules.create()
+        app.schedule_form.setField("when", "event")
+        app.schedule_form.setField("event", "mail")
+        app.schedule_form.setField("words", "счёт")
+        app.schedule_form.create()
         wait_until(lambda: not app.bg.busy and schedules.items)
         assert client.schedule_calls[-1][1]["trigger"] == {"kind": "mail", "words": "счёт"}
         assert schedules.items[0]["trigger"] == "новое письмо со словами «счёт»"
@@ -17524,9 +17524,9 @@ def test_the_agents_input_says_its_mode_its_model_and_more_and_its_links_are_in_
         QMetaObject.invokeMethod(more, "close")
         wait_until(lambda: not more.property("visible"))
         assert item_named(root, "agentMore").property("text") == "Ещё"
-        app.schedules_view.setField("when", "time")  # a start not at once: «Ещё» says one is set
+        app.schedule_form.setField("when", "time")  # a start not at once: «Ещё» says one is set
         assert item_named(root, "agentMore").property("text") == "Ещё · 1"
-        app.schedules_view.setField("when", "now")
+        app.schedule_form.setField("when", "now")
 
         sidebar = window.findChild(QObject, "sidebar")
         for name in ("agentMemory", "agentAccess"):
@@ -20399,9 +20399,9 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         go(limits.property("contentItem"))
         QMetaObject.invokeMethod(limits, "close")
         for when in ("time", "event"):  # the panel under the agent's input, by «когда» - a chip of the input
-            app.schedules_view.setField("when", when)
+            app.schedule_form.setField("when", when)
             go(window.contentItem())
-        app.schedules_view.setField("when", "now")
+        app.schedule_form.setField("when", "now")
         app.setMode("studio")
         wait_until(lambda: app.visual_view.hasModels and app.visual_view.hasVideo)
         (tmp_path / "first.png").write_bytes(PICTURE)

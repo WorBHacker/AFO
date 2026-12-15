@@ -22,7 +22,7 @@ from common import crashes
 from common.paths import DataPaths
 
 from . import mac_window, snap, video_surface
-from .areas import Areas, place_names
+from .areas import WINDOWS_OWN, Areas, place_names
 from .computer_view import install_stop_key, keep_frame_shown
 from .controller import Controller
 from .ground import Frost, GroundProvider
@@ -220,7 +220,7 @@ class QuickApp:
         context.setContextProperty("Agents", self.controller.agents)
         context.setContextProperty("Programs", self.controller.programs)
         context.setContextProperty("ModelSetup", self.controller.model_setup)
-        context.setContextProperty("Autonomy", self.controller.autonomy_view)
+        context.setContextProperty("Autonomy", self.controller.pane.autonomy_view)  # (66.6) the active place's
         context.setContextProperty("Memory", self.controller.memory_view)
         context.setContextProperty("Mcp", self.controller.mcp_view)
         context.setContextProperty("AgentScreen", self.controller.computer_view)
@@ -305,7 +305,7 @@ class QuickApp:
         self.controller.approvals.requested.connect(self.notifier.notify)
         self.controller.agents.finished.connect(self.notifier.notify)
         self.controller.programs.requested.connect(self.notifier.notify)  # the question waits in the window
-        self.controller.autonomy_view.asked.connect(self.notifier.notify)  # an agent's question waits too
+        self.controller.agent_runs.asked.connect(self.notifier.notify)  # an agent's question waits too
         self.controller.goalNoticed.connect(self.notifier.notify)  # a goal met, or waiting (D44) - in any place
         self.controller.proving_view.noticed.connect(self.notifier.notify)  # an exam ended (D45)
         self.controller.gpu_view.noticed.connect(self.notifier.notify)  # programs moved: restart them (43.7)
@@ -333,8 +333,8 @@ class QuickApp:
             return
         context = self.engine.rootContext()
         for name, value in place_names(self.controller.pane).items():
-            if name != "Approvals":  # the window's queue: the shield's list, the agent's card - its card is the active
-                context.setContextProperty(name, value)  # place's already (Approvals.card)
+            if name not in WINDOWS_OWN:  # the window's queue (the shield's list; its card is the active place's
+                context.setContextProperty(name, value)  # already - Approvals.card), the schedules' list
 
     def _in_front(self) -> bool:
         main = self.window is not None and self.window.isVisible() and self.window.isActive()

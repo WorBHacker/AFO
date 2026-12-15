@@ -1,6 +1,7 @@
 """Schedules in the window (stage 9.7, Q23): the new-task form's «Когда» - now, by time, by an event - and the list of
-schedules in the Agent mode's sidebar; the quiet hours in Settings. A schedule is the form's goal with a trigger;
-the hub starts it (`hub/schedule.py`). Notices that come in the quiet hours wait for the morning here too.
+schedules in the Agent mode's sidebar; the quiet hours in Settings. A schedule is the form's goal with a trigger; the
+hub starts it (`hub/schedule.py`). Notices that come in the quiet hours wait for the morning here too. (66.6) The
+form's «Когда» is each place's (`ScheduleForm`), as its task's form is; the list and the quiet hours are everyone's.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from hub.schedule import QUIET_DEFAULT, quiet_until
 from .autonomy import goal_body
 
 if TYPE_CHECKING:
+    from .chat_pane import ChatPane
     from .controller import Controller
 
 DAYS = [N_("пн"), N_("вт"), N_("ср"), N_("чт"), N_("пт"), N_("сб"), N_("вс")]
@@ -108,45 +110,18 @@ class SchedulesView(QObject):
     # the quiet hours - only when they change, or a refusal puts the saved ones back (the settings' audit, Н36: every
     # schedule's event redrew the fields over what was being typed)
     quietChanged = Signal()
-    draftChanged = Signal()  # the form's «Когда»
 
     def __init__(self, app: Controller):
         super().__init__(app)
         self.app = app
         self._items: list[dict[str, Any]] = []
         self._quiet: dict[str, Any] = dict(QUIET_DEFAULT)
-        self._draft: dict[str, Any] = {**BLANK, "days": list(BLANK["days"])}
-        self._error = ""
 
     # ---------- for QML ----------
 
     @Property(list, notify=changed)
     def items(self) -> list:
         return schedule_rows(self._items, datetime.now())
-
-    @Property("QVariantMap", notify=draftChanged)
-    def draft(self) -> dict:
-        return {**self._draft, "dayFlags": [d in self._draft["days"] for d in range(1, 8)]}
-
-    @Property(str, notify=draftChanged)
-    def error(self) -> str:
-        return self._error
-
-    @Property(list, constant=True)
-    def whenOptions(self) -> list:
-        return options(WHEN)
-
-    @Property(list, constant=True)
-    def everyOptions(self) -> list:
-        return options(EVERY)
-
-    @Property(list, constant=True)
-    def eventOptions(self) -> list:
-        return options(EVENTS)
-
-    @Property(list, constant=True)
-    def dayNames(self) -> list:
-        return [tr(day) for day in DAYS]
 
     @Property("QVariantMap", notify=quietChanged)
     def quiet(self) -> dict:
@@ -161,60 +136,6 @@ class SchedulesView(QObject):
 
     def quiet_now(self) -> bool:
         return quiet_until(self._quiet, datetime.now()) is not None
-
-    # ---------- the form's «Когда» ----------
-
-    @Slot()
-    def reset(self) -> None:
-        self._draft, self._error = {**BLANK, "days": list(BLANK["days"])}, ""
-        self.draftChanged.emit()
-
-    @Slot(str, str)
-    def setField(self, name: str, value: str) -> None:
-        if name in BLANK and name not in ("days", "computer"):
-            self._draft = {**self._draft, name: value}
-            self._error = ""
-            self.draftChanged.emit()
-
-    @Slot(int)
-    def toggleDay(self, day: int) -> None:
-        days = set(self._draft["days"]) ^ {day}
-        self._draft = {**self._draft, "days": sorted(d for d in days if 1 <= d <= 7)}
-        self.draftChanged.emit()
-
-    @Slot(bool)
-    def setComputer(self, value: bool) -> None:
-        self._draft = {**self._draft, "computer": value}
-        self.draftChanged.emit()
-
-    @Slot(str)
-    def chooseFolder(self, url: str) -> None:
-        from PySide6.QtCore import QUrl
-
-        self.setField("folder", QUrl(url).toLocalFile() if url.startswith("file:") else url)
-
-    @Slot()
-    def create(self) -> None:
-        """The form's goal with this trigger, as a schedule."""
-        try:
-            goal = goal_body(self.app.autonomy_view._draft)
-            trigger = trigger_body(self._draft)
-        except ValueError as exc:
-            self._error = str(exc)
-            self.draftChanged.emit()
-            return
-        body = {"title": goal["goal"][:80], "goal": goal, "trigger": trigger, "computer": self._draft["computer"]}
-
-        def done(found: dict[str, Any]) -> None:
-            self.app.flash(tr("Запланировано: {trigger}", trigger=trigger_text(found["trigger"])))
-            self.reset()
-            self.load()
-
-        def failed(error: Exception) -> None:
-            self._error = tr("Не запланировано: {error}", error=error)
-            self.draftChanged.emit()
-
-        self.app.call_or_fail(lambda: self.app.client.add_schedule(body), done, failed)
 
     # ---------- the list ----------
 
@@ -255,8 +176,8 @@ class SchedulesView(QObject):
         def started(result: dict[str, Any]) -> None:
             self.app.flash(tr("Задача по расписанию запущена сейчас"))
             self.load()
-            self.app.autonomy_view.load()
-            self.app.autonomy_view.select(result["run_id"])
+            self.app.agent_runs.load()
+            self.app.open_task(result["run_id"])  # (66.6) where it is open, or in the agent's area
 
         self.app.call_or_fail(lambda: self.app.client.run_schedule(sid), started,
                               lambda e: self.app.show_error(tr("Не запущено: {error}", error=e)))  # fmt: skip
@@ -292,5 +213,104 @@ class SchedulesView(QObject):
         if kind == "schedule.started":
             title = (payload.get("schedule") or {}).get("title", "")
             self.app.flash(tr("По расписанию начата задача «{title}»", title=title))
-            self.app.autonomy_view.load()
+            self.app.agent_runs.load()
         self.load()
+
+
+class ScheduleForm(QObject):
+    """(66.6) A place's new task's «Когда»: now, by time, by an event - each area of the Agent mode its own, as its
+    task's form is (`AutonomyView`); the area reads it as `Schedules`. The list and the quiet hours are everyone's
+    (`SchedulesView`)."""
+
+    draftChanged = Signal()
+    quietChanged = Signal()  # the quiet hours' words under the form
+
+    def __init__(self, app: Controller, pane: ChatPane):
+        super().__init__(pane)
+        self.app = app
+        self.pane = pane
+        self._draft: dict[str, Any] = {**BLANK, "days": list(BLANK["days"])}
+        self._error = ""
+        app.schedules_view.quietChanged.connect(self.quietChanged)
+
+    @Property("QVariantMap", notify=draftChanged)
+    def draft(self) -> dict:
+        return {**self._draft, "dayFlags": [d in self._draft["days"] for d in range(1, 8)]}
+
+    @Property(str, notify=draftChanged)
+    def error(self) -> str:
+        return self._error
+
+    @Property(list, constant=True)
+    def whenOptions(self) -> list:
+        return options(WHEN)
+
+    @Property(list, constant=True)
+    def everyOptions(self) -> list:
+        return options(EVERY)
+
+    @Property(list, constant=True)
+    def eventOptions(self) -> list:
+        return options(EVENTS)
+
+    @Property(list, constant=True)
+    def dayNames(self) -> list:
+        return [tr(day) for day in DAYS]
+
+    @Property(str, notify=quietChanged)
+    def quietText(self) -> str:
+        return self.app.schedules_view.quietText
+
+    # ---------- the form's «Когда» ----------
+
+    @Slot()
+    def reset(self) -> None:
+        self._draft, self._error = {**BLANK, "days": list(BLANK["days"])}, ""
+        self.draftChanged.emit()
+
+    @Slot(str, str)
+    def setField(self, name: str, value: str) -> None:
+        if name in BLANK and name not in ("days", "computer"):
+            self._draft = {**self._draft, name: value}
+            self._error = ""
+            self.draftChanged.emit()
+
+    @Slot(int)
+    def toggleDay(self, day: int) -> None:
+        days = set(self._draft["days"]) ^ {day}
+        self._draft = {**self._draft, "days": sorted(d for d in days if 1 <= d <= 7)}
+        self.draftChanged.emit()
+
+    @Slot(bool)
+    def setComputer(self, value: bool) -> None:
+        self._draft = {**self._draft, "computer": value}
+        self.draftChanged.emit()
+
+    @Slot(str)
+    def chooseFolder(self, url: str) -> None:
+        from PySide6.QtCore import QUrl
+
+        self.setField("folder", QUrl(url).toLocalFile() if url.startswith("file:") else url)
+
+    @Slot()
+    def create(self) -> None:
+        """The form's goal with this trigger, as a schedule."""
+        try:
+            goal = goal_body(self.pane.autonomy_view._draft)
+            trigger = trigger_body(self._draft)
+        except ValueError as exc:
+            self._error = str(exc)
+            self.draftChanged.emit()
+            return
+        body = {"title": goal["goal"][:80], "goal": goal, "trigger": trigger, "computer": self._draft["computer"]}
+
+        def done(found: dict[str, Any]) -> None:
+            self.app.flash(tr("Запланировано: {trigger}", trigger=trigger_text(found["trigger"])))
+            self.reset()
+            self.app.schedules_view.load()
+
+        def failed(error: Exception) -> None:
+            self._error = tr("Не запланировано: {error}", error=error)
+            self.draftChanged.emit()
+
+        self.app.call_or_fail(lambda: self.app.client.add_schedule(body), done, failed)

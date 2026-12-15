@@ -10,11 +10,12 @@ Item {
     property real column: 780
     property real room: 600  // the height the card may take: from its top to the composer
     // (66.2) "chats": over an area's conversation (ChatArea.qml), its place's card; "agent": over the agent's task
+    // (66.6: AgentArea.qml, its place's too - each area of the agent its task's card)
     property string where: "chats"
     // a project's session open in «Проекты» too: without its card a Claude Code session there seemed stuck (2026-10-28);
     // (66.3) a chat's own window shows its chats whatever the main window's mode; (66.5) the area shows the chat -
-    // not another mode's view in its place -, the agent's card while an area shows the agent
-    readonly property bool here: where === "agent" ? App.agentShown : Chat.shows === "chat"
+    // not another mode's view in its place -, the agent's card while its area shows the agent
+    readonly property bool here: Chat.shows === (where === "agent" ? "agent" : "chat")
     readonly property bool wanted: Approvals.cardCount > 0 && here
     property var shown: ({})  // kept while the card fades out after the last answer
     signal finished()  // the last request is answered: the keyboard goes back to the composer

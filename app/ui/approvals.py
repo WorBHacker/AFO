@@ -332,17 +332,22 @@ class Approvals(QObject):
         return {c["id"]: model_name(self.app.models, c["last_model_id"])
                 for c in self.app.conversations if c.get("last_model_id")}  # fmt: skip
 
+    @staticmethod
+    def _of(pane: ChatPane) -> tuple[str, dict[str, str]]:
+        """What a place's card belongs to: its chat - and in the chats its coordinator's tasks' runs, whose requests
+        show there too (16.4) -, or in the Agent mode its open task (stage 9.2; 66.6: each agent's area its own)."""
+        agent = getattr(pane, "autonomy_view", None)
+        if pane._kind == "agent" and agent is not None:
+            return agent.selected(), {}
+        return pane.current or "", pane.tasks_view.run_ids()
+
     def _open(self) -> str:
-        """What the card belongs to: the open chat, or in the Agent mode the open task (stage 9.2) - (66.5) the agent
-        shown in an area of the window, beside a chat too: its card stands over it (Main.qml's agent banner)."""
-        if self.app.shown("agent"):
-            return self.app.autonomy_view.selected() if hasattr(self.app, "autonomy_view") else ""
-        return self.app.pane.current or ""
+        """What the window's card belongs to: the active place's chat, or its open task."""
+        return self._of(self.app.pane)[0]
 
     def _tasks(self) -> dict[str, str]:
-        """In the chats, the open coordinator's tasks' runs: their requests show here, under it (16.4)."""
-        board = getattr(self.app, "tasks_view", None)
-        return board.run_ids() if board is not None and not self.app.shown("agent") else {}
+        """In the chats, the active place's coordinator's tasks' runs: their requests say their task (16.4)."""
+        return self._of(self.app.pane)[1]
 
     def _rows(self, approvals: list[dict[str, Any]]) -> list[dict[str, Any]]:
         projects = {p["id"]: p for p in self.app.projects.items}
@@ -363,13 +368,12 @@ class Approvals(QObject):
     def _refresh(self) -> None:
         """The card of the open chat (its oldest request; a coordinator's - its tasks' too, 16.4) and the cards with
         no chat; a signal only on a change."""
-        current = self._open()
-        card, count = self._card_of(current, self._tasks())
+        card, count = self._card_of(*self._of(self.app.pane))
         if card != self._card or count != self._card_count:
             self._card, self._card_count = card, count
             self.hereChanged.emit()
-        for pane in self.app.panes:  # (66.2) each place's card over its own conversation
-            pane.approval_card.show(*self._card_of(pane.current or "", pane.tasks_view.run_ids()))
+        for pane in self.app.panes:  # (66.2) each place's card over its own conversation - (66.6) or its task
+            pane.approval_card.show(*self._card_of(*self._of(pane)))
         loose = [a for a in self._pending if not a.get("conversation_id")]
         self.loose.sync([{**row, "key": row["id"]} for row in self._rows(loose)])
 
@@ -500,10 +504,8 @@ class Approvals(QObject):
     def openChat(self, conversation_id: str) -> None:
         """The chat that waits, with its card: from the projects mode too; an autonomous agent's task opens in the
         Agent mode."""
-        view = getattr(self.app, "autonomy_view", None)
-        if view is not None and view.is_task(conversation_id):
-            self.app.setMode("agent")
-            view.select(conversation_id)
+        if self.app.agent_runs.is_task(conversation_id):  # (66.6) where it is open, or in the agent's area
+            self.app.open_task(conversation_id)
             return
         there = self.app.pane_of(conversation_id)
         if there is not None and not there.group.main:  # (66.3) in a window of its own: that window comes forward
@@ -557,7 +559,7 @@ class Approvals(QObject):
             # its card stands over a chat shown in an area - (66.2) beside others, (66.3) in a window of its own -,
             # or over the agent's task shown in an area (66.5: beside a chat too)
             there = self.app.pane_of(self._latest)
-            agent = self.app.shown("agent") and self._latest == self._open()
+            agent = self.app.place_of_task(self._latest) is not None
             shown = bool(self._latest) and (agent or (there is not None and there.shows == "chat"))
             if not shown:  # the open chat's card says it itself
                 self.app.flash(tr("{who} ждёт подтверждения — капсула наверху", who=who), ms=8000)

@@ -35,7 +35,7 @@ from .agent_keys_view import AgentKeys
 from .agents import Agents
 from .approvals import Approvals, PaneCard
 from .audio_view import AudioView
-from .autonomy import AutonomyView
+from .autonomy import AgentRuns, AutonomyView
 from .chat_folder import ChatFolder
 from .chat_pane import CHAT_TURNS, NEW_CHAT, PICTURE_SUFFIXES, ChatPane, LiveRun
 from .check_view import CheckView
@@ -64,7 +64,7 @@ from .reader import Readers
 from .release_view import ReleaseView
 from .sandbox_view import SandboxView
 from .scenes import Scenes
-from .schedule_view import SchedulesView
+from .schedule_view import ScheduleForm, SchedulesView
 from .setup_view import SetupView
 from .subscriptions import Subscriptions
 from .tasks_view import TasksView
@@ -282,12 +282,15 @@ class Controller(QObject):
         self.connections = Connections(self)  # keys and tokens behind the password (D13)
         self.programs = Programs(self)  # which programs the autonomous agent may control (D43)
         self.model_setup = ModelSetup(self)  # the models' settings (stage 8, D39)
-        self.autonomy_view = AutonomyView(self)  # the Agent mode: the autonomous agent's tasks (stage 9, D40)
-        self.autonomy_view.selectionChanged.connect(self.approvals._refresh)  # its approvals card follows the task
+        # the Agent mode: the autonomous agent's tasks (stage 9, D40) - (66.6) everyone's; each place's own open task
+        # and new task's form are its `autonomy_view` (`_agent_parts`)
+        self.agent_runs = AgentRuns(self)
         self.memory_view = MemoryView(self)  # the agent's memory: facts and skills (stage 9.3)
         self.mcp_view = McpView(self)  # outside MCP servers, a section of Connections (9.5, D42)
         self.computer_view = ComputerView(self)  # the agent at the desktop: frame and «Стоп» (9.6, D41)
         self.schedules_view = SchedulesView(self)  # goals on a schedule and on events (9.7, Q23)
+        for pane in self.panes:  # the first place was made before them
+            self._agent_parts(pane)
         self.gpu_view = GpuView(self)  # programs on the graphics card to the integrated graphics (43.7)
         self.mail_view = MailView(self)  # the agent's mailbox, a section of Connections (9.4b, Q21)
         self.agent_keys = AgentKeys(self)  # the user's API keys for the agent's requests (9.4b)
@@ -352,6 +355,8 @@ class Controller(QObject):
         pane.goal_view.noticed.connect(self.goalNoticed)
         if hasattr(self, "proving_view"):  # the first is made before it
             pane.modelChanged.connect(self.proving_view.changed)
+        if hasattr(self, "schedules_view"):  # (66.6) its agent: the first's is made once the tasks' views are
+            self._agent_parts(pane)
         self.panes.append(pane)
         group.places.insert(len(group.places) if at is None else max(0, min(at, len(group.places))), pane)
         if group.active is None:
@@ -362,6 +367,66 @@ class Controller(QObject):
         self._arrange_panes(group)
         self.places_changed()
         return pane
+
+    def _agent_parts(self, pane: ChatPane) -> None:
+        """(66.6) A place's agent: the task open in its area or its new task's form, and that form's «Когда»."""
+        pane.autonomy_view = AutonomyView(self, pane)
+        pane.schedule_form = ScheduleForm(self, pane)
+        pane.autonomy_view.selectionChanged.connect(self.approvals._refresh)  # its approvals card follows the task
+        pane.autonomy_view.selectionChanged.connect(self.places_changed)  # its task comes back after a restart
+
+    @property
+    def autonomy_view(self) -> AutonomyView:
+        """The agent the window serves (66.6): the active area's - or, the active area showing no agent, the first area
+        of the main window that shows it; with none, the active area's own form, which it shows once «Агент» is
+        chosen."""
+        shown = next((p for p in self.main.places if p._kind == "agent"), self.pane)
+        return (self.pane if self.pane._kind == "agent" else shown).autonomy_view
+
+    @property
+    def schedule_form(self) -> ScheduleForm:
+        """That agent's new task's «Когда» (66.6)."""
+        return self.autonomy_view.pane.schedule_form
+
+    def place_of_task(self, run_id: str) -> ChatPane | None:
+        """The area of the main window that shows the agent's task - one at most (66.6), as a chat is open in one."""
+        if not run_id:
+            return None
+        return next((p for p in self.main.places if p._kind == "agent" and p.autonomy_view.selected() == run_id), None)
+
+    def open_task(self, run_id: str) -> None:
+        """An agent's task shown: where it is open already, else in the window's area of the agent (`_area_for`)."""
+        there = self.place_of_task(run_id)
+        if there is not None:
+            self.show_place(there)
+            return
+        self._area_for("agent")
+        self.pane.autonomy_view.select(run_id)
+
+    @Slot(str)
+    def openTaskBeside(self, run_id: str) -> None:
+        """(66.6) Alt+click on a task in the list: in an area of the agent right of the active one - or, open in an
+        area already, that one is the active one."""
+        there = self.place_of_task(run_id)
+        if there is not None:
+            self.show_place(there)
+        elif run_id:
+            self._agent_beside(run_id)
+
+    def _agent_beside(self, run_id: str = "") -> None:
+        """A new area of the agent right of the active one: the task `run_id`, or a new task's form."""
+        if len(self.main.places) >= MAX_PANES:
+            self.flash(tr(NO_MORE_PANES))
+            return
+        pane = self.add_pane(self.main.places.index(self.pane) + 1)
+        pane._kind = "agent"
+        pane.kindChanged.emit()
+        if run_id:
+            pane.autonomy_view.select(run_id)
+        else:
+            pane.autonomy_view.newTask()
+        self.set_pane(pane)
+        self.areasChanged.emit()
 
     def close_pane(self, pane: ChatPane) -> None:
         """A place closed: its chat stays in the list and its answer goes on. The main window keeps its last place - it
@@ -481,7 +546,11 @@ class Controller(QObject):
 
     def split_in(self, group: PaneGroup) -> None:
         """Ctrl+\\: a new chat right of the window's active place - a new session of a project where one is open: in
-        the main window's «Проекты», of its project; in a chat's own window, of the session's project."""
+        the main window's «Проекты», of its project; in a chat's own window, of the session's project. (66.6) In the
+        Agent mode - a new task's form beside."""
+        if group.main and self._mode == "agent":  # (66.6) another task beside: a new task's form
+            self._agent_beside()
+            return
         if len(group.places) >= MAX_PANES:
             self.flash(tr(NO_MORE_PANES))
             return
@@ -534,14 +603,18 @@ class Controller(QObject):
         """What `pane`'s area shows - its chat is kept for when it shows chats again."""
         if pane._kind == kind:
             return
+        view = pane.autonomy_view  # (66.6) its task kept, unless it is open in another area since: a new one's form
+        if kind == "agent" and self.place_of_task(view.selected()) not in (None, pane):
+            view.newTask()
         pane._kind = kind
+        # (66.6) its card is what it shows now before its area shows it: the agent's card, made with the area, showed
+        # the chat's request a moment - and the task's form stood under its room till it faded
+        self.approvals._refresh()
         pane.kindChanged.emit()
         if pane is self.pane:
             self._mode_moved()
         self.areasChanged.emit()
         self.projectChatChanged.emit()
-        if hasattr(self, "approvals"):
-            self.approvals._refresh()
         if kind == "studio":
             self.load_studio()
         self.places_changed()
@@ -568,8 +641,12 @@ class Controller(QObject):
     @Slot(str)
     def openModeBeside(self, mode: str) -> None:
         """Alt+click on a mode's tab: what it shows, in an area beside the active one - shown in an area already, that
-        one is the active one. «Чаты» - a new chat beside; «Проекты» - the project's overview."""
+        one is the active one. «Чаты» - a new chat beside; «Проекты» - the project's overview; (66.6) «Агент» - a new
+        task's form beside, another task side by side."""
         if mode not in MODES:
+            return
+        if mode == "agent":
+            self._agent_beside()
             return
         other = next((p for p in self.main.places if p._kind == mode), None)
         if other is not None and mode != "chats":
@@ -704,27 +781,32 @@ class Controller(QObject):
     def _fill_places(self, group: PaneGroup, state: dict[str, Any], known: set[str]) -> None:
         """(66.5) The main window's areas come back with what they showed - one of each mode beside the chats; one
         that showed the project, the agent or the Studio keeps its chat if it is still there. A state of before 66.5
-        says no modes: the first area keeps the one the window started in."""
-        chats, kinds = state.get("chats") or [], state.get("kinds")
-        entries: list[tuple[str, str | None]] = []
+        says no modes: the first area keeps the one the window started in. (66.6) The agent's areas - as many as there
+        were, each with its task."""
+        chats, kinds, tasks = state.get("chats") or [], state.get("kinds"), state.get("tasks")
+        entries: list[tuple[str, str | None, str]] = []
         for at, cid in enumerate(chats):
             if not isinstance(cid, str):
                 continue
             kind = kinds[at] if isinstance(kinds, list) and at < len(kinds) and kinds[at] in MODES else None
+            task = tasks[at] if isinstance(tasks, list) and at < len(tasks) and isinstance(tasks[at], str) else ""
             if group.main and kind not in (None, "chats"):
-                if any(k == kind for _c, k in entries):
+                if kind != "agent" and any(k == kind for _c, k, _t in entries):  # (66.6) the agent's - each its task
                     continue
-                entries.append((cid if cid in known else "", kind))
+                entries.append((cid if cid in known else "", kind, task if kind == "agent" else ""))
             elif not cid or cid in known:
-                entries.append((cid, kind if group.main else None))
+                entries.append((cid, kind if group.main else None, ""))
         entries = entries[:MAX_PANES]
-        for at, (cid, kind) in enumerate(entries):
+        for at, (cid, kind, task) in enumerate(entries):
             pane = group.places[at] if at < len(group.places) else self.add_pane(group=group)
             if cid and self.pane_of(cid) is None:
                 pane._show_chat(cid)
             if kind is not None and kind != pane._kind:
                 pane._kind = kind
+                self.approvals._refresh()  # its card first (`_set_kind`)
                 pane.kindChanged.emit()
+            if task:  # once the hub's list has it, and not open in another area by then
+                pane.autonomy_view.restore(task)
         active = state.get("active")
         if entries and isinstance(active, int) and 0 <= active < len(group.places) and len(entries) == len(chats):
             self.set_pane(group.places[active])
@@ -1180,7 +1262,7 @@ class Controller(QObject):
         self.terminals.load()
         self.approvals.load()
         self.programs.load()
-        self.autonomy_view.load()
+        self.agent_runs.load()
         self.schedules_view.load()
         self.gpu_view.load()
         self.install_view.connected()  # an install going on: in the capsule before the sheet is opened
@@ -2063,7 +2145,7 @@ class Controller(QObject):
             self.projects.on_event(kind, payload)
             if kind == "project.removed":
                 self.agents.on_event(kind, payload)  # an agent's draft keeps no project that is gone (#7)
-                self.autonomy_view.project_removed(str(payload.get("id") or ""))  # nor the «Агент» form's (A4)
+                self.agent_runs.project_removed(str(payload.get("id") or ""))  # nor the «Агент» forms' (A4)
             if kind.startswith(("file.", "history.")):
                 self.history_view.on_event(kind, payload)
         elif kind.startswith("terminal."):
@@ -2075,10 +2157,10 @@ class Controller(QObject):
                 each.tasks_view.on_event(kind, payload)  # a coordinator's task waits for the user (16.4)
         elif kind.startswith(("run.", "agents.")):
             self.agents.on_event(kind, payload)
-            if kind in ("run.question", "run.answered") and not self.autonomy_view.is_task(payload.get("run_id") or ""):
+            if kind in ("run.question", "run.answered") and not self.agent_runs.is_task(payload.get("run_id") or ""):
                 self._chat_question_event(kind, payload)  # a chat's model asks, not an agent's task
             elif kind.startswith("run.") and kind != "run.tasks":
-                self.autonomy_view.on_event(kind, payload)
+                self.agent_runs.on_event(kind, payload)
             coordinator = self.pane_of((payload.get("run") or {}).get("parent_run")) if kind == "run.finished" else None
             if coordinator is not None:
                 coordinator.sandbox_view.load()  # a task of the coordinator open there ended: what it changed (16.2)
@@ -2117,7 +2199,7 @@ class Controller(QObject):
         elif kind == "agent.keys":
             self.agent_keys.on_event(kind, payload)
         elif kind == "agent.access":  # the agent's folders and sites changed (another window, an import): read again
-            self.autonomy_view.loadAccess()
+            self.agent_runs.loadAccess()
         elif kind.startswith("mail."):
             self.mail_view.on_event(kind, payload)
         elif kind.startswith("schedule."):

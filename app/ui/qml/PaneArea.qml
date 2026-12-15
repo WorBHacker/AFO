@@ -8,7 +8,8 @@ import QtQuick.Controls.Basic
 // (66.3) The window's places are `Panes` (app/ui/pane_group.py): the main window's, or a chat's own window's - each
 // window lays out its own; the shares the lines were dragged to are kept there, and come back after a restart.
 // (66.5) An area shows its place's chat - or, in the main window, a mode's own view: the project, the agent, the
-// Studio (the place's `shows`). Those views are Main.qml's, one of each: they stand in the area's `host` (`hostOf`).
+// Studio (the place's `shows`). The project's and the Studio's are Main.qml's, one of each: they stand in the area's
+// `host` (`hostOf`). (66.6) The agent's is the place's own (AgentArea.qml), made in its host once it shows the agent.
 Item {
     id: panes
     objectName: "paneArea"
@@ -147,12 +148,24 @@ Item {
             y: cell.row === 0 ? 0 : upper
             height: cell.rows === 1 ? panes.height : cell.row === 0 ? upper : panes.height - upper
             property Item area: null
-            Component.onCompleted: area = Areas.make(slot, pane)
+            property Item agent: null  // (66.6) its place's agent: its task or its new task's form
+            function wantAgent() {
+                if (slot.shows === "agent" && !slot.agent)
+                    slot.agent = Areas.makeAgent(slot, host, slot.pane)
+            }
+            Component.onCompleted: { area = Areas.make(slot, pane); wantAgent() }
+            onShowsChanged: wantAgent()
             Binding {  // its chat's area while it shows the chat
                 target: slot.area
                 when: slot.area !== null
                 property: "visible"
                 value: slot.shows === "chat"
+            }
+            Binding {  // and its agent while it shows the agent
+                target: slot.agent
+                when: slot.agent !== null
+                property: "visible"
+                value: slot.shows === "agent"
             }
             // (66.5) a mode's own view - Main.qml's, put here: under a head of its own beside other areas
             Item {
@@ -175,7 +188,7 @@ Item {
                     width: Math.max(0, hostClose.x - x - 8)
                     anchors.verticalCenter: parent.verticalCenter
                     text: slot.shows === "projects" ? (Projects.currentName || qsTr("Проекты"))
-                          : slot.shows === "agent" ? (Autonomy.task.goal || qsTr("Автономный агент"))
+                          : slot.shows === "agent" ? (slot.pane.agent.task.goal || qsTr("Автономный агент"))
                           : slot.shows === "studio" ? qsTr("Студия") : ""
                     textFormat: Text.PlainText
                     elide: Text.ElideRight

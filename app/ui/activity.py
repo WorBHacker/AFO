@@ -89,7 +89,7 @@ class Activity(QObject):
         rings = (app.busyChanged, app.chatsChanged, app.statusChanged, app.flashChanged, app.sessionChanged,
                  app.subscriptionChanged, app.approvals.changed, app.programs.pendingChanged,
                  app.install_view.statusChanged, app.setup_view.changed, app.visual_view.jobsChanged,
-                 app.film_view.changed, app.audio_view.changed, app.autonomy_view.tasksChanged,
+                 app.film_view.changed, app.audio_view.changed, app.agent_runs.tasksChanged,
                  app.agents.runsChanged, app.visual_view.stepped)  # fmt: skip
         for ring in rings:
             ring.connect(self._update)
@@ -112,7 +112,7 @@ class Activity(QObject):
             out.append(row("programs", WAITING, "layers", tr("Найдено программ: {count}", count=offer),
                            tr("решите, какими может управлять агент"), tone="warn", action="programs",
                            scene="cat-watch"))  # fmt: skip
-        for task in app.autonomy_view.tasks:
+        for task in app.agent_runs.tasks:
             if task["waiting"]:
                 out.append(row("task-" + task["id"], WAITING, "agent", tr("Агент ждёт ответа"), task["title"],
                                tone="warn", action="task:" + task["id"], scene="cat-watch"))  # fmt: skip
@@ -134,7 +134,7 @@ class Activity(QObject):
             if chat in titles:
                 out.append(row("chat-" + chat, GOING, "chat", tr("Пишет ответ"), titles[chat], action="chat:" + chat,
                                scene="tea"))  # fmt: skip
-        for task in app.autonomy_view.tasks:
+        for task in app.agent_runs.tasks:
             if task["live"] and not task["waiting"]:
                 out.append(row("task-" + task["id"], GOING, "agent", tr("Агент"), task["title"],
                                action="task:" + task["id"], scene="lamp"))  # fmt: skip

@@ -185,6 +185,8 @@ class PaneGroup(QObject):
         }
         if self.main:  # (66.5) what each area shows: chats, the project, the agent, the Studio
             said["kinds"] = [p._kind for p in self.places]
+            # (66.6) the task each area of the agent shows
+            said["tasks"] = [p.autonomy_view.selected() if p._kind == "agent" else "" for p in self.places]
         else:
             said.update(geometry=self.geometry, maximized=self.maximized, pinned=self._pinned)
         return said

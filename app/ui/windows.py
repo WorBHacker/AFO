@@ -30,7 +30,7 @@ from PySide6.QtQuick import QQuickWindow
 from shiboken6 import Shiboken
 
 from . import snap
-from .areas import place_names
+from .areas import WINDOWS_OWN, place_names
 from .mac_layer import MacGlass
 
 if TYPE_CHECKING:
@@ -148,7 +148,7 @@ class ChatWindows(QObject):
         if context is None or group.active is None:
             return
         for name, value in place_names(group.active).items():
-            if name != "Approvals":  # each area has its card; the window itself shows none
+            if name not in WINDOWS_OWN:  # each area has its card; the window itself shows none
                 context.setContextProperty(name, value)
 
     def _place(self, window: QQuickWindow, group: PaneGroup) -> None:

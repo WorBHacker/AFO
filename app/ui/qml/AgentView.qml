@@ -268,7 +268,8 @@ Item {
                             model: view.task.steps || []
                             delegate: Item {
                                 required property var modelData
-                                width: parent.width
+                                // (66.6) a repeater's row is let go of its parent as its area goes: no width to read then
+                                width: parent ? parent.width : 0
                                 height: stepBody.height + 10
                                 Rectangle {
                                     anchors.fill: parent
@@ -346,7 +347,7 @@ Item {
                     model: Autonomy.thread
                     delegate: Item {
                         required property var modelData
-                        width: parent.width
+                        width: parent ? parent.width : 0
                         height: modelData.who === "you" ? youRow.height : agentRow.height
                         Said { id: youRow; visible: modelData.who === "you"; text: modelData.text }
                         Told {
@@ -449,7 +450,7 @@ Item {
                         delegate: Text {
                             required property var modelData
                             visible: modelData.items.length > 0
-                            width: parent.width
+                            width: parent ? parent.width : 0
                             wrapMode: Text.Wrap
                             text: modelData.name + ": " + modelData.items.join("; ")
                             color: Theme.p.text_soft
@@ -465,7 +466,7 @@ Item {
                         delegate: Text {
                             required property var modelData
                             visible: modelData.items.length > 0
-                            width: parent.width
+                            width: parent ? parent.width : 0
                             wrapMode: Text.Wrap
                             text: modelData.name + ": " + modelData.items.join("; ")
                             color: Theme.p.warn

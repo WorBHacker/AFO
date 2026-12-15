@@ -6,7 +6,10 @@ Stage 66.2: the window shows the places side by side - an area for each, opened 
 Ctrl+\\ or a chat taken from the list; the line between them is dragged; each has its own approval card.
 
 Stage 66.3: a chat in a window of its own - Ctrl+click, its menu, Ctrl+Shift+N; its questions in that window; the
-windows and their chats back after a restart."""
+windows and their chats back after a restart.
+
+Stage 66.5: different modes side by side. Stage 66.6: two agent's tasks side by side - each area its own task, form
+and card."""
 
 import pytest
 from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QPoint, QPointF, QRectF, QSettings, Qt
@@ -17,7 +20,9 @@ from app.ui.theme import Theme
 from common.paths import data_paths
 from tests.test_ui import (  # noqa: F401 - the app and qapp fixtures
     APPROVAL,
+    AUTO_RUN,
     HISTORY,
+    RUN,
     FakeClient,
     app,
     click,
@@ -26,6 +31,7 @@ from tests.test_ui import (  # noqa: F401 - the app and qapp fixtures
     item_saying,
     opened,
     qapp,
+    send,
     wait_until,
 )
 
@@ -707,4 +713,179 @@ def test_the_studio_and_the_agent_stand_beside_a_chat_in_the_window(quick):
     wait_until(lambda: len(control.main.places) == 2)
     settle(quick)
     assert not studio_view.isVisible() and not control.shown("studio")
+    assert quick.warnings == []
+
+
+# ---------- 66.6: two agent's tasks side by side ----------
+
+
+class TasksClient(FakeClient):
+    """Three tasks of the agent, each with its own goal, and a chat's run."""
+
+    def __init__(self):
+        super().__init__()
+        self.goals = {"auto1": "Посчитать строки", "auto2": "Собрать отчёт", "auto3": "Найти дубликаты"}
+        self.run_list = [{**AUTO_RUN, "id": rid, "conversation_id": rid, "goal": goal}
+                         for rid, goal in self.goals.items()]  # fmt: skip
+        self.run_list.append(dict(RUN))
+
+    def run_plan(self, run_id):
+        plan = super().run_plan(run_id)
+        return {**plan, "goal": self.goals.get(run_id, plan["goal"])}
+
+
+def test_two_agent_tasks_stand_side_by_side_each_with_its_own_task_and_form(app):  # noqa: F811
+    """The open task, the new task's form and its «Когда» are an area's own: Alt+click on «Агент» opens another area
+    of the agent beside - a new task's form -, Alt+click on a task opens it beside, Ctrl+\\ in «Агент» a form beside.
+    A task is open in one area at a time: chosen again elsewhere, its area becomes the active one. The list and the
+    folders are everyone's; each area's card is its own task's."""
+    app.attach(TasksClient(), start_events=False)
+    wait_until(lambda: not app.bg.busy and len(app.agent_runs.tasks) == 3)
+    app.setMode("agent")
+    first = app.pane
+    first.autonomy_view.select("auto1")
+    app.openModeBeside("agent")  # Alt+click on «Агент»: another area of it, a new task's form
+    second = app.pane
+    assert [p.kind for p in app.main.places] == ["agent", "agent"] and second is not first
+    assert (first.autonomy_view.selectedId, second.autonomy_view.selectedId) == ("auto1", "")
+    assert app.mode == "agent" and app.autonomy_view is second.autonomy_view
+    assert second.autonomy_view.draft["model_id"]  # its own new task: the models the form starts with
+
+    second.autonomy_view.setField("goal", "Второе")  # the form and its «Когда» are the area's
+    second.schedule_form.setField("when", "time")
+    assert first.autonomy_view.draft["goal"] == "" and first.schedule_form.draft["when"] == "now"
+    rows = {r["id"]: r["selected"] for r in first.autonomy_view.tasks}
+    assert rows == {"auto1": True, "auto2": False, "auto3": False}  # its list marks its own task
+    assert not any(r["selected"] for r in second.autonomy_view.tasks)
+
+    second.autonomy_view.select("auto1")  # open in the first: the first is the active one, the second keeps its form
+    assert app.pane is first and second.autonomy_view.selectedId == ""
+    assert second.autonomy_view.draft["goal"] == "Второе"
+    app.openTaskBeside("auto1")  # the same: no new area
+    assert app.pane is first and len(app.main.places) == 2
+    app.openTaskBeside("auto3")  # Alt+click on a task in the list: beside the active one
+    third = app.pane
+    assert app.main.places == [first, third, second] and third.autonomy_view.selectedId == "auto3"
+    wait_until(lambda: not app.bg.busy and third.autonomy_view.task["goal"] == "Найти дубликаты")
+    assert first.autonomy_view.task["goal"] == "Посчитать строки"
+
+    send(app, "approval.requested", {"approval": {**APPROVAL, "id": "ap7", "conversation_id": "auto1",
+                                                  "tool": "set_plan", "input": {"version": 2}}})  # fmt: skip
+    assert first.approval_card.card.get("id") == "ap7" and first.approval_card.cardCount == 1
+    assert third.approval_card.card == {} and second.approval_card.card == {}
+    assert "ждёт подтверждения" not in app.flashText  # its area shows it: no line at the top
+    app.approvals.openChat("auto3")  # the shield's list, the capsule: to its area
+    assert app.pane is third
+
+    app.splitPane()  # Ctrl+\\ in «Агент»: a new task's form beside
+    fourth = app.pane
+    assert fourth.kind == "agent" and fourth.autonomy_view.selectedId == "" and len(app.main.places) == 4
+    app.splitPane()  # four at most
+    assert len(app.main.places) == 4 and app.flashText
+
+    app.set_pane(first)
+    app.setMode("chats")  # the first area shows chats now, its task kept for later
+    assert first.kind == "chats" and first.autonomy_view.selectedId == "auto1"
+    fourth.autonomy_view.select("auto1")  # no area of the agent shows it now: the fourth may
+    assert fourth.autonomy_view.selectedId == "auto1"
+    app.setMode("agent")  # areas of the agent are there: one of them is the active one, the first stays a chat's
+    assert app.pane in (second, third, fourth) and first.kind == "chats"
+
+
+def test_an_area_switched_to_the_agent_with_its_task_open_elsewhere_shows_a_new_task(app):  # noqa: F811
+    """An area that showed a task, then chats, shows the agent again: its task opened in another area meanwhile - a
+    new task's form, not the same task twice."""
+    app.attach(TasksClient(), start_events=False)
+    wait_until(lambda: not app.bg.busy and len(app.agent_runs.tasks) == 3)
+    app.setMode("agent")
+    first = app.pane
+    first.autonomy_view.select("auto1")
+    app.setMode("chats")
+    app.openModeBeside("agent")
+    second = app.pane
+    second.autonomy_view.select("auto1")  # the first shows chats: its task is no area's now
+    assert second.autonomy_view.selectedId == "auto1" and app.pane is second
+    app.close_pane(second)
+    assert app.pane is first and first.kind == "chats"
+    app.openModeBeside("agent")
+    third = app.pane
+    third.autonomy_view.select("auto1")
+    app.set_pane(first)
+    app._set_kind(first, "agent")  # as «Агент» would with no area of it - the first's task is the third's
+    assert first.autonomy_view.selectedId == "" and third.autonomy_view.selectedId == "auto1"
+
+
+def test_the_agents_areas_come_back_with_their_tasks_after_a_restart(app, tmp_path):  # noqa: F811
+    """A chat and two areas of the agent - a task and a new task's form: after a restart each area comes back with
+    what it showed, once the hub's list of tasks is read."""
+    app.attach(TasksClient(), start_events=False)
+    wait_until(lambda: not app.bg.busy and len(app.agent_runs.tasks) == 3)
+    opened(app)
+    app.openModeBeside("agent")
+    app.pane.autonomy_view.select("auto2")
+    app.openModeBeside("agent")
+    app.set_pane(app.main.places[0])
+    app.save_places()
+    app.settings.sync()
+    control = Controller(data_paths().ensure(), QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat),
+                         Theme("dark"))  # fmt: skip
+    control.attach(TasksClient(), start_events=False)
+    try:
+        wait_until(lambda: not control.bg.busy and control._restored and control.agent_runs.tasks)
+        wait_until(lambda: control.main.places[1].autonomy_view.selectedId == "auto2")
+        places = control.main.places
+        assert [p.kind for p in places] == ["chats", "agent", "agent"] and places[0].current == "c1"
+        assert [p.autonomy_view.selectedId for p in places[1:]] == ["auto2", ""]
+        assert control.mode == "chats" and control.pane is places[0]
+    finally:
+        control.shutdown()
+
+
+def test_two_agent_tasks_stand_side_by_side_in_the_window(quick):
+    """In the window: Alt+click on «Агент» and on a task in the list - each area of the agent its own view, its task's
+    goal in its head; a request of a task stands over that task's area alone; «×» takes an area and its view away."""
+    control, window = quick.controller, quick.window
+    root = window.contentItem()
+    window.resize(1920, 1000)
+    client = TasksClient()
+    control.attach(client, start_events=False)
+    wait_until(lambda: not control.bg.busy and len(control.agent_runs.tasks) == 3)
+    control.setMode("agent")
+    control.autonomy_view.select("auto1")
+    settle(quick)
+    sidebar = item_named(root, "sidebar")
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier,
+                     middle(item_named(sidebar, "tab-agent")))  # fmt: skip
+    wait_until(lambda: len(control.main.places) == 2)
+    wait_until(lambda: len(items_named(item_named(sidebar, "agentTasks"), "agentTaskRow")) == 3)
+    rows = sorted(items_named(item_named(sidebar, "agentTasks"), "agentTaskRow"), key=lambda r: r.y())
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier, middle(rows[1]))  # auto2
+    wait_until(lambda: len(control.main.places) == 3)
+    settle(quick)
+    places = list(control.main.places)
+    assert [p.autonomy_view.selectedId for p in places] == ["auto1", "", "auto2"]  # auto2 right of the active one
+    views = [quick.areas.agent_of(p) for p in places]
+    assert all(v is not None and v.isVisible() for v in views) and len(set(map(id, views))) == 3
+    boxes = [box(v) for v in views]
+    assert boxes[0].right() <= boxes[1].left() + 1 and boxes[1].right() <= boxes[2].left() + 1  # side by side
+    goals = [item_named(v, "agentTaskGoal") for v in views]
+    wait_until(lambda: [goals[0].property("text"), goals[2].property("text")] == ["Посчитать строки", "Собрать отчёт"])
+    assert item_named(views[1], "agentForm").isVisible() and not item_named(views[0], "agentForm").isVisible()
+    heads = [item_named(s, "hostTitle").property("text")
+             for s in sorted(items_named(root, "paneSlot"), key=lambda s: s.x())]  # fmt: skip
+    assert heads == ["Посчитать строки", "Автономный агент", "Собрать отчёт"]
+
+    send(control, "approval.requested", {"approval": {**APPROVAL, "id": "ap8", "conversation_id": "auto2",
+                                                      "tool": "set_plan", "input": {"version": 2}}})  # fmt: skip
+    cards = [item_named(v, "agentApprovalBanner") for v in views]
+    wait_until(lambda: cards[2].property("opacity") == 1)
+    settle(quick)
+    assert [c.isVisible() for c in cards] == [False, False, True]
+
+    slot = next(s for s in items_named(root, "paneSlot") if s.property("pane") is places[2])
+    click(window, item_named(slot, "hostClose"))
+    wait_until(lambda: len(control.main.places) == 2)
+    settle(quick)
+    assert quick.areas.agent_of(places[2]) is None and views[0].isVisible() and views[1].isVisible()
+    assert [p.autonomy_view.selectedId for p in control.main.places] == ["auto1", ""]
     assert quick.warnings == []
