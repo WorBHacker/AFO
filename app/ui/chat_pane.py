@@ -151,6 +151,13 @@ WONT_GO = {"empty": N_("пустой файл — не отправится"), "
            "heavy": N_("больше {size} МБ, и уменьшить её не вышло — не отправится")}  # fmt: skip
 
 
+# (68.4) what the microphone's button says when there is no phrase to hear (app/ui/mic.py: why)
+MIC_WORDS = {"busy": N_("Микрофон занят: идёт диктовка в другом месте"), "none": N_("Микрофон не найден"),
+             "denied": N_("Микрофон не открылся — проверьте, разрешён ли он в настройках Windows"),
+             "silent": N_("Ничего не слышно, проверьте микрофон"),
+             "short": N_("Слишком коротко: нажмите, скажите фразу и нажмите ещё раз")}  # fmt: skip
+
+
 def file_size(size: int) -> str:
     """«840 Б», «12 КБ», «1,4 МБ»."""
     if size < 1024:
@@ -208,6 +215,8 @@ class ChatPane(QObject):
     draftRestored = Signal(str)  # a message that did not go out comes back to the composer
     kindChanged = Signal()  # (66.5) what its area shows: chats, projects, the agent, the Studio
     messageSent = Signal()  # the open chat's message went to the hub
+    dictationChanged = Signal()  # (68.4) the microphone's button: recording, heard, at rest - and how loud
+    dictated = Signal(str)  # ...and the words heard, for the composer to put where its cursor stands
     # a theme switch left the messages' HTML with the old colours: the chat view asks for its rows in sight (24.3)
     restyling = Signal()
 
@@ -259,6 +268,9 @@ class ChatPane(QObject):
         self._reader.read.connect(self._file_read)
         self._reader.looked.connect(self._file_looked)
         self.attached = RowModel(self, ATTACH_ROLES)  # the same rows for the composer, kept in place
+        self._dictation = ""  # (68.4) "", "recording", "hearing"
+        app.mic.finished.connect(self._recorded)
+        app.mic.levelChanged.connect(self._mic_level)
         self._project_chat = False  # «Проекты»: the open session in the main area instead of the project's overview
         # (66.5) what its area shows - a mode of the window: "chats", "projects" (a session, or the project's overview
         # and file), "agent", "studio"; the main window's mode is its active place's (Controller.mode)
@@ -301,6 +313,7 @@ class ChatPane(QObject):
         """The place is closed: the files chosen in it wait for its chat (`_hold_files`), nothing is read for it."""
         self._hold_files()
         self._reader.stop_all()
+        self.app.mic.cancel(self._mic_owner)  # (68.4) a dictation of a closed place: not heard, not kept
         self._render_timer.stop()
         self._think_timer.stop()
         if (studio := getattr(self, "visual_view", None)) is not None:  # (66.8) its Studio's sample on its way
@@ -1138,6 +1151,73 @@ class ChatPane(QObject):
                 self._reader.stop(f.get("key", ""))
         self.app._held_files[key] = [*self.app._held_files.get(key, []), *self._files]
         self._set_files([])
+
+    # --- (68.4) dictation: the microphone's button beside the composer ---
+
+    @property
+    def _mic_owner(self) -> str:
+        return f"chat-{self.index}"
+
+    @Property(str, notify=dictationChanged)
+    def dictation(self) -> str:
+        return self._dictation
+
+    @Property(float, notify=dictationChanged)
+    def micLevel(self) -> float:
+        return self.app.mic.level if self._dictation == "recording" else 0.0
+
+    def _set_dictation(self, phase: str) -> None:
+        self._dictation = phase
+        self.dictationChanged.emit()
+
+    def _mic_level(self) -> None:
+        if self._dictation == "recording":
+            self.dictationChanged.emit()
+
+    @Slot()
+    def dictate(self) -> None:
+        """A press of the microphone: it records - a second press ends it, and the words heard go into the input
+        where its cursor stands. The recording goes to the hub on this computer, and is gone once heard (68.2)."""
+        if self._dictation == "recording":
+            self.app.mic.stop(self._mic_owner)
+            return
+        if self._dictation or self.app.client is None:
+            return
+        why = self.app.mic.start(self._mic_owner)
+        if why:
+            self.app.flash(tr(MIC_WORDS[why]), error=True)
+            return
+        self._set_dictation("recording")
+
+    def _recorded(self, owner: str, path: str, why: str) -> None:
+        if owner != self._mic_owner or self._dictation != "recording":
+            return
+        if why:
+            self._set_dictation("")
+            self.app.flash(tr(MIC_WORDS.get(why, MIC_WORDS["silent"])), error=why != "short")
+            return
+        self._set_dictation("hearing")
+        client = self.app.client
+
+        def hear() -> dict:
+            try:
+                return client.transcribe(path)
+            finally:
+                Path(path).unlink(missing_ok=True)  # the recording is not kept here either
+
+        def heard(found: dict) -> None:
+            self._set_dictation("")
+            text = str(found.get("text") or "").strip()
+            if not text:
+                self.app.flash(tr(MIC_WORDS["silent"]), error=True)
+                return
+            self.dictated.emit(text)
+
+        def failed(error: Exception) -> None:
+            self._set_dictation("")
+            self.app.show_error(str(error))
+
+        self.app.bg.run(hear, heard, failed)
 
     @Slot(list)
     def attachFiles(self, urls: list) -> None:

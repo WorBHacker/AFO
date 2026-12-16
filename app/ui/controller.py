@@ -54,6 +54,7 @@ from .link_files import LinkFiles
 from .mail_view import MailView
 from .mcp_view import McpView
 from .memory_view import MemoryView
+from .mic import Mic
 from .model_setup import ModelSetup
 from .models import CHAT_ROLES, RowModel
 from .pane_group import MAX_PANES, NO_MORE_PANES, PaneGroup
@@ -195,6 +196,7 @@ class Controller(QObject):
         # the scenes' one clock (Design.md, Д5.2) and the person's «Уютные сценки» (Д5.3)
         shown = str(settings.value("ui/scenes", "on")).strip().lower() not in ("off", "false")  # a file's word too
         self.scenes = Scenes(shown=shown, parent=self)
+        self.mic = Mic(self)  # (68.3) the window's one microphone: one dictation at a time, whichever place asks
         self.graphics_fell = ""  # set by `python -m app`: the drawing this start fell back from, told once (Д6.3)
         # what draws this run and the adapters it was chosen from (`use_drawing`); the tests' window - the processor
         self._drawing = graphics.Drawing("cpu", why="the tests", reason="elsewhere")

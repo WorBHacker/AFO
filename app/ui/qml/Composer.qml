@@ -70,6 +70,17 @@ Item {
         function onDraftRestored(text) { composer.put(text) }
         // each chat has its own draft: another chat opened, its text in the input
         function onCurrentChanged() { composer.put(Chat.draftFor(Chat.currentId)) }
+        // (68.4) the words of a dictation: where the cursor stands, a space between them and the words before it
+        function onDictated(text) {
+            const at = area.cursorPosition
+            const before = area.text.slice(0, at)
+            const after = area.text.slice(at)
+            const lead = before !== "" && !/\s$/.test(before) ? " " : ""
+            const tail = after !== "" && !/^\s/.test(after) ? " " : ""
+            area.insert(at, lead + text + tail)
+            area.cursorPosition = at + lead.length + text.length
+            area.forceActiveFocus()
+        }
     }
     Component.onCompleted: put(Chat.draftFor(Chat.currentId))  // typed before the window closed or crashed
     // a text that is not typed here: the cursor after it, where it goes on (it stood at the text's start: Ч46)
@@ -942,6 +953,16 @@ Item {
                     iconName: "clip"
                     tip: Theme.keys(qsTr("Приложить файлы или картинки — их можно и перетащить в поле, и вставить Ctrl+V"))
                     onClicked: fileDialog.open()
+                }
+                MicButton {  // (68.4) said, not typed: the words heard go where the cursor stands
+                    focusPolicy: composer.keys
+                    objectName: "micButton"
+                    phase: Chat.dictation
+                    level: Chat.micLevel
+                    tip: Chat.dictation === "recording" ? qsTr("Говорите… Нажмите ещё раз, когда закончите")
+                         : Chat.dictation === "hearing" ? qsTr("Распознаю…")
+                         : qsTr("Диктовка — нажмите и говорите; текст встанет туда, где курсор")
+                    onClicked: Chat.dictate()
                 }
                 IconButton {  // (63.5) a file of a cloud by its share link, or any file by its address
                     focusPolicy: composer.keys

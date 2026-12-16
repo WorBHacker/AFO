@@ -6,10 +6,12 @@ process and keeps running when the window closes (D2).
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import logging
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -457,6 +459,12 @@ class HubClient:
         return self._call("DELETE", f"/v1/sound/pieces/{piece_id}", timeout=60)
 
     # a file by its link (63.5): the hub fetches it into the data folder (fetch.changed)
+
+    def transcribe(self, path: str, language: str = "") -> dict:
+        """(68.2) The words of a recording the person made - {text, language, model}; the recording goes to the hub on
+        this computer and is not kept there. '' - the window's language."""
+        data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+        return self._call("POST", "/v1/sound/transcribe", {"data": data, "language": language}, timeout=180)
 
     def fetch_link(self, url: str, kind: str = "file", fetch_id: str = "") -> dict:
         """A file's fetch begun: {id, url, kind, name, got, total, state - loading | done | failed, error, path,
