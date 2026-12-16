@@ -16669,6 +16669,8 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
         wait_until(lambda: area.property("activeFocus"))
 
         app.pane.attachFiles([str(paper)])
+        # read before the click: a row being read changes as it ends - the cross was pressed as it moved (problem 347)
+        wait_until(lambda: [f["phase"] for f in app.pane.attachments] == ["ready"] and not app.bg.busy)
         wait_until(lambda: item_named(composer, "removeAttachment_0") is not None)
         click(window, item_named(composer, "removeAttachment_0"))  # a file's cross
         assert app.pane.attachments == [] and area.property("activeFocus"), "the cross took the keyboard from the input"
@@ -16697,6 +16699,70 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
         wait_until(lambda: not params.property("visible") and area.property("activeFocus"))
         app.restore_draft("c1", "не ушло")  # words put into the input by the window: the cursor goes on after them
         assert area.property("text") == "не ушло\na b" and area.property("cursorPosition") == len("не ушло\na b")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_chat_clicked_in_the_list_and_the_agents_chips_leave_the_keyboard_to_the_input(qapp):
+    """Problem 313 (left of Ч29): a click on a chat in the side list left the keyboard on the list - to type, one
+    clicked in the input; the space bar opened that chat again. A chat opened by a plain click gives the keyboard to
+    its input now, and the list takes it by Tab alone. The Agent mode's input: its chips took the keyboard as the
+    chat's did before Ч29 - a menu opened by one gave it back to the chip. Taken by Tab alone, the menu gave it to
+    Qt's own chain of focus, which ended in the hidden chat's input: the words typed next went there, unseen. A menu
+    and the input's panel give the keyboard back to where it was when they opened (KeysBack.qml)."""
+    from PySide6.QtCore import QMetaObject, QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    def row_of(root, key):  # a chat's row in the side list (a ListView's delegate: no objectName)
+        for child in root.childItems():
+            if child.property("key") == key and child.inherits("QQuickAbstractButton"):
+                return child
+            if (found := row_of(child, key)) is not None:
+                return found
+        return None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("chats")
+        opened(app)
+        window = quick.window
+        sidebar, composer = item_named(window.contentItem(), "sidebar"), item_named(window.contentItem(), "composer")
+        area = item_named(composer, "composerInput")
+        QMetaObject.invokeMethod(composer, "focusInput")
+        wait_until(lambda: area.property("activeFocus"))
+        click(window, row_of(sidebar, "c0"))
+        wait_until(lambda: app.pane.current == "c0" and not app.bg.busy)
+        wait_until(lambda: area.property("activeFocus"), message="the chat clicked in the list left the keyboard there")
+        for key in (Qt.Key.Key_A, Qt.Key.Key_Space, Qt.Key.Key_B):  # the next words go into the chat clicked
+            QTest.keyClick(window, key)
+        assert area.property("text") == "a b" and app.pane.current == "c0"
+
+        app.setMode("agent")
+        app.autonomy_view.newTask()
+        wait_until(lambda: item_named(window.contentItem(), "agentInput") is not None)
+        agent = item_named(window.contentItem(), "agentComposer")
+        typed = item_named(agent, "agentInput")
+        QMetaObject.invokeMethod(agent, "focusInput")
+        wait_until(lambda: typed.property("activeFocus"))
+        click(window, item_named(agent, "agentMode"))
+        menu = window.findChild(QObject, "agentModeMenu")
+        wait_until(lambda: menu.property("opened"))
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait_until(lambda: not menu.property("visible"))
+        wait_until(lambda: typed.property("activeFocus"), message="the agent's menu left the keyboard elsewhere")
+        QTest.keyClick(window, Qt.Key.Key_Z)
+        assert typed.property("text") == "z" and area.property("text") == "a b", "typed into the hidden chat"
+        click(window, item_named(agent, "agentMore"))  # «Ещё»: its panel has the keys, then the input again
+        panel = window.findChild(QObject, "agentMorePanel")
+        wait_until(lambda: panel.property("opened"))
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait_until(lambda: not panel.property("visible") and typed.property("activeFocus"))
         assert quick.warnings == []
     finally:
         quick.close()

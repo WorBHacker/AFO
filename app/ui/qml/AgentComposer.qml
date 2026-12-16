@@ -25,6 +25,10 @@ Item {
         event: qsTr("Новый файл в папке, сообщение боту, новое письмо — настройка появится над полем")
     })
 
+    // the input keeps the keyboard, as the chat's does (Ч29; problem 313): its buttons and chips take it by Tab alone,
+    // not by a click - a click left it on the button, and the next words went nowhere
+    readonly property int keys: Qt.TabFocus
+
     function focusInput() { area.forceActiveFocus() }
     function submit() {
         if (area.text.trim() !== "" && Autonomy.submit(area.text)) area.text = ""
@@ -233,6 +237,7 @@ Item {
             Chip {
                 id: projectChip
                 objectName: "agentProjects"
+                focusPolicy: composer.keys
                 iconName: Autonomy.draft.project_ids && Autonomy.draft.project_ids.length ? "folder" : "folder-plus"
                 active: !!(Autonomy.draft.project_ids && Autonomy.draft.project_ids.length)
                 text: Autonomy.projectsText
@@ -248,6 +253,7 @@ Item {
             Chip {
                 id: refusalChip
                 objectName: "agentRefusal"
+                focusPolicy: composer.keys
                 iconName: "key"
                 text: Autonomy.refusalName
                 onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
@@ -261,6 +267,7 @@ Item {
             Chip {
                 id: whenChip
                 objectName: "agentWhen"
+                focusPolicy: composer.keys
                 iconName: composer.now ? "bolt" : "clock"
                 active: !composer.now
                 text: (Schedules.whenOptions.find(o => o.id === Schedules.draft.when) || {}).name || ""
@@ -271,6 +278,7 @@ Item {
             label: qsTr("Ограничения")
             Chip {
                 objectName: "agentLimits"
+                focusPolicy: composer.keys
                 iconName: "sliders"
                 text: Autonomy.limitsText
                 onClicked: { more.close(); limits.open() }
@@ -337,6 +345,7 @@ Item {
                 Chip {
                     id: modeChip
                     objectName: "agentMode"
+                    focusPolicy: composer.keys
                     iconName: Autonomy.modeIcon
                     text: Autonomy.modeName
                     onClicked: { modeMenu.anchor = modeChip; modeMenu.open() }
@@ -348,6 +357,7 @@ Item {
                 Chip {
                     id: modelChip
                     objectName: "agentModel"
+                    focusPolicy: composer.keys
                     visible: !composer.running
                     iconName: "cpu"
                     text: Autonomy.draft.modelName || ""
@@ -359,6 +369,7 @@ Item {
                 Chip {  // the rest of a new task's choices, on glass over the input
                     id: moreChip
                     objectName: "agentMore"
+                    focusPolicy: composer.keys
                     visible: !composer.running
                     iconName: "dots"
                     active: composer.moreSet > 0
@@ -372,6 +383,7 @@ Item {
                 // ---------- a running task ----------
                 Chip {
                     objectName: "agentPause"
+                    focusPolicy: composer.keys
                     visible: composer.running
                     menu: false
                     iconName: composer.task.paused ? "play" : "pause"
@@ -384,6 +396,7 @@ Item {
                 }
                 Chip {
                     objectName: "agentEditPlan"
+                    focusPolicy: composer.keys
                     visible: composer.running && composer.task.planVersion > 0
                     menu: false
                     iconName: "edit"
@@ -392,6 +405,7 @@ Item {
                 }
                 Chip {
                     objectName: "agentLog"
+                    focusPolicy: composer.keys
                     visible: !!composer.task.id
                     menu: false
                     iconName: "chat"
@@ -411,6 +425,7 @@ Item {
                 AbstractButton {
                     id: stop
                     objectName: "agentStop"
+                    focusPolicy: composer.keys
                     visible: composer.running
                     width: 32
                     height: 32
@@ -430,6 +445,7 @@ Item {
                 PlainButton {
                     id: send
                     objectName: "agentSend"
+                    focusPolicy: composer.keys
                     width: 32
                     height: 32
                     kind: "primary"

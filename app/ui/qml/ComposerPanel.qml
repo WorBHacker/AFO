@@ -11,6 +11,7 @@ import QtQuick.Controls.Basic
 Popup {
     id: panel
     focus: true  // the keyboard is its own while it is open (Ч45)
+    readonly property KeysBack keysBack: KeysBack { popup: panel }  // and goes back to where it was (problem 313)
     property Item card: null
     default property alias rows: column.data
     property real room: 600
