@@ -257,12 +257,16 @@ Popup {
                 width: sheet.availableWidth
                 from: 0
                 to: 1
-                value: Improve.moment
-                onMoved: settle.restart()
+                // (problem 335) where the person moved it, kept until Improve has it: the bound value read again in
+                // between - any change of the sheet's, the outline of a click coming back - set the knob back, and
+                // the frame was asked of the old moment (it was not asked at all: the same moment)
+                property real wanted: -1
+                value: wanted >= 0 ? wanted : Improve.moment
+                onMoved: { wanted = value; settle.restart() }
                 Timer {  // the frame asked once the slider stops, not at each step of its way
                     id: settle
                     interval: 250
-                    onTriggered: Improve.setMoment(moment.value)
+                    onTriggered: { Improve.setMoment(moment.wanted); moment.wanted = -1 }
                 }
             }
             // (63.3в) once something is picked: what the next click on the frame does
@@ -284,7 +288,10 @@ Popup {
             }
             Note {  // (63.3б) what the click picks, shown on the frame before the video is made
                 objectName: sheet.prefix + "OutlineNote"
-                visible: Improve.clicks && Improve.outlined
+                // (problem 335) its room kept from the first: it came in when the hub's look at the click did -
+                // seconds after the click - and everything under it, «Улучшить» too, went a line down under the mouse
+                visible: Improve.clicks
+                opacity: Improve.outlined ? 1 : 0
                 text: qsTr("Светлым на кадре осталось то, что выделится на всём ролике. Не то — щёлкните по-другому.")
             }
             // (63.3е) «Перерисовать всё»: what it draws by - the depth of a frame from the video's middle, shown

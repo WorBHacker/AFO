@@ -272,9 +272,9 @@ def test_a_long_chat_from_the_hub_and_in_the_window(qapp):
         shown = Clock()
         real = app.pane._show_conversation
 
-        def timed(*args):
+        def timed(*args, **kwargs):  # (problem 335) as it is called now - `seen=` came later: the chat was never shown
             with shown:
-                real(*args)
+                real(*args, **kwargs)
 
         app.pane._show_conversation = timed
         with Clock() as opened:

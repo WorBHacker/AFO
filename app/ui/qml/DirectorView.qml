@@ -153,13 +153,22 @@ Item {
             to: 12
             stepSize: 1
             snapMode: Slider.SnapAlways
-            value: level.db
+            // (problem 335) where the person moved it, kept until the film says the new level: the bound value
+            // read again in between - an event of the film's - set the knob back, and the old level was chosen
+            property bool moving: false
+            property real moved: 0
+            value: moving ? moved : level.db
             Accessible.name: level.name
-            onMoved: levelRests.restart()
+            onMoved: { moved = value; moving = true; levelRests.restart() }
             Timer {
                 id: levelRests
                 interval: 300
-                onTriggered: level.chosen(levelSlider.value)
+                onTriggered: { level.chosen(levelSlider.moved); levelHeld.restart() }
+            }
+            Timer {  // the hub's answer is in by then: the film's own level again, the new one or - refused - the old
+                id: levelHeld
+                interval: 3000
+                onTriggered: levelSlider.moving = false
             }
         }
         Text {
