@@ -530,6 +530,51 @@ def test_a_row_says_at_once_what_the_hub_would_refuse(qapp, tmp_path):
         quick.close()
 
 
+def test_a_picture_heavier_than_the_hub_takes_goes_made_smaller(qapp, tmp_path):
+    """Problem 311 (left of Ч23): a file over 20 MB stood in the composer as «больше 20 МБ — не отправится» even when
+    it was a picture the window makes smaller as it goes - a scan, a large screenshot. A picture is taken up to
+    100 MB now, read and looked at as it will go: made smaller, it goes; one that cannot be - not a picture, under a
+    picture's name - says so in its row at once. Any other file over 20 MB, and a picture over 100 MB, stay rows that
+    say so, unread."""
+    from app.ui import pictures
+    from app.ui.chat_pane import MAX_FILE_BYTES, PICTURE_BYTES
+    from app.ui.main import QuickApp
+    from common.paths import data_paths
+    from tests.test_ui import FakeClient, opened, wait_until
+
+    scan = drawn(3000, 2400, "BMP")
+    assert len(scan) > MAX_FILE_BYTES, f"the test's scan weighs {len(scan)}: no heavier than the hub takes"
+    (tmp_path / "скан.bmp").write_bytes(scan)
+    (tmp_path / "не картинка.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * (MAX_FILE_BYTES + 1))
+    for name, size in (("лог.txt", MAX_FILE_BYTES + 1), ("огромная.tif", PICTURE_BYTES + 1)):
+        with (tmp_path / name).open("wb") as handle:
+            handle.truncate(size)
+    names = ["скан.bmp", "не картинка.png", "лог.txt", "огромная.tif"]
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        app.pane.attachFiles([str(tmp_path / name) for name in names])
+        wait_until(lambda: not any(a["phase"] == "reading" for a in app.pane.attachments), timeout=30)
+        assert [(a["phase"], a["note"]) for a in app.pane.attachments] == [
+            ("ready", ""),
+            ("big", "больше 20 МБ, и уменьшить её не вышло — не отправится"),
+            ("big", "больше 20 МБ — не отправится"),
+            ("big", "больше 100 МБ — не отправится"),
+        ]
+        assert app.pane.pictureLimitMb == 100 and app.pane.attachLimitMb == 20
+        app.pane.send("что на скане?")
+        wait_until(lambda: not app.bg.busy and client.sent, timeout=30)
+        assert [f["name"] for f in client.files_sent] == ["скан.png"]
+        went = base64.b64decode(client.files_sent[0]["data"])
+        assert len(went) <= pictures.BYTES and looked_at(went).size().toTuple() == (2576, 2060)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_claude_code_gets_the_files_paths(tmp_path):
     from hub.chat import ChatService
 

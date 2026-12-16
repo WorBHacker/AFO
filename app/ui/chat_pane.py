@@ -126,6 +126,12 @@ class LiveRun:
 MAX_FILES, MAX_FILE_BYTES = 10, 20 * 1024 * 1024  # with one message, as the hub takes them (hub/attachments.py)
 
 
+# (problem 311) a picture's file: the window makes it smaller as it goes (app/ui/pictures.py), so it may be heavier
+# than the hub takes of a file - a scan, a large screenshot, a TIFF. Read whole, then decoded: past this it would
+# hold too much memory for a moment
+PICTURE_BYTES = 100 * 1024 * 1024
+
+
 MAX_TOTAL_BYTES, TEXT_CHARS = 40 * 1024 * 1024, 200_000  # of one message's files, and of a file's text (the same)
 
 
@@ -136,7 +142,9 @@ PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".
 WONT_GO = {"empty": N_("пустой файл — не отправится"), "blank": N_("в файле нет текста — не отправится"),
            "unknown": N_("не текст и не картинка — не отправится"),
            "word": N_("документ Word не читается — не отправится"),
-           "photo": N_("снимок HEIC или AVIF — сохраните его как JPEG")}  # fmt: skip
+           "photo": N_("снимок HEIC или AVIF — сохраните его как JPEG"),
+           # (311) a picture heavier than the hub takes, and the window could not make it smaller
+           "heavy": N_("больше {size} МБ, и уменьшить её не вышло — не отправится")}  # fmt: skip
 
 
 def file_size(size: int) -> str:
@@ -233,7 +241,7 @@ class ChatPane(QObject):
         self._context_rows: list[dict[str, Any]] = []
         self._chat_ask: dict[str, Any] = {}  # the open chat's question waiting for the user: {id, question, options}
         # files for the next message: {path, name, size, picture, key, state, got, why} - the state "reading" (read in
-        # a thread: how far, `got`), "ready", "failed" (`why`; it can be read again), "big" (over MAX_FILE_BYTES, or
+        # a thread: how far, `got`), "ready", "failed" (`why`; it can be read again), "big" (over `_limit`, or
         # one the hub takes in no chat - `verdict`, Ч43: it stays a row that says so, and does not go) (Design.md,
         # Д10.7)
         # (63.5) a file by its link is a row too: "loading" while the hub fetches it (`link` - its address, no `path`
@@ -997,8 +1005,9 @@ class ChatPane(QObject):
             fetched = state == "failed" and f.get("link") and not f["path"]  # (63.5) a link's file that did not come
             note = (self._reading_note(f) if state == "reading"
                     else self._loading_note(f) if state == "loading"
-                    else tr(WONT_GO[f["verdict"]]) if state == "big" and f.get("verdict") in WONT_GO
-                    else tr("больше {size} МБ — не отправится", size=MAX_FILE_BYTES // (1024 * 1024)) if state == "big"
+                    else tr(WONT_GO[f["verdict"]], size=MAX_FILE_BYTES // (1024 * 1024))
+                    if state == "big" and f.get("verdict") in WONT_GO
+                    else tr("больше {size} МБ — не отправится", size=self._limit(f) // (1024 * 1024)) if state == "big"
                     else tr("{size} · модель прочтёт первые {count} знаков", size=file_size(f["size"]),
                             count=f"{TEXT_CHARS:,}".replace(",", "\u00a0"))
                     if state == "ready" and f.get("verdict") == "cut"
@@ -1041,6 +1050,15 @@ class ChatPane(QObject):
     @Property(int, constant=True)
     def attachLimitMb(self) -> int:
         return MAX_FILE_BYTES // (1024 * 1024)
+
+    @Property(int, constant=True)
+    def pictureLimitMb(self) -> int:
+        return PICTURE_BYTES // (1024 * 1024)
+
+    @staticmethod
+    def _limit(f: dict[str, Any]) -> int:
+        """How heavy a file may be to go: a picture is made smaller as it goes (problem 311)."""
+        return PICTURE_BYTES if f.get("picture") else MAX_FILE_BYTES
 
     @Property(str, notify=attachmentsChanged)
     def attachSummary(self) -> str:
@@ -1110,7 +1128,7 @@ class ChatPane(QObject):
     @Slot(list)
     def attachFiles(self, urls: list) -> None:
         """Files chosen in the dialog or dropped on the composer (file:// URLs or paths): each a row at once, read in a
-        thread of its own (Д10.7) - one over MAX_FILE_BYTES stays a row that says so."""
+        thread of its own (Д10.7) - one over MAX_FILE_BYTES (a picture: PICTURE_BYTES) stays a row that says so."""
         files = list(self._files)
         began = []
         for url in urls:
@@ -1128,7 +1146,9 @@ class ChatPane(QObject):
             size = path.stat().st_size
             entry = {"path": str(path), "name": path.name, "size": size, "key": uuid.uuid4().hex,
                      "picture": path.suffix.lower() in PICTURE_SUFFIXES, "got": 0, "why": "", "began": time.monotonic(),
-                     "state": "big" if size > MAX_FILE_BYTES else "reading"}  # fmt: skip
+                     "state": "reading"}  # fmt: skip
+            if size > self._limit(entry):
+                entry["state"] = "big"
             files.append(entry)
             if entry["state"] == "reading":
                 began.append(entry)

@@ -14196,6 +14196,17 @@ Mac ничего не запускалось, номера строк — на `
   примерно раз из трёх и до правки — крестик файла нажимался, пока строка менялась в конце чтения: ждёт прочтения
   (проблема 347, Р480), 6 из 6. Окно: тесты меню, панелей и клавиатуры (`-k "keyboard or menu or panel or focus or
   chip or arrows or escape or sidebar"`) и весь `tests/test_panes.py` — без падений. Записи — Р479.
+- 311 ✓ `app/ui/chat_pane.py`: `PICTURE_BYTES` = 100 МБ — картинка (по расширению, `PICTURE_SUFFIXES`) идёт в чтение до
+  него, другой файл — до `MAX_FILE_BYTES` (20 МБ), как было (`_limit`); `pictureLimitMb` для окна. Больше —
+  строка «больше N МБ — не отправится» без чтения. `app/ui/attach_reader.py` `_verdict`: файл тяжелее
+  `attachments.MAX_BYTES` смотрится таким, каким уйдёт, — `pictures.fitted`; не уменьшился (Qt его не читает) —
+  «heavy», строка `WONT_GO["heavy"]` сразу. Прочитанные куски не держатся дважды (`parts.clear()`): на миг в памяти
+  файл и картинка Qt — до ~300 МБ при 100-мегабайтном файле (выше `pictures.WHOLE` Qt читает уменьшая). При отправке
+  `read_files` уменьшает снова — с диска, вне потока окна. `Composer.qml`: подсказка под полем — «Картинки до %1 МБ,
+  текст и код, Word, PDF — до %2 МБ каждый». Тест `test_a_picture_heavier_than_the_hub_takes_goes_made_smaller`
+  (`tests/test_attachments.py`): BMP 3000×2400 (28,8 МБ) ушёл PNG 2576×2060 меньше 3 МБ, «PNG» не-картинка — «heavy»,
+  текст больше 20 МБ и картинка больше 100 МБ — строки без чтения. `tests/test_attachments.py`, `tests/test_i18n.py`,
+  файловые тесты окна (`-k "attach or file or drop or composer"`) — без падений. Записи — Р481.
 
 ### Подписка ChatGPT в чате (2026-12-14)
 

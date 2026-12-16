@@ -25,10 +25,16 @@ DONE = -1  # `read`'s count when the whole file is read
 
 
 def _verdict(name: str, data: bytes) -> str:
-    """The hub's look at a file (hub/attachments.py); a look that fails says nothing - the hub will."""
+    """The hub's look at a file (hub/attachments.py); a look that fails says nothing - the hub will. A picture heavier
+    than the hub takes of a file (problem 311) is looked at as it will go - made smaller (app/ui/pictures.py);
+    "heavy" - it could not be: not a picture Qt reads, under a picture's name."""
     from hub import attachments  # the program's own files; not at the window's start
 
     try:
+        if len(data) > attachments.MAX_BYTES:
+            data, name = pictures.fitted(data, name)
+            if len(data) > attachments.MAX_BYTES:
+                return "heavy"
         return "" if pictures.is_other(data) else attachments.look(name, data)
     except Exception:
         log.exception("a file going with a message was not looked at")
@@ -78,7 +84,9 @@ class FileReader(QObject):
         except OSError as exc:  # gone, locked by another program, a cloud file the network did not give
             self._say(stop, key, got, exc.strerror or str(exc) or type(exc).__name__)
             return
-        verdict = _verdict(path.name, b"".join(parts))
+        whole = b"".join(parts)
+        parts.clear()  # a picture of up to 100 MB: not held twice while it is looked at
+        verdict = _verdict(path.name, whole)
         if not stop.is_set():
             with contextlib.suppress(RuntimeError):
                 self.looked.emit(key, verdict)
