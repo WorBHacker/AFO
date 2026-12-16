@@ -8,7 +8,7 @@ name: tests
 
 on:
   push:
-    branches: ["claude/mac-version-286b50"]
+    branches: ["claude/mac-version-286b50", "codex/mac-stability"]
   workflow_dispatch:
 
 permissions:
@@ -81,4 +81,14 @@ jobs:
           python -m ruff check hub tests app common
           python -m ruff format --check hub tests app common
       - name: The tests
+        if: github.ref_name != 'codex/mac-stability' || github.event_name == 'workflow_dispatch'
         run: python -m pytest ${{ matrix.tests }}
+      - name: Stability regressions
+        if: github.ref_name == 'codex/mac-stability' && github.event_name == 'push'
+        shell: bash
+        run: |
+          case "${{ matrix.part }}" in
+            window) python -m pytest tests/test_visual.py -k 'video or clip or unload' ;;
+            goals) python -m pytest tests/test_tuning.py ;;
+            rest) python -m pytest tests/test_i18n.py tests/test_model_install.py tests/test_director.py -k 'i18n or macs or decoder' ;;
+          esac

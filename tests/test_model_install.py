@@ -1183,11 +1183,13 @@ def test_a_macs_video_model_turns_its_frames_into_pictures_on_the_processor(hub,
     mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
     installer = hub.app.state.installer
     monkeypatch.setattr(installer, "machine", lambda: MAC_MACHINE)
+    before = len(FakeLlamaSwap.video)
     for model_id in ("probe", "draw"):
         job = hub.post("/v1/install/pictures", json={"id": model_id}).json()["job"]
         done = wait_for(hub, job["id"], "done", "failed")
         assert done["status"] == "done", done["error"]
     text = hub.config.read_text(encoding="utf-8")
+    assert len(FakeLlamaSwap.video) == before
     clip = lc.model_view(text, "probe")["command"].split()
     assert clip[clip.index("--backend") + 1] == "vae=cpu", "a Mac's video model turns its frames on the graphics"
     assert "--vae-tiling" in clip and "--max-vram" in clip  # its tiles and its reserve, as before

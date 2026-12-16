@@ -107,6 +107,36 @@ def test_llama_bench_stopping_halfway_is_logged(tmp_path, caplog):
         found._bench([sys.executable, str(bench)], lambda: None)
 
 
+def test_bench_drains_diagnostics_while_reading_progress(monkeypatch):
+    monkeypatch.setattr(tuning, "BENCH_TIMEOUT_S", 5)
+    found = tuning.Tuner(None, Bus(), GpuCard(), url="http://127.0.0.1:9", space=dict)
+    script = "import sys; sys.stderr.write('x' * 2000000); sys.stderr.flush(); print('{}')"
+    ticks = []
+    assert found._bench([sys.executable, "-c", script], lambda: ticks.append(1)) == ["{}\n"]
+    assert ticks == [1]
+
+
+def test_disabling_auto_during_wait_preserves_manual_work(hub, setup, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(gpu_card, "QUIET_S", 0)
+    monkeypatch.setattr(tuning, "WAIT_S", 0.02)
+    asked = []
+    found = tuner(hub, measured={"q8_0": [(2048, 1500, 52)]}, asked=asked)
+
+    async def scenario():
+        found._card.load = lambda: 90
+        found.request("big", auto=True)
+        await until(lambda: found.job["status"] == "waiting", "the automatic job waits")
+        found.request("huge")
+        await found._db.acall(lambda conn: tuning.set_auto(conn, False))
+        found._card.load = lambda: 0
+        await asyncio.wait_for(found._task, timeout=10)
+        assert "big" not in found.results and not asked
+        assert "huge" in found.results  # the manual job reached its (missing) file
+        assert not found._card.holder
+
+    asyncio.run(scenario())
+
+
 def test_the_check_asks_again_while_llama_swap_rereads_its_file(monkeypatch):
     """llama-swap answers «group is shutting down» while it rereads the file (live on 2026-11-04: the check came in
     the middle of it, and good settings were taken back); any other error is the answer."""
