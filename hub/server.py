@@ -79,6 +79,9 @@ from .api import (
 from .api import (
     privacy as privacy_api,
 )
+from .api import (
+    quick as quick_api,
+)
 from .api.model_settings import run_check
 from .approvals import ApprovalQueue
 from .auth import ensure_app_token, load_token_files
@@ -115,6 +118,7 @@ from .processes import ProcessMonitor
 from .programs import ProgramCatalog
 from .projects import keep_private, list_projects, set_path
 from .proving import ProvingGround
+from .quick import Quick
 from .release import Releases
 from .resources import FETCHING, Resources
 from .retention import Keeper
@@ -276,6 +280,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.editor = app.state.chat.editor = Editor(db, bus)  # VS Code's open file and commands (stage 6.6)
         app.state.approvals = ApprovalQueue(db, bus)
         app.state.completions = Completions(db, gateway, settings.llama_swap_url)  # the editor's grey text (D47)
+        app.state.quick = Quick(db, bus, gateway, llama_swap_url=settings.llama_swap_url)  # (67.2) the overlay's
         # Claude Code (D8, D18): the user's CLI in a chat's project, with the hub's MCP and its approval queue
         app.state.hub_url = hub_url = f"http://{settings.host}:{settings.port}"  # where it listens (43.9)
         app.state.claude_code = ClaudeCodeRunner(db, bus, paths, lambda: hub_url)
@@ -317,7 +322,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
                                          freed=lambda: _initial_sync(app))  # fmt: skip
         app.state.card = GpuCard()  # who holds the graphics card: the Studio, an install's trial (48's review)
         # who asks its local models (48.9а): a local model's turn and the editor's completion count as a whole
-        app.state.chat.card = app.state.completions.card = app.state.card
+        app.state.chat.card = app.state.completions.card = app.state.quick.card = app.state.card
         app.state.installer = Installer(
             db,
             bus,
@@ -544,6 +549,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(system.router)
     app.include_router(language_api.router)
     app.include_router(privacy_api.router)
+    app.include_router(quick_api.router)
     app.include_router(events_ws.router)
     app.include_router(models.router)
     app.include_router(model_settings.router)
