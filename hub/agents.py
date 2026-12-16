@@ -141,6 +141,11 @@ class AgentError(Exception):
     """The message is fit to show."""
 
 
+class AgentMissing(AgentError):
+    """No such profile or run - the API's 404. Its words are the person's language now (problem 329): the API told it
+    by their English start, «no such»."""
+
+
 # --- profiles ---
 
 
@@ -219,7 +224,7 @@ def save_profile(conn: sqlite3.Connection, data: dict[str, Any], profile_id: str
                 (*(values[f] for f in FIELDS), utc_now(), profile_id),
             ).rowcount
             if not updated:
-                raise AgentError(f"no such agent: {profile_id}")
+                raise AgentMissing(tr("агента {agent} нет", agent=profile_id))
     except sqlite3.IntegrityError as exc:
         raise AgentError(tr("агент «{name}» уже есть", name=fields["name"])) from exc
     profile = get_profile(conn, profile_id)
@@ -233,7 +238,7 @@ def save_profile(conn: sqlite3.Connection, data: dict[str, Any], profile_id: str
 def get_profile(conn: sqlite3.Connection, profile_id: str) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM agent_profiles WHERE id = ?", (profile_id,)).fetchone()
     if row is None:
-        raise AgentError(f"no such agent: {profile_id}")
+        raise AgentMissing(tr("агента {agent} нет", agent=profile_id))
     return _profile(row, _projects(conn))
 
 
@@ -309,7 +314,7 @@ def _run(row: sqlite3.Row) -> dict[str, Any]:
 def get_run(conn: sqlite3.Connection, run_id: str) -> dict[str, Any]:
     row = conn.execute(f"{RUN_SELECT} WHERE r.conversation_id = ?", (run_id,)).fetchone()
     if row is None:
-        raise AgentError(f"no such run: {run_id}")
+        raise AgentMissing(tr("задачи {run} нет", run=run_id))
     return _run(row)
 
 
@@ -332,12 +337,19 @@ def create_run(
     autonomous tools besides the profile's, and `outside`: the outside MCP servers' tools ready now (D42)."""
     model = store.get_model(conn, profile["model_id"])
     if model is None or not model["enabled"]:
-        raise AgentError(f"the agent's model {profile['model_id']!r} is not available now")
+        raise AgentError(
+            tr("модель агента «{model}» сейчас недоступна", model=(model or {}).get("name") or profile["model_id"])
+        )
     projects = [get_project(conn, pid) for pid in project_ids]
     if model["locality"] == "cloud":
         local = [p.name for p in projects if not p.cloud_ok]
         if local:
-            raise AgentError(f"{', '.join(local)}: only local models may see it (D10); the agent's model is cloud")
+            raise AgentError(
+                tr(
+                    "{projects} видят только локальные модели (D10), а модель агента — облачная",
+                    projects=", ".join(local),
+                )
+            )
     title = " ".join(task.split())
     conversation_id = store.create_conversation(conn, kind="agent_run",
                                                 title=f"{profile['name']}: {title[:60]}")  # fmt: skip
@@ -379,25 +391,27 @@ def check_goal(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]
     """An autonomous run's goal and limits (Q22's defaults: 100 steps, 60 minutes, $1, 3 new plans)."""
     goal = " ".join(str(data.get("goal") or "").split())
     if not goal:
-        raise AgentError("an autonomous run needs a goal")
+        raise AgentError(tr("у задачи агента нужна цель"))
     if len(goal) > INSTRUCTIONS_CHARS:
-        raise AgentError(f"a goal longer than {INSTRUCTIONS_CHARS} characters")
+        raise AgentError(tr("цель длиннее {count} знаков", count=INSTRUCTIONS_CHARS))
     autonomy = data.get("autonomy") or "plan"
     if autonomy not in autonomous.AUTONOMY:
-        raise AgentError(f"unknown autonomy {autonomy!r}: {', '.join(autonomous.AUTONOMY)}")
+        raise AgentError(
+            tr("неизвестный режим «{mode}»: есть {modes}", mode=autonomy, modes=", ".join(autonomous.AUTONOMY))
+        )
     planner = str(data.get("planner_model_id") or "")
     if planner and (planner.startswith(f"{CLAUDE_CODE}/") or store.get_model(conn, planner) is None):
-        raise AgentError(f"unknown planner model {planner!r}")
+        raise AgentError(tr("модели-планировщика «{model}» нет", model=planner))
     vector = data.get("refusal_vector")
     if vector is not None and not isinstance(vector, bool):
-        raise AgentError("refusal_vector: true, false or none (as the model is set)")
+        raise AgentError(tr("refusal_vector: true, false или пусто (как настроена модель)"))
     screen = data.get("screen_cloud")
     if screen is not None and not isinstance(screen, bool):
-        raise AgentError("screen_cloud: true, false or none (as the switch for new tasks says)")
+        raise AgentError(tr("screen_cloud: true, false или пусто (как велит переключатель для новых задач)"))
     defaults = autonomous.DEFAULTS
     budget = data.get("budget_usd", defaults["budget_usd"])
     if budget is not None and (not isinstance(budget, int | float) or budget <= 0):
-        raise AgentError("a budget is a positive number of dollars, or none")
+        raise AgentError(tr("бюджет — положительное число долларов или пусто"))
     return {"goal": goal, "done_when": " ".join(str(data.get("done_when") or "").split()), "autonomy": autonomy,
             "network": bool(data.get("network")), "computer": bool(data.get("computer", True)),
             "schedule_id": str(data.get("schedule_id") or "") or None,  # a schedule's run (9.7): may it use the screen
@@ -456,12 +470,14 @@ def _check_ticked(folder: Path, sandboxed: list[tuple[dict[str, Any], list]], fi
     by_task = {t["task_id"]: (t, projects) for t, projects in sandboxed}
     for task_id in {*files, *hunks}:
         if task_id not in by_task:
-            raise sandbox.SandboxError(f"no task {task_id!r} with a sandbox")
+            raise sandbox.SandboxError(tr("у задачи {task} нет песочницы", task=task_id))
         task, projects = by_task[task_id]
         for project_id in {*files.get(task_id, {}), *hunks.get(task_id, {})}:
             project = next((p for p in projects if p.id == project_id), None)
             if project is None:
-                raise sandbox.SandboxError(f"task {task_id!r} has no sandbox of project {project_id!r}")
+                raise sandbox.SandboxError(
+                    tr("у задачи {task} нет песочницы проекта {project}", task=task_id, project=project_id)
+                )
             found = sandbox.changes(folder, task["run_id"], project)
             there = found["files"]
             only = files.get(task_id, {}).get(project_id) if task_id in files else None
@@ -930,7 +946,7 @@ class AgentRunner:
     async def run(self, profile_id: str, task: str, project_ids: list[str] | None = None) -> dict[str, Any]:
         task = task.strip()
         if not task:
-            raise AgentError("a run needs a task")
+            raise AgentError(tr("агенту нужна задача"))
 
         def create(conn):
             profile = get_profile(conn, profile_id)
@@ -954,7 +970,7 @@ class AgentRunner:
                 profile = get_profile(conn, str(data["profile_id"]))
             else:
                 if not model_id:
-                    raise AgentError("choose the model that carries the goal out")
+                    raise AgentError(tr("выберите модель, которая выполнит цель"))
                 profile = autonomous_profile(conn, model_id)
             profile = {**profile, "max_steps": goal["max_steps"], "max_minutes": goal["max_minutes"],
                        "budget_usd": goal["budget_usd"]}  # fmt: skip

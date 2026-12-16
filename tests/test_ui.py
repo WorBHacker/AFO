@@ -1705,8 +1705,11 @@ class FakeClient:
     def chat_questions(self, cid):  # the model's questions to the user in a chat that answers: none waiting
         return {"questions": []}
 
-    def continue_answer(self, cid, effort):  # «Продолжить» (Э2): taken, as the hub takes it
-        self.log.append(("continue", cid, effort))
+    def continue_answer(self, cid, effort, confirm_over_budget=False):  # «Продолжить» (Э2): taken, as the hub takes it
+        if self.over_budget is not None and not (confirm_over_budget and self.over_budget):  # (329) as a message
+            data = {"code": "budget_exceeded", "budgets": [REACHED], "can_confirm": self.over_budget}
+            raise HubError("budget reached", code="budget_exceeded", data=data)
+        self.log.append(("continue", cid, effort) + (("confirmed",) if confirm_over_budget else ()))
         return {"goes_on": self.histories.get(cid, HISTORY)["messages"][-1]["id"]}
 
     def sync_models(self):  # «Обновить список» of the models
@@ -3187,6 +3190,41 @@ def test_budget_question_then_confirmed_send(app):
     wait_until(lambda: app.client.sent)
     assert app.client.sent == [("c2", "дорогой вопрос", "anthropic/claude-opus-5-5", "medium", True)]
     assert app.question == {}
+
+
+def test_continue_over_a_budget_asks_as_a_message_does_and_goes_on_when_allowed(app):
+    """Problem 329 (left of Ч50): «Продолжить» under a broken-off answer refused over a used-up budget and named it,
+    but could not be allowed there - only the next message could. It asks now, as «Отправить» does: «Продолжить» -
+    the answer goes on over the budget, «Отмена» - nothing. A blocking budget is refused, unasked, as before."""
+    broken = copy.deepcopy(HISTORY) | {"id": "cb"}
+    broken["messages"][-1]["usage"] = {"output_tokens": 12, "stop_reason": "broken_off"}
+    app.client.histories |= {"cb": broken}
+    app.openChat("cb")
+    wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.pane.messages.rows))
+    app.client.over_budget = True
+    app.pane.continueAnswer()
+    wait_until(lambda: bool(app.question))
+    assert app.question["title"] == "Бюджет исчерпан" and app.question["confirm"] == "Продолжить"
+    assert "$10.40 из $10.00" in app.question["text"] and "Продолжить ответ всё равно?" in app.question["text"]
+    assert any(r.get("broken") for r in app.pane.messages.rows)  # its row as it was while asked
+    app.answer(False)
+    wait_until(lambda: not app.bg.busy)
+    assert [e for e in app.client.log if e[0] == "continue"] == [] and app.question == {}
+
+    app.pane.continueAnswer()
+    wait_until(lambda: bool(app.question))
+    app.answer(True)
+    wait_until(lambda: not app.bg.busy and [e for e in app.client.log if e[0] == "continue"])
+    assert [e for e in app.client.log if e[0] == "continue"] == [("continue", "cb", "medium", "confirmed")]
+
+    app.client.log.clear()
+    app.client.over_budget = False  # a budget that blocks: said, not asked
+    app.openChat("cb")
+    wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.pane.messages.rows))
+    assert not app.flashError
+    app.pane.continueAnswer()
+    wait_until(lambda: not app.bg.busy and app.flashError)
+    assert app.flashText.startswith("Бюджет исчерпан") and app.question == {} and app.client.log == []
 
 
 def test_declining_the_budget_restores_the_draft_and_removes_the_new_chat(app):
@@ -16669,6 +16707,8 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
         wait_until(lambda: area.property("activeFocus"))
 
         app.pane.attachFiles([str(paper)])
+        # read before the click: a row being read changes as it ends - the cross was pressed as it moved (problem 347)
+        wait_until(lambda: [f["phase"] for f in app.pane.attachments] == ["ready"] and not app.bg.busy)
         wait_until(lambda: item_named(composer, "removeAttachment_0") is not None)
         click(window, item_named(composer, "removeAttachment_0"))  # a file's cross
         assert app.pane.attachments == [] and area.property("activeFocus"), "the cross took the keyboard from the input"
@@ -16697,6 +16737,70 @@ def test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked(qapp, tmp_pat
         wait_until(lambda: not params.property("visible") and area.property("activeFocus"))
         app.restore_draft("c1", "не ушло")  # words put into the input by the window: the cursor goes on after them
         assert area.property("text") == "не ушло\na b" and area.property("cursorPosition") == len("не ушло\na b")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_chat_clicked_in_the_list_and_the_agents_chips_leave_the_keyboard_to_the_input(qapp):
+    """Problem 313 (left of Ч29): a click on a chat in the side list left the keyboard on the list - to type, one
+    clicked in the input; the space bar opened that chat again. A chat opened by a plain click gives the keyboard to
+    its input now, and the list takes it by Tab alone. The Agent mode's input: its chips took the keyboard as the
+    chat's did before Ч29 - a menu opened by one gave it back to the chip. Taken by Tab alone, the menu gave it to
+    Qt's own chain of focus, which ended in the hidden chat's input: the words typed next went there, unseen. A menu
+    and the input's panel give the keyboard back to where it was when they opened (KeysBack.qml)."""
+    from PySide6.QtCore import QMetaObject, QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    def row_of(root, key):  # a chat's row in the side list (a ListView's delegate: no objectName)
+        for child in root.childItems():
+            if child.property("key") == key and child.inherits("QQuickAbstractButton"):
+                return child
+            if (found := row_of(child, key)) is not None:
+                return found
+        return None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("chats")
+        opened(app)
+        window = quick.window
+        sidebar, composer = item_named(window.contentItem(), "sidebar"), item_named(window.contentItem(), "composer")
+        area = item_named(composer, "composerInput")
+        QMetaObject.invokeMethod(composer, "focusInput")
+        wait_until(lambda: area.property("activeFocus"))
+        click(window, row_of(sidebar, "c0"))
+        wait_until(lambda: app.pane.current == "c0" and not app.bg.busy)
+        wait_until(lambda: area.property("activeFocus"), message="the chat clicked in the list left the keyboard there")
+        for key in (Qt.Key.Key_A, Qt.Key.Key_Space, Qt.Key.Key_B):  # the next words go into the chat clicked
+            QTest.keyClick(window, key)
+        assert area.property("text") == "a b" and app.pane.current == "c0"
+
+        app.setMode("agent")
+        app.autonomy_view.newTask()
+        wait_until(lambda: item_named(window.contentItem(), "agentInput") is not None)
+        agent = item_named(window.contentItem(), "agentComposer")
+        typed = item_named(agent, "agentInput")
+        QMetaObject.invokeMethod(agent, "focusInput")
+        wait_until(lambda: typed.property("activeFocus"))
+        click(window, item_named(agent, "agentMode"))
+        menu = window.findChild(QObject, "agentModeMenu")
+        wait_until(lambda: menu.property("opened"))
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait_until(lambda: not menu.property("visible"))
+        wait_until(lambda: typed.property("activeFocus"), message="the agent's menu left the keyboard elsewhere")
+        QTest.keyClick(window, Qt.Key.Key_Z)
+        assert typed.property("text") == "z" and area.property("text") == "a b", "typed into the hidden chat"
+        click(window, item_named(agent, "agentMore"))  # «Ещё»: its panel has the keys, then the input again
+        panel = window.findChild(QObject, "agentMorePanel")
+        wait_until(lambda: panel.property("opened"))
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait_until(lambda: not panel.property("visible") and typed.property("activeFocus"))
         assert quick.warnings == []
     finally:
         quick.close()

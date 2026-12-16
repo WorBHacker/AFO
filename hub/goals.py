@@ -137,12 +137,12 @@ def _limits(data: Any, base: dict[str, Any]) -> dict[str, Any]:
         if value is None:
             continue
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-            raise GoalError(f"{key}: a whole number from {low} to {high}")
+            raise GoalError(tr("{key}: целое число от {low} до {high}", key=key, low=low, high=high))
         out[key] = value
     ratio = data.get("soft_ratio")
     if ratio is not None:
         if isinstance(ratio, bool) or not isinstance(ratio, int | float) or not 0.5 <= ratio <= 1.0:
-            raise GoalError("soft_ratio: a share from 0.5 to 1.0")
+            raise GoalError(tr("soft_ratio: доля от 0,5 до 1,0"))
         out["soft_ratio"] = float(ratio)
     return out
 
@@ -162,8 +162,9 @@ def _project_of(attached: list, ref: Any, n: int) -> str:
         return attached[0].id
     found = next((p for p in attached if p.id == ref or p.name.casefold() == ref.casefold()), None)
     if found is None:
-        names = ", ".join(f"«{p.name}»" for p in attached) or "none"
-        raise GoalError(f"criterion {n}: name the project it runs in - one attached to the chat ({names})")
+        names = ", ".join(f"«{p.name}»" for p in attached) or tr("ни одного")
+        raise GoalError(tr("критерий {n}: назовите проект, где он выполняется, — один из подключённых к чату ({names})",
+                           n=n, names=names))  # fmt: skip
     return found.id
 
 
@@ -172,24 +173,24 @@ def check_contract(conn: sqlite3.Connection, conversation_id: str, data: dict[st
     if not store.conversation_exists(conn, conversation_id):
         raise GoalMissing("no such conversation")
     if conn.execute("SELECT 1 FROM agent_runs WHERE conversation_id = ?", (conversation_id,)).fetchone():
-        raise GoalError("this is an agent's task: it has a goal of its own")
+        raise GoalError(tr("это задача агента: у неё своя цель"))
     objective = " ".join(str(data.get("objective") or "").split())[:4000]
     if not objective:
-        raise GoalError("say what the goal is (`objective`)")
+        raise GoalError(tr("напишите, в чём цель"))
     criteria = check_criteria(data.get("criteria"), _attached(conn, conversation_id))
     milestones = check_milestones(data.get("milestones") or [])
     constraints = data.get("constraints") or []
     if not isinstance(constraints, list):
-        raise GoalError("`constraints` is a list of rules")
+        raise GoalError(tr("`constraints` — список правил"))
     constraints = [" ".join(str(c).split())[:500] for c in constraints if str(c).strip()]
     if len(constraints) > MAX_CONSTRAINTS:
-        raise GoalError(f"at most {MAX_CONSTRAINTS} constraints")
+        raise GoalError(tr("не больше {count} ограничений", count=MAX_CONSTRAINTS))
     model_id = str(data.get("model_id") or "")
     model = store.get_model(conn, model_id) if model_id else None
     if model is None:
-        raise GoalError("choose the model that works on the goal (`model_id`)")
+        raise GoalError(tr("выберите модель, которая работает над целью"))
     if not model["enabled"]:
-        raise GoalError(f"model {model_id!r} is not available now")
+        raise GoalError(tr("модель «{model}» сейчас недоступна", model=model["name"] or model_id))
     strong_id = str(data.get("strong_model_id") or "") or None
     strong = None
     if strong_id == model_id:
@@ -197,11 +198,13 @@ def check_contract(conn: sqlite3.Connection, conversation_id: str, data: dict[st
     if strong_id:
         strong = store.get_model(conn, strong_id)
         if strong is None or not strong["enabled"]:
-            raise GoalError(f"the strong model {strong_id!r} is not available now")
+            raise GoalError(
+                tr("сильная модель «{model}» сейчас недоступна", model=(strong or {}).get("name") or strong_id)
+            )
     _check_workers(conn, conversation_id, model, strong, criteria)
     effort = str(data.get("effort") or "medium")
     if effort not in EFFORTS:
-        raise GoalError(f"effort: one of {', '.join(EFFORTS)}")
+        raise GoalError(tr("effort: одно из {efforts}", efforts=", ".join(EFFORTS)))
     limits = _limits(data.get("limits"), DEFAULTS)
     # the judge (11.2): the one named, else the role «Проверка цели» (read again at each check while none is named)
     named = str(data.get("judge_model_id") or "") or None
@@ -224,24 +227,24 @@ def _check_workers(conn: sqlite3.Connection, conversation_id: str, model: dict, 
     project allows the cloud."""
     pair = [m for m in (model, strong) if m is not None]
     if strong is not None and any(m["provider"] == CLAUDE_CODE for m in pair):
-        raise GoalError("Claude Code works on a goal alone: no strong model with it, and not as one")
+        raise GoalError(tr("Claude Code работает над целью один: без сильной модели и не в её роли"))
     if model["provider"] == CLAUDE_CODE and store.context_settings(conn, conversation_id)["mode"] == "sandbox":
-        raise GoalError("Claude Code works in the project itself, not in «Песочница»: "  # i18n: keep
-                        "choose other rights for the chat, or another model")  # fmt: skip
+        raise GoalError(tr("Claude Code работает в самом проекте, а не в «Песочнице»: выберите чату другие права или "
+                           "другую модель"))  # fmt: skip
     local_only = [p for p in _attached(conn, conversation_id) if not p.cloud_ok]
     names = ", ".join(f"«{p.name}»" for p in local_only)
     cloud = [m for m in pair if m["locality"] == "cloud"]
     if strong is not None and cloud and local_only:
-        raise GoalError(f"«{cloud[0]['name']}» is a cloud model, and {names} only local models may see (D10): with "
-                        "two models both see the whole chat - choose local ones, or allow the cloud in the "
-                        "project's settings")  # fmt: skip
+        raise GoalError(tr("«{model}» — облачная модель, а {projects} видят только локальные модели (D10): при двух "
+                           "моделях обе видят весь чат — выберите локальные или разрешите облако в настройках проекта",
+                           model=cloud[0]["name"], projects=names))  # fmt: skip
     if model["locality"] != "cloud":
         return
     for n, c in enumerate(criteria, 1):
         found = next((p for p in local_only if p.id == c.get("project_id")), None)
         if found is not None:
-            raise GoalError(f"criterion {n}: «{found.name}» only local models may see (D10), and «{model['name']}» "
-                            "is a cloud model - the check's output would go to it")  # fmt: skip
+            raise GoalError(tr("критерий {n}: «{project}» видят только локальные модели (D10), а «{model}» — облачная: "
+                               "вывод проверки ушёл бы ей", n=n, project=found.name, model=model["name"]))  # fmt: skip
 
 
 def worker(goal: dict[str, Any], hard: str) -> tuple[str, str]:
@@ -260,12 +263,12 @@ def on_card(model: dict[str, Any] | None) -> bool:
 def check_milestones(raw: Any, done: int = 0) -> list[str]:
     """A goal's stages (11.5): a list of titles, in order - `done` of them done already count too."""
     if not isinstance(raw, list):
-        raise GoalError("`milestones` is a list of stages")
+        raise GoalError(tr("`milestones` — список этапов"))
     found = [" ".join(str(m).split()) for m in raw if str(m).strip()]
     if done + len(found) > MAX_MILESTONES:
-        raise GoalError(f"at most {MAX_MILESTONES} stages")
+        raise GoalError(tr("не больше {count} этапов", count=MAX_MILESTONES))
     if any(len(m) > MILESTONE_CHARS for m in found):
-        raise GoalError(f"a stage is at most {MILESTONE_CHARS} characters")
+        raise GoalError(tr("этап — не длиннее {count} знаков", count=MILESTONE_CHARS))
     return found
 
 
@@ -273,39 +276,39 @@ def check_criteria(raw: Any, attached: list) -> list[dict[str, Any]]:
     """A goal's criteria - or a coordinator's task's (16.3, D50) - checked: each a command that only looks at a
     project (`attached`: where it may run) with the exit code it must end with, or a rule in words for the judge."""
     if not isinstance(raw, list) or not raw:
-        raise GoalError("a goal needs at least one criterion: a command and its exit code, or a rule in words")
+        raise GoalError(tr("у цели нужен хотя бы один критерий: команда и её код выхода или правило словами"))
     if len(raw) > MAX_CRITERIA:
-        raise GoalError(f"at most {MAX_CRITERIA} criteria")
+        raise GoalError(tr("не больше {count} критериев", count=MAX_CRITERIA))
     criteria = []
     for n, item in enumerate(raw, 1):
         if not isinstance(item, dict):
-            raise GoalError(f"criterion {n}: an object - {{command, project, expected_exit_code}} or {{rule}}")
+            raise GoalError(tr("критерий {n}: объект — {{command, project, expected_exit_code}} или {{rule}}", n=n))
         kind = item.get("kind") or ("command" if item.get("command") else "semantic")
         if kind == "semantic":
             rule = " ".join(str(item.get("rule") or "").split())[:1000]
             if not rule:
-                raise GoalError(f"criterion {n}: say the rule in words (`rule`)")
+                raise GoalError(tr("критерий {n}: напишите правило словами", n=n))
             criteria.append({"kind": "semantic", "rule": rule})
             continue
         if kind != "command":
-            raise GoalError(f"criterion {n}: kind is command or semantic")
+            raise GoalError(tr("критерий {n}: kind — command или semantic", n=n))
         try:
             command = commands.command_of(item)
         except ToolError as exc:
-            raise GoalError(f"criterion {n}: {exc}") from None
+            raise GoalError(tr("критерий {n}: {error}", n=n, error=exc)) from None
         if (approvals.destructive("run_command", {"command": command})
                 or approvals.network("run_command", {"command": command})
                 or approvals.hub_data("run_command", {"command": command})):  # fmt: skip
-            raise GoalError(f"criterion {n}: «{command}» changes things, goes to the network or reads the hub's own "
-                            "data - a check only looks at the project")  # fmt: skip
+            raise GoalError(tr("критерий {n}: «{command}» что-то меняет, ходит в сеть или читает данные самого хаба — "
+                               "проверка только смотрит на проект", n=n, command=command))  # fmt: skip
         expected = item.get("expected_exit_code", 0)
         timeout = item.get("timeout_s", CHECK_TIMEOUT_S)
         for name, value in (("expected_exit_code", expected), ("timeout_s", timeout)):
             if isinstance(value, bool) or not isinstance(value, int):
-                raise GoalError(f"criterion {n}: `{name}` is a whole number")
+                raise GoalError(tr("критерий {n}: `{name}` — целое число", n=n, name=name))
         path = item.get("path") or ""
         if not isinstance(path, str):
-            raise GoalError(f"criterion {n}: `path` is a folder inside the project")
+            raise GoalError(tr("критерий {n}: `path` — папка внутри проекта", n=n))
         criteria.append({"kind": "command", "project_id": _project_of(attached, item.get("project"), n),
                          "command": command, "path": path.strip(), "expected_exit_code": expected,
                          "timeout_s": max(1, min(timeout, commands.MAX_TIMEOUT_S))})  # fmt: skip
@@ -1110,7 +1113,7 @@ class Goals:
         «Проверка цели», else the chat's own. Nothing is set: the window shows it to be checked and changed."""
         text = text.strip()[:4000]
         if not text:
-            raise GoalError("say what you want (`text`)")
+            raise GoalError(tr("напишите, чего вы хотите"))
 
         def read(conn):
             if not store.conversation_exists(conn, conversation_id):
@@ -1121,9 +1124,11 @@ class Goals:
         chosen, model, projects = await self._db.acall(read)
         role = tr("Проверка цели")  # the role's name as the window shows it
         if model is None or not model["enabled"]:
-            raise GoalError(f"choose the chat's model first: it drafts the goal (or the model of «{role}»)")
+            raise GoalError(tr("сначала выберите модель чата: она составит цель (или модель роли «{role}»)", role=role))
         if model["provider"] == CLAUDE_CODE:
-            raise GoalError(f"Claude Code does not draft goals: choose another model, or one for «{role}»")
+            raise GoalError(
+                tr("Claude Code целей не составляет: выберите другую модель или модель роли «{role}»", role=role)
+            )
         context = await asyncio.to_thread(draft_context, projects, cloud=model["locality"] == "cloud")
         names = [p.name for p in projects]
         prompt = clean(f"<projects>\n{context}\n</projects>\n<wish>\n{text}\n</wish>\nWrite the goal contract. "
@@ -1133,7 +1138,7 @@ class Goals:
                                                conversation_id=conversation_id, meta={"purpose": "goal_draft"},
                                                form=DRAFT_FORM)  # fmt: skip
         except judge.JudgeError as exc:
-            raise GoalError(f"the draft did not come: {exc}") from None
+            raise GoalError(tr("набросок цели не пришёл: {error}", error=exc)) from None
         kept = ("objective", "criteria", "constraints", "limits", "milestones")
         return {"draft": {k: found[k] for k in kept if k in found}, "notes": found["notes"], "model_id": chosen,
                 "cost_usd": found["cost_usd"]}  # fmt: skip

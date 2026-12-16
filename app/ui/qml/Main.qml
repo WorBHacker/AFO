@@ -104,6 +104,8 @@ Window {
             onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
             onSettingsRequested: settingsWindow.showSettings()
             onChatMenuRequested: (chatId, at) => chatMenu.openFor(chatId, at)
+            // (problem 313) once the chat is in its area - another kind of area may have become «Чаты» for it
+            onChatOpened: Qt.callLater(paneArea.focusInput)
             onProjectMenuRequested: (anchor) => projectMenu.openBelow(anchor)
             onAddProjectRequested: folderDialog.open()
             onChatDragged: (chatId, title, at) => { carried.title = title; carried.at = at; paneArea.hoverAt(at) }

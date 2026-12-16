@@ -1280,7 +1280,7 @@ def test_a_model_drafts_the_contract_from_the_wish(hub, repo):  # noqa: F811
     referee = use(hub, Scripted("judge", ["не JSON", "опять не JSON"]))
     hub.put("/v1/model_settings", json={"model_id": "", "settings": {"roles": {"judge": "judge/m"}}})
     failed = hub.post(url, json={"text": "ещё раз", "model_id": "agent/m"})
-    assert failed.status_code == 422 and "the draft did not come" in failed.json()["detail"]
+    assert failed.status_code == 422 and "набросок цели не пришёл" in failed.json()["detail"]
     assert len(referee.prompts) == 2  # the model of «Проверка цели» drafts now; asked once more, then given up
     metas = hub.app.state.db.call(lambda c: [json.loads(r[0])["purpose"] for r in c.execute(
         "SELECT meta FROM usage WHERE model_id IN ('agent/m', 'judge/m')")])  # fmt: skip
@@ -1340,16 +1340,16 @@ def test_what_a_goal_refuses(hub, repo):  # noqa: F811
 
     refused({"criteria": []})  # at least one
     for command in ("git push origin main", "pip install requests", "type data\\tokens\\app.token"):
-        assert "changes things, goes to the network or reads the hub's own data" in refused(
+        assert "что-то меняет, ходит в сеть или читает данные самого хаба" in refused(
             {"criteria": [{"command": command}]}
         )
-    assert "name the project" in refused({"criteria": [{"command": "exit 0", "project": "чужой"}]})
-    assert "say the rule" in refused({"criteria": [{"kind": "semantic"}]})
+    assert "назовите проект" in refused({"criteria": [{"command": "exit 0", "project": "чужой"}]})
+    assert "напишите правило словами" in refused({"criteria": [{"kind": "semantic"}]})
     assert "max_turns" in refused({"limits": {"max_turns": 0}})
     assert "soft_ratio" in refused({"limits": {"soft_ratio": 0.1}})
-    assert "at most 8 stages" in refused({"milestones": [f"этап {n}" for n in range(9)]})  # 11.5
+    assert "не больше 8 этапов" in refused({"milestones": [f"этап {n}" for n in range(9)]})  # 11.5
     refused({"milestones": ["x" * 201]})
-    assert "choose the model" in refused({"model_id": "nope/x"})
+    assert "выберите модель" in refused({"model_id": "nope/x"})
     assert hub.put("/v1/conversations/nope/goal", json=base).status_code == 404
     token = hub.app.state.db.call(lambda c: create_client(c, "cline"))
     assert hub.put(url, json=base, headers={"Authorization": f"Bearer {token}"}).status_code == 403
@@ -1464,16 +1464,16 @@ def test_what_a_goal_with_two_models_or_claude_code_refuses(hub, repo):  # noqa:
         assert response.status_code == 422, response.text
         return str(response.json()["detail"])
 
-    assert "not available" in refused({"strong_model_id": "nope/x"})
-    assert "only local models may see" in refused({"strong_model_id": "cloud/m"})
-    assert "only local models may see" in refused({"model_id": "cloud/m", "strong_model_id": "agent/m"})
-    assert "only local models may see" in refused({"model_id": "cloud/m"})  # its criterion's output goes to it
-    assert "only local models may see" in refused({"model_id": "claude-code/default"})
-    assert "alone" in refused({"model_id": "claude-code/default", "strong_model_id": "agent/m"})
-    assert "alone" in refused({"strong_model_id": "claude-code/default"})
+    assert "сейчас недоступна" in refused({"strong_model_id": "nope/x"})
+    assert "видят только локальные модели" in refused({"strong_model_id": "cloud/m"})
+    assert "видят только локальные модели" in refused({"model_id": "cloud/m", "strong_model_id": "agent/m"})
+    assert "видят только локальные модели" in refused({"model_id": "cloud/m"})  # its criterion's output goes to it
+    assert "видят только локальные модели" in refused({"model_id": "claude-code/default"})
+    assert "работает над целью один" in refused({"model_id": "claude-code/default", "strong_model_id": "agent/m"})
+    assert "работает над целью один" in refused({"strong_model_id": "claude-code/default"})
     assert hub.patch(f"/v1/projects/{pid}", json={"cloud_ok": True}).status_code == 200
     assert hub.put(f"/v1/conversations/{conv}/context", json={"mode": "sandbox"}).status_code == 200
-    assert "«Песочница»" in refused({"model_id": "claude-code/default"})
+    assert "«Песочнице»" in refused({"model_id": "claude-code/default"})
 
 
 # --- the card's one queue of work without the person (stage 61.8) ---

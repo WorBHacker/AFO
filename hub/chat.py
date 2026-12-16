@@ -437,11 +437,14 @@ class ChatService:
                                                     allowed=allowed))  # fmt: skip
         return user_msg.to_json()
 
-    async def resume(self, conversation_id: str, *, effort: str = DEFAULT_EFFORT, client_id: str | None = None) -> dict:
+    async def resume(self, conversation_id: str, *, effort: str = DEFAULT_EFFORT, client_id: str | None = None,
+                     confirm_over_budget: bool = False) -> dict:  # fmt: skip
         """(portion 9, step 6; Э2) «Продолжить» under the chat's last answer, one the server broke off: the same model
         writes it on from where it stopped - a local one's server continues the answer itself (the request ends with
         it), a cloud one is asked in words (GO_ON_NOTE) - and what it writes is stored as going on from it (GOES_ON).
-        Raises GatewayError when there is nothing to go on with, or it cannot start. Returns the broken-off message."""
+        Raises GatewayError when there is nothing to go on with, or it cannot start. Returns the broken-off message.
+        A used-up budget - BudgetReached, as for a message; the person's «Продолжить всё равно»
+        (`confirm_over_budget`, problem 329) lets the whole of it go over the budgets that allow asking."""
         self._check_free(conversation_id)
         cancel = self._runs[conversation_id] = asyncio.Event()  # taken at once: a message sent meanwhile is refused
         try:
@@ -461,15 +464,16 @@ class ChatService:
                 raise GatewayError(_gone(model or {"name": broken.model_id}))
             if model["locality"] == "cloud":
                 await self._check_cloud(conversation_id)
+            allowed: frozenset[int] = frozenset()
             if model["prices"]:
                 estimate = await self._upper_cost(conversation_id, model, GO_ON_NOTE)
-                await self._check_budgets(model["id"], False, client_id, estimate)
+                allowed = await self._check_budgets(model["id"], confirm_over_budget, client_id, estimate)
             await self._use_limits(model["id"])  # no new context: the answer goes on under the one it had
         except BaseException:
             self._runs.pop(conversation_id, None)
             raise
         self._launch(conversation_id, self._run(conversation_id, model, effort, cancel, client_id, asker=CHAT,
-                                                resume=broken))  # fmt: skip
+                                                resume=broken, allowed=allowed))  # fmt: skip
         return broken.to_json()
 
     def _check_free(self, conversation_id: str) -> None:

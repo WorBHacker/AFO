@@ -815,7 +815,9 @@ Item {
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: qsTr("Картинки, текст и код, Word, PDF · до %1 МБ каждый").arg(Chat.attachLimitMb)
+                    // a picture is made smaller as it goes: it may be heavier (problem 311)
+                    text: qsTr("Картинки до %1 МБ, текст и код, Word, PDF — до %2 МБ каждый")
+                          .arg(Chat.pictureLimitMb).arg(Chat.attachLimitMb)
                     textFormat: Text.PlainText
                     color: Theme.p.faint
                     font.family: Theme.uiFont

@@ -11,6 +11,7 @@ import QtQuick.Controls.Basic
 Popup {
     id: menu
     focus: true
+    readonly property KeysBack keysBack: KeysBack { popup: menu }  // and gives them back to where they were (313)
     property var items: []
     property int at_row: -1  // the row the arrows stand at
     function step(by) {

@@ -11,6 +11,7 @@ Glass {
     signal themeMenuRequested(Item anchor)
     signal settingsRequested()
     signal chatMenuRequested(string chatId, point at)
+    signal chatOpened()  // a chat of the list opened by a plain click: its input takes the keyboard (problem 313)
     // (66.2) a chat taken from the list across to the work area: where it goes, and where it was let go
     signal chatDragged(string chatId, string title, point at)
     signal chatDropped(string chatId, point at)
@@ -594,12 +595,17 @@ Glass {
             width: chats.width
             height: 34
             hoverEnabled: true
+            // (problem 313) a click leaves the keyboard where it was - the list never takes it but by Tab; the chat
+            // opened here gives it to its input (Main.qml), so the next words are typed there
+            focusPolicy: Qt.TabFocus
             property string how: ""
             onClicked: {
+                const plain = how === ""
                 if (how === "beside") App.openBeside(key)
                 else if (how === "apart") App.openApart(key)
                 else App.openChat(key)
                 how = ""
+                if (plain) sidebar.chatOpened()
             }
             onCanceled: how = ""
             background: Rectangle {

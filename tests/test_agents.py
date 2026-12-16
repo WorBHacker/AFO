@@ -351,7 +351,7 @@ def test_a_cloud_agent_and_a_local_only_project(hub, repo):  # noqa: F811
     pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]  # local-only by default (D10)
     made = profile(hub, model_id="cloudy/echo", project_ids=[pid])
     refused = hub.post(f"/v1/agents/{made['id']}/runs", json={"task": "посмотри"})
-    assert refused.status_code == 422 and "only local models may see it (D10)" in refused.json()["detail"]
+    assert refused.status_code == 422 and "видят только локальные модели (D10)" in refused.json()["detail"]
 
 
 def test_a_run_goes_on_after_the_hub_restarts(hub, repo):  # noqa: F811
@@ -1256,7 +1256,7 @@ def test_a_task_that_never_passes_needs_a_person(hub, repo):  # noqa: F811
         task = {"task_id": "w", "criteria": [{"kind": "semantic", "rule": "готово", "n": 1}]}
         agents._judge_ready(conn, [task], {"w": agents.get_profile(conn, writer["id"])})
 
-    with pytest.raises(agents.AgentError, match=r"its criteria in words cannot be checked: the judge «.*» is a cloud"):
+    with pytest.raises(agents.AgentError, match=r"its criteria in words cannot be checked: проверяющая «.*» —"):
         hub.app.state.db.call(ready)
 
 
@@ -1272,7 +1272,7 @@ def test_the_checks_of_a_batch_are_the_users_to_allow(hub, repo):  # noqa: F811
     hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False, "comment": "не сейчас"})
     assert ended(hub, run_id)["status"] == "done"
     first, second = outputs(hub, run_id)
-    assert first["output"].startswith("task 'a': criterion 1: «git push origin main» changes things")
+    assert first["output"].startswith("task 'a': критерий 1: «git push origin main» что-то меняет")
     assert second["output"].startswith("nothing started: the checks' commands were not allowed") and second["error"]
     assert "не сейчас" in second["output"]
     assert hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"] == []  # nothing began

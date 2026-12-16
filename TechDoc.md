@@ -14176,6 +14176,63 @@ Mac ничего не запускалось, номера строк — на `
 `test_ui.py`), каждый упал на прежнем коде. Три старые проверки окна ждали прежнего счёта и прежней занятости — сверены
 и поправлены (`bd2e3486`).
 
+#### Мелочи рядом с исправленным (Т72, 2026-12-16)
+
+Слово пользователя 2026-12-16: «Начни мелочи в чате Т72», на план — «Да, делай все». Четыре правки: курсор после
+щелчка по чату (проблема 313), картинки больше 20 МБ (311), «Продолжить» сверх бюджета (329), отказы «Цели»,
+агентов и проверяющей модели на языке окна (329). Снимки HEIC и стеклянные меню Mac (329) — не здесь: первое окно
+и так объясняет, второе проверяется только на Mac.
+
+- 313 ✓ `Sidebar.qml`: строка чата берёт клавиатуру только по Tab (`focusPolicy: Qt.TabFocus`); простой щелчок —
+  `chatOpened`, `Main.qml` — `Qt.callLater(paneArea.focusInput)` (после того как часть стала «Чатами»). Alt+щелчок
+  (рядом) — как было: новая часть активна, `PaneArea.follow`; Ctrl+щелчок (своё окно) клавиатуру главного окна не
+  трогает. `AgentComposer.qml`: чипы, «Стоп» и «Отправить» — `focusPolicy: composer.keys` (Tab), как у чата (Ч29).
+  Найдено по дороге: после меню поля «Агента» и панели «Ещё» Qt отдавал клавиатуру своей цепочке фокуса, а та вела
+  в спрятанное поле ввода чата (`ChatArea` — FocusScope, его `composerInput` хранит `focus`), — набранное уходило
+  туда; было и со старыми чипами. `KeysBack.qml` (у `MenuPopup` и `ComposerPanel`): на `aboutToShow` запоминает,
+  у кого клавиатура, на `closed` (через `Qt.callLater`) возвращает — только если она не стоит на видимом (щелчок
+  мимо меню в другое поле её оставляет). Тест `test_a_chat_clicked_in_the_list_and_the_agents_chips_leave_the_keyboard_to_the_input`
+  (`tests/test_ui.py`) падает на прежнем коде. `test_the_input_keeps_the_keyboard_when_its_buttons_are_clicked` падал
+  примерно раз из трёх и до правки — крестик файла нажимался, пока строка менялась в конце чтения: ждёт прочтения
+  (проблема 347, Р480), 6 из 6. Окно: тесты меню, панелей и клавиатуры (`-k "keyboard or menu or panel or focus or
+  chip or arrows or escape or sidebar"`) и весь `tests/test_panes.py` — без падений. Записи — Р479.
+- 311 ✓ `app/ui/chat_pane.py`: `PICTURE_BYTES` = 100 МБ — картинка (по расширению, `PICTURE_SUFFIXES`) идёт в чтение до
+  него, другой файл — до `MAX_FILE_BYTES` (20 МБ), как было (`_limit`); `pictureLimitMb` для окна. Больше —
+  строка «больше N МБ — не отправится» без чтения. `app/ui/attach_reader.py` `_verdict`: файл тяжелее
+  `attachments.MAX_BYTES` смотрится таким, каким уйдёт, — `pictures.fitted`; не уменьшился (Qt его не читает) —
+  «heavy», строка `WONT_GO["heavy"]` сразу. Прочитанные куски не держатся дважды (`parts.clear()`): на миг в памяти
+  файл и картинка Qt — до ~300 МБ при 100-мегабайтном файле (выше `pictures.WHOLE` Qt читает уменьшая). При отправке
+  `read_files` уменьшает снова — с диска, вне потока окна. `Composer.qml`: подсказка под полем — «Картинки до %1 МБ,
+  текст и код, Word, PDF — до %2 МБ каждый». Тест `test_a_picture_heavier_than_the_hub_takes_goes_made_smaller`
+  (`tests/test_attachments.py`): BMP 3000×2400 (28,8 МБ) ушёл PNG 2576×2060 меньше 3 МБ, «PNG» не-картинка — «heavy»,
+  текст больше 20 МБ и картинка больше 100 МБ — строки без чтения. `tests/test_attachments.py`, `tests/test_i18n.py`,
+  файловые тесты окна (`-k "attach or file or drop or composer"`) — без падений. Записи — Р481.
+- 329 «Продолжить» ✓ `hub/chat.py` `ChatService.resume(..., confirm_over_budget=False)`: бюджет — тот же
+  `_check_budgets`, что у сообщения; разрешённые бюджеты (`allowed`) идут в `_run` — ответ сверх них до конца (Ч31).
+  `hub/api/conversations.py`: `GoOn.confirm_over_budget`; у 409 `can_confirm` — от бюджетов (было всегда `False`).
+  `app/hub_client.py` `continue_answer(..., confirm_over_budget)`; `app/ui/chat_pane.py` `continueAnswer` → `_go_on`:
+  при `can_confirm` — `_ask` с `presenter.budget_question(over, going_on=True)` и кнопкой «Продолжить», «да» — ещё раз
+  с `confirmed`; запрещающий бюджет — отказ словами, как было. Тесты: `test_continue_over_a_budget_goes_on_to_its_end_when_allowed`
+  (`tests/test_budgets.py`: два шага ответа сверх бюджета, `budget.overridden`; запрещающий — 409 и с разрешением) и
+  `test_continue_over_a_budget_asks_as_a_message_does_and_goes_on_when_allowed` (`tests/test_ui.py`) — падают на
+  прежнем коде; заменитель хаба в `tests/test_ui.py` (`FakeClient.continue_answer`) отказывает по бюджету, как
+  `send`. `test_a_refused_message_is_said_in_the_persons_language` ждёт `can_confirm` True. `tests/test_budgets.py`,
+  `tests/test_i18n.py`, тесты «Продолжить» с настоящим сервером (`tests/test_together.py`) и бюджетов окна — без
+  падений. Записи — Р482.
+- 329 отказы ✓ через `tr` (каталог `common/locale/en.json`, английский — прежние слова): `hub/goals.py` — все
+  `GoalError` (`check_contract`, `_check_workers`, `check_milestones`, `check_criteria`, `_limits`, `_project_of`,
+  `draft`); `hub/judge.py` — `_git`, `check_model`, `complete` (кроме `budgets.held_back`, его слова — бюджетов);
+  `hub/agents.py` — те, что доходят до человека: `save_profile`, `get_profile`, `get_run`, `create_run`, `check_goal`,
+  `_check_ticked`, `run`, `run_autonomous`. По-английски — инструменты координатора (`save_batch`, `task_profile`,
+  `task_files`, `_criteria`, `_judge_ready`, `_own_checks`, `delegate`, `delegate_many`, `task_folder`): их читает
+  модель (правило «свои инструменты агента говорят по-английски»). `_criteria` оборачивает `GoalError` —
+  координатор читает «task 'a': критерий 1: …» на языке окна. Найдено по дороге: `hub/api/agents.py` `_error`
+  выбирал 404 по английскому началу «no such» — теперь по виду: `AgentMissing(AgentError)` у профиля и задачи,
+  которых нет. `common/plain_errors.py`: правило «Проект только для локальных моделей» узнаёт и новые слова
+  («видят только локальные модели»). Тесты, сверявшие английские слова, сверяют русские: `tests/test_goals.py`,
+  `test_agents.py`, `test_judge.py`, `test_autonomous.py`. Без падений: эти четыре файла, `tests/test_schedule.py`,
+  `test_portable.py`, `test_advisor.py`, `test_goal_ui.py`, `test_plain.py`, `test_i18n.py`. Записи — Р483.
+
 ### Подписка ChatGPT в чате (2026-12-14)
 
 Слово пользователя — то же: «добавь к нему модели из других подписки компании типа openai». **Сделано 2026-12-15**

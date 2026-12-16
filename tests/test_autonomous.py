@@ -92,7 +92,7 @@ def test_a_cloud_model_never_gets_a_run_with_a_local_only_project(hub, repo):  #
     use(hub, cloudy)
     body = {"goal": "x", "model_id": "cloudy/m", "planner_model_id": "planner/m", "project_ids": [project["id"]]}
     refused = hub.post("/v1/runs/autonomous", json=body)
-    assert refused.status_code == 422 and "only local models may see it" in refused.json()["detail"]
+    assert refused.status_code == 422 and "видят только локальные модели" in refused.json()["detail"]
     assert planner.prompts == [] and cloudy.prompts == []
 
 
@@ -309,7 +309,7 @@ def test_a_pause_the_users_plan_and_the_planner_handing_over(hub):  # noqa: F811
     assert heard and "1. Только посчитать — проверка: число" in heard[0]
     assert hub.put(f"/v1/runs/{run_id}/plan", json={"steps": ["x"]}).status_code == 409  # it ended
     bad = hub.post("/v1/runs/autonomous", json={"goal": "x", "model_id": "agent/m", "autonomy": "wild"})
-    assert bad.status_code == 422 and "unknown autonomy" in bad.json()["detail"]
+    assert bad.status_code == 422 and "неизвестный режим" in bad.json()["detail"]
     assert hub.post("/v1/runs/autonomous", json={"goal": "x"}).status_code == 422  # no model, no profile
 
 
