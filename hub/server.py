@@ -29,6 +29,7 @@ from .api import (
     agents,
     approvals,
     budgets,
+    canvases,
     cards,
     changes,
     chatgpt,
@@ -577,6 +578,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(mail.router)
     app.include_router(sandbox.router)
     app.include_router(conversations.router)
+    app.include_router(canvases.router)  # (72.2) a chat's canvases
     app.include_router(goals.router)
     app.include_router(proving.router)
     app.include_router(connections.router)

@@ -75,6 +75,7 @@ TOPICS = [
     "quick.*",  # (67.4) the answer of «Спросить AFO»: its pieces, its end, its error
     "privacy.*",  # (67.0б) «Только локальные модели» turned in this window or another
     "document.*",  # (71.7) a long document read as its message goes: how far it is
+    "canvas.*",  # (72.2) a chat's canvas changed or deleted, here or in another window
 ]
 RECONNECT_S = 2.0
 # (step О4) the link is up when the hub says `hub.subscribed` - after it replayed what the window missed; a hub that

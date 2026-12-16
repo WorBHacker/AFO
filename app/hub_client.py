@@ -1159,6 +1159,37 @@ class HubClient:
     def telegram_unlink(self, ticket: str) -> dict:
         return self._call("DELETE", "/v1/connections/telegram/link", headers=_unlock(ticket))
 
+    # --- (72.2) a chat's canvases ---
+
+    def canvases(self, conversation_id: str) -> dict:
+        return self._call("GET", "/v1/canvases", params={"conversation_id": conversation_id})
+
+    def create_canvas(self, conversation_id: str, content: str, title: str = "", kind: str = "text") -> dict:
+        body = {"conversation_id": conversation_id, "content": content, "title": title, "kind": kind}
+        return self._call("POST", "/v1/canvases", body)
+
+    def canvas(self, canvas_id: str) -> dict:
+        return self._call("GET", f"/v1/canvases/{canvas_id}")
+
+    def save_canvas(self, canvas_id: str, content: str, base: int, note: str = "") -> dict:
+        """A new version from `base`; HubError code "stale" (data["live"]) when another came meanwhile."""
+        return self._call("PUT", f"/v1/canvases/{canvas_id}", {"content": content, "base": base, "note": note})
+
+    def rename_canvas(self, canvas_id: str, title: str) -> dict:
+        return self._call("PATCH", f"/v1/canvases/{canvas_id}", {"title": title})
+
+    def delete_canvas(self, canvas_id: str) -> dict:
+        return self._call("DELETE", f"/v1/canvases/{canvas_id}")
+
+    def canvas_versions(self, canvas_id: str) -> dict:
+        return self._call("GET", f"/v1/canvases/{canvas_id}/versions")
+
+    def canvas_version(self, canvas_id: str, number: int) -> dict:
+        return self._call("GET", f"/v1/canvases/{canvas_id}/versions/{number}")
+
+    def restore_canvas(self, canvas_id: str, number: int, base: int) -> dict:
+        return self._call("POST", f"/v1/canvases/{canvas_id}/restore", {"number": number, "base": base})
+
     def telegram_settings(self) -> dict:
         """(69.9) What the bot does: the chat's and the tasks' models, «только уведомления», the chat «Telegram»."""
         return self._call("GET", "/v1/connections/telegram/settings")
