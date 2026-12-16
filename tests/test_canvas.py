@@ -3,6 +3,8 @@ and the model's tools (72.7)."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from hub import canvas, store
@@ -109,3 +111,126 @@ def test_two_saves_from_one_version_the_second_is_refused_not_written_over(hub):
     assert hub.delete(f"/v1/canvases/{canvas_id}").json() == {"deleted": canvas_id}
     assert hub.get(f"/v1/canvases/{canvas_id}").status_code == 404
     assert heard.queue.get_nowait().type == "canvas.deleted"
+
+
+def test_the_model_makes_a_canvas_and_changes_a_piece_only_from_what_it_read(hub):  # noqa: F811
+    """72.7: the model's tools in a new chat - canvas_create makes the canvas; the person changes it by hand; the
+    model's canvas_edit from what it saw before is not done («read it again»), canvas_read gives the text as it is
+    now, and the next canvas_edit replaces the one piece - the person's change stays, the rest byte for byte, the
+    whole text never sent back; each change is a version with who made it."""
+    from hub.gateway.base import StreamEvent
+    from tests.test_tools import WS_HOST, ToolProvider
+
+    class Steps(ToolProvider):
+        """Its scripted steps in turn; a None ends the answer with text - the next message goes on from there."""
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            self.calls.append((messages, tools))
+            step = self.steps.pop(0) if self.steps else None
+            if tools and step:
+                yield StreamEvent("end", usage={"input_tokens": 9, "output_tokens": 2}, stop_reason="tool_use",
+                                  tool_calls=step)  # fmt: skip
+                return
+            yield StreamEvent("content", "Готово")
+            yield StreamEvent("end", usage={"input_tokens": 9, "output_tokens": 1}, stop_reason="end_turn")
+
+    doc = "# План\n\nПервый абзац.\n\nВторой абзац.\n"
+    edit = {"name": "canvas_edit", "input": {"old_text": "Второй абзац.", "new_text": "Второй, короче.",
+                                             "note": "короче"}}  # fmt: skip
+    create = {"id": "k1", "name": "canvas_create", "input": {"title": "План", "content": doc}}
+    read = {"id": "k3", "name": "canvas_read", "input": {}}
+    provider = Steps([[create], None, [{"id": "k2", **edit}], [read], [{"id": "k4", **edit}], None])
+    hub.app.state.gateway.register(provider)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+
+    def turn(text):
+        with hub.websocket_connect("/v1/events", headers={**dict(hub.headers), **WS_HOST}) as ws:
+            ws.receive_json()
+            hub.post(f"/v1/conversations/{conv}/messages", json={"content": text, "model_id": "fake/echo"})
+            while ws.receive_json()["type"] not in ("chat.done", "chat.error"):
+                pass
+
+    turn("Сделай план поездки")
+    [made] = hub.get("/v1/canvases", params={"conversation_id": conv}).json()["canvases"]
+    canvas_id = made["id"]
+    assert hub.get(f"/v1/canvases/{canvas_id}").json()["content"] == doc
+    hand = doc.replace("Первый абзац.", "Первый абзац, поправлен рукой.")
+    assert hub.put(f"/v1/canvases/{canvas_id}", json={"content": hand, "base": 1}).json()["version"] == 2
+
+    turn("Сделай второй абзац короче")
+    assert hub.get(f"/v1/canvases/{canvas_id}").json()["content"] == hand.replace("Второй абзац.", "Второй, короче.")
+    said = [b["output"] for m in hub.get(f"/v1/conversations/{conv}").json()["messages"] if m["role"] == "tool"
+            for b in m["content"] if b.get("type") == "tool_result"]  # fmt: skip
+    assert said[0].startswith("Made the canvas «План»")
+    assert said[1] == ("not done: the user changed it since you read it (now version 2) - read it again with "
+                       "canvas_read, then make the change in the text as it is now")  # fmt: skip
+    assert said[2].startswith("Canvas «План»") and "Первый абзац, поправлен рукой." in said[2]
+    assert said[3] == "Changed: canvas «План» is version 3 now."
+    versions = hub.get(f"/v1/canvases/{canvas_id}/versions").json()["versions"]
+    assert [(v["number"], v["by"], v["note"]) for v in versions] == [(3, "model", "короче"), (2, "person", ""),
+                                                                     (1, "model", "")]  # fmt: skip
+    sent = [m for messages, _tools in provider.calls for m in messages if m.get("role") == "assistant"]
+    assert not any(hand in json.dumps(m, ensure_ascii=False) for m in sent)  # the model never sent the text back
+
+
+def test_a_small_window_gets_no_canvas_tools_and_reads_less():
+    """72.7: a model whose window is under 16K tokens gets no canvas tools (a canvas would fill it; the button «В
+    холст» needs none); one with a larger window gets them, and canvas_read gives it only so many characters."""
+    from hub import chat, compact
+
+    names = {t["name"] for t in compact.for_model(chat.NEW_CHAT_TOOLS, 8192)}
+    assert not names & canvas.TOOL_NAMES and "doc_read" in names
+    assert {t["name"] for t in compact.for_model(chat.NEW_CHAT_TOOLS, 32768)} >= canvas.TOOL_NAMES
+
+
+def test_a_selection_is_rewritten_by_the_chats_model_and_the_rest_stays_byte_for_byte(hub, tmp_path):  # noqa: F811
+    """72.5: «Сделай короче» over one paragraph - the chat's model gets the selection between marks with the text
+    around it and answers its replacement; nothing changes until the person takes it; taken, only that paragraph is
+    new and the rest is byte for byte (a version by «rewrite»); declined, nothing at all. A selection of a text that
+    changed meanwhile - 409; a cloud model in a chat over a project closed to the cloud - refused in words."""
+    from hub.gateway.base import Model
+    from tests.test_telegram import Talker
+
+    talker, cloudy = Talker("talker"), Talker("cloudy")
+    cloudy.models = [Model("cloudy/m", "cloudy", "m", "Cloudy", "cloud", {}, {})]
+    for model in (talker, cloudy):
+        model.go.set()
+        hub.app.state.gateway.register(model)
+    talker.answers.append("Короткий второй абзац.")
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    text = "# Письмо\n\nПервый абзац — как был.\n\nВторой абзац, длинный и подробный, на три строки.\n\nПодпись.\n"
+    made = hub.post("/v1/canvases", json={"conversation_id": conv, "content": text}).json()
+    selected = "Второй абзац, длинный и подробный, на три строки."
+    start, end = text.index(selected), text.index(selected) + len(selected)
+    body = {"start": start, "end": end, "selected": selected, "instruction": "Сделай короче", "base": 1,
+            "model_id": "talker/m"}  # fmt: skip
+    asked = hub.post(f"/v1/canvases/{made['id']}/rewrite", json=body)
+    assert asked.status_code == 200, asked.text
+    assert asked.json() == {"replacement": "Короткий второй абзац.", "model": "talker/m", "start": start, "end": end,
+                            "base": 1}  # fmt: skip
+    assert f"<SELECTION>{selected}</SELECTION>" in talker.asked[-1] and "What to do: Сделай короче" in talker.asked[-1]
+    assert hub.get(f"/v1/canvases/{made['id']}").json()["version"] == 1  # nothing changed yet: «Отклонить» is this
+
+    taken = text[:start] + asked.json()["replacement"] + text[end:]
+    change = {"content": taken, "base": 1, "note": "Сделай короче", "by": "rewrite"}
+    saved = hub.put(f"/v1/canvases/{made['id']}", json=change).json()
+    assert saved["content"].encode() == text[:start].encode() + "Короткий второй абзац.".encode() + text[end:].encode()
+    assert hub.get(f"/v1/canvases/{made['id']}/versions").json()["versions"][0]["by"] == "rewrite"
+
+    stale = hub.post(f"/v1/canvases/{made['id']}/rewrite", json=body)  # the text changed since that selection
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "stale"
+
+    repo = tmp_path / "closed"
+    repo.mkdir()
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]  # local-only, as every new project
+    assert hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]}).status_code == 200
+    first = saved["content"].index("Первый абзац — как был.")
+    closed = {**body, "start": first, "end": first + 23, "selected": "Первый абзац — как был.", "base": 2,
+              "model_id": "cloudy/m"}  # fmt: skip
+    refused = hub.post(f"/v1/canvases/{made['id']}/rewrite", json=closed)
+    assert refused.status_code == 409
+    said = refused.json()["detail"]["message"]
+    assert said == "Правка: облачная модель, а в чате проект только для этого компьютера (D10)"
+    assert cloudy.asked == []

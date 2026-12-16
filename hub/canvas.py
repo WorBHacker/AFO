@@ -159,3 +159,110 @@ def replaced(content: str, old: str, new: str) -> str:
     if found > 1:
         raise CanvasError(f"the piece is in the canvas {found} times: give more of the text around it")
     return content.replace(old, new, 1)
+
+
+# --- (72.7) the model's tools: a canvas made, read and changed by pieces, in a new chat (older keep theirs, D14) ---
+
+READ_MOST = 40_000  # characters of a canvas one canvas_read gives at most - fewer to a small window's model
+WHICH = {"type": "string", "description": "The canvas: its id or its name. Left out - the chat's last changed one."}
+CANVAS_CREATE: dict[str, Any] = {
+    "name": "canvas_create",
+    "description": "Put a document beside this chat, in its canvas: the user sees it next to the talk, changes it by "
+    "hand, asks to change a part. For a result meant to be kept and worked on - a plan, a letter, a report, a table "
+    "- rather than told in the answer. Markdown for text; a table as CSV (kind table).",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "A short name for it."},
+            "content": {"type": "string", "description": "The whole document."},
+            "kind": {
+                "type": "string",
+                "enum": ["text", "table", "svg", "html"],
+                "description": "text (Markdown, the usual), table (CSV), svg (a drawing), html (a page).",
+            },
+        },
+        "required": ["content"],
+    },
+}
+CANVAS_READ: dict[str, Any] = {
+    "name": "canvas_read",
+    "description": "Read a canvas of this chat as it is now - the user may have changed it by hand. Read it before "
+    "canvas_edit.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "canvas": WHICH,
+            "from": {"type": "integer", "description": "For a long canvas: the character to read on from."},
+        },
+    },
+}
+CANVAS_EDIT: dict[str, Any] = {
+    "name": "canvas_edit",
+    "description": "Change a part of a canvas of this chat: the piece `old_text`, copied exactly as it stands, is "
+    "replaced by `new_text` - the rest of the document stays as it is, and is not sent again. One piece a call; it "
+    "must stand in the canvas once. A new version is kept: the user can bring the old one back.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "canvas": WHICH,
+            "old_text": {"type": "string", "description": "The piece to replace, exactly as in the canvas."},
+            "new_text": {"type": "string", "description": "What stands there instead (empty - the piece goes)."},
+            "note": {"type": "string", "description": "What was changed, in a few words, for the list of versions."},
+        },
+        "required": ["old_text", "new_text"],
+    },
+}
+TOOLS = [CANVAS_CREATE, CANVAS_READ, CANVAS_EDIT]
+TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
+
+
+def _which(conn: sqlite3.Connection, conversation_id: str, said: Any) -> dict[str, Any]:
+    named = str(said or "").strip()
+    found = of_conversation(conn, conversation_id)
+    if not found:
+        raise CanvasError("this chat has no canvas yet: make one with canvas_create")
+    if not named:
+        return get(conn, found[0]["id"])  # type: ignore[return-value]
+    pick = next((c for c in found if named in (c["id"], c["title"])), None) or next(
+        (c for c in found if c["title"].casefold() == named.casefold()), None)  # fmt: skip
+    if pick is None:
+        names = ", ".join(f"«{c['title']}» ({c['id']})" for c in found[:10])
+        raise CanvasError(f"no canvas {named!r} in this chat; it has: {names}")
+    return get(conn, pick["id"])  # type: ignore[return-value]
+
+
+def tool_answer(conn: sqlite3.Connection, conversation_id: str, call: dict[str, Any], seen: dict[str, int],
+                most: int = READ_MOST) -> tuple[str, bool, dict[str, Any] | None]:  # fmt: skip
+    """A canvas tool's call: (what the model is told, an error, the canvas changed or None). `seen` - the version of
+    each canvas this chat's model was last given: an edit of a canvas changed since is not done - read it again.
+    `most` - the characters one canvas_read gives this model (as doc_read's, 71.4)."""
+    args = call["input"] if isinstance(call["input"], dict) else {}
+    try:
+        if call["name"] == CANVAS_CREATE["name"]:
+            made = create(conn, conversation_id, str(args.get("content") or ""), title=str(args.get("title") or ""),
+                          kind=str(args.get("kind") or "text"), by="model")  # fmt: skip
+            seen[made["id"]] = made["version"]
+            return (f"Made the canvas «{made['title']}» (id {made['id']}, version 1): the user sees it beside the "
+                    "chat.", False, made)  # fmt: skip
+        found = _which(conn, conversation_id, args.get("canvas"))
+        if call["name"] == CANVAS_READ["name"]:
+            start = max(0, int(args.get("from") or 0)) if str(args.get("from") or "0").lstrip("-").isdigit() else 0
+            text = found["content"][start : start + min(most, READ_MOST)]
+            rest = len(found["content"]) - start - len(text)
+            seen[found["id"]] = found["version"]
+            more = f"\n\n(cut: {rest} more characters - read on with from={start + len(text)})" if rest > 0 else ""
+            return (f"Canvas «{found['title']}» (id {found['id']}, version {found['version']}, {found['kind']}, "
+                    f"{len(found['content'])} characters):\n\n{text}{more}", False, None)  # fmt: skip
+        if seen.get(found["id"]) != found["version"]:
+            said = "the user changed it since you read it" if found["id"] in seen else "you have not read it"
+            return (f"not done: {said} (now version {found['version']}) - read it again with canvas_read, then make "
+                    "the change in the text as it is now", True, None)  # fmt: skip
+        content = replaced(found["content"], str(args.get("old_text") or ""), str(args.get("new_text") or ""))
+        note = " ".join(str(args.get("note") or "").split())[:300]
+        changed = save(conn, found["id"], content, found["version"], by="model", note=note)
+        seen[found["id"]] = changed["version"]
+        return f"Changed: canvas «{changed['title']}» is version {changed['version']} now.", False, changed
+    except Stale as exc:
+        return f"not done: the canvas changed meanwhile (now version {exc.live}) - read it again", True, None
+    except CanvasError as exc:
+        return f"not done: {exc}", True, None

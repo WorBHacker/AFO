@@ -1171,9 +1171,11 @@ class HubClient:
     def canvas(self, canvas_id: str) -> dict:
         return self._call("GET", f"/v1/canvases/{canvas_id}")
 
-    def save_canvas(self, canvas_id: str, content: str, base: int, note: str = "") -> dict:
-        """A new version from `base`; HubError code "stale" (data["live"]) when another came meanwhile."""
-        return self._call("PUT", f"/v1/canvases/{canvas_id}", {"content": content, "base": base, "note": note})
+    def save_canvas(self, canvas_id: str, content: str, base: int, note: str = "", by: str = "person") -> dict:
+        """A new version from `base`; HubError code "stale" (data["live"]) when another came meanwhile. `by`: rewrite -
+        the model's rewrite of a selection the person took (72.5)."""
+        body = {"content": content, "base": base, "note": note, "by": by}
+        return self._call("PUT", f"/v1/canvases/{canvas_id}", body)
 
     def rename_canvas(self, canvas_id: str, title: str) -> dict:
         return self._call("PATCH", f"/v1/canvases/{canvas_id}", {"title": title})
@@ -1189,6 +1191,13 @@ class HubClient:
 
     def restore_canvas(self, canvas_id: str, number: int, base: int) -> dict:
         return self._call("POST", f"/v1/canvases/{canvas_id}/restore", {"number": number, "base": base})
+
+    def rewrite_canvas(self, canvas_id: str, start: int, end: int, selected: str, instruction: str, base: int,
+                       model_id: str = "") -> dict:  # fmt: skip
+        """(72.5) {replacement, model, start, end, base}: nothing changes until the window saves it (by rewrite)."""
+        body = {"start": start, "end": end, "selected": selected, "instruction": instruction, "base": base,
+                "model_id": model_id}  # fmt: skip
+        return self._call("POST", f"/v1/canvases/{canvas_id}/rewrite", body, timeout=150)
 
     def telegram_settings(self) -> dict:
         """(69.9) What the bot does: the chat's and the tasks' models, «только уведомления», the chat «Telegram»."""

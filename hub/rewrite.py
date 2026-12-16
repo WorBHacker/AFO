@@ -7,6 +7,9 @@ text, and the person takes it (one undo step) or not; the file is saved by them,
 Asked by the person, a local model may be loaded for it (unlike the grey text, hub/completion.py). Where the code goes
 is as everywhere (D10, D12): a cloud model only for a project that allows the cloud, through the secret filter; a
 secret file is not edited. The request is in the usage table.
+
+(72.5) A selection of a chat's canvas too (`rewrite_canvas`): text, not code, by the chat's own model (В4 of stage
+72); a cloud model not for a chat over a project closed to the cloud, the text through the secret filter.
 """
 
 from __future__ import annotations
@@ -33,8 +36,15 @@ PROMPT = (
     "You edit code as the user asks. Reply with only the code that replaces the part between <SELECTION> and "
     "</SELECTION> - no explanation, no Markdown fence, nothing from before or after it. Keep its indentation."
 )
+PROMPT_TEXT = (
+    "You edit a document as the user asks. Reply with only the text that replaces the part between <SELECTION> and "
+    "</SELECTION> - no explanation, no quotes or fence around it, nothing from before or after it. Keep its language, "
+    "its Markdown and its line breaks unless asked to change them."
+)
 REFUSALS = {
     "no_model": N_("Правка: модель не выбрана — роль «Правка в редакторе» в настройках моделей"),
+    "no_chat_model": N_("Правка: у чата нет модели — выберите её у поля ввода"),
+    "closed": N_("Правка: облачная модель, а в чате проект только для этого компьютера (D10)"),
     "off": N_("Правка: модель недоступна"),
     "local_only": N_("Правка: облачная модель, а проект — только локально (D10)"),
     "secret": N_("Правка: файлы с секретами модели не правят"),
@@ -62,16 +72,32 @@ async def rewrite(db: Database, gateway: Gateway, project: Project, path: str, s
     model_id = await db.acall(lambda conn: chosen(conn, ROLE))
     if not model_id:
         raise Refused("no_model")
+    return await _asked(db, gateway, model_id, project.cloud_ok, "local_only", PROMPT, f"File: {path}", selected,
+                        before, after, instruction)  # fmt: skip
+
+
+async def rewrite_canvas(db: Database, gateway: Gateway, model_id: str, cloud_ok: bool, title: str, selected: str,
+                         before: str, after: str, instruction: str) -> dict[str, Any]:  # fmt: skip
+    """(72.5) A selection of a canvas: {replacement, model}; Refused when it may not be done. `cloud_ok` - no project
+    of the chat is closed to the cloud."""
+    if not model_id:
+        raise Refused("no_chat_model")
+    return await _asked(db, gateway, model_id, cloud_ok, "closed", PROMPT_TEXT, f"Document: {title}", selected, before,
+                        after, instruction)  # fmt: skip
+
+
+async def _asked(db: Database, gateway: Gateway, model_id: str, cloud_ok: bool, closed: str, prompt: str, head: str,
+                 selected: str, before: str, after: str, instruction: str) -> dict[str, Any]:  # fmt: skip
     model = await db.acall(lambda conn: store.get_model(conn, model_id))
     if model is None or not model["enabled"]:
         raise Refused("off")
     if model["locality"] == "cloud":
-        if not project.cloud_ok:
-            raise Refused("local_only")
+        if not cloud_ok:
+            raise Refused(closed)
         selected, before, after, instruction = clean(selected), clean(before), clean(after), clean(instruction)
     provider, ref = gateway.resolve(model_id)
-    messages = [{"role": "system", "content": PROMPT},
-                {"role": "user", "content": f"File: {path}\nWhat to do: {instruction}\n\n{before[-AROUND:]}<SELECTION>"
+    messages = [{"role": "system", "content": prompt},
+                {"role": "user", "content": f"{head}\nWhat to do: {instruction}\n\n{before[-AROUND:]}<SELECTION>"
                                             f"{selected}</SELECTION>{after[:AROUND]}"}]  # fmt: skip
     pieces: list[str] = []
     usage: dict[str, int] = {}

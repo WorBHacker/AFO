@@ -13,8 +13,14 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from common.i18n import tr
+
 from .. import canvas as cv
+from .. import privacy
 from ..auth import Client
+from ..gateway.base import GatewayError
+from ..gpu_card import BUTTON, ask_as
+from ..rewrite import Refused, rewrite_canvas
 from .deps import own_conversation, require_client
 
 router = APIRouter(prefix="/v1/canvases")
@@ -31,6 +37,16 @@ class Change(BaseModel):
     content: str = Field(max_length=cv.MOST_CHARS + 1)
     base: int = Field(ge=1)
     note: str = Field(default="", max_length=300)
+    by: str = Field(default="person", pattern="^(person|rewrite)$")  # rewrite: a model's rewrite the person took
+
+
+class Rewrite(BaseModel):
+    start: int = Field(ge=0)  # characters, as Python counts them (the window turns its own into these)
+    end: int = Field(ge=0)
+    selected: str = Field(max_length=cv.MOST_CHARS)  # what the person saw there: the text changed meanwhile - 409
+    instruction: str = Field(min_length=1, max_length=2000)
+    base: int = Field(ge=1)
+    model_id: str = Field(default="", max_length=300)  # the chat's model in the window; "" - its last answer's
 
 
 class Rename(BaseModel):
@@ -95,9 +111,9 @@ async def read_canvas(canvas_id: str, request: Request, client: Annotated[Client
 async def save_canvas(canvas_id: str, body: Change, request: Request,
                       client: Annotated[Client, Depends(require_client)]) -> dict:  # fmt: skip
     before = await _canvas(request, client, canvas_id)
-    found = await _run(request, lambda conn: cv.save(conn, canvas_id, body.content, body.base, by="person",
+    found = await _run(request, lambda conn: cv.save(conn, canvas_id, body.content, body.base, by=body.by,
                                                      note=body.note))  # fmt: skip
-    return await changed(request, found, "person") if found["version"] != before["version"] else found
+    return await changed(request, found, body.by) if found["version"] != before["version"] else found
 
 
 @router.patch("/{canvas_id}")
@@ -137,3 +153,36 @@ async def restore_canvas(canvas_id: str, body: Restore, request: Request,
     await _canvas(request, client, canvas_id)
     found = await _run(request, lambda conn: cv.restore(conn, canvas_id, body.number, body.base))
     return await changed(request, found, "restore")
+
+
+def _chat_model(conn, conversation_id: str) -> str:
+    row = conn.execute("SELECT model_id FROM messages WHERE conversation_id = ? AND role = 'assistant' AND model_id IS"
+                       " NOT NULL ORDER BY seq DESC LIMIT 1", (conversation_id,)).fetchone()  # fmt: skip
+    return row["model_id"] if row else ""
+
+
+@router.post("/{canvas_id}/rewrite")
+async def rewrite_selection(canvas_id: str, body: Rewrite, request: Request,
+                            client: Annotated[Client, Depends(require_client)]) -> dict:  # fmt: skip
+    """(72.5) The selection rewritten by the chat's model: {replacement, model, start, end, base} - nothing is changed
+    until the person takes it (a PUT with `by: rewrite`). The text changed meanwhile - 409, as a change's."""
+    found = await _canvas(request, client, canvas_id)
+    text = found["content"]
+    if body.base != found["version"] or text[body.start : body.end] != body.selected:
+        raise refused(cv.Stale(found["version"]))
+    if not 0 <= body.start < body.end <= len(text):
+        raise HTTPException(status_code=422, detail=tr("выделите кусок текста, который изменить"))
+    state, cid = request.app.state, found["conversation_id"]
+    model_id = body.model_id or await state.db.acall(lambda conn: _chat_model(conn, cid))
+    cloud_ok = not await state.db.acall(lambda conn: privacy.closed(conn, cid))
+    ask_as(BUTTON)  # the person's: a local model may be loaded for it, as for Ctrl+I
+    try:
+        made = await rewrite_canvas(state.db, state.gateway, model_id, cloud_ok, found["title"], body.selected,
+                                    text[: body.start], text[body.end :], body.instruction)  # fmt: skip
+    except Refused as exc:
+        raise HTTPException(status_code=409, detail={"reason": exc.reason, "message": str(exc)}) from exc
+    except GatewayError as exc:  # «Только локальные модели», a model gone
+        raise HTTPException(status_code=409, detail={"reason": "gateway", "message": str(exc)}) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=tr("модель не ответила за 2 минуты")) from exc
+    return {**made, "start": body.start, "end": body.end, "base": found["version"]}

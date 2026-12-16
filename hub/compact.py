@@ -7,7 +7,9 @@ they never change after that, D14):
 - always: one definition per name (the agent's ask_user came twice);
 - an agent run without projects gets no project tools (they need a project: `project` is required);
 - a model whose window is under SMALL_WINDOW gets short descriptions - the long ones written short by hand here,
-  the rest their first sentence - and short parameter notes; names, types, choices and what is required stay.
+  the rest their first sentence - and short parameter notes; names, types, choices and what is required stay;
+- (72.7) a model whose window is under ROOMY_WINDOW does not get the canvas's tools: a canvas would fill its window,
+  and the person's way - the button «В холст», a selection rewritten - needs no tools.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ from typing import Any
 from . import shellwords
 
 SMALL_WINDOW = 32768  # tokens: below it, short descriptions
+ROOMY_WINDOW = 16384  # tokens: below it, no canvas tools (72.7)
+ROOMY = frozenset({"canvas_create", "canvas_read", "canvas_edit"})
 DESCRIPTION_CHARS = 160
 PARAM_CHARS = 60
 SHORT = {
@@ -96,6 +100,8 @@ def for_model(tools: list[dict[str, Any]], window: int | None, *, projects: bool
     out = []
     for tool in tools:
         if tool["name"] in seen or (not projects and needs_project(tool)):
+            continue
+        if window and window < ROOMY_WINDOW and tool["name"] in ROOMY:
             continue
         seen.add(tool["name"])
         out.append(shortened(tool) if window and window < SMALL_WINDOW else tool)

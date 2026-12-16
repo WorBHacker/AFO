@@ -70,6 +70,7 @@ from . import (
     autonomous,
     budgets,
     cancelling,
+    canvas,
     cards,
     changes,
     commands,
@@ -174,7 +175,8 @@ CHAT_TOOLS = [
 # a new chat's; older keep theirs (D14). (К4, the live check of 2026-12-07) and its memory: a model told «запомни»
 # said «Запомнил!» and kept nothing - not in CHAT_TOOLS, or an agent's run without a goal would get it too
 # (71.4) and the tools for a long document sent to it: its pages found by words and read by number
-NEW_CHAT_TOOLS = [*CHAT_TOOLS, *memory.CHAT_TOOLS, *documents.TOOLS]
+# (72.7) and its canvas: a document beside the talk, made, read and changed by pieces
+NEW_CHAT_TOOLS = [*CHAT_TOOLS, *memory.CHAT_TOOLS, *documents.TOOLS, *canvas.TOOLS]
 # what only looks: an autonomous run may use it before its plan (the hub's reading tools, the web)
 READING = frozenset(
     {
@@ -189,6 +191,7 @@ READING = frozenset(
         *computer.READING,
         *mail.READING,
         *documents.TOOL_NAMES,
+        canvas.CANVAS_READ["name"],
     }
 )
 COORDINATING = frozenset({"delegate_task", "delegate_tasks", TASK_DIFF["name"]})  # hub/agents.py runs them
@@ -300,6 +303,7 @@ class ChatService:
         self._bus = bus
         self._gateway = gateway
         self.documents = documents.Library(db)  # (71.3) the documents sent with messages, read once, page by page
+        self._canvas_seen: dict[str, dict[str, int]] = {}  # (72.7) a chat -> the canvas versions its model was given
         self.judge: Any = None  # hub.judge.Judge: a question to a model outside the chat's turns - a scan's page (71.5)
         self._runs: dict[str, asyncio.Event] = {}  # conversation_id -> cancel flag of its active run
         self._at_limit: dict[str, str] = {}  # runs stopped at a limit of their own, not by the user: which (ВО13)
@@ -564,6 +568,20 @@ class ChatService:
             raise GatewayError(tr("«{name}» не видит картинки: выберите модель со зрением — или отметьте «картинки» в "
                                   "настройке модели, если она их видит", name=model["name"]))  # fmt: skip
         return found
+
+    async def _canvas(self, conversation_id: str, call: dict[str, Any], cloud: bool,
+                      most: int = canvas.READ_MOST) -> tuple[str, bool]:  # fmt: skip
+        """canvas_create, canvas_read, canvas_edit (72.7): the chat's canvas in the hub's base, a piece changed without
+        the whole text sent back; an edit of a canvas the person changed since the model read it is not done. What a
+        cloud model reads goes through the secret filter, as a file does (D12)."""
+        seen = self._canvas_seen.setdefault(conversation_id, {})
+        output, error, changed = await self._db.acall(
+            lambda conn: canvas.tool_answer(conn, conversation_id, call, seen, most))  # fmt: skip
+        if changed is not None:
+            await self._bus.publish("canvas.changed", {
+                "conversation_id": conversation_id, "canvas_id": changed["id"], "version": changed["version"],
+                "title": changed["title"], "kind": changed["kind"], "by": "model"}, persist=False)  # fmt: skip
+        return (clean(output) if cloud else output), error
 
     async def _scan_reader(self, model: dict | None) -> dict | None:
         """The model that reads a scan's pages for a chat `model` leads (71.5): the chat's own if it sees pictures -
@@ -1533,6 +1551,8 @@ class ChatService:
                     output, error = await self._web_search(conversation_id, call, ctx, cancel)
                 elif call["name"] in documents.TOOL_NAMES:  # the pages of a document sent to the chat (71.4)
                     output, error = await self._document(conversation_id, call, doc_chars, model, cancel)
+                elif call["name"] in canvas.TOOL_NAMES:  # the chat's canvas (72.7)
+                    output, error = await self._canvas(conversation_id, call, cloud, doc_chars)
                 elif call["name"] in (visual.GENERATE_IMAGE["name"], visual.GENERATE_VIDEO["name"]):  # 29.6, 29.8б
                     output, error, picture = await self._draw(conversation_id, call, cancel)
                 elif call["name"] in agent_tools.TOOL_NAMES and self.toolbox is not None:  # beyond projects (9.4)
