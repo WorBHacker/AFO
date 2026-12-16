@@ -1109,8 +1109,8 @@ class FakeClient:
     def setup_update_info(self):
         return dict(self.build_info)
 
-    def setup_update(self, target="checked"):
-        self.install_calls.append(("update", target))
+    def setup_update(self, target="checked", build=""):  # `build` - «Движок моделей» (67.4)
+        self.install_calls.append(("update", target, *([build] if build else [])))
         return {"job": {"status": "downloading", "update": True, "done": 0, "total": 0}}
 
     def setup_cancel(self):
@@ -18127,6 +18127,58 @@ def test_the_memory_reserves_in_the_models_settings(qapp):
         view.resetReserve()
         wait_until(lambda: not app.bg.busy and ("reserve", 1.0, 3.0) in client.log)
         assert view.reserve["isDefault"]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_settings_say_which_engine_runs_and_put_another_the_card_can_run(qapp):
+    """Stage 67.3-67.4 (the user's word 2026-12-16: «в настройках нужно добавить пункт для замены»): «Настройки →
+    Модели» → «Движок моделей» says which build runs - and that this card cannot run it, when so (a CUDA 13 on a
+    Quadro P2000) - offers the builds to choose of, those the card cannot run muted with why on hover and not chosen,
+    and «Заменить» puts the chosen one."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    too_old = "эта видеокарта для CUDA 13 слишком старая"
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.setup = {**client.setup, "cards": [{"name": "NVIDIA Quadro P2000", "vendor": "nvidia", "vram_gib": 4.0}],
+                        "build": {"build": "cuda-12", "card": "NVIDIA Quadro P2000",
+                                  "why": "видеокарта NVIDIA прежнего поколения: сборка с CUDA 12 — CUDA 13 таких "
+                                         "карт не умеет",
+                                  "options": {"cuda-13": too_old, "cuda-12": "", "vulkan": "", "cpu": ""}},
+                        "builds": {"cuda-13": "NVIDIA, CUDA 13", "cuda-12": "NVIDIA, CUDA 12",
+                                   "vulkan": "Vulkan (AMD, Intel, NVIDIA)", "cpu": "только процессор"}}  # fmt: skip
+        client.build_info = {**client.build_info, "current": "b11899", "build": "cuda-13", "state": "checked",
+                             "latest": "b11899"}  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.setup_view
+        sheet = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: not app.bg.busy and view.runningBuild == "cuda-13")
+        assert [o.get("tip", "") for o in view.builds] == [too_old, "", "", ""]
+        assert view.engineNow == f"NVIDIA, CUDA 13 — эта видеокарта её не умеет ({too_old}): AFO ставит подходящую"
+        row = quick.window.findChild(QObject, "engineBuild")
+        assert row.property("visible") and row.property("warn")
+        assert view.build == "cuda-12" and view.canReplace  # the one that fits, offered
+        view.setBuild("cuda-13")  # muted: not chosen, why said
+        assert view.build == "cuda-12" and app.flashError and too_old in app.flashText
+        view.setBuild("vulkan")
+        assert quick.window.findChild(QObject, "replaceEngine").property("visible")
+        view.replaceEngine()
+        wait_until(lambda: not app.bg.busy and client.install_calls and client.install_calls[-1][0] == "update")
+        assert client.install_calls[-1] == ("update", "checked", "vulkan")
+
+        client.build_info = {**client.build_info, "build": "cuda-12"}  # one that fits runs: nothing offered
+        view._build = ""
+        view.load()
+        wait_until(lambda: not app.bg.busy and view.runningBuild == "cuda-12")
+        assert view.engineNow == "Стоит NVIDIA, CUDA 12" and not view.canReplace and not row.property("warn")
         assert quick.warnings == []
     finally:
         quick.close()

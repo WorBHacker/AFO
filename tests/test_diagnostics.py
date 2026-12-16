@@ -19,6 +19,12 @@ from hub.secrets import Masking, MemorySecretStore
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
 
+@pytest.fixture(autouse=True)
+def vulkan_not_asked(monkeypatch):
+    """(stage 67.1) The cards here are stand-ins: this computer's own Vulkan devices are not theirs - not known."""
+    monkeypatch.setattr(hardware, "vulkan_devices", lambda: None)
+
+
 def test_the_usual_errors_in_plain_words():
     cases = {
         "llama-swap: HTTP 500: CUDA error: out of memory": "Не хватает памяти",

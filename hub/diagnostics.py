@@ -216,7 +216,7 @@ def _local_lines(paths: Any, url: str, answering: bool, taken: dict[str, Any] | 
 
     cards = hardware.adapters()
     nvidia = hardware.nvidia_driver()
-    wanted = hardware.build_for(cards, nvidia)
+    wanted = hardware.build_for(cards, nvidia, hardware.vulkan_devices())  # (67.2) by what the card can run
     build = _build_of(program)
     # the card AFO runs on first; integrated graphics has no memory of its own (the fix after 0.1.15)
     names = ", ".join(_card_words(c) for c in hardware.running_first(cards, wanted["card"]))
@@ -232,6 +232,11 @@ def _local_lines(paths: Any, url: str, answering: bool, taken: dict[str, Any] | 
     if mismatch and chip:  # a Mac: its chip's graphics, not a card (M2.3)
         advice = tr("Движок здесь — вариант для процессора, а у чипа есть графика: поставьте вариант для неё в "
                     "«Первом запуске» — будет в разы быстрее.")  # fmt: skip
+    running = engines.running_build(program) if program is not None else None  # its CUDA's version too
+    unfit = (wanted.get("options") or {}).get(running["build"], "") if running else ""
+    if unfit:  # (stage 67.5) a build this card cannot run - its models do not start; AFO's own is replaced by itself
+        mismatch, advice = True, tr("Движок здесь не умеет эту видеокарту ({why}). Свой движок AFO меняет сам; "
+                                    "выбрать другой — «Настройки → Модели» → «Движок моделей».", why=unfit)  # fmt: skip
     title = tr("Графика чипа") if chip else tr("Видеокарта")  # a Mac has no card: its chip's graphics (M2.3)
     lines.append(_line("gpu", title, None if mismatch else True, names + driver, advice))
 

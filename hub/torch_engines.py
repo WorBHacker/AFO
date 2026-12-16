@@ -545,7 +545,8 @@ def usable(engine: str, machine: dict[str, Any]) -> str:
         if not ENGINES[engine].get("mac"):
             return tr(MAC_NO)
         return tr(MAC_SMALL, gib=round(need)) if float(machine.get("memory_gib") or 0) < need else ""
-    if machine.get("build") != "cuda12" or float(machine.get("memory_gib") or 0) < need:
+    torch = machine.get("torch", machine.get("build") == "cuda12")  # (67.2) PyTorch's own table: from 5.0 on
+    if not torch or float(machine.get("memory_gib") or 0) < need:
         return tr("нужна видеокарта NVIDIA от {gib} ГБ", gib=round(need))
     return ""
 

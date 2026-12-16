@@ -781,6 +781,8 @@ class Installer:
         self._files = asyncio.Lock()
         # the engine on its way (39.3: the scanner, the wizard): an install waits for it, not a 409; set by the server
         self.engine_coming: Callable[[], bool] = lambda: False
+        # (stage 67.5) Setup.unfit: the engine running, when this card cannot run it - a start that failed says so
+        self.engine_unfit: Callable[[], Awaitable[dict[str, str] | None]] | None = None
         self.machine: Callable[[], dict[str, Any]] = this_computer  # what pictures it can make (tests give their own)
         self._task: asyncio.Task | None = None
         self._cancel: dict[str, threading.Event] = {}
@@ -2905,10 +2907,7 @@ class Installer:
             self._done(model_id)
             return
         await self._withdraw(model_id)
-        await self._set(job_id, status="failed", trial={"tries": tries},
-                        error=tr("модель скачана, но не запустилась: {error}. Файлы остались — «Повторить» "
-                                 "попробует снова; или удалите",
-                                 error=result.get("error") or tr("нет ответа")))  # fmt: skip
+        await self._set(job_id, status="failed", trial={"tries": tries}, error=await self._not_started(result))
 
     async def _configure_pictures(self, found: dict[str, Any]) -> bool:
         """A picture model's block (and, with the first one, the engine unpacked and named in the `sd_server` macro);
@@ -3151,9 +3150,22 @@ class Installer:
             await self._strata_back(found, result.get("error") or "")
             return
         await self._withdraw(model_id)
-        await self._set(job_id, status="failed", error=tr(
-            "модель скачана, но не запустилась: {error}. Файлы остались — «Повторить» попробует снова; или удалите",
-            error=result.get("error") or tr("нет ответа")))  # fmt: skip
+        await self._set(job_id, status="failed", error=await self._not_started(result))
+
+    async def _not_started(self, result: dict[str, Any]) -> str:
+        """Why a model downloaded did not start, in words. (stage 67.5) The engine this card cannot run - a CUDA 13
+        on a card before 7.5 - is said so: «файл повреждён, слишком новый» led the person astray (Quadro P2000)."""
+        unfit = None
+        if self.engine_unfit is not None:
+            try:
+                unfit = await self.engine_unfit()
+            except Exception:
+                log.exception("whether the engine fits the card was not looked at")
+        if unfit:
+            return tr("модель скачана, но не запустилась: движок не умеет эту видеокарту ({why}). AFO сам ставит "
+                      "подходящий — когда он встанет, нажмите «Повторить»", why=unfit["why"])  # fmt: skip
+        return tr("модель скачана, но не запустилась: {error}. Файлы остались — «Повторить» попробует снова; или "
+                  "удалите", error=result.get("error") or tr("нет ответа"))  # fmt: skip
 
     async def strata_settings(self, model_id: str, changes: dict[str, Any], client: Any) -> dict[str, Any]:
         """(45.1в) A model AFO installed through its Strata, with other settings - Strata's own (strata.checked: the

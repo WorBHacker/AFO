@@ -12,7 +12,7 @@ SettingsPage {
 
     // 38.3: what a model may not count on of the computer's memory - the installer, the wizard and the search judge by
     // it; the hub's own figures until the user changes them
-    onShown: Installer.loadReserve()
+    onShown: { Installer.loadReserve(); Setup.load() }  // (67.4) and which engine is running, for «Движок моделей»
     // the fields take the hub's numbers on the reserve's own signal, and not the one being typed in (the settings'
     // audit, Н4: bound to the install sheet's common signal - every second of a download - they took the stored
     // number back over the typed one: «10» became «30»)
@@ -142,6 +142,36 @@ SettingsPage {
             title: qsTr("Мастер первого запуска")
             hint: qsTr("Движок локальных моделей и первая модель")
             onClicked: App.openUi("setup")
+        }
+        // (stage 67.4, the user's word 2026-12-16: «в настройках нужно добавить пункт для замены») the engine's build:
+        // which one runs, another of those this card can run (the others muted, why on hover), «Заменить» - the same
+        // checked version beside the old one. One this card cannot run AFO replaces by itself.
+        SettingRow {
+            objectName: "engineBuild"
+            visible: Setup.runningBuild !== ""
+            title: qsTr("Движок моделей")
+            hint: Setup.engineNow
+            warn: Setup.builds.some(o => o.id === Setup.runningBuild && !!o.tip)  // this card cannot run it
+            more: Setup.why
+            below: true
+            Column {
+                width: parent.width
+                spacing: Theme.gap.sm
+                Segmented {
+                    objectName: "engineBuilds"
+                    width: parent.width
+                    options: Setup.builds
+                    value: Setup.build
+                    onPicked: (id) => Setup.setBuild(id)
+                }
+                PlainButton {
+                    objectName: "replaceEngine"
+                    visible: Setup.canReplace
+                    iconName: "refresh"
+                    text: qsTr("Заменить")
+                    onClicked: Setup.replaceEngine()
+                }
+            }
         }
     }
 }

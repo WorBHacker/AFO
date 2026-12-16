@@ -32,7 +32,10 @@ def test_the_build_a_graphics_card_wants():
     assert build_for([rtx], {"cuda": 12080})["build"] == "cuda-12"
     assert build_for([rtx], None)["build"] == "vulkan"  # the driver did not answer
     assert build_for([radeon, igpu], None) == {"build": "vulkan", "card": "Radeon RX 9070",
-                                               "why": "видеокарта AMD или Intel: сборка с Vulkan"}  # fmt: skip
+                                               "why": "видеокарта AMD или Intel: сборка с Vulkan",
+                                               "options": {"cuda-13": "нужна видеокарта NVIDIA",
+                                                           "cuda-12": "нужна видеокарта NVIDIA", "vulkan": "",
+                                                           "cpu": ""}}  # fmt: skip
     assert build_for([igpu], None)["build"] == "cpu"  # an integrated card sharing 2 GB of RAM: no faster
     assert build_for([], None)["build"] == "cpu"
 

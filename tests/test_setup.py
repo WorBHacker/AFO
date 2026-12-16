@@ -156,6 +156,13 @@ def mac_engines(github, monkeypatch):
     return github
 
 
+@pytest.fixture(autouse=True)
+def vulkan_not_asked(monkeypatch):
+    """(stage 67.1) The cards here are stand-ins: this computer's own Vulkan devices are not theirs - not known, as a
+    probe that did not answer (a test that needs them says its own)."""
+    monkeypatch.setattr(hardware, "vulkan_devices", lambda: None)
+
+
 @pytest.fixture
 def github(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
@@ -268,6 +275,13 @@ def test_the_engine_for_a_computer_that_has_none(hub, github, monkeypatch, tmp_p
     events = hub.get("/v1/feed", params={"types": "setup.changed"}).json()["events"]
     assert "done" in [e["payload"]["job"]["status"] for e in events]
 
+    refused = hub.post("/v1/setup/engine", json={"build": "cuda-13"})  # (67.3) a build this card cannot run
+    assert refused.status_code == 422 and refused.json()["detail"] == "нужна видеокарта NVIDIA"
+    rtx = {"name": "NVIDIA GeForce RTX 5080", "vendor": "nvidia", "vram_gib": 15.9, "driver": "32.0"}
+    monkeypatch.setattr(hardware, "adapters", lambda: [rtx])  # an NVIDIA card put in: its build beside the other
+    cards = [{"index": 0, "name": rtx["name"], "compute": [12, 0], "memory_gib": 15.9}]
+    monkeypatch.setattr(hardware, "nvidia_driver",
+                        lambda: {"version": "596.14", "cuda": 13030, "compute": [12, 0], "cards": cards})  # fmt: skip
     again = hub.post("/v1/setup/engine", json={"build": "cuda-13"}).json()["job"]  # another build beside it
     while hub.get("/v1/setup").json()["job"]["status"] in ("downloading", "starting"):
         time.sleep(0.05)
@@ -702,3 +716,69 @@ def test_an_update_under_a_folder_with_an_apostrophe_leaves_the_config_valid(hub
     assert lc.arguments(lc.model_view(text, "a")["command"])[0] == new.as_posix()
     found = hub.get("/v1/setup/update").json()  # the hub finds the build it has just put: nothing more to fetch
     assert (found["current"], found["newer"], found["server"]) == ("b200", False, str(new))
+
+
+CUDA12 = {"llama-b200-bin-win-cuda-12.4-x64.zip": archive("llama-server.exe", "ggml-cuda.dll"),
+          "cudart-llama-bin-win-cuda-12.4-x64.zip": archive("cudart64_12.dll")}  # fmt: skip
+P2000 = {"name": "NVIDIA Quadro P2000", "vendor": "nvidia", "vram_gib": 4.0, "driver": ""}
+
+
+def test_an_engine_the_card_cannot_run_is_replaced_by_itself_and_by_the_settings(hub, github, monkeypatch, tmp_path):  # noqa: F811
+    """Stage 67.4 (the user's Quadro P2000, 2026-12-16; their word: «Менять самому но только ещё в настройках нужно
+    добавить пункт для замены»): AFO's own llama.cpp of CUDA 13 - chosen for this card by the old code - has no code
+    for it, and its models did not start. The hub says the build cannot run here, puts the one that fits by itself -
+    the checked version, beside the old one, the config pointed at it - and says nothing more once it fits. «Движок
+    моделей» in the settings puts another build the card can run; one it cannot - refused, in words, by the wizard
+    too. A model that did not start meanwhile says the engine was the cause."""
+    for name, data in CUDA12.items():
+        monkeypatch.setitem(FILES, name, data)
+    FakeGitHub.builds = {"b200": [*B200, *CUDA12]}
+    monkeypatch.setattr(lc, "RELOAD_S", 0.5)  # no llama-swap here: the write is kept, not checked
+    monkeypatch.setattr(lc, "server_flags", lambda server: lc.parse_help(HELP))
+    monkeypatch.setattr(hardware, "adapters", lambda: [P2000])
+    cards = [{"index": 0, "name": P2000["name"], "compute": [6, 1], "memory_gib": 4.0}]
+    monkeypatch.setattr(hardware, "nvidia_driver",
+                        lambda: {"version": "580.88", "cuda": 13000, "compute": [6, 1], "cards": cards})  # fmt: skip
+    seen = [{"name": P2000["name"], "vendor": "nvidia", "type": "discrete", "api": "1.3"}]
+    monkeypatch.setattr(hardware, "vulkan_devices", lambda: seen)
+    old = tmp_path / "own" / "b200-cuda-13"
+    old.mkdir(parents=True)
+    for name in ("llama-server.exe", "ggml-cuda.dll", "cudart64_13.dll"):
+        (old / name).write_bytes(b"MZ")
+    config = tmp_path / "own" / "config.yaml"
+    config.write_text(f"""macros:
+  llama_server: '"{(old / "llama-server.exe").as_posix()}"'
+models:
+  "a":
+    cmd: |
+      ${{llama_server}} -m a.gguf
+      --port ${{PORT}}
+""", encoding="utf-8")  # fmt: skip
+    monkeypatch.setenv(lc.CONFIG_ENV, str(config))
+    setup_, builds = hub.app.state.setup, tmp_path / "localchat-home" / "engines" / "llama.cpp"
+
+    state = hub.get("/v1/setup").json()
+    assert state["build"]["build"] == "cuda-12"  # the old code: cuda-13
+    assert state["build"]["options"]["cuda-13"] == "эта видеокарта для CUDA 13 слишком старая"
+    refused = hub.post("/v1/setup/engine", json={"build": "cuda-13"})
+    assert refused.status_code == 422 and refused.json()["detail"] == "эта видеокарта для CUDA 13 слишком старая"
+    assert hub.portal.call(setup_.unfit) == {"running": "cuda-13", "wanted": "cuda-12",
+                                             "why": "эта видеокарта для CUDA 13 слишком старая"}  # fmt: skip
+    said = hub.portal.call(hub.app.state.installer._not_started, {"error": "upstream command exited prematurely"})
+    assert "движок не умеет эту видеокарту" in said and "Повторить" in said
+
+    words = hub.portal.call(hub.app.state.resources._fit_engine)  # the scanner's look: by itself
+    assert words.startswith("Ставлю движок, который умеет эту видеокарту")
+    job = until_ended(setup_)
+    assert (job["status"], job["auto"], job["update"], job["build"]) == ("done", True, True, "cuda-12"), job
+    assert macro(config) == f'"{(builds / "b200-cuda-12" / "llama-server.exe").as_posix()}"'
+    assert (old / "llama-server.exe").exists()  # the old build stays beside it
+    assert hub.portal.call(setup_.unfit) is None and hub.portal.call(hub.app.state.resources._fit_engine) == ""
+
+    # «Движок моделей»: another build this card can run, by the person; one it cannot - refused
+    assert hub.post("/v1/setup/update", json={"target": "checked", "build": "vulkan"}).status_code == 200
+    assert until_ended(setup_)["status"] == "done"
+    assert macro(config) == f'"{(builds / "b200-vulkan" / "llama-server.exe").as_posix()}"'
+    refused = hub.post("/v1/setup/update", json={"target": "checked", "build": "cuda-13"})
+    assert refused.status_code == 422 and "слишком старая" in refused.json()["detail"]
+    assert hub.post("/v1/setup/update", json={"target": "checked", "build": "metal"}).status_code == 422

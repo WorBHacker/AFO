@@ -131,13 +131,50 @@ class SetupView(QObject):
     def why(self) -> str:
         return (self._state.get("build") or {}).get("why", "")
 
+    def _why_not(self, build: str) -> str:
+        """(stage 67.3) Why this card cannot run the build, in words; '' - it can."""
+        return ((self._state.get("build") or {}).get("options") or {}).get(build, "")
+
     @Property(list, notify=changed)
     def builds(self) -> list:
-        return [{"id": k, "name": v} for k, v in (self._state.get("builds") or {}).items()]
+        """The builds to choose of: those this card cannot run say why on hover, their words muted (67.3)."""
+        return [{"id": k, "name": v, **({"tip": why} if (why := self._why_not(k)) else {})}
+                for k, v in (self._state.get("builds") or {}).items()]  # fmt: skip
 
     @Property(str, notify=changed)
     def build(self) -> str:
-        return self._build or (self._state.get("build") or {}).get("build", "")
+        """The build chosen: the person's; else the one running when this card runs it (67.4: «Движок моделей» offers
+        no change by itself); else the one this card wants."""
+        running = self._update.get("build", "")
+        if self._build:
+            return self._build
+        if running and running in (self._state.get("builds") or {}) and not self._why_not(running):
+            return running
+        return (self._state.get("build") or {}).get("build", "")
+
+    @Property(str, notify=changed)
+    def runningBuild(self) -> str:
+        """(67.4) The kind of the llama.cpp running (cuda-13 | cuda-12 | vulkan | cpu | metal); '' - none known."""
+        return self._update.get("build", "")
+
+    @Property(str, notify=changed)
+    def engineNow(self) -> str:
+        """(67.4) «Движок моделей» in the settings: the build running, in words - and when this card cannot run it."""
+        running = self.runningBuild
+        if not running:
+            return ""
+        name = tr((self._state.get("builds") or {}).get(running) or running)
+        why = self._why_not(running)
+        if why:
+            return tr("{build} — эта видеокарта её не умеет ({why}): AFO ставит подходящую", build=name, why=why)
+        return tr("Стоит {build}", build=name)
+
+    @Property(bool, notify=changed)
+    def canReplace(self) -> bool:
+        """(67.4) «Заменить»: another build chosen, one this card runs, and nothing being put now."""
+        chosen = self.build
+        return bool(self.runningBuild and chosen and chosen != self.runningBuild and not self._why_not(chosen)
+                    and not self._updating and self.jobStatus not in ("downloading", "starting"))  # fmt: skip
 
     @Property(str, notify=changed)
     def memoryText(self) -> str:
@@ -186,7 +223,11 @@ class SetupView(QObject):
         if job["status"] == "starting":
             text = tip = tr("Запускаю движок…")
         else:
-            text = tr("Скачиваю программу для локальных моделей…") + (f" {far}" if far else "")
+            text = (
+                tr("Ставлю движок, который умеет эту видеокарту…")
+                if job.get("update")  # (67.4) by itself
+                else tr("Скачиваю программу для локальных моделей…")
+            ) + (f" {far}" if far else "")
             # the tip in plain words (DirectorIssues 193б): «llama.cpp b8000 (…) и llama-swap v180» stood in it - the
             # programs and their numbers are the wizard's, under «Подробнее»
             tip = tr("Скачиваю движок — {far}", far=far) if far else tr("Скачиваю движок…")
@@ -379,8 +420,34 @@ class SetupView(QObject):
 
     @Slot(str)
     def setBuild(self, build: str) -> None:
+        why = self._why_not(build)
+        if why:  # (67.3) not chosen: its models would not start - said why
+            self.app.show_error(tr("Этот вариант не подходит: {why}", why=why))
+            return
         self._build = build
         self.changed.emit()
+
+    @Slot()
+    def replaceEngine(self) -> None:
+        """(67.4, the user's word 2026-12-16) «Заменить» in «Настройки → Модели»: the chosen build of the checked
+        version beside the running one, the models' settings pointed at it."""
+        if not self.canReplace:
+            return
+        build = self.build
+        self._updating = True
+        self.changed.emit()
+
+        def done(result: dict[str, Any]) -> None:
+            self._updating = False
+            self._state = {**self._state, "job": result.get("job") or {}}
+            self.changed.emit()
+
+        def failed(error: Exception) -> None:
+            self._updating = False
+            self.changed.emit()
+            self.app.show_error(tr("Движок не заменить: {error}", error=error))
+
+        self.app.call_or_fail(lambda: self.app.client.setup_update("checked", build), done, failed)
 
     @Slot()
     def installEngine(self) -> None:

@@ -92,6 +92,17 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
             "иначе или возьмите другую сборку модели."
         ),
     ),
+    (  # (stage 67.5) llama.cpp's and the engines' CUDA, on a card their build has no code for, or an old driver
+        re.compile(
+            r"(?i)no kernel image is available|cudaErrorNoKernelImageForDevice|unsupported gpu architecture|"
+            r"CUDA driver version is insufficient|PTX was compiled with an unsupported toolchain"
+        ),
+        N_("Движок не подходит этой видеокарте"),
+        N_(
+            "В этой сборке движка нет кода для вашей видеокарты, или драйвер NVIDIA старше нужного. AFO сам ставит "
+            "подходящую сборку; выбрать её можно и в «Настройки → Модели» → «Движок моделей». Потом повторите."
+        ),
+    ),
     (
         re.compile(
             r"(?i)upstream command exited|exited prematurely|exit status|failed to load model|"
