@@ -133,6 +133,7 @@ from .sound import Sound
 from .sound_pieces import Pieces
 from .system_status import StatusMonitor, StillCard
 from .telegram import TelegramBot
+from .telegram_commands import Commands
 from .terminals import TerminalManager
 from .tuning import Tuner
 from .utf8 import whole as _whole
@@ -313,8 +314,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.mail = app.state.chat.mail = MailTools(db, secrets_store)  # the user's mailbox (9.4b, Q21)
         app.state.scheduler = Scheduler(db, bus, app.state.agents,  # goals on a schedule and on events (9.7)
                                         tick_s=settings.schedule_tick_s or 20.0, mail=app.state.mail)  # fmt: skip
+        commands = Commands(db, app.state.approvals, app.state.agents, app.state.chat, app.state.scheduler)  # 69.3
         app.state.telegram = TelegramBot(db, bus, app.state.approvals, secrets_store,
-                                         quiet=app.state.scheduler.quiet_now)  # fmt: skip
+                                         quiet=app.state.scheduler.quiet_now, commands=commands)  # fmt: skip
         # another program let llama-swap's port go: llama-swap starts, as the hub's start does it (23.4)
         # the tests' hub sees a card at rest with nothing of others on it (Т2): the person's game holds no test
         app.state.status = StatusMonitor(bus, settings.llama_swap_url, settings.status_interval_s,

@@ -52,6 +52,7 @@ from .approvals import ApprovalError, ApprovalQueue
 from .db import Database, utc_now
 from .events import EventBus
 from .secrets import SecretStore
+from .telegram_commands import MENU, command_of
 
 log = logging.getLogger("hub.telegram")
 
@@ -292,7 +293,9 @@ def _project(conn: sqlite3.Connection, project_id: str | None) -> dict[str, Any]
 
 class TelegramBot:
     def __init__(self, db: Database, bus: EventBus, approvals: ApprovalQueue, store: SecretStore,
-                 http: httpx.AsyncClient | None = None, api: str = API, quiet=None):  # fmt: skip
+                 http: httpx.AsyncClient | None = None, api: str = API, quiet=None, commands: Any = None):  # fmt: skip
+        self._commands = commands  # (69.3) hub/telegram_commands.py's: /status, /stop, /tasks, /help
+        self._menu_set = False  # (69.3) the commands' menu told to Telegram once a poll went through
         self._db = db
         self._bus = bus
         self._approvals = approvals
@@ -383,6 +386,13 @@ class TelegramBot:
                 continue
             _repeated(last, repeats)
             last, repeats = "", 0
+            if not self._menu_set and self._commands is not None:  # (69.3) «/» on the phone shows the commands
+                self._menu_set = True
+                try:
+                    menu = [{"command": name, "description": tr(said)} for name, said in MENU]
+                    await self._call("setMyCommands", commands=menu)
+                except (httpx.HTTPError, ValueError, LookupError) as exc:
+                    log.warning("telegram: the commands' menu not set: %s", why(exc))
             if not updates:
                 continue
             for update in updates:
@@ -448,9 +458,18 @@ class TelegramBot:
                              text=tr("Готово: этот чат получает запросы подтверждения AFO."))  # fmt: skip
             await self._bus.publish("telegram.linked", {"chat_id": chat_id})
             return
-        if chat is None or chat_id != chat or person != who or not text or text.startswith("/"):
+        if chat is None or chat_id != chat or person != who or not text:
             return  # (69.2) its owner alone, in its own chat
-        if not old_ok and time.time() - float(message.get("date") or time.time()) > STALE_S:
+        old = not old_ok and time.time() - float(message.get("date") or time.time()) > STALE_S
+        name, rest = command_of(text) if self._commands is not None else ("", "")
+        if name:  # (69.3) answered at once, by night too: the person asked; an old command is not done at all
+            if not old:
+                reply, keys = await self._commands.answer(name, rest)
+                await self._say(chat, reply, reply, **({"reply_markup": keys} if keys else {}))
+            return
+        if text.startswith("/"):
+            return
+        if old:
             await self._db.acall(lambda conn: stash(conn, message))
             self._stale_new = True
             return
@@ -487,6 +506,8 @@ class TelegramBot:
             if asked_in.get("message_id") is not None:  # its buttons are spent
                 await self._call("editMessageReplyMarkup", chat_id=chat, message_id=asked_in["message_id"],
                                  reply_markup={"inline_keyboard": []})  # fmt: skip
+        elif verb in ("stop", "run") and self._commands is not None:  # (69.3) a command's answer's buttons
+            note = await self._commands.press(verb, approval_id)
         else:
             try:
                 if verb in ("ok", "no"):

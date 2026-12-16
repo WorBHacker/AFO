@@ -16,6 +16,7 @@ from hub.approvals import ApprovalQueue
 from hub.db import Database, migrate
 from hub.events import EventBus
 from hub.secrets import MemorySecretStore
+from tests.test_tools import hub  # noqa: F401 - the real hub, for the commands (69.3)
 
 CHAT = 4242
 
@@ -863,3 +864,80 @@ def test_an_unlinking_from_the_command_line_reaches_the_running_bot(bot):
     asyncio.run(scenario())
     assert api.sent("editMessageReplyMarkup") == []  # the old code: the old chat's message edited in chat 5151
     assert [m["chat_id"] for m in api.sent()] == [CHAT]
+
+
+class Thinking:
+    """A model that thinks till it is stopped: a task goes on while the bot is asked about it."""
+
+    def __init__(self, name):
+        from hub.gateway.base import Model
+
+        self.name = name
+        self.models = [Model(f"{name}/m", name, "m", name.title(), "local", {}, {})]
+        self.asked = 0
+
+    async def list_models(self):
+        return self.models
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None, **_):
+        from hub.gateway.base import StreamEvent
+
+        self.asked += 1
+        await cancel.wait()
+        yield StreamEvent("end", usage={"input_tokens": 5, "output_tokens": 0}, stop_reason="end_turn")
+
+
+def test_the_bots_commands_say_what_goes_on_stop_it_and_go_to_no_schedule(hub):  # noqa: F811
+    """69.3: «/status» names the task going on and the requests waiting; «Стоп!» (a word alone) stops the one task;
+    «/tasks» lists the schedules with a button that starts one; «/help», an unknown command; none of them is a
+    message for the schedules. Before 69.3 the bot answered no command but «/link»."""
+    import functools
+
+    from tests.test_autonomous import ended, start, use
+    from tests.test_changes import wait
+
+    thinking = use(hub, Thinking("agent"))
+    bot, db, approvals = hub.app.state.telegram, hub.app.state.db, hub.app.state.approvals
+    hub.portal.call(bot.stop)  # its poll aside: the test hands the messages in itself
+    api = BotAPI()
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(api.handler))
+    bot._api = "https://bot.test"
+    bot._store.set(telegram.TOKEN, "TOKEN")
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    def said(text):
+        hub.portal.call(bot._handle, message(CHAT, text))
+        return api.sent()[-1]
+
+    run_id = start(hub, goal="Разобрать папку Загрузки", model_id="agent/m")
+    wait(lambda: thinking.asked == 1)
+    asking = functools.partial(approvals.ask, "run_command", {"command": "pytest -q"}, conversation_id=run_id)
+    hub.portal.start_task_soon(asking)  # the task asks the person
+    wait(lambda: hub.portal.call(approvals.pending))
+    status = said("/status")["text"]
+    assert status == ("<b>Сейчас идёт</b>\n1. задача «Автономный агент»: Разобрать папку Загрузки — ждёт вашего "
+                      "ответа\nЖдут вашего ответа: 1 — кнопки под запросами выше или в окне AFO")  # fmt: skip
+    stopped = "Остановлено:\nзадача «Автономный агент»: Разобрать папку Загрузки — ждёт вашего ответа"
+    assert said("Стоп!")["text"] == stopped
+    assert ended(hub, run_id)["status"] == "cancelled"
+    wait(lambda: hub.portal.call(approvals.pending) == [])  # the task's request went with it
+    assert said("статус")["text"] == "Сейчас AFO ничего не делает."
+    assert said("/stop")["text"] == "Останавливать нечего: AFO ничего не делает."
+
+    assert said("дела")["text"] == "Дел по расписанию нет — их ставят в окне AFO: «Агент» → «Расписание»."
+    body = {"title": "Сводка", "goal": {"goal": "Собрать сводку", "model_id": "agent/m", "autonomy": "free"},
+            "trigger": {"kind": "time", "every": "day", "at": "09:00"}}  # fmt: skip
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    tasks = said("/tasks")
+    assert tasks["text"].startswith("<b>Дела по расписанию</b>\n1. Сводка — следующий раз ")
+    assert tasks["reply_markup"] == {"inline_keyboard": [[{"text": "▶ 1", "callback_data": f"run:{sid}"}]]}
+    hub.portal.call(bot._handle, press(f"run:{sid}", 50))
+    assert api.sent("answerCallbackQuery")[-1]["text"] == "Запущено"
+    wait(lambda: thinking.asked == 2)  # the schedule's run thinks
+    [going] = hub.portal.call(bot._commands.going)
+    assert said("/stop")["text"] == f"Остановлено:\n{going['said']}"
+    help_ = said("/help")["text"]
+    assert help_.startswith("/status — Что AFO делает сейчас\n/stop — Остановить задачу или ответ")
+    assert said("/что-то")["text"].startswith("Нет такой команды.\n/status")
+    heard = "SELECT COUNT(*) FROM events WHERE type = 'telegram.message'"
+    assert db.call(lambda c: c.execute(heard).fetchone()[0]) == 0
