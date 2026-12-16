@@ -6484,6 +6484,12 @@ def test_tool_rows():
     assert rows.tool_label("list_files", {}) == "Смотрю файлы проекта"
     assert rows.tool_label("terminal_output", {"terminal": "dev"}) == "Читаю терминал «dev»"
     assert rows.tool_label("mystery", None) == "mystery"
+    # (71.4) a long document's pages, found and read: in words, not by the tools' names
+    assert rows.tool_label("doc_search", {"file": "устав.pdf", "query": "членский  взнос"}) == (
+        "Ищу в устав.pdf «членский взнос»")  # fmt: skip
+    assert rows.tool_label("doc_search", {"query": "взнос"}) == "Ищу в документе «взнос»"
+    assert rows.tool_label("doc_read", {"file": "устав.pdf", "page": 157, "last": 159}) == "Читаю устав.pdf: 157–159"
+    assert rows.tool_label("doc_read", {"page": 7}) == "Читаю документ: 7"
     batch = {"tasks": [{"task_id": "a", "agent_profile": "Писатель", "prompt": "x"},
                        {"task_id": "b", "agent_profile": "Тестер", "prompt": "y", "dependencies": ["a"]},
                        {"task_id": "c", "agent_profile": "Писатель", "prompt": "z"}]}  # fmt: skip

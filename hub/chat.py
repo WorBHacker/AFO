@@ -170,7 +170,8 @@ CHAT_TOOLS = [
 ]  # what an agent's profile chooses from too (hub/agents.py)
 # a new chat's; older keep theirs (D14). (К4, the live check of 2026-12-07) and its memory: a model told «запомни»
 # said «Запомнил!» and kept nothing - not in CHAT_TOOLS, or an agent's run without a goal would get it too
-NEW_CHAT_TOOLS = [*CHAT_TOOLS, *memory.CHAT_TOOLS]
+# (71.4) and the tools for a long document sent to it: its pages found by words and read by number
+NEW_CHAT_TOOLS = [*CHAT_TOOLS, *memory.CHAT_TOOLS, *documents.TOOLS]
 # what only looks: an autonomous run may use it before its plan (the hub's reading tools, the web)
 READING = frozenset(
     {
@@ -184,6 +185,7 @@ READING = frozenset(
         pagecheck.NAME,
         *computer.READING,
         *mail.READING,
+        *documents.TOOL_NAMES,
     }
 )
 COORDINATING = frozenset({"delegate_task", "delegate_tasks", TASK_DIFF["name"]})  # hub/agents.py runs them
@@ -527,6 +529,17 @@ class ChatService:
             raise GatewayError(tr("«{name}» не видит картинки: выберите модель со зрением — или отметьте «картинки» в "
                                   "настройке модели, если она их видит", name=model["name"]))  # fmt: skip
         return found
+
+    async def _document(self, conversation_id: str, call: dict[str, Any], most: int) -> tuple[str, bool]:
+        """doc_search and doc_read (71.4): the pages of a document sent to this chat, from the hub's database - no
+        more than `most` characters of them in one call."""
+
+        def answer(conn: sqlite3.Connection) -> tuple[str, bool]:
+            files = [block for message in store.get_messages(conn, conversation_id) for block in message.content
+                     if block.get("type") == "file" and block.get("blob")]  # fmt: skip
+            return documents.answer(conn, files, call["name"], call["input"], most)
+
+        return await self._db.acall(answer)
 
     def _files_for_agent(self, conversation_id: str, message_id: int, text: str, sent: list[dict[str, Any]]) -> str:
         """Claude Code's message with the files: put in a folder of the chat, their paths said (blocking)."""
@@ -995,8 +1008,10 @@ class ChatService:
                                                                               cloud))  # fmt: skip
             in_words = going_on is not None and (cloud or not prefill)  # it writes on, asked in words (Э2)
 
-            def request(rows, model=model, cloud=cloud, system=system, in_words=in_words):
-                made = _request(model, rows, cloud, self.blobs)
+            room = _doc_room(model, tools)  # (71.4) a document longer than this goes as its map
+
+            def request(rows, model=model, cloud=cloud, system=system, in_words=in_words, room=room):
+                made = _request(model, rows, cloud, self.blobs, room)
                 if in_words and made and made[-1]["role"] == "assistant":
                     made.append({"role": "user", "content": GO_ON_NOTE})
                 # in front, the same in every request: the fixed part of the prompt (cache, D15)
@@ -1011,7 +1026,7 @@ class ChatService:
                 if replaced:
                     prompt = await asyncio.to_thread(request, lean)
             prompt, shortened = fit.fit(prompt, window=window, tools=tools, scale=scale,
-                                        whole=_task_at(prompt, history), hard=bool(squeezed))  # fmt: skip
+                                        whole=_task_at(prompt, history, room), hard=bool(squeezed))  # fmt: skip
             shortened += replaced
             if shortened:
                 log.info("conversation %s: %d old messages shortened to fit %s's window", conversation_id, shortened,
@@ -1112,7 +1127,8 @@ class ChatService:
             sees = (model.get("capabilities") or {}).get("vision") is True
             answered = await self._answer_tools(conversation_id, completion.tool_calls, ctx, cancel, cloud=cloud,
                                                 counted=limits.autonomous, sees=sees,
-                                                as_text=await self._calls_as_text(model["id"]))  # fmt: skip
+                                                as_text=await self._calls_as_text(model["id"]),
+                                                doc_chars=documents.read_chars(window))  # fmt: skip
             failed = failures(completion.tool_calls, answered)  # Б3: the same call failing the same way again: stuck
             if failed and failed & last_failed and not cancel.is_set() and not limits.autonomous:
                 name, _asked, said = sorted(failed & last_failed)[0]
@@ -1360,11 +1376,13 @@ class ChatService:
         counted: bool = False,
         sees: bool = False,
         as_text: bool = False,
+        doc_chars: int = documents.READ_CHARS,
     ) -> list[dict[str, Any]]:
         """Runs the calls (or answers them with `refuse` - but those in `let` -, or as not run once the user
         stopped), stores the results as one message and gives them back. `counted`: an autonomous run's - each call
         is counted (its plan standing still, D40); `sees`: the model takes pictures (page_check draws the page
-        then); `as_text`: the model is known to write its calls as text - one read from its text is no guess."""
+        then); `as_text`: the model is known to write its calls as text - one read from its text is no guess;
+        `doc_chars`: the characters of a document's pages one doc_read call gives this model (71.4)."""
         results = []
         had_projects = bool(ctx.projects)
         for call in calls:
@@ -1409,6 +1427,8 @@ class ChatService:
                     output, error = await self._web_fetch(conversation_id, call, ctx, cancel)
                 elif call["name"] == websearch.WEB_SEARCH["name"]:
                     output, error = await self._web_search(conversation_id, call, ctx, cancel)
+                elif call["name"] in documents.TOOL_NAMES:  # the pages of a document sent to the chat (71.4)
+                    output, error = await self._document(conversation_id, call, doc_chars)
                 elif call["name"] in (visual.GENERATE_IMAGE["name"], visual.GENERATE_VIDEO["name"]):  # 29.6, 29.8б
                     output, error, picture = await self._draw(conversation_id, call, cancel)
                 elif call["name"] in agent_tools.TOOL_NAMES and self.toolbox is not None:  # beyond projects (9.4)
@@ -2553,9 +2573,10 @@ def _linked_ids(ids: set[str], all_links: list[dict[str, Any]]) -> list[str]:
     return links.linked_to(ids, all_links)
 
 
-def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: Path | None = None
-               ) -> list[dict[str, Any]]:  # fmt: skip
-    """The conversation as OpenAI-shape {role, content}: visible text only, reasoning left out (D14).
+def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: Path | None = None,
+               room: int | None = None) -> list[dict[str, Any]]:  # fmt: skip
+    """The conversation as OpenAI-shape {role, content}: visible text only, reasoning left out (D14). `room` (71.4):
+    a document sent with a message that is longer than this goes as its map (`attachments.as_text`).
 
     An assistant turn also carries the provider's message as received, so that provider can replay its own
     blocks unchanged (Claude's thinking signatures); every other provider sends just the text. Tool calls go as
@@ -2606,7 +2627,7 @@ def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: P
             if b.get("type") == "tool_call"
         ]
         if message.role == "user":  # with the files sent along: their text, their pictures
-            text = attachments.prompt_text(message.content)
+            text = attachments.prompt_text(message.content, room)
         before = prompt[-1] if prompt else {}
         if goes_on(message.content) and before.get("role") == "assistant" and not before.get("tool_calls"):
             if cloud and message.provider_raw is not None:  # a service's own blocks hold what went on alone: it goes as
@@ -2634,13 +2655,25 @@ def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: P
     return _answer_open_calls(prompt)
 
 
-def _request(model: dict, history: list[store.MessageRow], cloud: bool, blobs: Path | None) -> list[dict[str, Any]]:
+def _doc_room(model: dict, tools: list[dict] | None) -> int | None:
+    """The characters of one document `model` takes whole in a chat with these tools (71.4): a quarter of its
+    window - a longer one goes as its map, and the model reads its pages with doc_search and doc_read. None - whole,
+    whatever its length: the chat has no such tools (one begun before them keeps its own list, D14), the window is
+    not known, or it is Claude Code, which reads the files themselves."""
+    has = any(tool.get("name") == documents.DOC_READ["name"] for tool in tools or ())
+    if not has or model.get("provider") == CLAUDE_CODE:
+        return None
+    return documents.whole_chars((model.get("capabilities") or {}).get("context"))
+
+
+def _request(model: dict, history: list[store.MessageRow], cloud: bool, blobs: Path | None,
+             room: int | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """The conversation as it goes to `model`, its pictures read from the disk and encoded - which is why it is made
     in a worker thread (the «Чаты» audit, Ч19): in the hub's loop, a chat with big photographs held everyone else at
     every step of its answers. `history` is the caller's own list; a kept picture never changes (it is named by its
     hash), and one pruned meanwhile is left out. A cloud model's request holds the pictures its service takes
     (hub/attachments.py, `within`: Ч23 of the «Чаты» audit of 2026-12-14)."""
-    prompt = _pictures_for(model, _own_blocks(model, _to_prompt(history, cloud=cloud, blobs=blobs)))
+    prompt = _pictures_for(model, _own_blocks(model, _to_prompt(history, cloud=cloud, blobs=blobs, room=room)))
     return attachments.within(attachments.takes(model), prompt)
 
 
@@ -2652,7 +2685,7 @@ def _own_blocks(model: dict, prompt: list[dict[str, Any]]) -> list[dict[str, Any
             for entry in prompt]  # fmt: skip
 
 
-def _task_at(prompt: list[dict[str, Any]], history: list[store.MessageRow]) -> int | None:
+def _task_at(prompt: list[dict[str, Any]], history: list[store.MessageRow], room: int | None = None) -> int | None:
     """Where in `prompt` the person's last own message stands - the task the model is at work on, which hub/fit.py
     does not cut while anything else can give way (the «Чаты» audit, Ч15). Not a word of the hub's between the
     model's steps: those are user turns too. None when there is none, or it is not in the prompt as it was sent
@@ -2660,7 +2693,7 @@ def _task_at(prompt: list[dict[str, Any]], history: list[store.MessageRow]) -> i
     own = next((m for m in reversed(history) if m.role == "user" and not any(b.get("hub") for b in m.content)), None)
     if own is None:
         return None
-    text = attachments.prompt_text(own.content)
+    text = attachments.prompt_text(own.content, room)  # as `_to_prompt` wrote it
 
     def its(entry: dict[str, Any]) -> bool:
         said = entry.get("content") or ""
@@ -2687,9 +2720,10 @@ def _share(model: dict, system: str, tools: list[dict] | None, window: int | Non
         return None
     room = fit.room(window) - fit.tokens(tools) * scale
     head = fit.tokens({"role": "system", "content": system}) if system else 0
+    whole = _doc_room(model, tools)  # a long document counts as it goes: as its map (71.4)
 
     def share(rows: list[store.MessageRow]) -> float:
-        prompt = _pictures_for(model, _own_blocks(model, _to_prompt(rows, cloud=cloud)))
+        prompt = _pictures_for(model, _own_blocks(model, _to_prompt(rows, cloud=cloud, room=whole)))
         return (head + fit.estimate(prompt)) * scale / room if room > 0 else 1.0
 
     return share

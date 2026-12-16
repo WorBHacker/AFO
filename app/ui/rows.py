@@ -390,6 +390,16 @@ def tool_label(name: str, args: Any) -> str:
             return f"{head}: {names}" if names else head
         case "Task" | "Agent":  # Claude Code's subagent: its steps show when the call is opened (21.3)
             return tr("Поручаю подагенту: {task}", task=a.get("description", ""))
+        case "doc_search" | "doc_read":  # (71.4) a long document sent to the chat: its pages found and read
+            named = " ".join(str(a.get("file") or "").split())
+            if name == "doc_search":
+                query = " ".join(str(a.get("query", "")).split())[:80]
+                return tr("Ищу в {file} «{query}»", file=named, query=query) if named else tr(
+                    "Ищу в документе «{query}»", query=query)  # fmt: skip
+            first, last = a.get("page", ""), a.get("last")
+            pages = f"{first}–{last}" if last not in (None, "", first) else str(first)
+            return tr("Читаю {file}: {pages}", file=named, pages=pages) if named else tr(
+                "Читаю документ: {pages}", pages=pages)  # fmt: skip
         case "edit_file":
             return tr("Правлю {path}", path=path)
         case "write_file":

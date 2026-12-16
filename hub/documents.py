@@ -18,6 +18,10 @@ others keep their own numbers.
 once, by its content, whichever chats it is sent to; its pages are found by words (`search`) and given by number
 (`pages`) - a long document goes to the model as its map (`chart`), not whole. The text is kept as a model reads
 it, through the secret filter, and lives while the file does (`forget_missing`).
+
+(71.4) The model's tools for it: `doc_search` - the pages that hold given words, `doc_read` - pages by number
+(`TOOLS`, `answer`). A model takes whole a document of up to a quarter of its window (`whole_chars`); one page
+call gives as much (`read_chars`).
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import io
 import json
 import logging
 import posixpath
+import re
 import sqlite3
 import zipfile
 from collections.abc import Iterable, Iterator
@@ -57,6 +62,46 @@ CONTENTS = 200  # entries of a document's own contents that are kept
 TITLE_CHARS = 80  # of one of them
 FOUND = 8  # pages a search gives
 SPARE_S = 3600.0  # a document read this lately is not forgotten for its missing file: the file may be on its way
+WHOLE_SHARE = 0.25  # of a model's window: a document up to this goes to it whole, a longer one as its map
+CHARS_PER_TOKEN = 3.0  # as hub/fit.py counts
+READ_CHARS = 12_000  # of the pages one doc_read call gives a model whose window is not known ...
+READ_LEAST, READ_MOST = 4_000, 40_000  # ... and the least and the most for one whose window is
+
+FILE = {"type": "string", "description": "The document's name, as its attachment says it. May be left out when the "
+                                         "chat has one document."}  # fmt: skip
+DOC_SEARCH: dict[str, Any] = {
+    "name": "doc_search",
+    "description": "Find where a document sent to this chat speaks of something: its pages (slides, parts) that hold "
+    "the given words, each with the place the words stand in. For a document given to you as its map - too long to "
+    "be sent whole. Then read the page with doc_read.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "file": FILE,
+            "query": {
+                "type": "string",
+                "description": "A few words that would stand on the page, in the document's own language.",
+            },
+        },
+        "required": ["query"],
+    },
+}
+DOC_READ: dict[str, Any] = {
+    "name": "doc_read",
+    "description": "Read pages (slides, parts) of a document sent to this chat, by their numbers: one page, or a few "
+    "in a row. When you answer from a page, name it.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "file": FILE,
+            "page": {"type": "integer", "description": "The page to read, counted from 1."},
+            "last": {"type": "integer", "description": "The last page of a row to read; left out - the one page."},
+        },
+        "required": ["page"],
+    },
+}
+TOOLS = [DOC_SEARCH, DOC_READ]
+TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
 
 # pypdf warns of every line of a font's table it cannot read - three lines a page of a PDF made by PyMuPDF, hundreds
 # in the hub's log for one document; the text is read all the same
@@ -440,3 +485,76 @@ def forget_missing(db: Database, folder: Path, spare_s: float = SPARE_S) -> int:
     if gone:
         forget(db, gone)
     return len(gone)
+
+
+# --- the model's tools (71.4) ---
+
+
+def whole_chars(window: int | None) -> int | None:
+    """The characters of one document a model with this window takes whole; None - its window is not known."""
+    return int(window * CHARS_PER_TOKEN * WHOLE_SHARE) if window else None
+
+
+def read_chars(window: int | None) -> int:
+    """The characters of pages one doc_read call gives a model with this window."""
+    room = whole_chars(window)
+    return READ_CHARS if room is None else max(READ_LEAST, min(READ_MOST, room))
+
+
+def answer(conn: sqlite3.Connection, files: list[dict[str, Any]], tool: str, args: Any, most: int) -> tuple[str, bool]:
+    """A doc_search or doc_read call answered - what the model reads, and whether it is a refusal. `files`: the
+    chat's file blocks, the latest last; `most`: the characters of pages one call gives."""
+    args = args if isinstance(args, dict) else {}
+    kept = {block["blob"]: block for block in files if facts(conn, str(block.get("blob") or "")) is not None}
+    names = ", ".join(dict.fromkeys(str(block["name"]) for block in kept.values()))
+    if not kept:
+        return "not done: this chat has no document kept page by page - a file's text stands in its message", True
+    asked = " ".join(str(args.get("file") or "").split())
+    if asked:
+        same = [b for b in kept.values() if b["name"] == asked] or \
+               [b for b in kept.values() if str(b["name"]).casefold() == asked.casefold()]  # fmt: skip
+        if not same:
+            return f"not done: no document «{asked}» in this chat - its documents: {names}", True
+        block = same[-1]  # the latest sent under that name
+    elif len(kept) == 1:
+        (block,) = kept.values()
+    else:
+        return f"not done: say which document - `file`: {names}", True
+    name, blob = str(block["name"]), str(block["blob"])
+    known = facts(conn, blob) or {}
+    unit, count = known.get("unit") or "part", int(known.get("pages") or 0)
+    if tool == DOC_SEARCH["name"]:
+        found = search(conn, blob, str(args.get("query") or ""))
+        if not found:
+            return (f"{name}: nothing found for these words in its {count} {unit}s. Try other words, or fewer of "
+                    f"them - or read {unit}s by their numbers with doc_read."), False  # fmt: skip
+        places = "\n".join(f"[{unit} {number}] {place}" for number, place in found)
+        return f"{name}: {count} {unit}s. Found on {len(found)}:\n{places}\nRead a {unit} whole with doc_read.", False
+    row = _row(args.get("page"), args.get("last"))
+    if row is None:
+        return f"not done: say which {unit} to read - `page`, a number from 1 to {count}", True
+    first, last = row
+    if first > count:
+        return f"not done: {name} has {count} {unit}s - there is no {unit} {first}", True
+    last = min(last, count)
+    shown: list[str] = []
+    room = most
+    for page in pages(conn, blob, first, last):
+        said = f"[{unit} {page.number}]\n{page.text or f'(no text on this {unit})'}"
+        if shown and len(said) + 2 > room:
+            shown.append(f"[{unit}s {page.number}-{last} are not shown: too much for one call - ask for them in the "
+                         "next]")  # fmt: skip
+            break
+        if len(said) > room:  # one page longer than a call gives
+            said = f"{said[:room]}\n[… the rest of this {unit} is not shown: {len(said) - room} characters more]"
+        shown.append(said)
+        room -= len(said) + 2
+    return "\n\n".join(shown), False
+
+
+def _row(page: Any, last: Any) -> tuple[int, int] | None:
+    """The pages a doc_read call asks for - (first, last); None - it names none. A model may write «157-158» as
+    the page."""
+    said = " ".join(str(value) for value in (page, last) if value is not None)
+    numbers = [number for number in map(int, re.findall(r"\d+", said)) if number >= 1]
+    return (min(numbers), max(numbers)) if numbers else None

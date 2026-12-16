@@ -1,7 +1,8 @@
 """Documents read part by part (stage 71.1): a PDF's pages and a presentation's slides stand under their marks in
 what the model reads, a Word document's table comes row by row, and a PDF under a password is refused in words.
 (71.3) A document's pages are kept in the database - once, whichever chats it is sent to; a long one goes to the model
-as its map, and its pages are found by words."""
+as its map, and its pages are found by words. (71.4) The model finds and reads the pages with its tools - doc_search
+and doc_read; a chat without them gets the document whole, as before."""
 
 import io
 import zipfile
@@ -9,8 +10,9 @@ import zipfile
 import pypdf
 import pytest
 
-from hub import attachments, documents
+from hub import attachments, chat, documents
 from hub.db import Database, migrate
+from hub.gateway.base import Model
 from tests.test_attachments import b64, pdf
 from tests.test_autonomous import Scripted, use
 from tests.test_changes import wait
@@ -266,3 +268,78 @@ def test_a_file_sent_to_two_chats_is_read_once(hub, monkeypatch):  # noqa: F811
     db = hub.app.state.db
     assert db.call(lambda conn: documents.facts(conn, blob))["pages"] == 30
     assert db.call(lambda conn: documents.search(conn, blob, "northern branch"))[0][0] in range(1, 31)
+
+
+# --- 71.4: the model's tools for a long document ---
+
+
+class Small(Scripted):
+    """A scripted model with a window of 8 000 tokens: a long document does not fit in it."""
+
+    def __init__(self, name, script):
+        super().__init__(name, script)
+        self.models = [Model(f"{name}/m", name, "m", "Small", "local", {"context": 8192}, {})]
+
+
+def ask(hub, model, files, text="Какой взнос?", conv=None):  # noqa: F811
+    conv = conv or hub.post("/v1/conversations", json={}).json()["id"]
+    sent = hub.post(f"/v1/conversations/{conv}/messages",
+                    json={"content": text, "model_id": f"{model.name}/m", "files": files})  # fmt: skip
+    assert sent.status_code == 202, sent.text
+    wait(lambda: not model.script and conv not in hub.get("/v1/conversations").json()["busy"])
+    return conv
+
+
+def test_the_model_finds_and_reads_the_page_of_a_long_document(hub):  # noqa: F811
+    """Before 71.4 a model with a small window got the document's first 200 000 characters, and the hub cut their
+    middle out to fit them in: what stood on page 157 of 300 never reached it, and it had no way to ask for it."""
+    reader = use(hub, Small("reader", [
+        [("doc_search", {"file": "report.pdf", "query": "membership fees"})],
+        [("doc_read", {"file": "report.pdf", "page": 157})],
+        [("doc_read", {"page": 299, "last": 300}), ("doc_read", {"file": "REPORT.PDF", "page": 1, "last": 300}),
+         ("doc_read", {"file": "report.pdf", "page": 301}), ("doc_read", {"file": "other.pdf", "page": 1}),
+         ("doc_search", {"query": "zebra"}), ("doc_read", {"file": "report.pdf", "page": "157-158"}),
+         ("doc_read", {"file": "report.pdf"})],
+        "Взнос — 500 в год (стр. 157).",
+    ]))  # fmt: skip
+    files = [{"name": "report.pdf", "data": b64(long_pdf())}]
+    conv = ask(hub, reader, files)
+    assert {"doc_search", "doc_read"} <= {tool["name"] for tool in chat.NEW_CHAT_TOOLS}
+    first = reader.prompts[0][-1]["content"]
+    assert first.startswith('Какой взнос?\n\n<attachment name="report.pdf" pages="300" shown="map">')
+    assert len(first) < 5_000 and "[page 157]" not in first  # the map, not 200 000 characters
+    again = next(turn["content"] for turn in reader.prompts[-1] if turn["role"] == "user")
+    assert again == first  # and the same in every request of the chat
+    # as the chat keeps them: a later request may hold an earlier answer shortened to fit the window
+    kept = hub.get(f"/v1/conversations/{conv}").json()["messages"]
+    found, page, last, row, past, unknown, nothing, two, unsaid = [
+        block["output"] for message in kept if message["role"] == "tool" for block in message["content"]
+    ]
+    assert found.startswith("report.pdf: 300 pages. Found on 1:\n[page 157] ") and "[membership]" in found
+    assert page.startswith("[page 157]\nSection 157. The membership fee is 500 a year.") and "[page 158]" not in page
+    assert last.startswith("[page 299]\nSection 299.") and "\n\n[page 300]\nSection 300." in last  # the chat's one
+    assert row.startswith("[page 1]\nSection 1.") and len(row) <= documents.read_chars(8192) + 200
+    assert "[pages 9-300 are not shown: too much for one call - ask for them in the next]" in row
+    assert past == "not done: report.pdf has 300 pages - there is no page 301"
+    assert unknown == "not done: no document «other.pdf» in this chat - its documents: report.pdf"
+    assert nothing.startswith("report.pdf: nothing found for these words in its 300 pages")
+    assert two.startswith("[page 157]\n") and "\n\n[page 158]\nSection 158." in two  # «157-158» as a model may write
+    assert unsaid == "not done: say which page to read - `page`, a number from 1 to 300"
+
+    # a chat begun before these tools keeps its own list (D14): the document goes to it whole, as before
+    old = hub.post("/v1/conversations", json={}).json()["id"]
+    hub.app.state.db.call(lambda conn: conn.execute("UPDATE conversations SET tools = '[]' WHERE id = ?", (old,)))
+    blind = use(hub, Small("blind", ["Не знаю."]))
+    ask(hub, blind, files, conv=old)
+    whole = blind.prompts[0][-1]["content"]
+    assert 'shown="map"' not in whole and '<attachment name="report.pdf" pages="300" cut="first 200000 char' in whole
+
+    # a model whose window takes the document whole gets it whole: nothing to look up
+    wide = use(hub, Scripted("wide", ["Прочитал."]))  # its window is not known: as before
+    ask(hub, wide, [{"name": "short.pdf", "data": b64(long_pdf(12))}])
+    assert "[page 12]\nSection 12." in wide.prompts[0][-1]["content"]
+    roomy = use(hub, Small("roomy", ["Прочитал."]))
+    roomy.models = [Model("roomy/m", "roomy", "m", "Roomy", "local", {"context": 131072}, {})]
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    ask(hub, roomy, [{"name": "short.pdf", "data": b64(long_pdf(12))}])
+    assert "[page 12]\nSection 12." in roomy.prompts[0][-1]["content"]
