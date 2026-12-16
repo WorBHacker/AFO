@@ -7,9 +7,10 @@ import logging
 from typing import Any
 from urllib.parse import urlsplit
 
+from .. import privacy
 from ..db import Database
 from ..secrets import ANTHROPIC_API_KEY, SecretStore
-from .base import ModelNotFound, Provider, ProviderError
+from .base import CloudOff, ModelNotFound, Provider, ProviderError
 
 log = logging.getLogger("hub.gateway")
 
@@ -34,6 +35,8 @@ class Gateway:
     def __init__(self, db: Database):
         self._db = db
         self._providers: dict[str, Provider] = {}
+        self._localities: dict[str, str] = {}  # (67.0) each model's place, as its provider listed it
+        self.local_only = False  # (67.0) «Только локальные модели» (hub/privacy.py): read at the start, set by the API
 
     def register(self, provider: Provider) -> None:
         self._providers[provider.name] = provider
@@ -45,18 +48,34 @@ class Gateway:
     def provider(self, name: str) -> Provider | None:
         return self._providers.get(name)
 
-    def resolve(self, model_id: str) -> tuple[Provider, str]:
-        """'llama-swap/coder' -> (provider, 'coder'). The provider part is the name before the first '/'."""
+    def _found(self, model_id: str) -> tuple[Provider, str]:
         provider_name, _, model_ref = model_id.partition("/")
         provider = self._providers.get(provider_name)
         if provider is None or not model_ref:
             raise ModelNotFound(f"no provider for model id {model_id!r}")
         return provider, model_ref
 
+    def local(self, model_id: str) -> bool:
+        """(67.0) Whether the model answers on this computer: as its provider listed it; one not listed - as its
+        provider says it works, and a provider that does not say is taken for the cloud."""
+        if model_id in self._localities:
+            return self._localities[model_id] == "local"
+        provider = self._providers.get(model_id.partition("/")[0])
+        return getattr(provider, "locality", "cloud") == "local"
+
+    def resolve(self, model_id: str) -> tuple[Provider, str]:
+        """'llama-swap/coder' -> (provider, 'coder'): the model to be asked. The provider part is the name before the
+        first '/'. (67.0) The gate of «Только локальные модели»: a cloud model is refused here (CloudOff), whoever
+        asks it."""
+        provider, model_ref = self._found(model_id)
+        if self.local_only and not self.local(model_id):
+            raise CloudOff(privacy.refusal(model_id))
+        return provider, model_ref
+
     def accepts(self, model_id: str) -> frozenset[str]:
-        """The answer's parameters the model takes (D39); none for an unknown one."""
+        """The answer's parameters the model takes (D39); none for an unknown one. Asks no model: past the gate."""
         try:
-            provider, model_ref = self.resolve(model_id)
+            provider, model_ref = self._found(model_id)
         except ModelNotFound:
             return frozenset()
         accepts = getattr(provider, "accepts", None)
@@ -86,6 +105,7 @@ class Gateway:
                 disable_models_except(conn, name, [model.id for model in models])
 
             await self._db.acall(write)
+            self._localities.update({model.id: model.locality for model in models})
             total += len(models)
         result: dict[str, int | str] = {"synced": total, "providers": len(asked)}
         if errors:  # an adapter's words mostly start with its name already: once is enough

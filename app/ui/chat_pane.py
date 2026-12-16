@@ -379,7 +379,8 @@ class ChatPane(QObject):
     def pickerItems(self) -> list:
         return rows.picker_items(self.app.model_list, set(self.app._status["loaded"]), self._model_id, self._advice,
                                  subscription=presenter.subscription(self.app._limits)[0],
-                                 chatgpt=self.app.subscriptions.line, unified=self.app._status["unified"])  # fmt: skip
+                                 chatgpt=self.app.subscriptions.line, unified=self.app._status["unified"],
+                                 local_only=self.app.local_only)  # fmt: skip
 
     def _depth(self) -> str:
         """The depth a message goes with (0.1.13): the one chosen, or the nearest the chat's model takes at or below

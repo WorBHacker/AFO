@@ -762,15 +762,18 @@ def picker_items(
     subscription: str = "",
     chatgpt: str = "",
     unified: bool = False,
+    local_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Sections and models for the picker: the hub's advice for this chat first (D11), local ones (which is in VRAM
     now), then cloud ones with prices; a model the chat may not use says why and cannot be picked. `subscription`:
     Claude Code's limits in a line (20.3), `chatgpt` - ChatGPT's, said at their models. `unified` - a Mac's chip
-    (M2.2): no video card."""
+    (M2.2): no video card. `local_only` (67.0б) - «Только локальные модели»: the cloud ones are seen, and off."""
     items: list[dict[str, Any]] = []
     options = {o["model_id"]: o for o in (advice or {}).get("options") or []}
     best = options.get((advice or {}).get("recommended") or "")
     named = {m["id"]: m for m in models}
+    if best is not None and local_only and (named.get(best["model_id"]) or {}).get("locality") != "local":
+        best = None  # the advice of a cloud model: not offered first while the cloud is off
     if best is not None and best["model_id"] in named:
         items.append({"section": tr("Рекомендуется для этого чата"), "id": ""})
         model = named[best["model_id"]]
@@ -811,6 +814,8 @@ def picker_items(
                 if caps.get("context"):
                     note += tr(" · контекст {size}K", size=caps["context"] // 1000)
             blocked = (options.get(m["id"]) or {}).get("blocked")
+            if local_only and not local:  # (67.0б) the hub would refuse it: said here, before it is picked
+                blocked = tr("включено «Только локальные модели»")
             if blocked:
                 note = tr("недоступна: {reason}", reason=blocked)
             items.append(

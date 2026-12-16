@@ -342,6 +342,7 @@ class FakeClient:
         self.password = None  # the connections' (D13)
         self.started = {"login": False, "llama_swap": True, "llama_swap_found": True, "llama_swap_script": "x.cmd"}
         self.languages = []  # what the window told the hub (10.5)
+        self.local_only = False  # (67.0) «Только локальные модели»
         self.release_state = {
             "current": "0.1.0",
             "latest": "",
@@ -2107,6 +2108,13 @@ class FakeClient:
         self.languages.append(code)
         return {"language": code}
 
+    def privacy(self):  # (67.0) «Только локальные модели»
+        return {"local_only": self.local_only}
+
+    def set_privacy(self, local_only):
+        self.local_only = bool(local_only)
+        return {"local_only": self.local_only}
+
     def claude_code(self):
         return {"installed": True, "command": ["claude.exe"], "detail": "", "running": []}
 
@@ -2239,6 +2247,49 @@ def test_picker_lists_local_first_and_marks_what_is_in_vram():
     assert items[3]["selected"] and items[3]["note"] == "$4 / $20 за 1M · контекст 1000K"
     mac = rows.picker_items(MODELS, {"coder"}, "anthropic/claude-opus-5-5", unified=True)  # a Mac's chip (M2.2)
     assert (mac[0]["section"], mac[1]["note"]) == ("Локальные · на этом Mac", "загружена в память")
+
+
+def test_only_local_models_is_a_switch_of_the_models_settings_and_turns_the_cloud_off_in_the_picker(qapp):
+    """67.0б: «Только локальные модели» in Settings → «Модели» - the hub is told; the picker shows the cloud models,
+    off and saying why, and offers no cloud model first; the hub's word (another window turned it) moves the switch
+    and the picker back. Real QML, no screen. Before 67.0б the window had no such switch."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        assert not app.localOnly
+        quick.window.show()
+        page = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(page, "open")
+        wait_until(lambda: page.property("opened"))
+        switch = item_named(page, "localOnly")
+        assert not switch.property("checked")
+
+        def picked(model_id):
+            return next(i for i in app.pane.pickerItems if i.get("id") == model_id)
+
+        click(quick.window, switch)
+        wait_until(lambda: client.local_only and app.localOnly and not app.bg.busy)
+        assert switch.property("checked")
+        cloud = picked("anthropic/claude-opus-5-5")
+        assert not cloud["enabled"] and cloud["note"] == "недоступна: включено «Только локальные модели»"
+        assert picked("llama-swap/coder")["enabled"]
+        advice = {"recommended": "anthropic/claude-opus-5-5",
+                  "options": [{"model_id": "anthropic/claude-opus-5-5", "reasons": ["умнее"]}]}  # fmt: skip
+        first = "Рекомендуется для этого чата"
+        assert rows.picker_items(MODELS, set(), None, advice)[0]["section"] == first
+        assert rows.picker_items(MODELS, set(), None, advice, local_only=True)[0]["section"] != first  # not the cloud's
+
+        send(app, "privacy.changed", {"local_only": False})  # turned off in another window
+        assert not app.localOnly and not switch.property("checked") and picked("anthropic/claude-opus-5-5")["enabled"]
+        assert quick.warnings == []
+    finally:
+        quick.close()
 
 
 # --- the controller ---

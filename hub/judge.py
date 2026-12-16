@@ -584,10 +584,7 @@ class Judge:
     def local(self, model_id: str) -> bool:
         """Whether the model answers on this computer (51.3): on the graphics card - a film that keeps the card
         between its scenes lets it go for such a model's answer."""
-        try:
-            return self._gateway.resolve(model_id)[0].locality == "local"
-        except GatewayError:
-            return False
+        return self._gateway.local(model_id)  # (67.0) as the gateway knows it: a cloud provider has no `locality`
 
     async def complete(self, model_id: str, system: str, prompt: str, read: Any, *, conversation_id: str | None,
                        meta: dict[str, Any], form: str, images: list[dict[str, str]] | None = None,
@@ -608,7 +605,10 @@ class Judge:
         if images and (model.get("capabilities") or {}).get("vision") is False:
             raise JudgeError(tr("модель «{name}» не видит картинок", name=model["name"]))
         cancel = cancel or asyncio.Event()
-        provider, model_ref = self._gateway.resolve(model_id)
+        try:
+            provider, model_ref = self._gateway.resolve(model_id)
+        except GatewayError as exc:  # (67.0) «Только локальные модели»: the judge cannot say, and why - in words
+            raise JudgeError(str(exc)) from None
         own = (await self._db.acall(lambda conn: model_settings.current(conn, model_id)))[1]
         takes = self._gateway.accepts(model_id)
         params = model_settings.clean_params(own.get("params") or {}, takes)

@@ -1,6 +1,7 @@
 """The model gateway (D5-D7): one catalog of local and cloud models, one adapter per provider."""
 
 from .base import (
+    CloudOff,
     Completion,
     GatewayError,
     Model,
@@ -14,6 +15,7 @@ from .base import (
 from .registry import Gateway
 
 __all__ = [
+    "CloudOff",
     "Completion",
     "Gateway",
     "GatewayError",

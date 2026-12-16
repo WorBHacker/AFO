@@ -35,6 +35,12 @@ class ModelNotFound(GatewayError):
     pass
 
 
+class CloudOff(ModelNotFound):
+    """(67.0) «Только локальные модели» is on and the model is a cloud one: it is not asked. A kind of «not found»:
+    whoever passes over a model that is not there (the editor's grey text) passes over this one the same way; the
+    message is for the window (hub/privacy.py)."""
+
+
 class ProviderError(GatewayError):
     """The upstream provider refused or failed; `detail` is safe to show. `again`: it may be asked the same after so
     many seconds (`again_in`) - None: asking again changes nothing, or the wait is a long one."""

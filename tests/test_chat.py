@@ -9,8 +9,8 @@ import pytest
 from starlette.testclient import TestClient
 
 from common.paths import data_paths
-from hub import store
-from hub.gateway.base import Model, StreamEvent
+from hub import privacy, store
+from hub.gateway.base import Model, ProviderError, StreamEvent
 from hub.server import create_app
 from hub.settings import HubSettings
 
@@ -851,3 +851,94 @@ def test_a_read_in_the_middle_of_an_answer_says_what_has_been_written(hub):
     hub.post(f"/v1/conversations/{conv}/cancel", headers=auth(hub))
     wait_free(hub, conv)
     assert writing() is None
+
+
+class Cloudy(FakeProvider):
+    """A cloud model's provider; it counts who asked it."""
+
+    name = "cloudy"
+    locality = "cloud"
+
+    def __init__(self):
+        super().__init__(default_script(), models=[Model("cloudy/big", "cloudy", "big", "Big", "cloud", {}, {})])
+        self.asked = 0
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        self.asked += 1
+        async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+            yield event
+
+
+class Falling(FakeProvider):
+    """A local model that fails at once: the chat looks for its spare."""
+
+    name = "falling"
+    locality = "local"
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        raise ProviderError("локальная модель упала")
+        yield  # an async generator, as the others
+
+
+def error_of(ws, limit=200) -> str:
+    for _ in range(limit):
+        message = ws.receive_json()
+        assert message.get("type") != "chat.done", "answered"
+        if message.get("type") == "chat.error":
+            return message["payload"]["detail"]
+    raise AssertionError("no chat.error")
+
+
+def test_only_local_models_lets_no_request_go_to_a_cloud_model(hub):
+    """67.0, «Только локальные модели» (the shared decision О1): with it on, a cloud model is asked by no one - not in
+    a chat, not as the spare when the local model fails, not by the judge, not by a program over the hub's OpenAI-like
+    address - and the refusal says why; local models answer as before; off again, the cloud answers. Kept by the hub
+    and read at its start. Before 67.0 the hub had no such switch."""
+    from hub.judge import JudgeError, parse
+
+    cloudy = Cloudy()
+    hub.app.state.gateway.register(cloudy)
+    hub.app.state.gateway.register(Falling([], models=[Model("falling/small", "falling", "small", "Small", "local",
+                                                             {}, {})]))  # fmt: skip
+    register_fake(hub)  # fake/echo, local; the catalog synced with all three
+    said = "Включено «Только локальные модели»: облачная модель cloudy/big не используется"
+    assert hub.get("/v1/privacy", headers=auth(hub)).json() == {"local_only": False}
+    on = hub.put("/v1/privacy", headers=auth(hub), json={"local_only": True})
+    assert on.status_code == 200 and on.json() == {"local_only": True}
+    assert hub.app.state.db.call(privacy.saved) is True  # the next start begins with it on
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+
+        def ask(model_id, text="привет"):
+            posted = hub.post(f"/v1/conversations/{conv}/messages", headers=auth(hub),
+                              json={"content": text, "model_id": model_id})  # fmt: skip
+            assert posted.status_code == 202, posted.text
+
+        ask("cloudy/big")
+        assert error_of(ws) == said
+        wait_free(hub, conv)
+        settings = {"model_id": "", "settings": {"roles": {"fallback": "cloudy/big"}}}
+        assert hub.put("/v1/model_settings", headers=auth(hub), json=settings).status_code == 200
+        ask("falling/small")  # the local model fails: the spare is a cloud one - not taken, the model's own error said
+        assert error_of(ws) == "локальная модель упала"
+        wait_free(hub, conv)
+        ask("fake/echo")  # a local model answers as before
+        drain_until(ws, "chat.done")
+        wait_free(hub, conv)
+    judge = hub.app.state.judge
+    with pytest.raises(JudgeError, match="Только локальные модели"):
+        hub.portal.call(lambda: judge.complete("cloudy/big", "system", "вопрос", parse, conversation_id=None,
+                                               meta={"purpose": "judge"}, form="{}"))  # fmt: skip
+    outside = hub.post("/v1/openai/chat/completions", headers=auth(hub),
+                       json={"model": "cloudy/big", "messages": [{"role": "user", "content": "привет"}]})  # fmt: skip
+    assert outside.status_code == 404 and said in outside.text
+    assert cloudy.asked == 0  # asked by no one
+
+    assert hub.put("/v1/privacy", headers=auth(hub), json={"local_only": False}).json() == {"local_only": False}
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+        hub.post(f"/v1/conversations/{conv}/messages", headers=auth(hub),
+                 json={"content": "снова", "model_id": "cloudy/big"})  # fmt: skip
+        drain_until(ws, "chat.done")  # off: the cloud answers
+    assert cloudy.asked == 1 and hub.app.state.db.call(privacy.saved) is False

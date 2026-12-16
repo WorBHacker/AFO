@@ -87,6 +87,7 @@ from . import (
     model_settings,
     notes,
     pagecheck,
+    privacy,
     sandbox,
     snapshot,
     store,
@@ -930,6 +931,8 @@ class ChatService:
         try:
             if self.claude_code is None:
                 raise GatewayError(tr("Claude Code в этом хабе не настроен"))
+            if self._gateway.local_only:  # (67.0) its turns run past the gateway's gate: refused here
+                raise GatewayError(privacy.refusal(model.get("name") or model["id"]))
             attached = await self._db.acall(lambda conn: _attached(conn, conversation_id))
             usable = [p for p in attached if p.cloud_ok]
             if attached and not usable:
@@ -1298,6 +1301,8 @@ class ChatService:
             return spare
 
         spare = await self._db.acall(find)
+        if spare is not None and spare["locality"] == "cloud" and self._gateway.local_only:  # (67.0) not asked: the
+            return None  # model's own error is said, not the spare's refusal
         moved = spare is not None and (spare["locality"] == "cloud") != (model.get("locality") == "cloud")
         if moved and rank(ASKER.get()) > 1:  # work without the person (A7): a local run would hold the card's queue
             # for a cloud spare, a cloud one would ask a local spare past that queue - it ends with its model's error

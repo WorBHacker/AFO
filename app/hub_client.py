@@ -466,6 +466,13 @@ class HubClient:
         data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
         return self._call("POST", "/v1/sound/transcribe", {"data": data, "language": language}, timeout=180)
 
+    def privacy(self) -> dict:
+        """(67.0) {local_only}: «Только локальные модели» - no request of the hub goes to a cloud model."""
+        return self._call("GET", "/v1/privacy")
+
+    def set_privacy(self, local_only: bool) -> dict:
+        return self._call("PUT", "/v1/privacy", {"local_only": bool(local_only)})
+
     def dictation(self) -> dict:
         """(68.6) The dictation's language ('' - the window's), the person's own words [{heard, written}] and the
         languages to choose, each with the part of the engine of sound that hears it."""

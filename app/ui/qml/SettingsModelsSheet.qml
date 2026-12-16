@@ -29,6 +29,18 @@ SettingsPage {
     }
 
     SettingCard {
+        // (67.0б) the whole hub's: no request goes to a cloud model - the gate is the hub's (hub/privacy.py)
+        SettingRow {
+            title: qsTr("Только локальные модели")
+            hint: qsTr("Ни один запрос не уходит облачным моделям")
+            more: qsTr("Чат, агенты, карточки, редактор, проверка целей, «Режиссёр» и программы через адрес AFO отвечают только моделями этого компьютера. Облачные модели в списках видны, но выключены. Движок моделей на другом компьютере тоже считается облаком.")
+            OnOff {
+                objectName: "localOnly"
+                Accessible.name: qsTr("Только локальные модели")
+                checked: App.localOnly
+                onSwitched: (on) => App.setLocalOnly(on)
+            }
+        }
         SettingRow {
             title: qsTr("Подбор модели")
             hint: qsTr("Что важнее, когда AFO советует модель")

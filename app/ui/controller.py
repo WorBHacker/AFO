@@ -170,6 +170,7 @@ class Controller(QObject):
     sidebarWidthChanged = Signal()  # the sidebar's right edge, dragged
     trayChanged = Signal()  # the tray: there or not, what the cross does, «Выход» going on (43.2)
     retentionChanged = Signal()  # how long and how much the hub keeps (D30)
+    localOnlyChanged = Signal()  # (67.0б) «Только локальные модели», as the hub has it
     doingChanged = Signal()  # «Очистить старое сейчас», «Перезапустить llama-swap» on their way (Н51, Н10)
     claudeCodeChanged = Signal()
     statsChanged = Signal()
@@ -222,6 +223,7 @@ class Controller(QObject):
         self._key_set = False
         self._autostart: dict[str, Any] = {}
         self._retention: dict[str, Any] = {}
+        self.local_only = False  # (67.0б) the hub's «Только локальные модели»: the pickers show the cloud as off
         self._doing: set[str] = set()  # "prune", "restart": asked of the hub, not answered (Н51, Н10)
         self._status = rows.status_parts(None)
         self._battery_said = False  # (63.4е) the hint of a laptop on its battery: once each time it is unplugged
@@ -1398,6 +1400,7 @@ class Controller(QObject):
         self.install_view.connected()  # an install going on: in the capsule before the sheet is opened
         self.load_studio()
         self.loadRetention()
+        self.load_privacy()
         self.load_claude_code()
         self.subscriptions.load()
         self.loadAutostart()
@@ -1437,6 +1440,34 @@ class Controller(QObject):
     def _set_retention(self, found: dict[str, Any]) -> None:
         self._retention = found
         self.retentionChanged.emit()
+
+    # ---------- «Только локальные модели» (67.0б) ----------
+
+    @Property(bool, notify=localOnlyChanged)
+    def localOnly(self) -> bool:
+        return self.local_only
+
+    def load_privacy(self) -> None:
+        if self.client is not None:
+            self._call(lambda: self.client.privacy(), self._set_privacy, lambda _e: None)
+
+    def _set_privacy(self, found: dict[str, Any]) -> None:
+        on = bool(found.get("local_only"))
+        if on != self.local_only:
+            self.local_only = on
+            self.localOnlyChanged.emit()
+            self.modelChanged.emit()  # the pickers show the cloud models off - or on again
+
+    @Slot(bool)
+    def setLocalOnly(self, on: bool) -> None:
+        """The switch in «Модели»: the hub's for every request at once; the window follows the hub's answer - a
+        refusal leaves the switch as it was."""
+        self.localOnlyChanged.emit()  # the switch shows the state kept until the hub says otherwise
+
+        def failed(error: Exception) -> None:
+            self.show_error(tr("Не переключить «Только локальные модели»: {error}", error=error))
+
+        self._call(lambda: self.client.set_privacy(on), self._set_privacy, failed)
 
     @Slot(str, str)
     def setRetention(self, days: str, max_gb: str) -> None:
@@ -2317,6 +2348,8 @@ class Controller(QObject):
             self.setup_view.on_event(kind, payload)
         elif kind.startswith("release."):
             self.release_view.on_event(kind, payload)
+        elif kind == "privacy.changed":  # (67.0б) turned in this window or another
+            self._set_privacy(payload)
         elif kind.startswith("sandbox."):
             for each in self.panes:
                 each.sandbox_view.on_event(kind, payload)

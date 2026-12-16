@@ -21,7 +21,7 @@ from common import __version__
 from common.i18n import N_, tr
 from common.paths import models_home
 
-from . import autostart, cancelling, language, mcp_server, paces
+from . import autostart, cancelling, language, mcp_server, paces, privacy
 from .agent_tools import AgentToolbox
 from .agents import AgentRunner
 from .api import (
@@ -75,6 +75,9 @@ from .api import (
 )
 from .api import (
     language as language_api,
+)
+from .api import (
+    privacy as privacy_api,
 )
 from .api.model_settings import run_check
 from .approvals import ApprovalQueue
@@ -246,6 +249,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         secrets_store = Masking(secret_store if secret_store is not None else default_secret_store())
         db.call(lambda conn: secrets_store.load(kept_secrets(conn)))
         gateway = build_default_gateway(db, settings.llama_swap_url, secrets_store)
+        gateway.local_only = db.call(privacy.saved)  # (67.0) «Только локальные модели», from the first request on
         app.state.settings = settings
         # llama-swap while the hub runs - brought up when gone, started again with a new config (the settings'
         # audit, Н46, Н10); its lock is the hub's start's and the wizard's
@@ -539,6 +543,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.state.release_waiting = lambda: release_waiting(app)
     app.include_router(system.router)
     app.include_router(language_api.router)
+    app.include_router(privacy_api.router)
     app.include_router(events_ws.router)
     app.include_router(models.router)
     app.include_router(model_settings.router)
