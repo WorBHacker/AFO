@@ -25,7 +25,9 @@ from . import mac_window, snap, video_surface
 from .areas import WINDOWS_OWN, Areas, place_names
 from .computer_view import install_stop_key, keep_frame_shown
 from .controller import Controller
+from .dictation import Dictation
 from .ground import Frost, GroundProvider
+from .hotkeys import KEYS_ENV
 from .icons import IconProvider
 from .live import Live, LiveProvider
 from .mac_layer import MacGlass
@@ -239,6 +241,9 @@ class QuickApp:
         # (66.8) the Studio the window serves - a chat's «Нарисовать» goes to it; each area of the Studio has its own
         context.setContextProperty("Visual", self.controller.visual_view)
         context.setContextProperty("Films", self.controller.film_view)
+        # (68.5) dictation into any program's field: its key is heard once `listen_keys` is called (`python -m app`)
+        self.dictation = Dictation(self.controller, self.settings)
+        context.setContextProperty("Dictation", self.dictation)
         context.setContextProperty("Audio", self.controller.audio_view)  # «Аудио» in the Studio (portion 5)
         context.setContextProperty("Improve", self.controller.enhance_view)
         context.setContextProperty("Setup", self.controller.setup_view)
@@ -500,6 +505,14 @@ class QuickApp:
             self.warnings.append(warning.toString())
             log.warning("QML: %s", warning.toString())
 
+    def listen_keys(self) -> None:
+        """(68.5) The keys heard from any program - the dictation's: only the real window's process listens (`python
+        -m app`), and not a test's (KEYS_ENV "off"): no key of the person's is taken, no microphone opened by one."""
+        if os.environ.get(KEYS_ENV, "").strip().lower() == "off":
+            log.info("keys from other programs: off (%s)", KEYS_ENV)
+            return
+        self.dictation.listen()
+
     def close(self) -> None:
         if self.window is None:
             return
@@ -510,6 +523,7 @@ class QuickApp:
             QGuiApplication.instance().removeNativeEventFilter(self.snap)
             self.snap = None
         self.notifier.close()
+        self.dictation.close()  # (68.5) its key given back, a recording dropped
         if sys.platform == "darwin" and self.stop_key is not None:
             self.stop_key.close()  # a Mac's hot key given back
         if self.menu_bar is not None:  # its actions call this window's: they go with it

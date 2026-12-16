@@ -400,6 +400,7 @@ Window {
     ProvingSheet { id: provingSheet }
     NewProgramPopup { held: wizardSheet.opened; anchor: titleBar.capsule }
     ComputerFrame {}  // the agent at the desktop: its frame and «Стоп» (D41)
+    DictationBadge {}  // (68.5) dictation into any program: its mark at the bottom of the screen
     RenameDialog { id: renameDialog }
     ConfirmDialog {}
 

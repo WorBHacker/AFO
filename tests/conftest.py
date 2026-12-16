@@ -26,6 +26,8 @@ from hub.hf import BASE_ENV as HF_ENV
 from hub.llama_config import CONFIG_ENV as LLAMA_SWAP_CONFIG_ENV
 from hub.secrets import STORE_ENV
 
+KEYS_ENV = "LOCALCHAT_KEYS"  # app/ui/hotkeys.py's: here as a word, so the tests' setup loads no Qt
+
 pytest_plugins = ("pytester",)  # the suite's own hooks tried on a real child pytest (test_failures_file.py)
 
 FAILURES_ENV = "LOCALCHAT_TEST_FAILURES"  # the file each failure goes to the moment it happens (ВО104)
@@ -144,6 +146,7 @@ def isolation(folder: Path) -> dict[str, str]:
         MODELS_ENV: str(folder / "localchat-model"),  # nor models into the checkout's `model` folder
         # nor Windows' «Графика» setting of the person's programs (43.5): a key of its own, gone afterwards (drop_key)
         GPU_PREFS_KEY_ENV: rf"{keys_root()}\{uuid.uuid4().hex}\UserGpuPreferences",
+        KEYS_ENV: "off",  # nor the person's keys from any program (the dictation's, 68.5), nor their microphone by one
     }
 
 

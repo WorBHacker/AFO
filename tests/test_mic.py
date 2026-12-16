@@ -9,9 +9,8 @@ import struct
 import wave
 from pathlib import Path
 
-import pytest
-
 from app.ui import mic
+from tests.test_ui import qapp  # noqa: F401 - offscreen, as every window test: no window on the person's screen
 
 
 def wav(path: Path, *, pitch: float = 220.0, seconds: float = 1.0, rate: int = 16000, channels: int = 1,
@@ -26,7 +25,7 @@ def wav(path: Path, *, pitch: float = 220.0, seconds: float = 1.0, rate: int = 1
     return path
 
 
-def test_a_phrase_is_written_for_the_recogniser_and_the_microphone_has_one_owner(qapp, tmp_path):
+def test_a_phrase_is_written_for_the_recogniser_and_the_microphone_has_one_owner(qapp, tmp_path):  # noqa: F811
     said = []
     device = mic.Mic(feed=wav(tmp_path / "phrase.wav", rate=48000, channels=2))
     device.finished.connect(lambda *args: said.append(args))
@@ -66,17 +65,10 @@ def test_what_a_device_gives_is_brought_to_16_bit_mono():
     assert list(mic._mono(array.array("h", [100, 300, -50, -150]), 2)) == [200, -100]
 
 
-@pytest.fixture
-def qapp():
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 # --- 68.4: the microphone's button in the chat ---
 
 
-def test_words_said_go_where_the_cursor_stands_and_one_dictation_at_a_time(qapp, tmp_path):
+def test_words_said_go_where_the_cursor_stands_and_one_dictation_at_a_time(qapp, tmp_path):  # noqa: F811
     """Before 68.4 the composer had no microphone: words could only be typed."""
     from PySide6.QtCore import QObject
 

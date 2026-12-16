@@ -81,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         log.info("smoke check: the window was built (%d QML warnings)", len(quick.warnings))
         quick.close()
         return 1 if quick.warnings else 0
+    quick.listen_keys()  # (68.5) the dictation's key, heard from any program - in the tray too
     hitches = HitchWatch(app)  # a lag the person sees leaves a line in the log: how long, and where (2026-11-05)
     hitches.start()
     code = app.exec()

@@ -28,6 +28,7 @@ from ..hub_client import HubError
 from . import mentions, pictures, rows
 from .attach_reader import DONE, FileReader
 from .link_files import LinkFiles, site_of
+from .mic import WORDS
 from .models import ATTACH_ROLES, RowModel
 
 if TYPE_CHECKING:
@@ -152,10 +153,7 @@ WONT_GO = {"empty": N_("пустой файл — не отправится"), "
 
 
 # (68.4) what the microphone's button says when there is no phrase to hear (app/ui/mic.py: why)
-MIC_WORDS = {"busy": N_("Микрофон занят: идёт диктовка в другом месте"), "none": N_("Микрофон не найден"),
-             "denied": N_("Микрофон не открылся — проверьте, разрешён ли он в настройках Windows"),
-             "silent": N_("Ничего не слышно, проверьте микрофон"),
-             "short": N_("Слишком коротко: нажмите, скажите фразу и нажмите ещё раз")}  # fmt: skip
+MIC_WORDS = WORDS
 
 
 def file_size(size: int) -> str:

@@ -27,12 +27,19 @@ from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal
 
+from common.i18n import N_
+
 log = logging.getLogger("app.mic")
 
 RATE = 16000
 LIMIT_S = 60.0  # a phrase longer than this ends by itself
 WHISPER = 200  # of 32767: a recording no louder than this all along is silence
 SHORTEST_S = 0.3
+# what is said when there is no phrase to hear (`start`'s and `finished`'s why): the chat's button, the dictation key
+WORDS = {"busy": N_("Микрофон занят: идёт диктовка в другом месте"), "none": N_("Микрофон не найден"),
+         "denied": N_("Микрофон не открылся — проверьте, разрешён ли он в настройках Windows"),
+         "silent": N_("Ничего не слышно, проверьте микрофон"),
+         "short": N_("Слишком коротко: нажмите, скажите фразу и нажмите ещё раз")}  # fmt: skip
 
 
 class Mic(QObject):
