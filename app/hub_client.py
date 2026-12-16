@@ -207,9 +207,11 @@ class HubClient:
     def setup_update_info(self) -> dict:
         return self._call("GET", "/v1/setup/update", timeout=30)
 
-    def setup_update(self, target: str = "checked") -> dict:
-        """Another llama.cpp beside the running one (12б): "checked" - the build AFO was checked on, "newest"."""
-        return self._call("POST", "/v1/setup/update", {"target": target}, timeout=30)
+    def setup_update(self, target: str = "checked", build: str = "") -> dict:
+        """Another llama.cpp beside the running one (12б): "checked" - the build AFO was checked on, "newest"; `build`
+        - another build of the checked version (95.4: «Движок моделей» in the settings)."""
+        return self._call("POST", "/v1/setup/update", {"target": target, **({"build": build} if build else {})},
+                          timeout=30)  # fmt: skip
 
     def setup_cancel(self) -> dict:
         return self._call("POST", "/v1/setup/engine/cancel")

@@ -19,6 +19,7 @@ from common.i18n import tr
 from .. import engines, hf
 from .. import model_install as mi
 from ..auth import Client
+from ..setup import BUILDS
 from .llama import require_app
 
 router = APIRouter(prefix="/v1/setup")
@@ -51,7 +52,11 @@ async def first_models(request: Request, client: Annotated[Client, Depends(requi
 @router.post("/engine")
 async def engine(request: Request, body: Engine, client: Annotated[Client, Depends(require_app)]) -> dict:
     setup = request.app.state.setup
-    build = body.build or (await setup.state())["build"]["build"]
+    wanted = await setup.wanted()
+    build = body.build or wanted["build"]
+    why = (wanted.get("options") or {}).get(build, "")
+    if why:  # (95.3) a build this card cannot run: its models would not start
+        raise HTTPException(status_code=422, detail=why)
     try:
         return {"job": setup.start(build)}
     except ValueError as exc:
@@ -60,6 +65,7 @@ async def engine(request: Request, body: Engine, client: Annotated[Client, Depen
 
 class Update(BaseModel):
     target: Literal["checked", "newest"] = "checked"  # 12б: the build AFO was checked on, or the newest
+    build: str = ""  # (95.4) another build of it - «Настройки → Модели» → «Движок моделей»; '' - the running one's
 
 
 @router.get("/update")
@@ -84,6 +90,14 @@ async def update(request: Request, client: Annotated[Client, Depends(require_app
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if not found["build"]:
         raise HTTPException(status_code=409, detail=tr("не найден llama-server, который можно обновить"))
+    build = (body.build if body else "") or found["build"]
+    if build != found["build"]:  # (95.4) another build of the checked version, chosen by the person
+        why = ((await setup.wanted()).get("options") or {}).get(build)
+        if why is None:
+            raise HTTPException(status_code=422, detail=tr("сборка — одна из {builds}", builds=", ".join(BUILDS)))
+        if why:
+            raise HTTPException(status_code=422, detail=why)
+        return {"job": setup.start(build, update=True)}
     if target == "checked" and found["state"] == "checked":
         raise HTTPException(status_code=409, detail=tr("проверенная сборка уже стоит"))
     if target == "newest" and found["latest"] and not found["newest_newer"]:  # GitHub silent: the job will say why

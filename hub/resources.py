@@ -119,9 +119,11 @@ class Resources:
         found = await asyncio.to_thread(scan)
         if found["ready"] or await llama_swap_answers(self._url):
             own = found["ready"] and await asyncio.to_thread(afo_own)
+            words = ""
             if own:
                 await self._db.acall(lambda conn: _keep_seen(conn, [found["start"], found["server"]]))
-            self.state = {**found, "status": "ready", "words": "",
+                words = await self._fit_engine()
+            self.state = {**found, "status": "ready", "words": words,
                           "strata": await self.strata_check() if own else {"status": "own", "words": ""}}  # fmt: skip
             return self.state
         lacking = ", ".join(m["path"] or m["what"] for m in found["missing"] if m["what"] != "llama-bench")
@@ -208,6 +210,28 @@ class Resources:
         except Exception as exc:
             log.warning("Strata was not put in: %s", exc)
             self._strata_failed = (time.monotonic(), str(exc))
+
+    async def _fit_engine(self) -> str:
+        """(stage 95.4, the user's word 2026-12-16: «Менять самому») AFO's own llama.cpp of a build this card cannot run
+        - a CUDA 13 on a card before 7.5: its models do not start - is replaced by itself with the build that fits, the
+        same checked version, beside the old one (Setup.start(update=True)); a failed one waits RETRY_S, as a fetch.
+        The person's own engine is never touched. Its words for the status; '' - nothing to do."""
+        job = self._setup.job
+        if job.get("status") in FETCHING:
+            return ""
+        if job.get("auto") and job.get("update") and job.get("status") == "failed" and self._wait() > 0:
+            return ""
+        try:
+            unfit = await self._setup.unfit()
+        except Exception:
+            log.exception("whether the engine fits the card was not looked at")
+            return ""
+        if unfit is None:
+            return ""
+        log.warning("the engine's %s build cannot run this card (%s): putting the %s build", unfit["running"],
+                    unfit["why"], unfit["wanted"])  # fmt: skip
+        self._setup.start(unfit["wanted"], update=True, auto=True)
+        return tr("Ставлю движок, который умеет эту видеокарту: прежний её не умеет ({why})", why=unfit["why"])
 
     def _wait(self) -> float:
         """How long a failed fetch still waits before the next try."""

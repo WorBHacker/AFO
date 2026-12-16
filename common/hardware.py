@@ -16,9 +16,14 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import time
+from pathlib import Path
 from typing import Any
 
 from .i18n import decimal, tr
@@ -109,8 +114,14 @@ def _registry_cards() -> list[dict[str, Any]]:
     return out
 
 
+class _Memory(ctypes.Structure):  # NVML's nvmlMemory_t
+    _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
+
+
 def nvidia_driver() -> dict[str, Any] | None:
-    """NVIDIA's driver: its version and the CUDA version it runs (13030 = 13.3); None without one."""
+    """NVIDIA's driver: its version and the CUDA version it runs (13030 = 13.3); None without one. `cards` (stage
+    95.1) - each card as NVML numbers them (PCI order): {index, name, compute [major, minor], memory_gib} - the
+    generation a build of an engine has code for is the card's, not the driver's; `compute` - the first card's."""
     try:
         nvml = ctypes.CDLL("nvml.dll" if sys.platform == "win32" else "libnvidia-ml.so.1")
         if nvml.nvmlInit_v2() != 0:
@@ -120,11 +131,24 @@ def nvidia_driver() -> dict[str, Any] | None:
         if nvml.nvmlSystemGetCudaDriverVersion_v2(ctypes.byref(cuda)) != 0:
             return None
         nvml.nvmlSystemGetDriverVersion(version, 80)
-        device, major, minor = ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int()
-        found = nvml.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(device)) == 0
-        found = found and nvml.nvmlDeviceGetCudaComputeCapability(device, ctypes.byref(major), ctypes.byref(minor)) == 0
-        return {"version": version.value.decode("ascii", "replace"), "cuda": cuda.value,
-                "compute": [major.value, minor.value] if found else None}  # the first card's  # fmt: skip
+        count = ctypes.c_uint()
+        if nvml.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0:
+            count.value = 1
+        cards = []
+        for index in range(min(count.value, 16)):
+            device, major, minor = ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int()
+            if nvml.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(device)) != 0:
+                continue
+            name, memory = ctypes.create_string_buffer(96), _Memory()
+            nvml.nvmlDeviceGetName(device, name, 96)
+            known = nvml.nvmlDeviceGetCudaComputeCapability(device, ctypes.byref(major), ctypes.byref(minor)) == 0
+            sized = nvml.nvmlDeviceGetMemoryInfo(device, ctypes.byref(memory)) == 0
+            gib = round(memory.total / GIB, 1) if sized else 0.0
+            cards.append({"index": index, "name": name.value.decode("utf-8", "replace"),
+                          "compute": [major.value, minor.value] if known else None, "memory_gib": gib})  # fmt: skip
+        first = cards[0]["compute"] if cards else None
+        return {"version": version.value.decode("ascii", "replace"), "cuda": cuda.value, "compute": first,
+                "cards": cards}  # fmt: skip
     except OSError, AttributeError:
         return None
 
@@ -199,8 +223,116 @@ def vulkan_loader() -> bool:
     return sys.platform == "win32" and os.path.isfile(os.path.join(system, "vulkan-1.dll"))
 
 
+VULKAN_S = 20.0  # how long the probe may take: a driver loading for the first time after an update is slow
+VULKAN_AGAIN_S = 600.0  # cards and drivers do not change under a running hub often: asked again after this
+VULKAN_API = (1, 2)  # llama.cpp's and stable-diffusion.cpp's Vulkan want a device of 1.2 and newer
+_vulkan: tuple[float, list[dict[str, Any]] | None] = (0.0, None)
+
+
+def vulkan_devices() -> list[dict[str, Any]] | None:
+    """(stage 95.1) The devices Vulkan sees and the version each speaks (common/vulkan_probe.py), asked in a child
+    process - a driver that falls over takes only the probe down - and kept a while; None - not known (no loader on
+    Windows is [], a Mac has Metal, the probe failed or took too long: the loader's word stands)."""
+    global _vulkan
+    if sys.platform != "win32":
+        return None
+    if not vulkan_loader():
+        return []
+    at, found = _vulkan
+    if found is not None and time.monotonic() - at < VULKAN_AGAIN_S:
+        return [dict(d) for d in found]
+    root = str(Path(__file__).resolve().parent.parent)
+    with tempfile.TemporaryDirectory(prefix="afo-vulkan-") as folder:
+        out = os.path.join(folder, "devices.json")
+        code = f"import sys; sys.path.insert(0, {root!r}); from common.vulkan_probe import main; main()"
+        try:
+            subprocess.run([sys.executable, "-I", "-c", code, out], timeout=VULKAN_S, capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)  # fmt: skip
+            with open(out, encoding="utf-8") as f:
+                found = [d for d in json.load(f) if isinstance(d, dict)]
+        except OSError, ValueError, subprocess.SubprocessError:
+            return None
+    _vulkan = (time.monotonic(), found)
+    return [dict(d) for d in found]
+
+
+def vulkan_speaks(devices: list[dict[str, Any]] | None, vendor: str = "") -> bool | None:
+    """Whether a real device (`vendor`'s, when said) speaks VULKAN_API: None - not known."""
+    if devices is None:
+        return None
+    for d in devices:
+        api = tuple(int(n) for n in str(d.get("api") or "0.0").split(".")[:2] if n.isdigit())
+        if d.get("type") in ("discrete", "integrated") and api >= VULKAN_API and (not vendor or d["vendor"] == vendor):
+            return True
+    return False
+
+
 PASCAL = (6, 1)  # stable-diffusion.cpp's CUDA build starts here (its arch list, 61-120)
 CUDA_12 = 12000  # the build's CUDA 12.8 runs on drivers from CUDA 12.0 on (528.33)
+# (stage 95.2) What each CUDA build of an engine has code for - the card's generation (compute capability) it starts
+# at, and the driver it needs (NVML's CUDA version) - by the builds' own files (their fatbins: tests/fatbin_arches.py)
+# and their workflows at the tag; TechDoc «Этап 95» has the table. A build without ready code for a card runs it from
+# PTX, which the driver compiles: the driver must be of the PTX's CUDA. The first of an engine's list that fits wins.
+CUDA_FLOORS: dict[str, list[tuple[str, tuple[int, int], int]]] = {
+    "llama.cpp": [("cuda-13", (7, 5), 13000), ("cuda-12", (5, 0), 12040)],  # b11899: 13.4 - 75..121; 12.4 - 50..90
+    "audio.cpp": [("cuda-13", (7, 5), 13000), ("cuda-12", (6, 1), 12040)],  # v0.9.5: 13.3 - 75..120; 12.4 - 61..90
+    "sd.cpp": [("cuda12", PASCAL, CUDA_12)],  # master-1053: 61..120, ready code for each
+    "torch": [("cuda12", (5, 0), CUDA_12)],  # PyTorch 2.8.0 cu128: ready code 50..120
+}
+
+
+def card_compute(name: str, nvidia: dict[str, Any] | None) -> tuple[int, int]:
+    """The generation of the NVIDIA card named so (the registry's and DXGI's names are NVML's), else the first
+    card's; (0, 0) - not known."""
+    if not nvidia:
+        return (0, 0)
+    wanted = name.casefold().removeprefix("nvidia ").strip()
+    for card in nvidia.get("cards") or []:
+        if card.get("compute") and card["name"].casefold().removeprefix("nvidia ").strip() == wanted:
+            return tuple(card["compute"])[:2]  # type: ignore[return-value]
+    return tuple(nvidia.get("compute") or (0, 0))[:2]  # type: ignore[return-value]
+
+
+def cuda_build(engine: str, compute: tuple[int, int], nvidia: dict[str, Any] | None) -> str:
+    """The first CUDA build of `engine` with code for a card of this generation that the driver runs; '' - none. A
+    generation NVML did not say is taken as any: the driver's word alone, as before stage 95."""
+    if not nvidia:
+        return ""
+    known = tuple(compute) != (0, 0)
+    return next((build for build, floor, cuda in CUDA_FLOORS[engine]
+                 if (not known or tuple(compute) >= floor) and nvidia["cuda"] >= cuda), "")  # fmt: skip
+
+
+def cuda_devices_env(engine: str, build: str, nvidia: dict[str, Any] | None) -> dict[str, str]:
+    """(stage 95.6) Two NVIDIA cards of different generations: a CUDA build of `engine` sees only those it has code
+    for - one it has none for, seen, makes the engine fall over as its first work goes there. NVML numbers the cards
+    in PCI order, so CUDA is told to as well. {} - all may be seen: one card, all fit or none, not a CUDA build, or
+    the person's own CUDA_VISIBLE_DEVICES."""
+    if not nvidia or not build.startswith("cuda") or "CUDA_VISIBLE_DEVICES" in os.environ:
+        return {}
+    floor = next((f for b, f, _cuda in CUDA_FLOORS.get(engine, []) if b == build), None)
+    cards = [c for c in nvidia.get("cards") or [] if c.get("compute")]
+    if floor is None or len(cards) < 2:
+        return {}
+    fit = [str(c["index"]) for c in cards if tuple(c["compute"]) >= floor]
+    if not fit or len(fit) == len(cards):
+        return {}
+    return {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": ",".join(fit)}
+
+
+def cuda_why_not(engine: str, build: str, compute: tuple[int, int], nvidia: dict[str, Any] | None) -> str:
+    """Why `build` of `engine` cannot run here, in words; '' - it can (an unknown generation is let be)."""
+    _build, floor, cuda = next(f for f in CUDA_FLOORS[engine] if f[0] == build)
+    version = f"{cuda // 1000}.{cuda % 1000 // 10}"
+    if not nvidia:
+        return tr("нужна видеокарта NVIDIA с её драйвером")
+    if tuple(compute) != (0, 0) and tuple(compute) < floor:
+        return tr("эта видеокарта для {build} слишком старая", build=f"CUDA {version.split('.')[0]}")
+    if nvidia["cuda"] < cuda:
+        return tr("драйвер NVIDIA старше CUDA {version} — обновите драйвер", version=version)
+    return ""
+
+
 INTEGRATED_GIB = 1.0  # less memory of its own than this: an integrated card, it works in shared memory
 # By 29.1's measurements (docs/visual.md §2a): FLUX.2-klein draws 512² from a 1 GB budget at a 2.1 GB peak - more
 # than a 2 GB card has - and 1024² from 2-3 GB; Z-Image-Turbo wants more; Wan2.2's Turbo video at 480p fits a 4 GB
@@ -222,8 +354,8 @@ def pictures_for(cards: list[dict[str, Any]], nvidia: dict[str, Any] | None, *, 
         return _chip_pictures(chip, ram_gib)
     discrete = sorted((c for c in cards if c["dedicated_gib"] >= INTEGRATED_GIB), key=lambda c: -c["dedicated_gib"])
     green = next((c for c in discrete if c["vendor"] == "nvidia"), None)
-    compute = tuple((nvidia or {}).get("compute") or (0, 0))
-    if green and nvidia and compute >= PASCAL and nvidia["cuda"] >= CUDA_12:
+    compute = card_compute(green["name"], nvidia) if green else (0, 0)  # that card's, not the first one's (95.1)
+    if green and cuda_build("sd.cpp", compute, nvidia):
         build, card = "cuda12", green
     elif vulkan and (discrete or cards):
         build, card = "vulkan", (discrete or sorted(cards, key=lambda c: -c["shared_gib"]))[0]
@@ -241,7 +373,9 @@ def pictures_for(cards: list[dict[str, Any]], nvidia: dict[str, Any] | None, *, 
     plan = {"build": build, "card": card["name"] if card else "", "memory_gib": memory,
             "pictures": "main" if on_card and memory >= MAIN_GIB else "light",
             "quality": on_card and memory >= QUALITY_GIB, "video": video,
-            "tiles": build != "cuda12" or memory < NO_TILES_GIB}  # fmt: skip
+            "tiles": build != "cuda12" or memory < NO_TILES_GIB,
+            # (95.2) PyTorch's engines (Улучшить ролик, the voices): its own table - from 5.0, not sd.cpp's 6.1
+            "torch": bool(green and cuda_build("torch", compute, nvidia))}  # fmt: skip
     return plan | {"why": _pictures_why(plan, card, compute, nvidia)}
 
 
@@ -268,7 +402,9 @@ def _chip_pictures(chip: dict[str, Any], ram_gib: float) -> dict[str, Any]:
 def pictures_here(ram_gib: float) -> dict[str, Any]:
     """pictures_for() of this computer - a Mac's chip too (M3.1)."""
     chips = [c for c in adapters() if c.get("unified")] if sys.platform == "darwin" else []
-    return pictures_for(dxgi_adapters() + chips, nvidia_driver(), vulkan=vulkan_loader(), ram_gib=ram_gib)
+    speaks = vulkan_speaks(vulkan_devices())  # (95.1) a device that speaks it, not the loader alone
+    vulkan = speaks if speaks is not None else vulkan_loader()
+    return pictures_for(dxgi_adapters() + chips, nvidia_driver(), vulkan=vulkan, ram_gib=ram_gib)
 
 
 def _pictures_why(plan: dict[str, Any], card: dict[str, Any] | None, compute: tuple, nvidia: dict | None) -> str:
@@ -300,27 +436,56 @@ def cpu_features() -> dict[str, bool]:
     return {"avx": bool(present(39)), "avx2": bool(present(40)), "avx512": bool(present(41))}
 
 
-def build_for(cards: list[dict[str, Any]], nvidia: dict[str, Any] | None) -> dict[str, str]:
-    """The llama.cpp build for this computer: {build: cuda-13 | cuda-12 | vulkan | metal | cpu, card, why} - metal:
-    Apple Silicon's (M2.1), the models on the chip's graphics, in the memory it shares with the processor."""
+def build_for(cards: list[dict[str, Any]], nvidia: dict[str, Any] | None,
+              vulkan: list[dict[str, Any]] | None = None) -> dict[str, Any]:  # fmt: skip
+    """The llama.cpp build for this computer: {build: cuda-13 | cuda-12 | vulkan | metal | cpu, card, why, options} -
+    metal: Apple Silicon's (M2.1), the models on the chip's graphics, in the memory it shares with the processor.
+    (stage 95.2) By what the card can run, not by its maker and driver alone: a CUDA build only for a generation it has
+    code for (CUDA_FLOORS: the 13th from 7.5 on - Quadro P2000, 6.1, got it with a new driver and its models did not
+    start), else Vulkan where the card speaks it (`vulkan`: vulkan_devices(); None - not known, taken at its word),
+    else the processor. `options` - each of the window's builds and why it cannot run here ('' - it can)."""
     apple = next((c for c in cards if c["vendor"] == "apple"), None)
     if apple:
-        return {"build": "metal", "card": apple["name"],
+        return {"build": "metal", "card": apple["name"], "options": {"metal": "", "cpu": ""},
                 "why": tr("Apple Silicon: сборка с Metal — модели на графике чипа, в общей памяти")}  # fmt: skip
     usable = [c for c in cards if c["vram_gib"] >= MIN_VRAM_GIB]
     green = next((c for c in usable if c["vendor"] == "nvidia"), None)
-    if green and nvidia and nvidia["cuda"] >= 13000:
-        return {
-            "build": "cuda-13",
-            "card": green["name"],
-            "why": tr("видеокарта NVIDIA: сборка с CUDA — быстрее всего"),
-        }
-    if green and nvidia and nvidia["cuda"] >= 12040:
-        return {"build": "cuda-12", "card": green["name"], "why": tr("видеокарта NVIDIA со старым драйвером: CUDA 12")}
-    if usable:
-        card = usable[0]
-        why = tr("драйвер NVIDIA не ответил — Vulkan") if card["vendor"] == "nvidia" else \
-            tr("видеокарта AMD или Intel: сборка с Vulkan")  # fmt: skip
-        return {"build": "vulkan", "card": card["name"], "why": why}
-    return {"build": "cpu", "card": "", "why": tr("подходящей видеокарты нет: модели будут работать на процессоре — "
-                                                    "только маленькие и медленнее")}  # fmt: skip
+    compute = card_compute(green["name"], nvidia) if green else (0, 0)
+    card = green or (usable[0] if usable else None)
+    speaks = vulkan_speaks(vulkan, card["vendor"]) if card else vulkan_speaks(vulkan)
+    options = {b: cuda_why_not("llama.cpp", b, compute, nvidia) if green else tr("нужна видеокарта NVIDIA")
+               for b in ("cuda-13", "cuda-12")}  # fmt: skip
+    options |= {"vulkan": tr("видеокарта не умеет Vulkan 1.2") if speaks is False else "", "cpu": ""}
+    found = cuda_build("llama.cpp", compute, nvidia) if green else ""
+    if green and found:
+        why = (tr("видеокарта NVIDIA: сборка с CUDA — быстрее всего") if found == "cuda-13"
+               else tr("видеокарта NVIDIA со старым драйвером: CUDA 12") if nvidia and nvidia["cuda"] < 13000
+               else tr("видеокарта NVIDIA прежнего поколения: сборка с CUDA 12 — CUDA 13 таких карт "
+                       "не умеет"))  # fmt: skip
+        return {"build": found, "card": green["name"], "why": why, "options": options}
+    if card and speaks is not False:
+        if card["vendor"] != "nvidia":
+            why = tr("видеокарта AMD или Intel: сборка с Vulkan")
+        elif not nvidia:
+            why = tr("драйвер NVIDIA не ответил — Vulkan")
+        elif compute != (0, 0) and compute < CUDA_FLOORS["llama.cpp"][-1][1]:
+            why = tr("видеокарта NVIDIA слишком старая для CUDA — сборка с Vulkan")
+        else:
+            why = tr("драйвер NVIDIA старше нужного для CUDA — сборка с Vulkan")
+        return {"build": "vulkan", "card": card["name"], "why": why, "options": options}
+    if card:
+        return {"build": "cpu", "card": "", "options": options,
+                "why": tr("видеокарта не умеет ни CUDA этих сборок, ни Vulkan 1.2: модели будут работать на процессоре "
+                          "— только маленькие и медленнее")}  # fmt: skip
+    return {"build": "cpu", "card": "", "options": options,
+            "why": tr("подходящей видеокарты нет: модели будут работать на процессоре — только маленькие и "
+                      "медленнее")}  # fmt: skip
+
+
+def audio_build(cards: list[dict[str, Any]], nvidia: dict[str, Any] | None) -> str:
+    """(stage 95.2) audio.cpp's build for this computer: the chip's Metal (M3.2); CUDA by audio.cpp's own table - its
+    12th starts at 6.1, not 5.0 as llama.cpp's; else the processor (its Vulkan is not taken, 53.1)."""
+    if any(c["vendor"] == "apple" for c in cards):
+        return "metal"
+    green = next((c for c in cards if c["vram_gib"] >= MIN_VRAM_GIB and c["vendor"] == "nvidia"), None)
+    return (cuda_build("audio.cpp", card_compute(green["name"], nvidia), nvidia) if green else "") or "cpu"

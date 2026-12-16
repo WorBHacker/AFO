@@ -46,7 +46,7 @@ from typing import Any
 
 import httpx
 
-from common import spoken, tongues
+from common import hardware, spoken, tongues
 from common.i18n import N_, tr
 
 from . import engines, hf, winjob
@@ -379,11 +379,15 @@ def _started(program: Path, args: list[str], cancel: threading.Event, timeout: f
     (hub/winjob.py, M1.3г): what it started goes with it at a stop."""
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     began = time.monotonic()
+    # (stage 95.6) two NVIDIA cards of different generations: the build (its folder's name says it) sees those it can
+    build = next((b for b in ("cuda-13", "cuda-12") if program.parent.name.endswith(b)), "")
+    seen = hardware.cuda_devices_env("audio.cpp", build, hardware.nvidia_driver()) if build else {}
     with tempfile.TemporaryFile() as said, winjob.Job(None) as job:
         try:
             process = subprocess.Popen([*command(program), *args], stdout=said, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, cwd=str(program.parent), creationflags=flags,
-                                       start_new_session=os.name != "nt")  # fmt: skip
+                                       start_new_session=os.name != "nt",
+                                       env={**os.environ, **seen} if seen else None)  # fmt: skip
         except OSError as exc:
             raise EngineError(tr("движок звука не запустился: {error}", error=exc)) from exc
         try:

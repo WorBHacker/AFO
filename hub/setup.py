@@ -45,6 +45,26 @@ PAGEFILE_GIB = 16.0  # below this a model partly in RAM may meet «not enough me
 PROGRESS_S = 1.0
 
 
+def server_path() -> Path | None:
+    """The llama-server llama-swap's config starts (its macro's path, or the models' own); None - none named."""
+    config = llama_config.config_path()
+    try:
+        text = llama_config.shown(config)[0]
+        command = llama_config.server_command(text)
+    except OSError, llama_config.ConfigError:
+        return None
+    if command.startswith("${"):
+        command = llama_config.macros(text).get(command.strip("${}"), "")
+    return Path(command.strip("'\"")) if command else None
+
+
+def running_build_now() -> str:
+    """(95.6) The kind of the llama.cpp llama-swap starts (cuda-13 | cuda-12 | vulkan | cpu | metal); '' - not known."""
+    server = server_path()
+    found = engines.running_build(server) if server else None
+    return (found or {}).get("build", "")
+
+
 def page_file(memory: dict[str, Any] | None) -> dict[str, Any]:
     """The page file's size (the commit limit over the RAM) and a word on it. A Mac has none to set: its swap grows
     itself (M2.1)."""
@@ -107,7 +127,8 @@ class Setup:
     async def state(self) -> dict[str, Any]:
         cards = await asyncio.to_thread(hardware.adapters)
         nvidia = await asyncio.to_thread(hardware.nvidia_driver)
-        build = hardware.build_for(cards, nvidia)
+        vulkan = await asyncio.to_thread(hardware.vulkan_devices)  # (95.1) a device that speaks it, asked aside
+        build = hardware.build_for(cards, nvidia, vulkan)
         cards = hardware.running_first(cards, build["card"])  # the card AFO runs on first (the fix after 0.1.15)
         memory = await asyncio.to_thread(memory_sample)
         pictures = await asyncio.to_thread(hardware.pictures_here, (memory or {}).get("ram_total_gib") or 0)
@@ -131,9 +152,35 @@ class Setup:
 
     async def recommended_build(self) -> str:
         """The llama.cpp build this computer's graphics card wants."""
+        return (await self.wanted())["build"]
+
+    async def wanted(self) -> dict[str, Any]:
+        """(stage 95.2) hardware.build_for of this computer, Vulkan's devices asked: the build, the card, why, and
+        each build's word of why it cannot run here."""
         cards = await asyncio.to_thread(hardware.adapters)
         nvidia = await asyncio.to_thread(hardware.nvidia_driver)
-        return hardware.build_for(cards, nvidia)["build"]
+        vulkan = await asyncio.to_thread(hardware.vulkan_devices)
+        return hardware.build_for(cards, nvidia, vulkan)
+
+    async def unfit(self) -> dict[str, str] | None:
+        """(stage 95.4) The llama.cpp build running, when this card cannot run it - {running, wanted, why}: AFO puts the
+        build that fits beside it (Resources.check, by itself; «Настройки → Модели», by the person); None - it fits,
+        or nothing is known of it."""
+        server = await asyncio.to_thread(self._server)
+        running = await asyncio.to_thread(engines.running_build, server) if server else None
+        if running is None or running["build"] not in BUILDS:
+            return None
+        wanted = await self.wanted()
+        why = (wanted.get("options") or {}).get(running["build"], "")
+        if not why or wanted["build"] == running["build"]:
+            return None
+        return {"running": running["build"], "wanted": wanted["build"], "why": why}
+
+    async def audio_build(self) -> str:
+        """(stage 95.2) audio.cpp's build for this card - by its own table, not llama.cpp's (hardware.audio_build)."""
+        cards = await asyncio.to_thread(hardware.adapters)
+        nvidia = await asyncio.to_thread(hardware.nvidia_driver)
+        return hardware.audio_build(cards, nvidia)
 
     def start(self, build: str, *, update: bool = False, auto: bool = False, newest: bool = False) -> dict[str, Any]:
         """The engine's download (or another llama.cpp's); the one going on when there is one. The build AFO was
@@ -160,15 +207,7 @@ class Setup:
     # config's macro pointed at it ---
 
     def _server(self) -> Path | None:
-        config = llama_config.config_path()
-        try:
-            text = llama_config.shown(config)[0]
-            command = llama_config.server_command(text)
-        except OSError, llama_config.ConfigError:
-            return None
-        if command.startswith("${"):
-            command = llama_config.macros(text).get(command.strip("${}"), "")
-        return Path(command.strip("'\"")) if command else None
+        return server_path()
 
     async def update_info(self) -> dict[str, Any]:
         """The build running now against the one AFO was checked on (12а: by its number, GitHub is not asked) and

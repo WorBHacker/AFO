@@ -480,8 +480,18 @@ def start_command(script: Path, url: str) -> list[str] | str:
 
 
 def start_env(script: Path) -> dict[str, str] | None:
-    """What start_command's command needs in its environment besides the hub's own: a script's path on Windows."""
-    return {START_VARIABLE: str(script)} if os.name == "nt" and not is_program(script) else None
+    """What start_command's command needs in its environment besides the hub's own: a script's path on Windows;
+    (stage 95.6) with two NVIDIA cards of different generations, the cards its llama.cpp has code for."""
+    env = {START_VARIABLE: str(script)} if os.name == "nt" and not is_program(script) else {}
+    try:
+        from common import hardware
+
+        from .setup import running_build_now
+
+        env |= hardware.cuda_devices_env("llama.cpp", running_build_now(), hardware.nvidia_driver())
+    except Exception:  # a config not read, NVML silent: llama-swap starts as it always did
+        log.debug("the cards llama.cpp may see were not worked out", exc_info=True)
+    return env or None
 
 
 def load_choices(conn: sqlite3.Connection) -> None:
