@@ -2,8 +2,8 @@
 
 Lucide's icons (app/ui/icons, ISC licence in LICENSE-lucide.txt; release 1.57.0), as their SVG files are, by the
 app's own names; a few of the app's own drawing where Lucide has none that fits (the window's minimize and maximize
-glyphs, the filled stop square, a download and an upload arrow, a video camera). Tinted on request, so one icon serves
-every theme colour. Rendered by the CPU.
+glyphs, the filled stop square, a download and an upload arrow, a video camera, a microphone).
+Tinted on request, so one icon serves every theme colour. Rendered by the CPU.
 """
 
 import functools
@@ -33,6 +33,8 @@ LUCIDE = {
 
 PATHS = {
     "stop": '<rect x="7" y="7" width="10" height="10" rx="2" fill="{c}"/>',
+    "mic": '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/>'
+    '<path d="M12 17.5V21"/>',  # (68.3) the microphone of the composer
     "pause": '<rect x="7" y="6" width="3.5" height="12" rx="1" fill="{c}"/>'
     '<rect x="13.5" y="6" width="3.5" height="12" rx="1" fill="{c}"/>',
     "play": '<path d="M8.5 6v12l9.5-6z" fill="{c}"/>',
