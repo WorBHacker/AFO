@@ -22,7 +22,7 @@ from . import shellwords
 
 SMALL_WINDOW = 32768  # tokens: below it, short descriptions
 ROOMY_WINDOW = 16384  # tokens: below it, no canvas tools (72.7)
-ROOMY = frozenset({"canvas_create", "canvas_read", "canvas_edit"})
+ROOMY = frozenset({"canvas_create", "canvas_read", "canvas_edit", "make_file"})  # (73.3) a file's text fills it too
 DESCRIPTION_CHARS = 160
 PARAM_CHARS = 60
 SHORT = {

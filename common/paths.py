@@ -62,6 +62,11 @@ class DataPaths:
         return self.root / "blobs"
 
     @property
+    def made_files(self) -> Path:
+        """(73.3) The files a model made in a chat: data/files/<chat>/<name>."""
+        return self.root / "files"
+
+    @property
     def media(self) -> Path:
         """The pictures and videos the hub made (D55, 29.4)."""
         return self.root / "media"

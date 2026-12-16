@@ -82,6 +82,7 @@ from . import (
     guard,
     limits,
     links,
+    made_files,
     mail,
     mcp_client,
     memory,
@@ -176,7 +177,7 @@ CHAT_TOOLS = [
 # said «Запомнил!» and kept nothing - not in CHAT_TOOLS, or an agent's run without a goal would get it too
 # (71.4) and the tools for a long document sent to it: its pages found by words and read by number
 # (72.7) and its canvas: a document beside the talk, made, read and changed by pieces
-NEW_CHAT_TOOLS = [*CHAT_TOOLS, *memory.CHAT_TOOLS, *documents.TOOLS, *canvas.TOOLS]
+NEW_CHAT_TOOLS = [*CHAT_TOOLS, *memory.CHAT_TOOLS, *documents.TOOLS, *canvas.TOOLS, made_files.MAKE_FILE]
 # what only looks: an autonomous run may use it before its plan (the hub's reading tools, the web)
 READING = frozenset(
     {
@@ -332,6 +333,7 @@ class ChatService:
         self.sandboxes: Path | None = None  # data/worktrees: «Песочница» chats write there (D17, 9.4b)
         self.goals = None  # set by the server: a chat's goal hears how each of its turns ended (D44, 11.1)
         self.blobs: Path | None = None  # data/blobs: the files and pictures sent with messages (2026-10-29)
+        self.files: Path | None = None  # (73.3) data/files: the files a model made, by chat
         self.visual: visual.Visual | None = None  # set by the server: pictures a model asks for (29.6, D55)
         # set by the server: the hub's and llama-swap's - not page_snapshot's or page_check's, nor their pages' (61.7)
         self.own_ports: set[int] = set()
@@ -1553,6 +1555,8 @@ class ChatService:
                     output, error = await self._document(conversation_id, call, doc_chars, model, cancel)
                 elif call["name"] in canvas.TOOL_NAMES:  # the chat's canvas (72.7)
                     output, error = await self._canvas(conversation_id, call, cloud, doc_chars)
+                elif call["name"] in made_files.TOOL_NAMES:  # (73.3) a file the person opens: the hub writes it
+                    output, error, picture = await made_files.make(self.files, self.blobs, conversation_id, call)
                 elif call["name"] in (visual.GENERATE_IMAGE["name"], visual.GENERATE_VIDEO["name"]):  # 29.6, 29.8б
                     output, error, picture = await self._draw(conversation_id, call, cancel)
                 elif call["name"] in agent_tools.TOOL_NAMES and self.toolbox is not None:  # beyond projects (9.4)

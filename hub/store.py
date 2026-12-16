@@ -311,8 +311,11 @@ def blobs_of(conn: sqlite3.Connection, conversation_id: str | None = None) -> se
     named: set[str] = set()
     for (content,) in conn.execute(asked, values).fetchall():
         with contextlib.suppress(ValueError, TypeError):
-            blocks = [b for b in json.loads(content) if isinstance(b, dict) and b.get("blob")]
+            found = [b for b in json.loads(content) if isinstance(b, dict)]
+            blocks = [b for b in found if b.get("blob")]
             named |= {b["blob"] for b in blocks} | {f"{b['blob']}.mp4" for b in blocks if b.get("sound")}
+            named |= {b["file"]["blob"] for b in found  # (73.3) a made PDF's first page
+                      if isinstance(b.get("file"), dict) and b["file"].get("blob")}  # fmt: skip
     return named
 
 

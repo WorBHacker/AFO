@@ -189,6 +189,7 @@ def drop_chats_files(db: Database, blobs: Path, conversation_id: str, named: set
     blobs (`named`, read while it was there) that no other chat's message names. They lay `days` more - ninety as it
     is set - and the person who deletes a chat means its pictures too. One in use now goes with the usual pruning."""
     shutil.rmtree(blobs.parent / "attachments" / conversation_id, ignore_errors=True)
+    shutil.rmtree(blobs.parent / "files" / conversation_id, ignore_errors=True)  # (73.3) the files a model made in it
     left = named - db.call(store.blobs_of) if named else set()
     for name in left:
         with contextlib.suppress(OSError):
