@@ -1,7 +1,8 @@
 """The overlay (stage 67): a small window of AFO over any program - the text taken there, «Объяснить», «Перевести»,
 «Переписать», «Ответить» or the person's own question about it, and the answer as it comes: the hub's question asked
-once (hub/quick.py, its events `quick.*`). Then «Копировать», «Вставить обратно» (67.5); «Открыть в чате» (67.6)
-comes with its step. Esc hides it. It is no window kept in `ui/places`: after a restart it does not come back.
+once (hub/quick.py, its events `quick.*`). Then «Копировать», «Вставить обратно» (67.5), «Открыть в чате» (67.6: the
+hub makes a chat of the question and its answer, once). Esc hides it. It is no window kept in `ui/places`: after a
+restart it does not come back.
 
 Its QML is AskOverlay.qml, its name in QML `Ask`: Qt Quick Controls' own type is called Overlay (`Overlay.overlay` in
 every popup of the window) - a file of that name would hide it.
@@ -50,6 +51,7 @@ GONE = N_("Окна, из которого спросили, уже нет — �
 
 class Overlay(QObject):
     changed = Signal()
+    chatOpened = Signal(str)  # (67.6) «Открыть в чате»: the main window comes forward with that chat (QuickApp)
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -200,6 +202,28 @@ class Overlay(QObject):
                 self.app.flash(tr(LEFT[how]))
 
         put()
+
+    @Slot()
+    def openChat(self) -> None:
+        """(67.6) «Открыть в чате»: the question and its answer as a chat of the main window - made once by the hub,
+        the model not asked again; the overlay hidden, the window forward with the chat (from the tray too)."""
+        if self._phase != "done" or not self._id or self.app.client is None:
+            return
+        quick_id, client = self._id, self.app.client
+
+        def made(found: dict[str, Any]) -> None:
+            if not (cid := str(found.get("conversation_id") or "")):
+                return
+            self.hide()
+            self.app.load_conversations()
+            self.app.approvals.openChat(cid)  # in «Чаты» - or its own window, if it is open in one
+            self.chatOpened.emit(cid)
+
+        def failed(error: Exception) -> None:
+            self._note = str(error)
+            self.changed.emit()
+
+        self.app.bg.run(lambda: client.quick_chat(quick_id), made, failed)
 
     # ================= the key =================
 

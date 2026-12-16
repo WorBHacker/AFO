@@ -184,6 +184,13 @@ Window {
                     text: qsTr("Копировать")
                     onClicked: Ask.copy()
                 }
+                PlainButton {  // (67.6) the question and its answer as a chat of the main window
+                    objectName: "askOpenChat"
+                    visible: Ask.phase === "done" && Ask.answer !== ""
+                    iconName: "chat"
+                    text: qsTr("Открыть в чате")
+                    onClicked: Ask.openChat()
+                }
                 PlainButton {  // (67.5) the answer where the selection was, in the window the overlay was called over
                     objectName: "askPutBack"
                     visible: Ask.phase === "done" && Ask.answer !== "" && Ask.canPutBack

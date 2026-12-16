@@ -474,6 +474,10 @@ class HubClient:
     def cancel_quick(self, quick_id: str) -> dict:
         return self._call("POST", f"/v1/quick/{quick_id}/cancel")
 
+    def quick_chat(self, quick_id: str) -> dict:
+        """(67.6) «Открыть в чате»: {conversation_id, created} - made once, the model not asked again."""
+        return self._call("POST", f"/v1/quick/{quick_id}/chat")
+
     def privacy(self) -> dict:
         """(67.0) {local_only}: «Только локальные модели» - no request of the hub goes to a cloud model."""
         return self._call("GET", "/v1/privacy")

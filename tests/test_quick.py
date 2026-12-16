@@ -196,3 +196,35 @@ def test_who_answers_a_question_naming_no_model(tmp_path):
             assert far.asked and len(far.asked) == 1  # asked once, before the switch
     finally:
         server.shutdown()
+
+
+def test_open_in_chat_makes_a_chat_of_the_answer_once(hub):
+    """67.6: «Открыть в чате» - the question as the person would have written it and the answer as it was given become a
+    chat, the model's name on the answer (the chat goes on with it); the model is not asked again; the answer's use is
+    that chat's; pressed again - the same chat; an answer not kept - words. Before 67.6 an answer went with the
+    overlay."""
+    near = Talker("near", "local", pieces=("Это ", "перевод"))
+    hub.app.state.gateway.register(near)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    db = hub.app.state.db
+    with hub.websocket_connect("/v1/events", headers={**hub.headers, **WS_HOST}) as ws:
+        ws.receive_json()  # hub.hello
+        asked = hub.post("/v1/quick", json={"text": "Hello world", "action": "translate", "words": "по-русски",
+                                            "model": "near/m"}).json()  # fmt: skip
+        assert heard(ws, asked["id"])[-1]["payload"]["text"] == "Это перевод"
+    made = hub.post(f"/v1/quick/{asked['id']}/chat")
+    assert made.status_code == 200, made.text
+    cid = made.json()["conversation_id"]
+    assert made.json()["created"] is True
+    chat = hub.get(f"/v1/conversations/{cid}").json()
+    assert chat["title"] == "Перевести: по-русски Hello world"
+    assert [(m["role"], m["model_id"], m["content"]) for m in chat["messages"]] == [
+        ("user", None, [{"type": "text", "text": "Перевести: по-русски\n\nHello world"}]),
+        ("assistant", "near/m", [{"type": "text", "text": "Это перевод"}])]  # fmt: skip
+    assert len(near.asked) == 1  # the model is not asked again
+    assert db.call(lambda c: [r[0] for r in c.execute("SELECT conversation_id FROM usage")]) == [cid]  # its use
+
+    assert hub.post(f"/v1/quick/{asked['id']}/chat").json() == {"conversation_id": cid, "created": False}
+    assert db.call(lambda c: c.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]) == 1
+    gone = hub.post("/v1/quick/nothing/chat")
+    assert gone.status_code == 404 and "Этого ответа уже нет" in gone.json()["detail"]

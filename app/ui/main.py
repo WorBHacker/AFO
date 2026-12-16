@@ -325,6 +325,7 @@ class QuickApp:
         self.controller.gpu_view.noticed.connect(self.notifier.notify)  # programs moved: restart them (43.7)
         self.controller.noticed.connect(self.notifier.notify)  # the hub on another port: its new address (43.9)
         self.notifier.opened.connect(self._front)
+        self.controller.overlay.chatOpened.connect(self._chat_from_overlay)  # (67.6) «Открыть в чате»
         self.tray_menu = TrayMenu(self.controller, self.notifier, self.show_window, self.quit_all)  # 43.3
         self.controller.set_tray(self.notifier.tray is not None)
         if self.notifier.tray is not None:  # the cross hides the window: AFO quits by «Выход» or the cross set so
@@ -482,6 +483,13 @@ class QuickApp:
     def asked(self, word: str) -> None:
         """A second start's word (app/single.py): "show" - the window forward; "tray" (Windows' login) - nothing."""
         if word == "show":
+            self.show_window()
+
+    def _chat_from_overlay(self, conversation_id: str) -> None:
+        """(67.6) «Открыть в чате» of the overlay: the main window forward - from the tray too -, unless the chat is
+        open in a window of its own (that one came forward)."""
+        there = self.controller.pane_of(conversation_id)
+        if there is None or there.group.main:
             self.show_window()
 
     def _front(self) -> None:

@@ -10,7 +10,11 @@ cloud model it goes through the secret filter (D10), as Ctrl+I's code does.
 (67.3) Who answers when the window names no model (В4 of stage 67): a local model loaded now - no wait for a load;
 else the model of the role «Быстрый ответ» (`quick`), which may be a cloud one - but not with «Только локальные
 модели»; else - refused, in words. A local model behind the card held by the Studio waits at its gate: who holds it
-is said at once (`quick.loading` {id, words}), not a silence."""
+is said at once (`quick.loading` {id, words}), not a silence.
+
+(67.6) «Открыть в чате»: the last answers (KEPT) are kept in memory, not in the base - one becomes a chat once (`chat`):
+the question as the person would have written it and the answer as given, with the model's name - the model is not
+asked again, and the answer's use moves to that chat. Pressed again - the same chat."""
 
 from __future__ import annotations
 
@@ -18,10 +22,11 @@ import asyncio
 import contextlib
 import os
 import time
+from collections import OrderedDict
 from typing import Any
 
 from common import i18n, tongues
-from common.i18n import tr
+from common.i18n import N_, tr
 
 from . import budgets, fit, model_settings, store
 from .db import Database
@@ -53,6 +58,11 @@ TASKS = {
               "reply alone.",
 }  # fmt: skip
 ASKED = "The user asks, in their own words: {words} Answer in {language}."
+KEPT = 20  # (67.6) the last answers that «Открыть в чате» can make a chat of
+TITLE = 60  # characters of the chat's name
+# (67.6) the actions as the overlay names them: the chat's question begins with them
+NAMES = {"explain": N_("Объяснить"), "translate": N_("Перевести"), "rewrite": N_("Переписать"),
+         "answer": N_("Ответить")}  # fmt: skip
 
 
 class QuickError(Exception):
@@ -75,6 +85,17 @@ def messages(action: str, text: str, words: str) -> list[dict[str, str]]:
             {"role": "user", "content": f"{OPEN}\n{body}\n{CLOSE}"}]  # fmt: skip
 
 
+def as_written(action: str, text: str, words: str) -> tuple[str, str]:
+    """(67.6) The question as the chat shows it - the action's name, the person's words, the text under them - and the
+    chat's name made of it."""
+    head = tr(NAMES[action]) if action else ""
+    if words:
+        head = f"{head}: {words}" if head else words
+    said = f"{head}\n\n{text}".strip() if text.strip() else head
+    title = " ".join(f"{head} {text}".split())
+    return said, title if len(title) <= TITLE else title[: TITLE - 1].rstrip() + "…"
+
+
 class Quick:
     """The hub's questions asked once (`ask`, `cancel`)."""
 
@@ -86,6 +107,9 @@ class Quick:
         self.card: GpuCard | None = None  # set by the server, as the chat's and the completions'
         self._going: dict[str, asyncio.Event] = {}  # the question being answered: its id -> its stop
         self._tasks: set[asyncio.Task[None]] = set()
+        # (67.6) the last answers: id -> the question as asked, the answer, its model, its use's row, the chat made
+        self._kept: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._making = asyncio.Lock()  # a chat made once, though «Открыть в чате» is pressed twice at once
 
     async def pick(self) -> str:
         """(67.3) The model that answers a question naming none: a local one loaded now, else the role «Быстрый ответ»'s
@@ -132,7 +156,10 @@ class Quick:
         except ModelNotFound as exc:
             raise QuickError(str(exc), 404) from None
         cloud = model["locality"] == "cloud"
-        asked = messages(action, clean(text) if cloud else text, clean(words) if cloud else words)
+        # as the model gets it - and as the chat keeps it (67.6): a text taken from another program goes on to a cloud
+        # model filtered, in the chat's next turns too
+        question = {"action": action, "text": clean(text) if cloud else text, "words": clean(words) if cloud else words}
+        asked = messages(action, question["text"], question["words"])
         own = (await self._db.acall(lambda conn: model_settings.current(conn, model_id)))[1]
         params = model_settings.clean_params(own.get("params") or {}, self._gateway.accepts(model_id))
         if model["prices"]:  # a used-up budget, or less left than the question may cost (stage 20.2)
@@ -144,7 +171,7 @@ class Quick:
             stop.set()
         quick_id, cancel = os.urandom(8).hex(), asyncio.Event()
         self._going[quick_id] = cancel
-        task = asyncio.create_task(self._answer(quick_id, model, provider, ref, asked, params, cancel, action))
+        task = asyncio.create_task(self._answer(quick_id, model, provider, ref, asked, params, cancel, question))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return {"id": quick_id, "model_id": model_id, "name": model["name"]}
@@ -156,9 +183,35 @@ class Quick:
             stop.set()
         return stop is not None
 
+    async def chat(self, quick_id: str) -> dict[str, Any]:
+        """(67.6) «Открыть в чате»: the question and its answer become a chat, once - {conversation_id, created}; the
+        model is not asked again. Pressed again - the same chat (made anew if it was deleted). QuickError 404: no such
+        answer kept (the hub started anew since, or KEPT asked after it)."""
+        kept = self._kept.get(quick_id)
+        if kept is None:
+            raise QuickError(tr("Этого ответа уже нет — спросите заново"), 404)
+
+        def make(conn) -> tuple[str, bool]:
+            if kept["chat"] and store.conversation_exists(conn, kept["chat"]):
+                return kept["chat"], False
+            said, title = as_written(kept["action"], kept["text"], kept["words"])
+            cid = store.create_conversation(conn, title=title)
+            store.add_message(conn, cid, "user", [{"type": "text", "text": said}])
+            answer = store.add_message(conn, cid, "assistant", [{"type": "text", "text": kept["answer"]}],
+                                       model_id=kept["model_id"])  # fmt: skip
+            if kept["usage"] is not None:  # the answer's use is that chat's from now on
+                conn.execute("UPDATE usage SET conversation_id = ?, message_id = ? WHERE id = ? AND conversation_id "
+                             "IS NULL", (cid, answer.id, kept["usage"]))  # fmt: skip
+            return cid, True
+
+        async with self._making:
+            cid, made = await self._db.acall(make)
+            kept["chat"] = cid
+        return {"conversation_id": cid, "created": made}
+
     async def _answer(self, quick_id: str, model: dict[str, Any], provider: Any, ref: str,
                       asked: list[dict[str, str]], params: dict[str, Any], cancel: asyncio.Event,
-                      action: str) -> None:  # fmt: skip
+                      question: dict[str, str]) -> None:  # fmt: skip
         pieces: list[str] = []
         end, error, began = None, "", time.monotonic()
         extra = {"params": params} if params else {}
@@ -185,22 +238,30 @@ class Quick:
         finally:
             self._going.pop(quick_id, None)
         usage = (end.usage if end else None) or {}
-        spent = cost_usd(usage, model["prices"])
+        spent, row = cost_usd(usage, model["prices"]), None
         if usage:
-            meta = {"kind": "quick", "action": action, "stats": {"total_s": round(time.monotonic() - began, 3)}}
+            meta = {"kind": "quick", "action": question["action"],
+                    "stats": {"total_s": round(time.monotonic() - began, 3)}}  # fmt: skip
 
             def write(conn):
                 store.record_usage(conn, client_id=None, conversation_id=None, message_id=None, model_id=model["id"],
                                    usage=usage, cost_usd=spent, meta=meta)  # fmt: skip
-                return budgets.crossed(conn, model["id"], spent)
+                row = conn.execute("SELECT last_insert_rowid()").fetchone()[0]  # (67.6) moved to a chat made of it
+                return row, budgets.crossed(conn, model["id"], spent)
 
-            for kind, budget in await self._db.acall(write):
+            row, crossed = await self._db.acall(write)
+            for kind, budget in crossed:
                 await self._bus.publish(f"budget.{kind}", {"model_id": model["id"], "budget": budget})
         if end is not None and end.refusal and not error:
             error = tr("Модель отказалась отвечать: {reason}", reason=end.refusal)
         if error and not cancel.is_set():
             await self._bus.publish("quick.error", {"id": quick_id, "detail": error}, persist=False)
             return
-        await self._bus.publish("quick.done", {"id": quick_id, "text": "".join(pieces), "model_id": model["id"],
+        answer = "".join(pieces)
+        if answer.strip():  # (67.6) «Открыть в чате» may make a chat of it - a stopped answer's part too
+            self._kept[quick_id] = {**question, "answer": answer, "model_id": model["id"], "usage": row, "chat": None}
+            while len(self._kept) > KEPT:
+                self._kept.popitem(last=False)
+        await self._bus.publish("quick.done", {"id": quick_id, "text": answer, "model_id": model["id"],
                                                "name": model["name"], "cost_usd": spent,
                                                "cancelled": cancel.is_set()}, persist=False)  # fmt: skip

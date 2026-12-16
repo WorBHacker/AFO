@@ -25,7 +25,7 @@ class Hub(FakeClient):
 
     def __init__(self):
         super().__init__()
-        self.asked, self.stopped = [], []
+        self.asked, self.stopped, self.chatted = [], [], []
         self.gate = threading.Event()  # cleared: the hub's answer naming the question waits
         self.gate.set()
 
@@ -37,6 +37,10 @@ class Hub(FakeClient):
     def cancel_quick(self, quick_id):
         self.stopped.append(quick_id)
         return {"cancelled": True}
+
+    def quick_chat(self, quick_id):  # (67.6) the hub makes the chat once
+        self.chatted.append(quick_id)
+        return {"conversation_id": "cq", "created": len(self.chatted) == 1}
 
 
 def press(window, key):
@@ -213,4 +217,28 @@ def test_the_key_takes_the_text_selected_in_another_program_and_the_answer_goes_
         wait_until(lambda: len(results) == 2)
         assert results == [("", "changed"), ("", "terminal")]  # another window in front; a terminal: Ctrl+C would
         assert len(sent) == 1  # stop its program - no key sent either time
+    assert quick.warnings == []
+
+
+def test_open_in_chat_brings_the_main_window_forward_with_the_answer_as_a_chat(overlay):
+    """67.6: «Открыть в чате» once the answer is there - the hub makes the chat (the model not asked again), the overlay
+    hides, the main window comes forward with that chat open. Before 67.6 an answer went with the overlay."""
+    quick, client, window = overlay
+    app, ask = quick.controller, quick.controller.overlay
+    said = {"id": 1, "role": "user", "model_id": None, "content": [{"type": "text", "text": "Перевести"}],
+            "usage": None}  # fmt: skip
+    answer = {"id": 2, "role": "assistant", "model_id": "llama-swap/coder",
+              "content": [{"type": "text", "text": "Привет, мир"}], "usage": None}  # fmt: skip
+    client.histories["cq"] = {"id": "cq", "title": "Перевести: Hello world", "busy": False, "messages": [said, answer]}
+    ask.open("Hello world")
+    wait_until(lambda: window.isVisible())
+    assert not item_named(window.contentItem(), "askOpenChat").property("visible")  # no answer yet
+    click(window, item_named(window.contentItem(), "askAction_translate"))
+    wait_until(lambda: not app.bg.busy and len(client.asked) == 1)
+    app.on_event({"type": "quick.done", "payload": {"id": "q1", "text": "Привет, мир", "name": "Coder",
+                                                    "cancelled": False}})  # fmt: skip
+    click(window, item_named(window.contentItem(), "askOpenChat"))
+    wait_until(lambda: not window.isVisible() and app.pane.current == "cq" and not app.bg.busy)
+    assert client.chatted == ["q1"] and "cq" in client.read  # made by the hub, read into the main window
+    assert quick.window.isVisible()
     assert quick.warnings == []
