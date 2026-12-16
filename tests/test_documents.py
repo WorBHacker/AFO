@@ -204,6 +204,7 @@ def test_a_long_document_goes_as_its_map_and_is_found_by_words(tmp_path, monkeyp
     assert len(as_before) > attachments.TEXT_CHARS and "[page 157]" in as_before
     shown = attachments.prompt_text([block], room=20_000)  # a model with a small window
     assert shown.startswith('<attachment name="report.pdf" pages="300" shown="map">') and len(shown) < 5_000
+    assert "the rest is NOT here" in shown and shown.endswith("find it with doc_search]\n</attachment>")
     assert "doc_search" in shown and "doc_read" in shown and "[page 1]\nSection 1." in shown
     assert "[page 157]" not in shown  # the fee's page is not in the map: it is found
     small = attachments.blocks(tmp_path / "blobs", [{"name": "a.pdf", "data": b64(pdf(["One page"]))}],
@@ -641,7 +642,17 @@ def test_a_scan_is_read_by_a_model_that_sees_and_once(hub):  # noqa: F811
     mixed = use(hub, Seeing("mixed", [[("doc_read", {"page": 1, "last": 2})], "Печать и подпись.", "Готово."]))
     both_kinds = ask(hub, mixed, [{"name": "смесь.pdf", "data": b64(scan_pdf(2, text_first="Typed page"))}])
     sent = mixed.prompts[0][-1]["content"]
-    assert "[page 1]\nTyped page\n(1 of its pages hold no text here - scans" in sent and "[page 2]" not in sent
+    assert '<attachment name="смесь.pdf" pages="2">\n(Page 2 of this document is scanned, not read yet' in sent
+    assert "[page 1]\nTyped page" in sent and "[page 2]" not in sent
+    assert documents.ranges([4, 5, 6, 7, 8, 9, 10, 15, 2]) == "2, 4-10, 15"
+
+    # (the live check of 71.8) asked for more scanned pages than a call reads: it says where to read on, once
+    many = use(hub, Seeing("many", [[("doc_read", {"page": 1, "last": 5})], "Первая.", "Вторая.", "Третья.",
+                                    "Прочитал три страницы."]))  # fmt: skip
+    five = ask(hub, many, [{"name": "пять.pdf", "data": b64(scan_pdf(5))}])
+    (read_three,) = tool_answers(hub, five)
+    assert read_three == ("[page 1]\nПервая.\n\n[page 2]\nВторая.\n\n[page 3]\nТретья.\n\n[pages 4-5: scans not "
+                          "read yet - one call reads 3 of them; call doc_read with page=4 to read on]")  # fmt: skip
     assert tool_answers(hub, both_kinds) == ["[page 1]\nTyped page\n\n[page 2]\nПечать и подпись."]
 
 

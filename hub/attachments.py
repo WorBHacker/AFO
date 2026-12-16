@@ -321,9 +321,9 @@ def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = No
                 parts = {"pages": len(document.pages), "unit": document.unit}
             if len(text) > 2 * documents.MAP_CHARS:  # long: its map, for a model it would not fit in (`as_text`)
                 parts |= {"chars": len(text), "map": clean(documents.chart(document))}
-            empty = sum(not page.text for page in document.pages) if document.kind == "pdf" else 0
+            empty = [page.number for page in document.pages if not page.text] if document.kind == "pdf" else []
             if empty and text.strip():  # (71.5) scanned pages among pages of text: said to a chat that can read them
-                parts["empty"] = empty
+                parts["unread"] = documents.ranges(empty)
         else:
             text, source = decode_text(data), "text"
             if text is None:
@@ -343,17 +343,23 @@ def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = No
     return out
 
 
-MAPPED = ("This document is too long to be sent whole ({size}). It is kept with the chat: find the {unit}s that hold "
-          "given words with doc_search, read {unit}s by their numbers with doc_read, and name the {unit} you answer "
-          "from.")  # fmt: skip
+# (the live check of 71.8) a small model took the map for the whole document - «that product is not in the
+# data» - and never searched: what is not here is said before the map and after it
+MAPPED = ("This document is too long to be sent whole ({size}): only its contents and its beginning are below - the "
+          "rest is NOT here. It is kept with the chat: find what you need with doc_search (the {unit}s that hold given "
+          "words), read {unit}s by their numbers with doc_read, and name the {unit} you answer from. Never say that "
+          "something is not in this document before you have searched it.")  # fmt: skip
+MAP_END = "[… the rest of the document is not shown here: find it with doc_search]"
 
 
-SCANNED = ("This document is a scan: its {pages} pages are pictures, not text. Read a page with doc_read - it is "
-           "read off its picture when first asked for, which takes a while, so ask only for the pages you need. "
-           "doc_search finds words only on the pages read before.")  # fmt: skip
+SCANNED = ("This document is a scan: its {pages} pages are pictures, not text. Read pages with doc_read - they are "
+           "read off their pictures, a few in one call, which takes a while: ask for the pages you need, and read on "
+           "before you say that something is not in the document. doc_search finds words only on the pages read "
+           "before.")  # fmt: skip
 NO_TOOLS = "(a scan: its pages are pictures, and this chat has no tools to read them)"
-EMPTY = ("({count} of its pages hold no text here - scans, or pages with nothing on them: doc_read reads a scanned "
-         "page off its picture)")  # fmt: skip
+# (71.8) a model passed over this note when it stood after the text: it stands before it now, with the pages named
+UNREAD = ("({pages} of this document {are} scanned, not read yet - {their} text is not below. Read {them} with "
+          "doc_read before you say that something is not in this document.)")  # fmt: skip
 
 
 def _from_path(name: str, path: Path) -> bytes:
@@ -384,14 +390,19 @@ def as_text(block: dict[str, Any], room: int | None = None) -> str:
         said = SCANNED.format(pages=block.get("pages")) if room is not None else NO_TOOLS
         return f'<attachment name="{block["name"]}"{parts} shown="scan">\n{said}\n</attachment>'
     chars = int(block.get("chars") or 0)
-    more = "\n" + EMPTY.format(count=block["empty"]) if room is not None and block.get("empty") else ""
+    unread = str(block.get("unread") or "")
+    many = "," in unread or "-" in unread
+    head = (UNREAD.format(pages=f"Pages {unread}" if many else f"Page {unread}", are="are" if many else "is",
+                          their="their" if many else "its", them="them" if many else "it") + "\n"
+            if room is not None and unread else "")  # fmt: skip
     if room is not None and block.get("map") and chars > max(room, 2 * documents.MAP_CHARS):
         unit = block.get("unit") or "part"
         said = MAPPED.format(size=f"{block.get('pages')} {unit}s, {chars} characters", unit=unit)
-        return f'<attachment name="{block["name"]}"{parts} shown="map">\n{said}\n\n{block["map"]}{more}\n</attachment>'
+        return (f'<attachment name="{block["name"]}"{parts} shown="map">\n{head}{said}\n\n{block["map"]}\n{MAP_END}\n'
+                "</attachment>")  # fmt: skip
     cut = f' cut="first {TEXT_CHARS} characters"' if block.get("cut") else ""
     text = block.get("text", "").rstrip(chr(10))
-    return f'<attachment name="{block["name"]}"{parts}{cut}>\n{text}{more}\n</attachment>'
+    return f'<attachment name="{block["name"]}"{parts}{cut}>\n{head}{text}\n</attachment>'
 
 
 def prompt_text(content: list[dict[str, Any]], room: int | None = None) -> str:

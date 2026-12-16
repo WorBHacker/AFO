@@ -653,6 +653,20 @@ def search(conn: sqlite3.Connection, blob: str, query: str, limit: int = FOUND) 
     return []
 
 
+def ranges(numbers: Iterable[int]) -> str:
+    """Page numbers in a few words: «4-10, 15»."""
+    out: list[str] = []
+    run: list[int] = []
+    for number in sorted(set(numbers)):
+        if run and number != run[-1] + 1:
+            out.append(f"{run[0]}-{run[-1]}" if len(run) > 1 else str(run[0]))
+            run = []
+        run.append(number)
+    if run:
+        out.append(f"{run[0]}-{run[-1]}" if len(run) > 1 else str(run[0]))
+    return ", ".join(out)
+
+
 def unread(conn: sqlite3.Connection, blob: str, first: int = 1, last: int | None = None) -> list[int]:
     """The numbers of a PDF's pages - among these - that hold no text: scans no model has read yet."""
     known = facts(conn, blob)
@@ -827,8 +841,14 @@ def answer(conn: sqlite3.Connection, files: list[dict[str, Any]], tool: str, arg
     shown: list[str] = []
     room = most
     for page in pages(conn, blob, first, last):
-        empty = (blank if known.get("kind") == "pdf" else "") or f"(no text on this {unit})"
-        said = f"[{unit} {page.number}]\n{page.text or empty}"
+        if not page.text and blank and known.get("kind") == "pdf":  # a scan's page not read: once, and where to go on
+            if blank == NOT_SEEN:
+                shown.append(f"[{unit}s {page.number}-{last}: scans not read yet - one call reads {SEEN_PER_CALL} of "
+                             f"them; call doc_read with page={page.number} to read on]")  # fmt: skip
+            else:
+                shown.append(f"[{unit}s {page.number}-{last}]\n{blank}")
+            break
+        said = f"[{unit} {page.number}]\n{page.text or f'(no text on this {unit})'}"
         if shown and len(said) + 2 > room:
             shown.append(f"[{unit}s {page.number}-{last} are not shown: too much for one call - ask for them in the "
                          "next]")  # fmt: skip
