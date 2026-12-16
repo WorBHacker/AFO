@@ -2438,6 +2438,7 @@ def test_background_tuning_waits_for_a_game_and_not_for_a_download(installs, mon
     monkeypatch.setattr(gpu_card, "QUIET_S", 0.3)
     monkeypatch.setattr(tuning, "WAIT_S", 0.05)
     tuner, installer, state = installs.app.state.tuner, installs.app.state.installer, installs.app.state
+    state.db.call(lambda conn: tuning.set_auto(conn, True))
     measured = []
 
     async def tune(model_id, *, automatic=False):  # what it measures is not this test's
@@ -2493,6 +2494,7 @@ def test_a_launcher_does_not_break_the_quiet_a_known_game_paused_does(installs, 
     monkeypatch.setattr(tuning, "WAIT_S", 0.05)
     state = installs.app.state
     tuner, watcher = state.tuner, state.gpu
+    state.db.call(lambda conn: tuning.set_auto(conn, True))
     measured = []
 
     async def tune(model_id, *, automatic=False):  # what it measures is not this test's; it ends as tuning does
@@ -2567,6 +2569,7 @@ def test_another_program_s_model_keeps_background_work_waiting_as_a_game_does(in
     monkeypatch.setattr(tuning, "WAIT_S", 0.05)
     state = installs.app.state
     tuner, watcher = state.tuner, state.gpu
+    state.db.call(lambda conn: tuning.set_auto(conn, True))
     measured = []
 
     async def tune(model_id, *, automatic=False):  # what it measures is not this test's

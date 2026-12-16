@@ -1091,6 +1091,30 @@ def test_a_video_poll_error_stops_the_job_in_the_engine(hub, monkeypatch):
     assert not hub.app.state.card.holder
 
 
+def test_unconfirmed_video_stop_holds_local_work_until_fresh_unload(hub, monkeypatch):
+    get = FakeDrawSwap.do_GET
+
+    def disconnected(self):
+        if "/sdcpp/v1/jobs/" in self.path or self.path == "/running":
+            self._send(200, {})
+        else:
+            get(self)
+
+    monkeypatch.setattr(FakeDrawSwap, "do_GET", disconnected)
+    _install(hub, "clip", CLIP_PLAN)
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip"}).json()["job"]
+    assert "не подтверждена" in _wait(hub, job["id"], "failed")["error"]
+    card = hub.app.state.card
+    empty = {"reachable": True, "running": []}
+    hub.portal.call(card.observed, 0, empty)
+    hub.portal.call(card.observed, time.monotonic(), {"reachable": False, "running": []})
+    hub.portal.call(card.observed, time.monotonic(), {"reachable": True, "running": [{"model": "clip"}]})
+    assert not card.free.is_set() and not hub.portal.call(card.try_take, "studio")
+    hub.portal.call(card.observed, time.monotonic(), empty)
+    assert card.free.is_set() and hub.portal.call(card.try_take, "studio")
+    hub.portal.call(card.give, "studio")
+
+
 def test_mac_studio_refuses_cpu_video_before_queueing(hub):
     hub.app.state.installer.machine = lambda: CHIP
     _install(hub, "slow", {**CLIP_PLAN, "build": "metal", "flags": [*WAN_FLAGS, "--backend", "vae=cpu"]})

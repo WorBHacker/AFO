@@ -87,7 +87,7 @@ from common.picture_sizes import (
 from . import enhance, ffmpeg, film_prompts, hf, llama_config
 from .db import utc_now
 from .engines import EngineError
-from .gpu_card import ASKER, MAC, STUDIO, GpuCard, rank
+from .gpu_card import ASKER, MAC, STOP_UNKNOWN, STUDIO, GpuCard, rank
 
 log = logging.getLogger("hub.visual")
 
@@ -327,7 +327,7 @@ def trial_frame(width: int, height: int) -> bytes:
 
 
 async def trial_video(base_url: str, model_id: str, *, frames: int = 9, clip: dict[str, Any] | None = None,
-                      picture: bool = False) -> dict[str, Any]:  # fmt: skip
+                      picture: bool = False, card: GpuCard | None = None) -> dict[str, Any]:  # fmt: skip
     """A video model's trial (29.8а): a short video through vid_gen - {ok, seconds, frames} or {ok: False, error}; its
     size on the family's grid, its frames a second the family's (48.3; 9 frames - 4k+1 and 8k+1 alike); a model that
     films only by a picture - from AFO's own first frame (48.5)."""
@@ -339,32 +339,36 @@ async def trial_video(base_url: str, model_id: str, *, frames: int = 9, clip: di
             "seed": 1, "output_format": "webp"}  # fmt: skip
     if picture:
         body["init_image"] = base64.b64encode(trial_frame(width, height)).decode()
+    pending: str | None = None
     try:
         async with httpx.AsyncClient(timeout=TRIAL_TIMEOUT_S) as http:
+            pending = ""
             said = await http.post(f"{upstream}/vid_gen", json=body)
             if said.status_code >= 300:
+                pending = None
                 return {"ok": False, "error": _refused(said)}
-            video_job = said.json().get("id", "")
-            try:
-                while time.monotonic() - start < TRIAL_TIMEOUT_S:
-                    looked = await http.get(f"{upstream}/jobs/{video_job}")
-                    state = looked.json() if looked.status_code < 300 else {"status": "failed", "error": looked.text}
-                    if state.get("status") == "completed":
-                        data = base64.b64decode((state.get("result") or {}).get("b64_json") or "")
-                        if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
-                            return {"ok": False, "error": tr("ответ без видео")}
-                        if not moving(data):  # (48.8 live) every frame the same: LTX's white ones passed as a trial
-                            return {"ok": False, "error": tr(STILL_WORDS)}
-                        return {"ok": True, "seconds": round(time.monotonic() - start, 1), "frames": frames}
-                    if state.get("status") in ("failed", "cancelled"):
-                        return {"ok": False, "error": _engine_error(state)}
-                    await asyncio.sleep(VIDEO_STEP_S)
-            except asyncio.CancelledError:  # a senior needs the card (48.9в): the engine stops too, as by ✕
-                await halt(http, base_url, model_id, video_job)
-                raise
-            await halt(http, base_url, model_id, video_job)  # past its time: the engine stops too (48's review)
+            pending = _job_id(said)
+            while time.monotonic() - start < TRIAL_TIMEOUT_S:
+                looked = await http.get(f"{upstream}/jobs/{pending}")
+                looked.raise_for_status()
+                state = _video_state(looked)
+                if state["status"] in ("completed", "failed", "cancelled"):
+                    pending = None
+                if state["status"] == "completed":
+                    data = base64.b64decode((state.get("result") or {}).get("b64_json") or "")
+                    if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+                        return {"ok": False, "error": tr("ответ без видео")}
+                    if not moving(data):  # (48.8 live) every frame the same: LTX's white ones passed as a trial
+                        return {"ok": False, "error": tr(STILL_WORDS)}
+                    return {"ok": True, "seconds": round(time.monotonic() - start, 1), "frames": frames}
+                if state["status"] in ("failed", "cancelled"):
+                    return {"ok": False, "error": _engine_error(state)}
+                await asyncio.sleep(VIDEO_STEP_S)
     except (httpx.HTTPError, ValueError) as exc:
         return {"ok": False, "error": _no_answer(exc)}
+    finally:
+        if pending is not None:
+            await halt(base_url, model_id, pending, card)
     return {"ok": False, "error": tr("видео не готово и за {minutes} мин", minutes=round(TRIAL_TIMEOUT_S / 60))}
 
 
@@ -383,6 +387,7 @@ if MAC:  # a Mac's chip (M3.1): its graphics computes in the memory the programs
 # a Mac's chip (M3.1) films Wan2.2-TI2V-5B alone - minutes for a short clip with the small decoder (64.8), tens of
 # them with the VAE on the processor: this long at most, and no «Качественнее» (HD's 1280×704 - hours)
 MAC_VIDEO_S = 2.0
+MAC_DECODER = N_("на Mac для видео нужен быстрый декодер. Откройте «Установки» → «Снимать быстрее»")
 MAC_HD_WORDS = N_("на Mac — без «Качественнее»: графика чипа снимала бы такой ролик часами")
 MAC_LONG_WORDS = N_("на Mac — ролик до {seconds} с: длиннее графика чипа снимала бы слишком долго")
 
@@ -461,25 +466,68 @@ def _engine_error(state: dict[str, Any]) -> str:
     return tr("движок не снял видео: {error}", error=error or state.get("status") or "")
 
 
-async def halt(http: httpx.AsyncClient, base_url: str, model_id: str, video_job: str) -> None:
-    """A video past its limit, stopped in the engine (48's review, finding 6): sd-server films on otherwise - the card
-    let go to a chat, the next video in the engine's own queue behind it. Its job cancelled (POST …/jobs/<id>/cancel,
-    routes_sdcpp.cpp 822: it stops at a step's end) - asked only of a model llama-swap runs: through /upstream one not
-    running would be loaded for it; still going after CANCEL_WAIT_S, or not answering - the model unloaded."""
+def _job_id(reply: httpx.Response) -> str:
+    data = reply.json()
+    value = data.get("id") if isinstance(data, dict) else None
+    if not isinstance(value, str) or not value:
+        raise ValueError("video job id missing")
+    return value
+
+
+def _video_state(reply: httpx.Response) -> dict:
+    data = reply.json()
+    if not isinstance(data, dict) or not isinstance(data.get("status"), str):
+        raise ValueError("invalid video status")
+    return data
+
+
+async def _loaded(http: httpx.AsyncClient, base_url: str, model_id: str) -> bool | None:
+    try:
+        reply = await http.get(f"{base_url}/running")
+        reply.raise_for_status()
+        data = reply.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    rows = data.get("running") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) and r.get("model") for r in rows):
+        return None
+    return any(r["model"] == model_id for r in rows)
+
+
+async def halt(base_url: str, model_id: str, video_job: str, card: GpuCard | None) -> bool:
+    """After a lost reply, cancellation or timeout, do not give the next local request a possibly busy engine."""
+    confirmed = False
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as http:
+            confirmed = await _stop_video(http, base_url, model_id, video_job)
+        return confirmed
+    finally:
+        if not confirmed and card is not None:
+            card.unconfirmed(model_id)
+            log.warning("video stop unconfirmed for %s, waiting for unload", model_id)
+
+
+async def _stop_video(http: httpx.AsyncClient, base_url: str, model_id: str, video_job: str) -> bool:
+    # Going through /upstream would load a stopped model again. No id means we cannot target our own job.
+    loaded = await _loaded(http, base_url, model_id)
+    if loaded is not True:
+        return loaded is False
+    if not video_job:
+        return False
     upstream = f"{base_url}/upstream/{model_id}/sdcpp/v1"
     with contextlib.suppress(httpx.HTTPError, ValueError):
-        running = (await http.get(f"{base_url}/running")).json().get("running") or []
-        if not any(r.get("model") == model_id for r in running):
-            return
-        await http.post(f"{upstream}/jobs/{video_job}/cancel")
+        reply = await http.post(f"{upstream}/jobs/{video_job}/cancel")
+        reply.raise_for_status()
         deadline = time.monotonic() + CANCEL_WAIT_S
         while time.monotonic() < deadline:
             await asyncio.sleep(VIDEO_STEP_S)
             looked = await http.get(f"{upstream}/jobs/{video_job}")
-            if looked.status_code >= 300 or looked.json().get("status") in ("cancelled", "failed", "completed"):
-                return
+            looked.raise_for_status()
+            if _video_state(looked)["status"] in ("cancelled", "failed", "completed"):
+                return True
     with contextlib.suppress(httpx.HTTPError):
         await http.post(f"{base_url}/api/models/unload/{model_id}")
+    return await _loaded(http, base_url, model_id) is False
 
 
 GENERATE_IMAGE = {
@@ -652,6 +700,10 @@ def _text_flag(flags: list[str], name: str, default: str) -> str:
     return flags[flags.index(name) + 1] if name in flags and flags.index(name) + 1 < len(flags) else default
 
 
+def cpu_decoder(flags: list[str]) -> bool:
+    return "vae=cpu" in _text_flag(flags, "--backend", "").split(",")
+
+
 def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
     """The picture models AFO installed (29.3) - or its video models (`kind` video, 29.8): {model_id, name, tier,
     size, steps, cfg, cpu_id - its block on the processor's build, or "", sampler, high_steps - a pair's high half's
@@ -681,7 +733,7 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
                     "flow_shift": _flag(flags, "--flow-shift", 0.0), "clip": clip_of(plan.get("clip")),
                     "modes": [m for m in plan.get("modes") or ["text"] if m in VIDEO_MODES],
                     "sound": any(f.get("role") == SOUND_ROLE for f in json.loads(row["files"] or "[]")),
-                    "vae_cpu": "vae=cpu" in _text_flag(flags, "--backend", "").split(","),
+                    "vae_cpu": cpu_decoder(flags),
                     "since": plan.get("since") or ""})  # fmt: skip
     return out
 
@@ -966,6 +1018,8 @@ class Visual:
             raise VisualError(tr(MODE_WORDS[said], name=model["name"]), 422)
         clip = model["clip"]  # the family's own (48.3)
         if await self.on_chip():  # a Mac's chip (M3.1): a short small clip only - asked for more, in words
+            if model["vae_cpu"]:
+                raise VisualError(tr(MAC_DECODER), 409)
             if spec.get("hd"):
                 raise VisualError(tr(MAC_HD_WORDS), 422)
             if float(spec.get("seconds") or 2.0) > MAC_VIDEO_S:
@@ -1954,6 +2008,9 @@ class Visual:
         if model is None:
             await self._set(job_id, status="failed", error=tr("модель видео {model} удалена", model=model_id))
             return
+        if model["vae_cpu"] and await self.on_chip():  # the model may have changed while queued
+            await self._set(job_id, status="failed", error=tr(MAC_DECODER))
+            return
         # (48's review, finding 8) a file deleted by hand: sd.cpp only warns that a pair's high half did not load
         if gone := (await self.missing(model_id) if self.missing is not None else ""):
             await self._set(job_id, status="failed", error=tr(
@@ -1975,6 +2032,8 @@ class Visual:
         body = {"prompt": engine_prompt(found, model), "negative_prompt": found["negative"], "width": found["width"],
                 "height": found["height"], "video_frames": found["frames"], "fps": found["fps"], "seed": found["seed"],
                 "output_format": "webm" if loud else "webp", "sample_params": params, "preview": "proj"}  # fmt: skip
+        pending: str | None = None  # "" until the engine returns its id, None when known to be done
+        confirmed = True
         start, error, result = time.monotonic(), "", None
         steps, clock = _Steps(params["sample_steps"] + max(model["high_steps"], 0)), start
         # the card is the video's, held from local chats, since before the job says «running» (`_work`; stage 48's full
@@ -1989,22 +2048,27 @@ class Visual:
             await self._after_answers(job_id, once=False)
             async with httpx.AsyncClient(timeout=60.0) as http:
                 # looked at right before its model is asked for, no `await` between (48.10а): ✕ or «Выгрузить» meanwhile
-                said = None if job_id in self._stopping else await http.post(  # the model loads first
-                    f"{upstream}/vid_gen", json=body, timeout=600.0)  # fmt: skip
+                said = None
+                if job_id not in self._stopping:
+                    pending = ""
+                    said = await http.post(f"{upstream}/vid_gen", json=body, timeout=600.0)
                 if said is not None and said.status_code >= 300:
+                    pending = None
                     error = _refused(said)
                 elif said is not None:
-                    video_job = said.json().get("id", "")
-                    moved, where = start, None  # when it last moved - a step, a pass, its status, its place in line
+                    pending = _job_id(said)
+                    moved, where = start, None
                     while job_id not in self._stopping:
                         await asyncio.sleep(VIDEO_STEP_S)
                         if job_id in self._stopping:
                             break
-                        looked = await http.get(f"{upstream}/jobs/{video_job}")
+                        looked = await http.get(f"{upstream}/jobs/{pending}")
                         if looked.status_code >= 300:
                             error = _refused(looked)
                             break
-                        state = looked.json()
+                        state = _video_state(looked)
+                        if state["status"] in ("completed", "failed", "cancelled"):
+                            pending = None
                         if state.get("status") == "completed":
                             result = state.get("result") or {}
                             break
@@ -2034,15 +2098,21 @@ class Visual:
                             error = tr("видео не готово и за {hours} ч — остановлено",
                                        hours=round(VIDEO_TIMEOUT_S / 3600))  # fmt: skip
                         if error:
-                            await halt(http, self._url, model_id, video_job)  # the engine stops, then the card goes
                             break
         except (httpx.HTTPError, ValueError) as exc:
             error = _no_answer(exc)
         except OSError as exc:  # a frame kept beside the job, not read
             error = tr("кадр задания не прочитан: {error}", error=exc.strerror or exc)
         finally:
-            self._give()  # the engine has stopped: the card is free before the video is kept
+            if pending is not None:
+                confirmed = await halt(self._url, model_id, pending, self.card)
+                if not confirmed:
+                    self.card.give(STUDIO)  # even a film cannot reuse this hold for its next scene
+            self._give()
         seconds = round(time.monotonic() - start, 1)
+        if not confirmed:
+            await self._set(job_id, status="failed", error=tr(STOP_UNKNOWN), seconds=seconds)
+            return
         if job_id in self._stopping:
             await self._set(job_id, status="cancelled", error="", seconds=seconds)
             return

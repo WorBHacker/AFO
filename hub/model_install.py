@@ -3067,9 +3067,13 @@ class Installer:
             return
         await self._set(job_id, status="trial")
         if found["plan"].get("kind") == "video":  # a short video (29.8а)
+            plan = found["plan"]
+            if plan.get("build") == "metal" and visual.cpu_decoder(plan.get("flags") or []):
+                await self._set(job_id, status="done", trial={"skipped": tr(visual.MAC_DECODER)})
+                return
             only_picture = "text" not in (found["plan"].get("modes") or ["text"])  # (48.5) its trial: AFO's own frame
             result = await self._attempt(visual.trial_video(self._url, model_id, clip=found["plan"].get("clip"),
-                                                            picture=only_picture))  # fmt: skip
+                                                            picture=only_picture, card=self.card))  # fmt: skip
             self._going(job_id)  # ВО69: a cancel said meanwhile
             if result["ok"]:
                 await self._set(job_id, status="done", trial={"seconds": result["seconds"], "frames": result["frames"]})

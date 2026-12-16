@@ -1,4 +1,7 @@
 {
+ "замер превысил лимит времени": "the benchmark timed out",
+ "на Mac для видео нужен быстрый декодер. Откройте «Установки» → «Снимать быстрее»": "video on Mac requires the fast decoder. Open “Installs” → “Film faster”",
+ "остановка видео не подтверждена. Локальные задачи ждут выгрузки модели": "the video engine has not confirmed the stop. Local tasks are waiting for the model to unload",
  "\n\nБюджеты:\n{lines}": "\n\nBudgets:\n{lines}",
  "\n(вопрос снят — ответа не было)": "\n(question withdrawn — there was no answer)",
  "  ·  уточнений ждут: %1": "  ·  clarifications waiting: %1",

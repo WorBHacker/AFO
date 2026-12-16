@@ -303,6 +303,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
                                          gpu=None if settings.real_gpu else StillCard(),
                                          freed=lambda: _initial_sync(app))  # fmt: skip
         app.state.card = GpuCard()  # who holds the graphics card: the Studio, an install's trial (48's review)
+        app.state.status.on_local = app.state.card.observed
         # who asks its local models (48.9а): a local model's turn and the editor's completion count as a whole
         app.state.chat.card = app.state.completions.card = app.state.card
         app.state.installer = Installer(

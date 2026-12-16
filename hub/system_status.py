@@ -24,6 +24,7 @@ import ctypes
 import logging
 import os
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -243,6 +244,7 @@ class StatusMonitor:
         self.latest: dict[str, Any] | None = None
         self.machine: dict[str, Any] | None = None  # the card and the memory: at once, llama-swap may be slow (35.2)
         self.on_machine: Callable[[dict[str, Any]], Any] | None = None  # who keeps them (computer.json)
+        self.on_local: Callable[[float, dict], None] | None = None
         # the graphics card's owner (48.9д): given to the person by «Выгрузить», the Studio's queue held - the server's
         self.card: Callable[[], dict[str, Any]] | None = None
 
@@ -255,10 +257,14 @@ class StatusMonitor:
         self.machine = {"gpu": gpu, "memory": memory}
         if self.on_machine is not None:
             self.on_machine(self.machine)
+        began = time.monotonic()
+        local = await llama_swap_sample(self._llama_swap_url)
+        if self.on_local is not None:
+            self.on_local(began, local)
         status = {
             "gpu": gpu,
             "memory": memory,
-            "local": await llama_swap_sample(self._llama_swap_url),
+            "local": local,
             **({"card": self.card()} if self.card is not None else {}),
             **({"power": power} if power is not None else {}),
         }

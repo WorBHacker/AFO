@@ -116,6 +116,15 @@ def test_bench_drains_diagnostics_while_reading_progress(monkeypatch):
     assert ticks == [1]
 
 
+def test_bench_timeout_does_not_keep_partial_results(monkeypatch):
+    monkeypatch.setattr(tuning, "BENCH_TIMEOUT_S", 1)
+    found = tuning.Tuner(None, Bus(), GpuCard(), url="http://127.0.0.1:9", space=dict)
+    script = "import time; print('{}', flush=True); time.sleep(20)"
+    with pytest.raises(tuning.TuneError, match="лимит времени"):
+        found._bench([sys.executable, "-c", script], lambda: None)
+    assert found._process.poll() is not None
+
+
 def test_disabling_auto_during_wait_preserves_manual_work(hub, setup, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gpu_card, "QUIET_S", 0)
     monkeypatch.setattr(tuning, "WAIT_S", 0.02)
@@ -164,8 +173,9 @@ def test_the_check_asks_again_while_llama_swap_rereads_its_file(monkeypatch):
 
 
 @pytest.fixture
-def setup(tmp_path, monkeypatch):
+def setup(tmp_path, monkeypatch, hub):  # noqa: F811
     """A config whose llama-server has llama-bench beside it, and a model file with a real header."""
+    hub.app.state.db.call(lambda conn: tuning.set_auto(conn, True))
     server = tmp_path / "llama.cpp" / "llama-server.exe"
     server.parent.mkdir()
     server.write_bytes(b"MZ")
@@ -297,7 +307,8 @@ def test_automatic_tuning_waits_while_the_graphics_card_works(hub, setup, monkey
     Not only chats keep it waiting: the card itself must have been still for QUIET_S."""
     monkeypatch.setattr(gpu_card, "QUIET_S", 0.3)
     monkeypatch.setattr(tuning, "WAIT_S", 0.05)
-    found = tuner(hub, measured={"q8_0": [(2048, 1500, 52)]})
+    asked = []
+    found = tuner(hub, measured={"q8_0": [(2048, 1500, 52)]}, asked=asked)
     card = {"util_pct": 90}
     found._card.load = lambda: card["util_pct"]
 
@@ -311,6 +322,8 @@ def test_automatic_tuning_waits_while_the_graphics_card_works(hub, setup, monkey
             assert time.monotonic() - started < 10
             await asyncio.sleep(0.05)
         assert time.monotonic() - started >= 0.25
+        if sys.platform == "darwin":
+            assert asked and all(1 <= int(cmd[cmd.index("-t") + 1]) <= 4 for cmd in asked)
 
     asyncio.run(scenario())
     assert found.results["big"]["status"] == "better"
@@ -554,6 +567,11 @@ def test_stopped_after_its_settings_were_written_keeps_what_they_gave(hub, setup
     assert lc.model_view(setup.read_text(encoding="utf-8"), "big")["ubatch"] == 2048
     assert hub.app.state.db.call(tuning.load_results)["big"]["status"] == "better"
     assert not told, "a draft waiting to be measured would be deleted"
+
+
+def test_auto_tuning_requires_opt_in_on_mac(hub):  # noqa: F811
+    assert hub.get("/v1/tune").json()["auto"] is (sys.platform != "darwin")
+    assert hub.put("/v1/tune", json={"auto": True}).json()["auto"] is True
 
 
 def test_the_window_asks_and_reads(hub, setup, monkeypatch):  # noqa: F811

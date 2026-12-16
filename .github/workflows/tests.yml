@@ -89,6 +89,8 @@ jobs:
         run: |
           case "${{ matrix.part }}" in
             window) python -m pytest tests/test_visual.py -k 'video or clip or unload' ;;
-            goals) python -m pytest tests/test_tuning.py ;;
-            rest) python -m pytest tests/test_i18n.py tests/test_model_install.py tests/test_director.py -k 'i18n or macs or decoder' ;;
+            goals) python -m pytest tests/test_tuning.py tests/test_status.py ;;
+            rest)
+              python -m pytest tests/test_i18n.py tests/test_model_install.py tests/test_director.py tests/test_together.py \
+                -k 'i18n or macs or decoder or trial_video or background_tuning or launcher_does_not_break or another_program_s_model_keeps' ;;
           esac
