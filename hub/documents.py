@@ -93,6 +93,9 @@ SAID_EVERY_S = 0.3  # ... and says how far it is no more often than this
 TOLD_EVERY_S = 1.0  # ... to the window: a line the person reads
 LONG_PAGES = 50  # a PDF of fewer pages is read before anyone would look
 Progress = Callable[[int, int], None]  # (the page being read, the pages there are)
+# a PDF's spaces that are not plain ones - a no-break space between every two words, as PyMuPDF and many programs write
+# them (the live check of 71.8) - as plain ones
+SPACES = str.maketrans({"\xa0": " ", "\u2007": " ", "\u202f": " "})
 ANY_LENGTH = 10**12  # the characters of a document a model takes whole when its window is not known: any
 SCAN_SIDE = 1600  # dots of the longer side of a scanned page's picture
 PICTURE_BYTES = 3_000_000  # of that picture: less than a cloud service takes of one (hub/attachments.py)
@@ -239,7 +242,8 @@ def pdf(data: bytes, progress: Progress | None = None) -> Document:
         for number in range(1, count + 1):
             if progress is not None:
                 progress(number, count)
-            found.append(Page(number, (reader.pages[number - 1].extract_text() or "").strip()))
+            said = (reader.pages[number - 1].extract_text() or "").translate(SPACES)
+            found.append(Page(number, said.strip()))
         pages = tuple(found)
         contents = () if locked else _bookmarks(reader)
     except DocumentError:  # its reading ended by `progress`

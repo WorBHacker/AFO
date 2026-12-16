@@ -119,6 +119,9 @@ def test_a_pdfs_pages_and_a_shows_slides_stand_under_their_marks(tmp_path):
     old = {"type": "file", "name": "прежний.pdf", "text": "one\n\ntwo", "source": "pdf"}  # a message of before 71.1
     assert attachments.as_text(old) == '<attachment name="прежний.pdf">\none\n\ntwo\n</attachment>'  # as it was sent
     assert attachments.look("доклад.pptx", presentation()) == ""  # the window's row: it goes whole
+    # (the live check of 71.8) a PDF that spaces its words with no-break spaces - PyMuPDF's, many a program's - reads
+    # with plain ones: the model is not sent a strange character between every two words
+    assert documents.read("a.pdf", pdf(["The\xa0fee\xa0is\xa0500"])).pages[0].text == "The fee is 500"
     broken = b"PK\x03\x04\x14\x00\x00\x00"
     assert attachments.look("доклад.pptx", broken) == "unknown"
     with pytest.raises(attachments.AttachmentError, match="презентация не читается"):
