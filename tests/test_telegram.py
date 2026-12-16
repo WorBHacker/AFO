@@ -941,3 +941,86 @@ def test_the_bots_commands_say_what_goes_on_stop_it_and_go_to_no_schedule(hub): 
     assert said("/что-то")["text"].startswith("Нет такой команды.\n/status")
     heard = "SELECT COUNT(*) FROM events WHERE type = 'telegram.message'"
     assert db.call(lambda c: c.execute(heard).fetchone()[0]) == 0
+
+
+class Talker:
+    """A model that answers each question by its words (or the answer given it); the first answer waits for `go`."""
+
+    def __init__(self, name):
+        import threading
+
+        from hub.gateway.base import Model
+
+        self.name = name
+        self.models = [Model(f"{name}/m", name, "m", name.title(), "local", {}, {})]
+        self.asked, self.answers, self.go = [], [], threading.Event()
+
+    async def list_models(self):
+        return self.models
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None, **_):
+        from hub.gateway.base import StreamEvent
+
+        content = messages[-1]["content"]
+        question = content if isinstance(content, str) else " ".join(b.get("text", "") for b in content)
+        self.asked.append(question)
+        while len(self.asked) == 1 and not self.go.is_set() and not cancel.is_set():
+            await asyncio.sleep(0.01)
+        yield StreamEvent("content", self.answers.pop(0) if self.answers else f"Ответ на: {question}")
+        yield StreamEvent("end", usage={"input_tokens": 5, "output_tokens": 3}, stop_reason="end_turn")
+
+
+def test_a_message_is_a_question_in_the_telegram_chat_and_one_asked_meanwhile_waits(hub):  # noqa: F811
+    """69.4: the person's words are a question in the chat «Telegram» - made at the first one -, answered by the model
+    chosen for Telegram; «печатает…» while it is written; a question asked meanwhile waits and is answered after,
+    not lost; a long answer comes in messages Telegram takes; words a schedule waits for go to it and not to the chat.
+    Before 69.4 the bot answered nothing - the words went to the schedules alone."""
+    from tests.test_autonomous import Scripted, use
+    from tests.test_changes import wait
+
+    talker = use(hub, Talker("talker"))
+    use(hub, Scripted("agent", ["Сводка собрана."] * 3))
+    bot, db = hub.app.state.telegram, hub.app.state.db
+    hub.portal.call(bot.stop)  # its poll aside: the test hands the messages in itself
+    api = BotAPI()
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(api.handler))
+    bot._api = "https://bot.test"
+    bot._store.set(telegram.TOKEN, "TOKEN")
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    hub.portal.call(bot._handle, message(CHAT, "Первый вопрос"))
+    wait(lambda: api.sent())  # answered by a task of its own: the poll does not wait for it
+    assert api.sent()[-1]["text"].startswith("Модель для ответов в Telegram не выбрана")
+    db.call(lambda c: telegram._set(c, "telegram.model", "talker/m"))
+
+    def texts():
+        return [m["text"] for m in api.sent()][1:]
+
+    hub.portal.call(bot._handle, message(CHAT, "Первый вопрос", update_id=2))
+    wait(lambda: len(talker.asked) == 1)
+    hub.portal.call(bot._handle, message(CHAT, "Второй вопрос", update_id=3))
+    talker.go.set()
+    wait(lambda: len(texts()) == 3)
+    assert texts() == ["Вопрос в очереди: сначала ответ на прошлый", "Ответ на: Первый вопрос",
+                       "Ответ на: Второй вопрос"]  # fmt: skip
+    assert api.sent("sendChatAction")[0] == {"chat_id": CHAT, "action": "typing"}
+    assert all("parse_mode" not in m for m in api.sent()[2:])  # the model's words as written
+
+    long = "\n\n".join(f"Абзац {n}: " + "слово " * 120 for n in range(15))
+    talker.answers.append(long)
+    hub.portal.call(bot._handle, message(CHAT, "Расскажи подробно", update_id=4))
+    wait(lambda: len(texts()) > 3 and "Абзац 14" in texts()[-1])
+    cut = texts()[3:]
+    assert len(cut) == 3 and all(seen_length(m) <= 4096 for m in cut) and "Абзац 0" in cut[0]
+    assert "\n\n".join(cut).split() == long.split()  # every word, in order, cut at a paragraph's end
+
+    cid = db.call(lambda c: telegram._setting(c, "telegram.conversation"))
+    chat = hub.get(f"/v1/conversations/{cid}").json()
+    assert chat["title"] == "Telegram"
+    assert [(m["role"], m["model_id"]) for m in chat["messages"]] == [("user", None), ("assistant", "talker/m")] * 3
+
+    body = {"title": "Сводка", "goal": {"goal": "Собрать сводку", "model_id": "agent/m", "autonomy": "free"},
+            "trigger": {"kind": "telegram", "contains": "сводку"}}  # fmt: skip
+    assert hub.post("/v1/schedules", json=body).status_code == 201
+    hub.portal.call(bot._handle, message(CHAT, "Пришли сводку", update_id=5))
+    time.sleep(0.5)
+    assert len(talker.asked) == 3  # the schedule's word: not a question to the chat

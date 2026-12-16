@@ -52,6 +52,7 @@ from .approvals import ApprovalError, ApprovalQueue
 from .db import Database, utc_now
 from .events import EventBus
 from .secrets import SecretStore
+from .telegram_chat import TelegramChat, for_schedule
 from .telegram_commands import MENU, command_of
 
 log = logging.getLogger("hub.telegram")
@@ -293,9 +294,12 @@ def _project(conn: sqlite3.Connection, project_id: str | None) -> dict[str, Any]
 
 class TelegramBot:
     def __init__(self, db: Database, bus: EventBus, approvals: ApprovalQueue, store: SecretStore,
-                 http: httpx.AsyncClient | None = None, api: str = API, quiet=None, commands: Any = None):  # fmt: skip
+                 http: httpx.AsyncClient | None = None, api: str = API, quiet=None, commands: Any = None,
+                 chat: Any = None):  # fmt: skip
         self._commands = commands  # (69.3) hub/telegram_commands.py's: /status, /stop, /tasks, /help
         self._menu_set = False  # (69.3) the commands' menu told to Telegram once a poll went through
+        # (69.4) the person's words - a question in the chat «Telegram» (hub/telegram_chat.py)
+        self._asking_chat = TelegramChat(db, bus, chat, self._plain, self._typing) if chat is not None else None
         self._db = db
         self._bus = bus
         self._approvals = approvals
@@ -328,6 +332,20 @@ class TelegramBot:
         for task in [*self._tasks, *self._pressed]:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+        if self._asking_chat is not None:
+            await self._asking_chat.stop()
+
+    async def _plain(self, text: str) -> None:
+        """(69.4) A message of plain text to the linked chat - an answer, as the model wrote it."""
+        chat = await self._db.acall(linked_chat)
+        if chat is not None:
+            await self._call("sendMessage", chat_id=chat, text=text)
+
+    async def _typing(self) -> None:
+        """(69.4) «печатает…» in the linked chat while an answer is written."""
+        chat = await self._db.acall(linked_chat)
+        if chat is not None:
+            await self._call("sendChatAction", chat_id=chat, action="typing")
 
     # --- the Bot API ---
 
@@ -474,6 +492,9 @@ class TelegramBot:
             self._stale_new = True
             return
         await self._bus.publish("telegram.message", {"text": text[:2000]})  # schedules wait for it (9.7)
+        if self._asking_chat is not None and not await self._db.acall(lambda conn: for_schedule(conn, text)):
+            forwarded = any(message.get(key) for key in ("forward_origin", "forward_from", "forward_sender_name"))
+            await self._asking_chat.ask(text, forwarded=forwarded)  # (69.4) a question in the chat «Telegram»
 
     async def _ask_stale(self) -> None:
         """(69.1) «Пока AFO был выключен, пришло сообщений: N. Выполнить?» - with «Выполнить» and «Пропустить»."""

@@ -316,7 +316,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
                                         tick_s=settings.schedule_tick_s or 20.0, mail=app.state.mail)  # fmt: skip
         commands = Commands(db, app.state.approvals, app.state.agents, app.state.chat, app.state.scheduler)  # 69.3
         app.state.telegram = TelegramBot(db, bus, app.state.approvals, secrets_store,
-                                         quiet=app.state.scheduler.quiet_now, commands=commands)  # fmt: skip
+                                         quiet=app.state.scheduler.quiet_now, commands=commands,
+                                         chat=app.state.chat)  # (69.4) the person's words - questions  # fmt: skip
         # another program let llama-swap's port go: llama-swap starts, as the hub's start does it (23.4)
         # the tests' hub sees a card at rest with nothing of others on it (Т2): the person's game holds no test
         app.state.status = StatusMonitor(bus, settings.llama_swap_url, settings.status_interval_s,
