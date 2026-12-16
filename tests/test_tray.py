@@ -109,8 +109,8 @@ def test_the_trays_menu_does_what_the_window_would(qapp):  # noqa: F811
         app.set_tray(True)  # the offscreen platform has no tray: as on the desktop (a hidden window is in the tray)
         menu = quick.tray_menu
         menu.refresh()
-        assert menu.shown() == ["trayOpen", "trayNewChat", "trayProjects", "trayModel", "trayQuiet", "traySettings",
-                                "trayQuit"]  # fmt: skip
+        assert menu.shown() == ["trayOpen", "trayNewChat", "trayAsk", "trayProjects", "trayModel", "trayQuiet",
+                                "traySettings", "trayQuit"]  # fmt: skip
         assert menu.model.text() == "Выгрузить модель: coder" and menu.model.isEnabled()
         assert menu.quiet.isChecked() and menu.quiet.text() == "Тихие часы (23:00–08:00)"
 

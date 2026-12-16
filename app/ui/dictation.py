@@ -20,13 +20,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Property, QEvent, QObject, QSettings, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QSettings, QTimer, Signal, Slot
 from PySide6.QtGui import QCursor, QGuiApplication
 
 from common.i18n import N_, tr
 
 from . import grab, hotkeys
-from .hotkeys import Hotkeys, is_down
+from .hotkeys import Hotkeys, KeyCatcher, is_down
 from .mic import WORDS
 
 if TYPE_CHECKING:
@@ -42,9 +42,6 @@ HELD_S = 3.0  # the words heard wait this long for the keys still held to be let
 LEFT = {"changed": N_("Окно сменилось — текст в буфере обмена, вставьте его Ctrl+V"),
         "elevated": N_("Программа запущена от администратора — текст в буфере обмена, вставьте его Ctrl+V"),
         "held": N_("Клавиши не отпущены — текст в буфере обмена, вставьте его Ctrl+V")}  # fmt: skip
-# (68.6) a key caught: its modifiers as the window writes them, in this order
-MODIFIERS = ((Qt.KeyboardModifier.ControlModifier, "Ctrl"), (Qt.KeyboardModifier.AltModifier, "Alt"),
-             (Qt.KeyboardModifier.ShiftModifier, "Shift"), (Qt.KeyboardModifier.MetaModifier, "Win"))  # fmt: skip
 
 
 class Dictation(QObject):
@@ -62,7 +59,9 @@ class Dictation(QObject):
         self._phase = ""  # "", "recording", "hearing", "said"
         self._words = ""
         self._target = 0  # the window in front when the dictation began
-        self._catching = False  # (68.6) the next key pressed in the window becomes the dictation's
+        self._catcher = KeyCatcher(self)  # (68.6) the next key pressed in the window becomes the dictation's
+        self._catcher.caught.connect(self.setKey)
+        self._catcher.stopped.connect(self._back)  # Esc: the key as it was
         self._note = ""  # (68.6) what is wrong with the key, for the page: taken by another program, not a key
         self._lost = False  # (68.6) the dictation's key is not heard: another program holds it
         self._quiet = QTimer(self, singleShot=True, interval=SAID_MS)
@@ -106,7 +105,7 @@ class Dictation(QObject):
 
     @Property(bool, notify=changed)
     def catching(self) -> bool:
-        return self._catching
+        return self._catcher.on
 
     @Property(str, notify=changed)
     def keyNote(self) -> str:
@@ -191,55 +190,37 @@ class Dictation(QObject):
     @Slot()
     def catchKey(self) -> None:
         """(68.6) «Изменить»: the next key pressed in the window, with its modifiers, becomes the dictation's
-        (`eventFilter`). Its own key is let go meanwhile - pressed again, it would begin a dictation and not be
+        (hotkeys.KeyCatcher). Its own key is let go meanwhile - pressed again, it would begin a dictation and not be
         caught."""
-        if self._catching:
+        if self._catcher.on:
             return
         if self._phase == "recording":  # its key let go of below would never be heard let go: the recording dropped
             self.app.mic.cancel(OWNER)
             self._set("", "")
-        self._catching, self._note = True, ""
+        self._note = ""
         if self._keys is not None:
             self._keys.unregister(OWNER)
-        QGuiApplication.instance().installEventFilter(self)
+        self._catcher.start()
         self.changed.emit()
 
     @Slot()
     def stopCatching(self) -> None:
-        """Esc, the button pressed again, the page closed: the key as it was."""
-        if not self._catching:
-            return
-        self._catching = False
-        QGuiApplication.instance().removeEventFilter(self)
+        """The button pressed again, the page closed: the key as it was."""
+        if self._catcher.on:
+            self._catcher.stop()
+            self._back()
+
+    def _back(self) -> None:
+        """The key as it was, heard again."""
         if self._keys is not None:
             self._lost = self._keys.register(OWNER, self.key) == "taken"
             if self._lost:
                 self._note = tr("{key} занята другой программой — выберите другую", key=self.key)
         self.changed.emit()
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        """While a key is caught: no shortcut of the window's takes a key, the first one pressed that the dictation may
-        have is taken with its modifiers (a modifier alone, an arrow, Enter - the next); Esc alone - as it was."""
-        if not self._catching or event.type() not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
-            return False
-        if event.type() == QEvent.Type.ShortcutOverride:
-            event.accept()  # the key comes to the window as a press, which is caught below
-            return True
-        mods = event.modifiers()
-        if event.key() == Qt.Key.Key_Escape and mods == Qt.KeyboardModifier.NoModifier:
-            self.stopCatching()
-            return True
-        if name := hotkeys.named(event.nativeVirtualKey()):
-            self._catching = False
-            QGuiApplication.instance().removeEventFilter(self)
-            self.setKey("+".join([*(shown for mod, shown in MODIFIERS if mods & mod), name]))
-        return True
-
     def close(self) -> None:
         self.app.mic.cancel(OWNER)
-        if self._catching:
-            self._catching = False
-            QGuiApplication.instance().removeEventFilter(self)
+        self._catcher.stop()
         if self._keys is not None:
             self._keys.close()
 

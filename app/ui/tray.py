@@ -1,7 +1,8 @@
 """The tray's menu (43.3, the user's word 2026-11-13): AFO lives in the notification area - the window's cross hides
-it there - and its menu does what the window would without opening it first: a new chat, a recent project, the
-loaded local model unloaded (the card free for a game), the quiet hours on or off, the settings, «Выход» (everything
-stops). Filled anew each time it opens: the projects, the model, the quiet hours are as they are now.
+it there - and its menu does what the window would without opening it first: a new chat, «Спросить AFO» (67.7: the
+overlay, for a question of the person's own words), a recent project, the loaded local model unloaded (the card free
+for a game), the quiet hours on or off, the settings, «Выход» (everything stops). Filled anew each time it opens: the
+projects, the model, the quiet hours are as they are now.
 
 Its items are QActions (QtGui: no widgets); the QMenu that shows them is made only where QtWidgets runs - the tray
 needs it, the window's tests run on a QGuiApplication and use the actions themselves.
@@ -51,6 +52,8 @@ class TrayMenu(QObject):
         self._show = show
         self.open = self._action(tr("Открыть AFO"), "trayOpen", show)
         self.new_chat = self._action(tr("Новый чат"), "trayNewChat", self._new_chat)
+        # (67.7) the overlay with no text - nothing is selected in the tray: a question of the person's own words
+        self.ask = self._action(tr("Спросить AFO"), "trayAsk", lambda: controller.overlay.open(""))
         self.model = self._action("", "trayModel", self._unload)
         self.quiet = self._action(tr("Тихие часы"), "trayQuiet", self._toggle_quiet)
         self.quiet.setCheckable(True)
@@ -60,8 +63,9 @@ class TrayMenu(QObject):
         self.settings = self._action(tr("Настройки"), "traySettings", self._settings)
         self.quit = self._action(tr_in("menu", "Выход"), "trayQuit", quit_all)  # Exit, not a price's output
         self.projects: list[QAction] = []  # the recent ones, made anew at each refresh
-        self.items: list[QAction | str | None] = [self.open, self.new_chat, "projects", None, self.model, self.quiet,
-                                                  self.gpu, self.stop, None, self.settings, self.quit]  # fmt: skip
+        self.items: list[QAction | str | None] = [self.open, self.new_chat, self.ask, "projects", None, self.model,
+                                                  self.quiet, self.gpu, self.stop, None, self.settings,
+                                                  self.quit]  # fmt: skip
         self.menu = self.submenu = None
         if _widgets():
             self._make_menu()
@@ -131,6 +135,7 @@ class TrayMenu(QObject):
         self.gpu.setChecked(gpu.on)
         self.gpu.setText(gpu.trayText)
         self.model.setVisible(bool(shown.get("model")))
+        self.ask.setVisible(self.app.overlay.on)  # (67.7) with «Спросить AFO» off in Settings - not here either
         self.quiet.setVisible(bool(shown.get("quiet")))
         self.gpu.setVisible(bool(shown.get("gpu")) and gpu.available)
 

@@ -10,6 +10,9 @@ import QtQuick.Dialogs
 // way back: the programs stay there after «Выход» too. A Mac (M2.3): its chip's graphics is the only one and there
 // is no «Графика» - neither the card's section nor its item in the tray's menu. A Mac says its own words: the menu
 // bar for the tray, the red button for the cross (its traffic light closes the window, Д8.2).
+// (67.7) «Спросить AFO» (app/ui/overlay.py, `Ask`): on or off, its key chosen by pressing it (heard at once or refused
+// in words), who answers - a loaded local model, else the role «Быстрый ответ» chosen in «Модели». It works while AFO
+// runs - in the tray too: without a tray the cross closes AFO, and the key with it.
 SettingsPage {
     id: sheet
     objectName: "settingsStartup"
@@ -23,9 +26,11 @@ SettingsPage {
     // the section's dot (it was the settings list's warning): no engine yet, or llama-swap's file not there
     warn: engineMissing || (App.autostart.llama_swap_script !== undefined && !App.autostart.llama_swap_found)
           || App.autostart.llama_swap_config_found === false
+          || (Ask.available && Ask.on && Ask.keyLost && !Ask.catching)  // (67.7) «Спросить AFO»'s key not heard
     // the state as it is now - changed by another window, by llama-swap started since (the settings' audit, Н49:
     // read once, at the connect)
     onShown: { App.loadAutostart(); Gpu.load() }
+    onClosed: Ask.stopCatching()
 
     SettingCard {
         SettingRow {
@@ -56,6 +61,72 @@ SettingsPage {
                 Accessible.name: Qt.platform.os === "osx" ? qsTr("Красная кнопка прячет окно в строку меню") : qsTr("Крестик прячет окно в трей")
                 checked: App.closeToTray
                 onSwitched: (on) => App.setCloseToTray(on)
+            }
+        }
+    }
+
+    SettingCard {  // (67.7)
+        title: qsTr("Спросить AFO")
+        SettingRow {
+            title: qsTr("Окно «Спросить AFO» поверх любой программы")
+            hintName: "askOnHint"
+            hint: Qt.platform.os === "osx" ? (!Ask.on ? qsTr("Выключено: пункта в меню значка нет")
+                                              : !App.hasTray ? qsTr("Значка в строке меню сейчас нет")
+                                              : qsTr("Из меню значка в строке меню"))
+                  : !Ask.on ? qsTr("Выключено: ни клавиши, ни пункта в меню трея")
+                  : !App.hasTray ? qsTr("Работает, пока окно AFO открыто: значка в трее сейчас нет")
+                  : qsTr("Выделите текст и нажмите клавишу — работает, пока AFO в трее")
+            warn: Ask.on && !App.hasTray
+            more: Qt.platform.os === "osx" ? qsTr("Окно открывается поверх других программ из меню значка в строке меню: «Объяснить», «Перевести», «Переписать», «Ответить» или свой вопрос. Ответ можно скопировать или открыть в чате. Клавиша и выделенный в программе текст — пока только в Windows.")
+                  : qsTr("Окно открывается поверх любой программы с выделенным в ней текстом: «Объяснить», «Перевести», «Переписать», «Ответить» или свой вопрос. Ответ можно скопировать, вставить обратно на место выделенного или открыть в чате. Текст берётся через специальные возможности Windows, а где их нет — копированием, и буфер обмена возвращается как был. Из терминала текст не берётся: там копирование остановило бы программу. Клавиша работает, пока AFO запущена, — и когда окно спрятано в трей.")
+            OnOff {
+                objectName: "askOn"
+                Accessible.name: qsTr("Окно «Спросить AFO» поверх любой программы")
+                checked: Ask.on
+                onSwitched: (on) => Ask.setOn(on)
+            }
+        }
+        SettingRow {
+            visible: Ask.available && Ask.on
+            title: qsTr("Клавиша")
+            hintName: "askKeyHint"
+            hint: Ask.catching ? qsTr("Нажмите новое сочетание клавиш — Esc оставит прежнее")
+                  : Ask.keyNote !== "" ? Ask.keyNote
+                  : qsTr("Нажмите её в любой программе — выделенное там окажется в окне")
+            warn: !Ask.catching && Ask.keyNote !== ""
+            more: qsTr("Сочетание — это одна или несколько клавиш Ctrl, Alt, Shift, Win и ещё одна: буква, цифра, F1–F24, пробел, Insert, Home, End, PageUp, PageDown или Pause. Если сочетание занято другой программой, AFO так и скажет и оставит прежнее.")
+            Row {
+                spacing: Theme.gap.lg
+                Text {
+                    objectName: "askKeyName"
+                    visible: !Ask.catching
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Ask.key
+                    color: Theme.p.text
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.md
+                    font.weight: Font.DemiBold
+                }
+                PlainButton {
+                    objectName: "askKey"
+                    anchors.verticalCenter: parent.verticalCenter
+                    kind: Ask.catching ? "quiet" : "plain"
+                    text: Ask.catching ? qsTr("Отмена") : qsTr("Изменить…")
+                    onClicked: Ask.catching ? Ask.stopCatching() : Ask.catchKey()
+                }
+            }
+        }
+        SettingRow {
+            visible: Ask.on
+            title: qsTr("Кто отвечает")
+            hintName: "askModelHint"
+            hint: Ask.quickModel !== "" ? qsTr("Загруженная локальная модель — без ожидания, иначе %1").arg(Ask.quickModel)
+                  : qsTr("Загруженная локальная модель — без ожидания; модель роли «Быстрый ответ» не выбрана")
+            more: qsTr("Если какая-то локальная модель уже загружена, отвечает она: так ответ начинается сразу. Если нет — модель роли «Быстрый ответ» из «Модели». С выключателем «Только локальные модели» облачная модель не отвечает.")
+            PlainButton {
+                objectName: "askModel"
+                text: qsTr("Выбрать…")
+                onClicked: App.openUi("settings-models")
             }
         }
     }

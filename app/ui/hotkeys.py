@@ -9,7 +9,8 @@ only logged. Windows only: elsewhere `register` says «unavailable» (a Mac's ke
     keys.register("dictation", "Ctrl+Alt+D")  # "" - heard; else why not: "taken", "unknown", "unavailable"
 
 A key is written as the window says it: modifiers (Ctrl, Alt, Shift, Win) and one key - a letter, a digit, F1-F24,
-Space, Insert, Home, End, PageUp, PageDown, Pause - joined by «+», any order, any case."""
+Space, Insert, Home, End, PageUp, PageDown, Pause - joined by «+», any order, any case. A key of the window's settings
+is chosen by pressing it (`KeyCatcher`: the dictation's, 68.6; «Спросить AFO»'s, 67.7)."""
 
 from __future__ import annotations
 
@@ -18,7 +19,8 @@ import logging
 import sys
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 
 log = logging.getLogger("app.hotkeys")
 
@@ -31,6 +33,9 @@ HWND_MESSAGE = -3
 WATCH_MS = 25  # how often a held key is looked at
 ERROR_HOTKEY_ALREADY_REGISTERED = 1409
 WINDOWS = sys.platform == "win32"
+# a key caught in the window: its modifiers as the window writes them, in this order
+QT_MODIFIERS = ((Qt.KeyboardModifier.ControlModifier, "Ctrl"), (Qt.KeyboardModifier.AltModifier, "Alt"),
+                (Qt.KeyboardModifier.ShiftModifier, "Shift"), (Qt.KeyboardModifier.MetaModifier, "Win"))  # fmt: skip
 # "off": the window hears no key from other programs - a test's AFO (tests/conftest.py `isolation`) takes none of the
 # person's keys, nor their microphone by one
 KEYS_ENV = "LOCALCHAT_KEYS"
@@ -65,6 +70,46 @@ def named(vk: int) -> str:
 def is_down(vk: int) -> bool:
     """Whether a key is held now, whichever program is in front."""
     return bool(_user32.GetAsyncKeyState(vk) & 0x8000) if WINDOWS else False
+
+
+class KeyCatcher(QObject):
+    """The next key pressed in AFO's window, with its modifiers - a key chosen by pressing it (the dictation's, 68.6;
+    «Спросить AFO»'s, 67.7): `caught` with it written as `parse` reads it («Ctrl+Alt+D»), or `stopped` - Esc alone.
+    While it catches, no shortcut of the window's takes a key; a modifier alone, an arrow, Enter - the next key is
+    waited for."""
+
+    caught = Signal(str)
+    stopped = Signal()
+
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
+        self.on = False
+
+    def start(self) -> None:
+        if not self.on:
+            self.on = True
+            QGuiApplication.instance().installEventFilter(self)
+
+    def stop(self) -> None:
+        if self.on:
+            self.on = False
+            QGuiApplication.instance().removeEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if not self.on or event.type() not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+            return False
+        if event.type() == QEvent.Type.ShortcutOverride:
+            event.accept()  # the key comes to the window as a press, which is caught below
+            return True
+        mods = event.modifiers()
+        if event.key() == Qt.Key.Key_Escape and mods == Qt.KeyboardModifier.NoModifier:
+            self.stop()
+            self.stopped.emit()
+            return True
+        if name := named(event.nativeVirtualKey()):
+            self.stop()
+            self.caught.emit("+".join([*(shown for mod, shown in QT_MODIFIERS if mods & mod), name]))
+        return True
 
 
 if WINDOWS:

@@ -161,7 +161,8 @@ def test_the_key_takes_the_text_selected_in_another_program_and_the_answer_goes_
 
     quick, client, window = overlay
     app, ask = quick.controller, quick.controller.overlay
-    assert ask.listen(KEY) == ""  # heard from any program; not pressed here - it would read the person's window
+    assert ask.setKey(KEY) == "" and ask.listen() == ""  # heard from any program; not pressed here - it would read
+    # the person's window
     with (other_program("Привет, мир и всё остальное", "8:11", "rich") as (_pid, rich_window, rich),
           other_program("Привет, мир 😀 и всё", "8:15") as (_pid2, edit_window, edit),
           other_program("Ничего не выделено", "", "rich") as (_pid3, empty_window, _field)):  # fmt: skip
@@ -242,3 +243,82 @@ def test_open_in_chat_brings_the_main_window_forward_with_the_answer_as_a_chat(o
     assert client.chatted == ["q1"] and "cq" in client.read  # made by the hub, read into the main window
     assert quick.window.isVisible()
     assert quick.warnings == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' keys (a Mac's - 67.8)")
+def test_ask_afo_in_settings_and_the_tray_its_key_chosen_by_pressing_it(overlay, qapp):  # noqa: F811
+    """67.7: Settings → «Запуск и трей» → «Спросить AFO»: the key chosen by pressing it - heard at once; one another
+    program holds - refused in words by the field, the one before still heard; the dictation's - said so; off - its key
+    given back and its tray item gone, on - both back; who answers, as the roles say. The tray's «Спросить AFO» opens
+    the overlay with no text. Before 67.7 the key could not be changed or turned off, and the tray had no such item."""
+    from PySide6.QtCore import QMetaObject
+
+    from app.ui import hotkeys
+
+    quick, _client, window = overlay
+    app, ask = quick.controller, quick.controller.overlay
+    other = hotkeys.Hotkeys()  # another program's keys
+    try:
+        assert ask.setKey(KEY) == "" and ask.listen() == ""  # heard, as `python -m app` does
+        quick.window.show()
+        page = quick.window.findChild(QObject, "settingsStartup")
+        QMetaObject.invokeMethod(page, "open")
+        wait_until(lambda: page.property("opened") and not app.bg.busy)
+
+        def named(name):
+            return item_named(page, name)
+
+        def press(vk, mods=Qt.KeyboardModifier.NoModifier, key=Qt.Key.Key_unknown):
+            """A key pressed in AFO's window, as Windows hands it to Qt: its virtual key and modifiers."""
+            QGuiApplication.sendEvent(quick.window, QKeyEvent(QEvent.Type.KeyPress, key, mods, 0, vk, 0, ""))
+            qapp.processEvents()
+
+        def heard(combo):  # whether AFO holds a key: another program cannot take it then
+            if other.register("probe", combo) == "taken":
+                return True
+            other.unregister("probe")
+            return False
+
+        held = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier
+        assert named("askKeyName").property("text") == KEY and heard(KEY)
+        click(quick.window, named("askKey"))  # «Изменить…»
+        assert ask.catching and not heard(KEY)  # its own key let go meanwhile
+        assert named("askKeyHint").property("text") == "Нажмите новое сочетание клавиш — Esc оставит прежнее"
+        press(0x85, held, Qt.Key.Key_F22)
+        new = "Ctrl+Alt+Shift+F22"
+        assert not ask.catching and ask.key == new == quick.settings.value("ask/key") and ask.keyNote == ""
+        assert named("askKeyName").property("text") == new and heard(new) and not heard(KEY)
+
+        assert other.register("theirs", "Ctrl+Alt+Shift+F21") == ""
+        click(quick.window, named("askKey"))
+        press(0x84, held, Qt.Key.Key_F21)  # another program's: refused in words, the one before heard again
+        said = f"Ctrl+Alt+Shift+F21 занята другой программой — осталась {new}"
+        assert ask.keyNote == said == named("askKeyHint").property("text") and heard(new)
+        assert quick.settings.value("ask/key") == new and not page.property("warn")  # the old one works: no dot
+        other.unregister("theirs")
+        assert ask.setKey("Ctrl+Alt+D") == "Ctrl+Alt+D — клавиша диктовки, выберите другую" and heard(new)
+
+        menu = quick.tray_menu
+        menu.refresh()
+        assert menu.ask.isVisible()
+        click(quick.window, named("askOn"))  # off: no key, no tray item
+        assert not ask.on and not heard(new) and not named("askKey").isVisible()
+        menu.refresh()
+        assert not menu.ask.isVisible()
+        click(quick.window, named("askOn"))  # on again
+        assert ask.on and heard(new)
+        menu.refresh()
+        assert menu.ask.isVisible()
+        menu.ask.trigger()  # nothing is selected in the tray: the overlay with no text, for the person's own words
+        wait_until(lambda: window.isVisible())
+        assert ask.text == "" and not ask.canPutBack
+
+        hint = named("askModelHint")
+        none = "Загруженная локальная модель — без ожидания; модель роли «Быстрый ответ» не выбрана"
+        assert hint.property("text") == none
+        app.roles = {**app.roles, "quick": "llama-swap/coder"}  # the role chosen in «Модели»
+        app.modelChanged.emit()
+        assert hint.property("text") == "Загруженная локальная модель — без ожидания, иначе Coder"
+        assert quick.warnings == []
+    finally:
+        other.close()

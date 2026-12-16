@@ -27,9 +27,10 @@ from PySide6.QtGui import QCursor, QGuiApplication
 
 from common.i18n import N_, tr
 
-from . import grab
+from . import grab, hotkeys
+from .dictation import KEY as DICTATION_KEY
 from .dictation import LEFT
-from .hotkeys import Hotkeys
+from .hotkeys import Hotkeys, KeyCatcher
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -52,6 +53,7 @@ GONE = N_("Окна, из которого спросили, уже нет — �
 class Overlay(QObject):
     changed = Signal()
     chatOpened = Signal(str)  # (67.6) «Открыть в чате»: the main window comes forward with that chat (QuickApp)
+    roleChanged = Signal()  # (67.7) the models or their roles read anew: who answers, as Settings says it
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -70,6 +72,12 @@ class Overlay(QObject):
         self._grabbing = False  # (67.5) the key pressed: the selection is being read
         self._keys: Hotkeys | None = None
         self._reader: grab.Reader | None = None
+        self._catcher = KeyCatcher(self)  # (67.7) the next key pressed in the window becomes the overlay's
+        self._catcher.caught.connect(self.setKey)
+        self._catcher.stopped.connect(self._back)  # Esc: the key as it was
+        self._key_note = ""  # (67.7) what is wrong with the key: taken, not a key
+        self._lost = False  # (67.7) the key is not heard: another program holds it
+        app.modelChanged.connect(self.roleChanged.emit)
 
     # ================= for QML =================
 
@@ -121,6 +129,37 @@ class Overlay(QObject):
     @Property(str, notify=changed)
     def key(self) -> str:
         return str(self.app.settings.value("ask/key", KEY) or KEY)
+
+    @Property(bool, constant=True)
+    def available(self) -> bool:
+        """(67.7) Whether the key is heard from other programs and the selection taken: Windows (a Mac's - 67.8)."""
+        return hotkeys.WINDOWS
+
+    @Property(bool, notify=changed)
+    def on(self) -> bool:
+        """(67.7) «Спросить AFO» on: its key heard, its item in the tray's menu."""
+        return bool(self.app.settings.value("ask/on", True, type=bool))
+
+    @Property(bool, notify=changed)
+    def catching(self) -> bool:
+        return self._catcher.on
+
+    @Property(str, notify=changed)
+    def keyNote(self) -> str:
+        return self._key_note
+
+    @Property(bool, notify=changed)
+    def keyLost(self) -> bool:
+        """The key is not heard now - the section's dot; a key refused while the one before is heard is said in
+        `keyNote`, with no dot."""
+        return self._lost
+
+    @Property(str, notify=roleChanged)
+    def quickModel(self) -> str:
+        """(67.7) The name of the model of the role «Быстрый ответ» - it answers when no local model is loaded; ""
+        none chosen (or not offered now)."""
+        model = self.app.models.get(self.app.role_model("quick"))
+        return str(model["name"]) if model else ""
 
     # ================= the person's =================
 
@@ -227,21 +266,89 @@ class Overlay(QObject):
 
     # ================= the key =================
 
-    def listen(self, keys: str = "") -> str:
-        """(67.5) The overlay's key heard from any program (`QuickApp.listen_keys`): "" - it is; else why not
-        («taken», «unknown», «unavailable»)."""
+    def listen(self) -> str:
+        """(67.5) The overlay's key heard from any program (`QuickApp.listen_keys`): "" - it is; "off" - «Спросить
+        AFO» is off (67.7); else why not («taken», «unknown», «unavailable»)."""
         if self._keys is None:
             self._keys = Hotkeys(self)
             self._keys.pressed.connect(lambda name: self.summon() if name == OWNER else None)
-        key = keys or self.key
-        why = self._keys.register(OWNER, key)
+        if not self.on:
+            return "off"
+        why = self._keys.register(OWNER, self.key)
+        self._lost = why == "taken"
         if why == "taken":
-            self.app.flash(tr("Клавиша «Спросить AFO» {key} занята другой программой", key=key), error=True)
+            self.app.flash(tr("Клавиша «Спросить AFO» {key} занята другой программой", key=self.key), error=True)
+            self._key_note = tr("{key} занята другой программой — выберите другую", key=self.key)
+            self.changed.emit()
         elif why == "unknown":
-            log.warning("ask/key %r is not a key AFO can listen to", key)
+            log.warning("ask/key %r is not a key AFO can listen to", self.key)
         if grab.WINDOWS:
             self.reader().warm()
         return why
+
+    @Slot(bool)
+    def setOn(self, on: bool) -> None:
+        """(67.7) «Спросить AFO» on or off: its key heard or given back at once, its tray item shown or not."""
+        self.app.settings.setValue("ask/on", bool(on))
+        self.app.settings.sync()
+        self._catcher.stop()
+        self._key_note, self._lost = "", False
+        if self._keys is not None:
+            if on:
+                self._back()
+            else:
+                self._keys.unregister(OWNER)
+        self.changed.emit()
+
+    @Slot(str, result=str)
+    def setKey(self, keys: str) -> str:
+        """(67.7) Another key: "" - heard from now on and kept in app.ini; else why not, in words - and the key before
+        is heard as it was. Where no key is heard (a test's AFO, «Спросить AFO» off) it is kept for later."""
+        before, listening = self.key, self._keys is not None and self.on
+        if hotkeys.parse(keys) is None:
+            said = tr("Нужна хотя бы одна из клавиш Ctrl, Alt, Shift, Win и ещё одна")
+        elif hotkeys.parse(keys) == hotkeys.parse(str(self.app.settings.value("dictation/key", DICTATION_KEY))):
+            said = tr("{key} — клавиша диктовки, выберите другую", key=keys)
+        elif listening and self._keys.register(OWNER, keys) == "taken":
+            said = tr("{key} занята другой программой — осталась {before}", key=keys, before=before)
+        else:
+            self.app.settings.setValue("ask/key", keys)
+            self.app.settings.sync()
+            said = ""
+        if said and listening:
+            self._lost = self._keys.register(OWNER, before) == "taken"
+        elif not said:
+            self._lost = False
+        self._key_note = said
+        self.changed.emit()
+        return said
+
+    @Slot()
+    def catchKey(self) -> None:
+        """(67.7) «Изменить…»: the next key pressed in the window, with its modifiers, becomes the overlay's
+        (hotkeys.KeyCatcher); its own key is let go meanwhile."""
+        if self._catcher.on:
+            return
+        self._key_note = ""
+        if self._keys is not None:
+            self._keys.unregister(OWNER)
+        self._catcher.start()
+        self.changed.emit()
+
+    @Slot()
+    def stopCatching(self) -> None:
+        """The button pressed again, the page closed: the key as it was."""
+        if self._catcher.on:
+            self._catcher.stop()
+            self._back()
+
+    def _back(self) -> None:
+        """The key as it was, heard again (when «Спросить AFO» is on and keys are heard here)."""
+        if self._keys is not None and self.on:
+            self._lost = self._keys.register(OWNER, self.key) == "taken"
+            if self._lost:
+                self._key_note = tr("{key} занята другой программой — выберите другую", key=self.key)
+        self.changed.emit()
 
     def reader(self) -> grab.Reader:
         if self._reader is None:
@@ -250,6 +357,7 @@ class Overlay(QObject):
 
     def close(self) -> None:
         """AFO closes: its key given back, the reading thread let go."""
+        self._catcher.stop()
         if self._keys is not None:
             self._keys.close()
             self._keys = None
