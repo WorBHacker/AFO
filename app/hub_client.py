@@ -862,9 +862,13 @@ class HubClient:
     def cancel(self, conversation_id: str) -> bool:
         return self._call("POST", f"/v1/conversations/{conversation_id}/cancel")["cancelled"]
 
-    def continue_answer(self, conversation_id: str, effort: str) -> dict:
-        """«Продолжить» under the chat's last answer, one the server broke off (Э2): its model writes it on."""
-        return self._call("POST", f"/v1/conversations/{conversation_id}/continue", {"effort": effort})
+    def continue_answer(self, conversation_id: str, effort: str, confirm_over_budget: bool = False) -> dict:
+        """«Продолжить» under the chat's last answer, one the server broke off (Э2): its model writes it on - over a
+        budget that allows asking, when the person said so (problem 329)."""
+        body: dict[str, Any] = {"effort": effort}
+        if confirm_over_budget:
+            body["confirm_over_budget"] = True
+        return self._call("POST", f"/v1/conversations/{conversation_id}/continue", body)
 
     # --- budgets (D12) ---
 

@@ -14207,6 +14207,18 @@ Mac ничего не запускалось, номера строк — на `
   (`tests/test_attachments.py`): BMP 3000×2400 (28,8 МБ) ушёл PNG 2576×2060 меньше 3 МБ, «PNG» не-картинка — «heavy»,
   текст больше 20 МБ и картинка больше 100 МБ — строки без чтения. `tests/test_attachments.py`, `tests/test_i18n.py`,
   файловые тесты окна (`-k "attach or file or drop or composer"`) — без падений. Записи — Р481.
+- 329 «Продолжить» ✓ `hub/chat.py` `ChatService.resume(..., confirm_over_budget=False)`: бюджет — тот же
+  `_check_budgets`, что у сообщения; разрешённые бюджеты (`allowed`) идут в `_run` — ответ сверх них до конца (Ч31).
+  `hub/api/conversations.py`: `GoOn.confirm_over_budget`; у 409 `can_confirm` — от бюджетов (было всегда `False`).
+  `app/hub_client.py` `continue_answer(..., confirm_over_budget)`; `app/ui/chat_pane.py` `continueAnswer` → `_go_on`:
+  при `can_confirm` — `_ask` с `presenter.budget_question(over, going_on=True)` и кнопкой «Продолжить», «да» — ещё раз
+  с `confirmed`; запрещающий бюджет — отказ словами, как было. Тесты: `test_continue_over_a_budget_goes_on_to_its_end_when_allowed`
+  (`tests/test_budgets.py`: два шага ответа сверх бюджета, `budget.overridden`; запрещающий — 409 и с разрешением) и
+  `test_continue_over_a_budget_asks_as_a_message_does_and_goes_on_when_allowed` (`tests/test_ui.py`) — падают на
+  прежнем коде; заменитель хаба в `tests/test_ui.py` (`FakeClient.continue_answer`) отказывает по бюджету, как
+  `send`. `test_a_refused_message_is_said_in_the_persons_language` ждёт `can_confirm` True. `tests/test_budgets.py`,
+  `tests/test_i18n.py`, тесты «Продолжить» с настоящим сервером (`tests/test_together.py`) и бюджетов окна — без
+  падений. Записи — Р482.
 
 ### Подписка ChatGPT в чате (2026-12-14)
 

@@ -478,17 +478,25 @@ def budget_ask_title(over: list[dict[str, Any]]) -> str:
     return tr("Бюджета может не хватить") if _dear(over) else tr("Бюджет исчерпан")
 
 
-def budget_question(over: list[dict[str, Any]]) -> str:
+def budget_question(over: list[dict[str, Any]], *, going_on: bool = False) -> str:
+    """`going_on`: asked of «Продолжить» under a broken-off answer (problem 329), not of a message."""
     dear = _dear(over)
     if not dear:
         lines = "\n".join(f"• {budget_line(b)}" for b in over)
+        if going_on:
+            return tr("Бюджет исчерпан:\n{lines}\n\nПродолжить ответ всё равно? Это отметится в журнале хаба.",
+                      lines=lines)  # fmt: skip
         return tr("Бюджет исчерпан:\n{lines}\n\nОтправить запрос всё равно? Это отметится в журнале хаба.", lines=lines)
     lines = "\n".join(f"• {budget_line(b)}" + (tr(", осталось {left}", left=money(b["left_usd"])) if b in dear else "")
                       for b in over)  # fmt: skip
+    estimate = money(max(b["estimate_usd"] for b in dear))
+    if going_on:
+        return tr("Продолжение может стоить до {estimate} — больше, чем осталось в бюджете:\n{lines}\n\nОценка — по "
+                  "длине разговора и самому длинному ответу модели. Продолжить ответ всё равно? Это отметится в "
+                  "журнале хаба.", estimate=estimate, lines=lines)  # fmt: skip
     return tr("Запрос может стоить до {estimate} — больше, чем осталось в бюджете:\n{lines}\n\nОценка — по длине "
               "разговора и самому длинному ответу модели; её уменьшит «Предел ответа» модели в «Модели». Отправить "
-              "запрос всё равно? Это отметится в журнале хаба.", estimate=money(max(b["estimate_usd"] for b in dear)),
-              lines=lines)  # fmt: skip
+              "запрос всё равно? Это отметится в журнале хаба.", estimate=estimate, lines=lines)  # fmt: skip
 
 
 def budget_refusal(over: list[dict[str, Any]]) -> str:

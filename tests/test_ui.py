@@ -1705,8 +1705,11 @@ class FakeClient:
     def chat_questions(self, cid):  # the model's questions to the user in a chat that answers: none waiting
         return {"questions": []}
 
-    def continue_answer(self, cid, effort):  # «Продолжить» (Э2): taken, as the hub takes it
-        self.log.append(("continue", cid, effort))
+    def continue_answer(self, cid, effort, confirm_over_budget=False):  # «Продолжить» (Э2): taken, as the hub takes it
+        if self.over_budget is not None and not (confirm_over_budget and self.over_budget):  # (329) as a message
+            data = {"code": "budget_exceeded", "budgets": [REACHED], "can_confirm": self.over_budget}
+            raise HubError("budget reached", code="budget_exceeded", data=data)
+        self.log.append(("continue", cid, effort) + (("confirmed",) if confirm_over_budget else ()))
         return {"goes_on": self.histories.get(cid, HISTORY)["messages"][-1]["id"]}
 
     def sync_models(self):  # «Обновить список» of the models
@@ -3187,6 +3190,41 @@ def test_budget_question_then_confirmed_send(app):
     wait_until(lambda: app.client.sent)
     assert app.client.sent == [("c2", "дорогой вопрос", "anthropic/claude-opus-5-5", "medium", True)]
     assert app.question == {}
+
+
+def test_continue_over_a_budget_asks_as_a_message_does_and_goes_on_when_allowed(app):
+    """Problem 329 (left of Ч50): «Продолжить» under a broken-off answer refused over a used-up budget and named it,
+    but could not be allowed there - only the next message could. It asks now, as «Отправить» does: «Продолжить» -
+    the answer goes on over the budget, «Отмена» - nothing. A blocking budget is refused, unasked, as before."""
+    broken = copy.deepcopy(HISTORY) | {"id": "cb"}
+    broken["messages"][-1]["usage"] = {"output_tokens": 12, "stop_reason": "broken_off"}
+    app.client.histories |= {"cb": broken}
+    app.openChat("cb")
+    wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.pane.messages.rows))
+    app.client.over_budget = True
+    app.pane.continueAnswer()
+    wait_until(lambda: bool(app.question))
+    assert app.question["title"] == "Бюджет исчерпан" and app.question["confirm"] == "Продолжить"
+    assert "$10.40 из $10.00" in app.question["text"] and "Продолжить ответ всё равно?" in app.question["text"]
+    assert any(r.get("broken") for r in app.pane.messages.rows)  # its row as it was while asked
+    app.answer(False)
+    wait_until(lambda: not app.bg.busy)
+    assert [e for e in app.client.log if e[0] == "continue"] == [] and app.question == {}
+
+    app.pane.continueAnswer()
+    wait_until(lambda: bool(app.question))
+    app.answer(True)
+    wait_until(lambda: not app.bg.busy and [e for e in app.client.log if e[0] == "continue"])
+    assert [e for e in app.client.log if e[0] == "continue"] == [("continue", "cb", "medium", "confirmed")]
+
+    app.client.log.clear()
+    app.client.over_budget = False  # a budget that blocks: said, not asked
+    app.openChat("cb")
+    wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.pane.messages.rows))
+    assert not app.flashError
+    app.pane.continueAnswer()
+    wait_until(lambda: not app.bg.busy and app.flashError)
+    assert app.flashText.startswith("Бюджет исчерпан") and app.question == {} and app.client.log == []
 
 
 def test_declining_the_budget_restores_the_draft_and_removes_the_new_chat(app):

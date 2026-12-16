@@ -371,10 +371,64 @@ def test_a_refused_message_is_said_in_the_persons_language(api):
     put_budget(api, scope="total", period="month", hard_usd=0.01)
     spend_now(api, 1.0)
     over = refused("/continue", {})
-    assert over["code"] == "budget_exceeded" and over["can_confirm"] is False
+    assert over["code"] == "budget_exceeded" and over["can_confirm"] is True  # it may be allowed now (329)
     from app import presenter
 
     assert presenter.budget_refusal(over["budgets"]).startswith("Бюджет исчерпан")
+
+
+def test_continue_over_a_budget_goes_on_to_its_end_when_allowed(api):
+    """Problem 329 (left of Ч50): «Продолжить» under a broken-off answer was refused over a used-up budget with no way
+    to allow it there (`can_confirm` False whatever the budget). It is asked now as a message is: allowed
+    (`confirm_over_budget`), the answer goes on over the budgets that ask - to its end, not its first request alone
+    (Ч31); a blocking budget is refused even so."""
+    call = [{"id": "c1", "name": "nothing", "input": {}}]
+    usage = {"input_tokens": 5, "output_tokens": 3, "cost_microusd": 10_000}
+
+    class TwoSteps:
+        name, models = "fake", SMALL
+
+        def __init__(self):
+            self.ends = [StreamEvent("end", usage=usage, stop_reason="tool_use", tool_calls=call),
+                         StreamEvent("end", usage=usage, stop_reason="end_turn")]  # fmt: skip
+
+        async def list_models(self):
+            return self.models
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            end = self.ends.pop(0)
+            yield StreamEvent("content", "вое. Смотрю. " if end.stop_reason == "tool_use" else "Готово")
+            yield end
+
+    api.app.state.gateway.register(TwoSteps())
+    api.portal.call(api.app.state.gateway.sync_catalog)
+    conv = api.post("/v1/conversations", headers=auth(api), json={}).json()["id"]
+
+    def broke_off(conn):
+        store.add_message(conn, conv, "user", [{"type": "text", "text": "?"}])
+        half = store.add_message(conn, conv, "assistant", [{"type": "text", "text": "Пер"}], model_id="fake/echo")
+        store.record_usage(conn, client_id=None, conversation_id=conv, message_id=half.id, model_id="fake/echo",
+                           usage={"input_tokens": 5, "output_tokens": 1}, cost_usd=0.0,
+                           meta={"stop_reason": "broken_off"})  # fmt: skip
+
+    api.app.state.db.call(broke_off)
+    go_on = f"/v1/conversations/{conv}/continue"
+    put_budget(api, scope="total", period="month", hard_usd=0.005, hard_action="block")
+    blocked = api.post(go_on, headers=auth(api), json={"confirm_over_budget": True})
+    assert blocked.status_code == 409 and blocked.json()["detail"]["can_confirm"] is False
+    put_budget(api, scope="total", period="month", hard_usd=0.005)  # the same budget, asking
+    refused = api.post(go_on, headers=auth(api), json={})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "budget_exceeded" and refused.json()["detail"]["can_confirm"] is True
+    with api.websocket_connect("/v1/events", headers={**auth(api), **WS_HOST}) as ws:
+        ws.receive_json()
+        assert api.post(go_on, headers=auth(api), json={"confirm_over_budget": True}).status_code == 202
+        events = []
+        while (event := ws.receive_json())["type"] not in ("chat.done", "chat.error"):
+            events.append(event)
+    assert event["type"] == "chat.done", event["payload"]  # on the old code: refused, or held back after the call
+    assert event["payload"]["steps"] == 2
+    assert [e["payload"]["model_id"] for e in events if e["type"] == "budget.overridden"] == ["fake/echo"]
 
 
 def test_a_goals_turn_an_agents_run_and_the_judge_are_held_back_the_same(api):

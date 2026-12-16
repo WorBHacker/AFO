@@ -1453,6 +1453,11 @@ class ChatPane(QObject):
     def continueAnswer(self) -> None:
         """(portion 9, step 6; Э2) «Продолжить» under the chat's last answer, one the server broke off: its model
         writes it on at the hub, and the window shows it going on in the same row - its text, then what comes."""
+        self._go_on()
+
+    def _go_on(self, *, confirmed: bool = False) -> None:
+        """`confirmed`: the person's «Продолжить» to the budget's question (problem 329) - the hub lets the whole of
+        it go over the budgets that allow asking, as a message's «Отправить» does."""
         conversation_id, client = self.current, self.app.client
         shown = self.messages.rows
         last = next((n for n in reversed(range(len(shown))) if shown[n].get("broken")), -1)
@@ -1473,12 +1478,24 @@ class ChatPane(QObject):
             self.app._sending.discard(conversation_id)
             self.app._going_on.pop(conversation_id, None)
             self.app.busyChanged.emit()
-            over = getattr(error, "code", None) == "budget_exceeded"  # which budget, as for a message (Ч50)
-            self.app.show_error(presenter.budget_refusal(error.data.get("budgets", [])) if over else str(error))
             if conversation_id == self.current:
                 self._read_chat(conversation_id)  # its row as it was
+            if getattr(error, "code", None) != "budget_exceeded":
+                self.app.show_error(str(error))
+                return
+            over = error.data.get("budgets", [])  # which budget, as for a message (Ч50)
+            if not error.data.get("can_confirm") or confirmed:
+                self.app.show_error(presenter.budget_refusal(over))
+                return
 
-        self.app.bg.run(lambda: client.continue_answer(conversation_id, effort), asked, failed)
+            def decide(yes: bool) -> None:  # (problem 329) allowed there and then, as a message is
+                if yes and conversation_id == self.current:
+                    self._go_on(confirmed=True)
+
+            self.app._ask(presenter.budget_ask_title(over), presenter.budget_question(over, going_on=True),
+                          tr("Продолжить"), decide, where=self)  # fmt: skip
+
+        self.app.bg.run(lambda: client.continue_answer(conversation_id, effort, confirmed), asked, failed)
 
     @Slot()
     def stop(self) -> None:
