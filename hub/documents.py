@@ -22,6 +22,8 @@ it, through the secret filter, and lives while the file does (`forget_missing`).
 (71.4) The model's tools for it: `doc_search` - the pages that hold given words, `doc_read` - pages by number
 (`TOOLS`, `answer`). A model takes whole a document of up to a quarter of its window (`whole_chars`); one page
 call gives as much (`read_chars`).
+
+(71.6) A document that lies in a folder - an agent's allowed one, a project's - is read from its file (`from_file`).
 """
 
 from __future__ import annotations
@@ -66,6 +68,7 @@ WHOLE_SHARE = 0.25  # of a model's window: a document up to this goes to it whol
 CHARS_PER_TOKEN = 3.0  # as hub/fit.py counts
 READ_CHARS = 12_000  # of the pages one doc_read call gives a model whose window is not known ...
 READ_LEAST, READ_MOST = 4_000, 40_000  # ... and the least and the most for one whose window is
+FILE_BYTES = 20 * 1024 * 1024  # of a document read from a folder: as much as of one sent with a message
 
 FILE = {"type": "string", "description": "The document's name, as its attachment says it. May be left out when the "
                                          "chat has one document."}  # fmt: skip
@@ -146,6 +149,19 @@ def read(name: str, data: bytes) -> Document | None:
     """The document in `data`; None - not a document (a text file, a picture, a table). Raises DocumentError."""
     kind = kind_of(name, data)
     return {"pdf": pdf, "docx": docx, "pptx": pptx}[kind](data) if kind else None
+
+
+def from_file(path: Path) -> Document | None:
+    """The document in the file at `path`; None - not a document. Raises DocumentError: a broken one, or one of
+    more than FILE_BYTES; OSError - the file cannot be read."""
+    with path.open("rb") as file:
+        head = file.read(8)
+        if not kind_of(path.name, head):
+            return None
+        data = head + file.read(FILE_BYTES + 1 - len(head))
+    if len(data) > FILE_BYTES:
+        raise DocumentError(tr("документ больше {size} МБ", size=FILE_BYTES // (1024 * 1024)))
+    return read(path.name, data)
 
 
 def pdf(data: bytes) -> Document:

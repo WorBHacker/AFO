@@ -3567,6 +3567,7 @@
  "докачаются кодировщик и VAE — {size}": "the encoder and VAE come with it - {size}",
  "документ Word не читается ({error})": "the Word document cannot be read ({error})",
  "документ Word не читается — не отправится": "the Word document cannot be read - it will not be sent",
+ "документ больше {size} МБ": "the document is larger than {size} MB",
  "дописывание кода в редакторе": "code completion in the editor",
  "достигнута": "achieved",
  "драйвер NVIDIA не ответил — Vulkan": "the NVIDIA driver did not answer — Vulkan",

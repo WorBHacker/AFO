@@ -20,7 +20,7 @@ from typing import Any
 
 from common import invisible
 
-from . import projects, search
+from . import documents, projects, search
 from .limits import DEFAULTS, limit
 from .projects import Project, ProjectError
 from .secret_filter import clean
@@ -60,7 +60,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "read_file",
         "description": f"Read a text file of a project, {FILE_LINES} lines at a time, with line numbers. For a "
-        "longer file call again with start_line. Files with secrets (.env, keys) cannot be read.",
+        "longer file call again with start_line. Files with secrets (.env, keys) cannot be read. A PDF, a Word "
+        "document (.docx) or a presentation (.pptx) is read as its text, its pages under their marks.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -330,7 +331,16 @@ def _read_file(args: dict[str, Any], ctx: ToolContext) -> str:
     count = _int(args.get("line_count"), "line_count", limit("file_lines"), 1, max(FILE_LINES_MAX,
                                                                                     limit("file_lines")))  # fmt: skip
     data = projects.read_file(project.root, path)
-    if data["binary"]:
+    paged = ""
+    try:  # (71.6) a document is read as its text - by lines, as any text; known by its first bytes, not by zeros
+        document = documents.from_file(projects.resolve_inside(project.root, path))
+    except documents.DocumentError as exc:
+        raise ToolError(f"{data['path']}: {exc}") from None
+    if document is not None:
+        paged = f", a {document.kind} document read as text"
+        paged += f": {len(document.pages)} {document.unit}s" if document.unit else ""
+        data = {**data, "text": document.text(), "truncated": False, "sha256": "", "eol": "", "encoding": ""}
+    elif data["binary"]:
         return f"{data['path']} is a binary file ({data['size']} bytes)"
     if ctx.seen is not None and data["sha256"]:  # the version this chat's model has read (D46)
         ctx.seen[f"{project.id}:{data['path']}"] = data["sha256"]
@@ -344,7 +354,7 @@ def _read_file(args: dict[str, Any], ctx: ToolContext) -> str:
     end = start + len(part) - 1
     width = len(str(end))
     body = "\n".join(f"{n:>{width}}| {line}" for n, line in enumerate(part, start))
-    notes = [", file cut at 2 MB" if data["truncated"] else "",
+    notes = [paged, ", file cut at 2 MB" if data["truncated"] else "",
              f", {data['eol']} line ends" if data["eol"] in ("CRLF", "CRLF+LF") else "",
              f", {data['encoding']}" if data["encoding"] not in ("utf-8", "") else ""]  # fmt: skip
     head = f"{data['path']} (lines {start}-{end} of {total}{''.join(notes)})"

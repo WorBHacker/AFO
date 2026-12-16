@@ -38,7 +38,7 @@ from common import samepath
 from common.i18n import N_, tr
 from common.paths import app_home
 
-from . import appcontainer, changes, macsandbox, projects, winjob
+from . import appcontainer, changes, documents, macsandbox, projects, winjob
 from .db import utc_now
 from .secret_filter import clean, is_secret_file
 
@@ -75,8 +75,12 @@ PATH = {"type": "string", "description": "A full path inside one of the folders 
 TOOLS: list[dict[str, Any]] = [
     {"name": "folder_list", "description": "List a folder the user allowed you (outside projects).",
      "parameters": {"type": "object", "properties": {"path": PATH}, "required": ["path"]}},
-    {"name": "folder_read", "description": "Read a text file in a folder the user allowed you.",
-     "parameters": {"type": "object", "properties": {"path": PATH}, "required": ["path"]}},
+    {"name": "folder_read", "description": "Read a text file in a folder the user allowed you - or a PDF, a Word "
+     "document (.docx) or a presentation (.pptx): its text, page by page; a long one goes on from `page`.",
+     "parameters": {"type": "object", "properties": {
+         "path": PATH,
+         "page": {"type": "integer", "description": "For a document: the page to read from (default 1)."}},
+         "required": ["path"]}},
     {"name": "folder_write", "description": "Write a whole text file in a folder the user allowed you for writing. "
      "The user approves it, seeing the diff.",
      "parameters": {"type": "object", "properties": {"path": PATH, "content": {"type": "string"}},
@@ -374,9 +378,10 @@ def _held(path: Path) -> bool:
     return False
 
 
-def folder_read(where: Allowed, raw: str, *, cloud: bool = False, extra: Sequence[str] = ()) -> str:
+def folder_read(where: Allowed, raw: str, *, cloud: bool = False, extra: Sequence[str] = (), page: int = 1) -> str:
     """`extra`: the files the run may read beyond the folders (`allowed_path`, Л4). A file renamed since, or one its
-    writer still holds (Windows), is said in words, not in the system's own (Л4's risk points)."""
+    writer still holds (Windows), is said in words, not in the system's own (Л4's risk points). (71.6) A document -
+    a PDF, a Word file, a presentation - is read as its text, page by page, from `page` on."""
     path = allowed_path(where, raw, cloud=cloud, extra=extra)
     if not path.exists():
         raise AgentToolError(NO_SUCH_FILE)
@@ -398,10 +403,44 @@ def folder_read(where: Allowed, raw: str, *, cloud: bool = False, extra: Sequenc
         except PermissionError:  # opened, but a part of it locked by the program that holds it (Windows)
             raise AgentToolError(BUSY) from None
         size = os.fstat(file.fileno()).st_size
+    if documents.kind_of(path.name, data):
+        return _document_text(path, page)
     if b"\0" in data[:4096]:
         raise AgentToolError("not read: a binary file")
     text = clean(data.decode("utf-8", errors="replace"))
     return text + (f"\n[cut at {READ_MAX} bytes of {size}]" if size > READ_MAX else "")
+
+
+def _document_text(path: Path, first: int) -> str:
+    """A document in an allowed folder as its text (71.6): its parts under their marks, from part `first` on, through
+    the secret filter - READ_MAX characters of them, and where to read on."""
+    try:
+        document = documents.from_file(path)
+    except documents.DocumentError as exc:
+        raise AgentToolError(f"not read: {exc}") from None
+    except PermissionError:
+        raise AgentToolError(BUSY) from None
+    assert document is not None  # its first bytes said so
+    unit, count = document.unit, len(document.pages)
+    head = f"[{path.name}: a {document.kind} document read as text"
+    if not unit:
+        return f"{head}]\n{clean(document.text())}"
+    first = max(first, 1)
+    if first > count:
+        raise AgentToolError(f"not read: {path.name} has {count} {unit}s - there is no {unit} {first}")
+    head += f", {count} {unit}s" + (f" - from {unit} {first}]" if first > 1 else "]")
+    shown: list[str] = []
+    room = READ_MAX
+    for part in document.pages[first - 1 :]:
+        if not part.text:
+            continue
+        said = clean(f"[{unit} {part.number}]\n{part.text}")
+        if shown and len(said) + 2 > room:
+            shown.append(f"[{unit}s {part.number}-{count} are not shown: read on with page={part.number}]")
+            break
+        shown.append(said[:room])
+        room -= len(said) + 2
+    return head + "\n" + "\n\n".join(shown)
 
 
 def _write_folder_file(path: Path, content: str) -> None:
@@ -568,8 +607,9 @@ class AgentToolbox:
                 return await asyncio.to_thread(folder_list, rows, str(args.get("path") or ""), cloud=cloud), False
             if name == "folder_read":  # (Л4) and the file the run was started by: kept with it, through a restart
                 rows, files = await self._db.acall(lambda conn: (folders(conn), run_files(conn, run_id)))
+                page = args["page"] if isinstance(args.get("page"), int) else 1
                 return await asyncio.to_thread(folder_read, rows, str(args.get("path") or ""), cloud=cloud,
-                                               extra=files), False  # fmt: skip
+                                               extra=files, page=page), False  # fmt: skip
             if name == "folder_write":  # (Л4) that file: refused in words - it is the run's for reading only
                 rows, files = await self._db.acall(lambda conn: (folders(conn), run_files(conn, run_id)))
                 path = await asyncio.to_thread(allowed_path, rows, str(args.get("path") or ""), write=True,

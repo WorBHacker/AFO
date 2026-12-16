@@ -2,7 +2,8 @@
 what the model reads, a Word document's table comes row by row, and a PDF under a password is refused in words.
 (71.3) A document's pages are kept in the database - once, whichever chats it is sent to; a long one goes to the model
 as its map, and its pages are found by words. (71.4) The model finds and reads the pages with its tools - doc_search
-and doc_read; a chat without them gets the document whole, as before."""
+and doc_read; a chat without them gets the document whole, as before. (71.6) An agent reads a document in a folder
+it is allowed, a chat - one in its project."""
 
 import io
 import zipfile
@@ -10,13 +11,14 @@ import zipfile
 import pypdf
 import pytest
 
+from hub import agent_tools as at
 from hub import attachments, chat, documents
 from hub.db import Database, migrate
 from hub.gateway.base import Model
 from tests.test_attachments import b64, pdf
 from tests.test_autonomous import Scripted, use
 from tests.test_changes import wait
-from tests.test_tools import hub  # noqa: F401 - the hub fixture
+from tests.test_tools import ctx, hub, tool  # noqa: F401 - the fixtures
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -343,3 +345,59 @@ def test_the_model_finds_and_reads_the_page_of_a_long_document(hub):  # noqa: F8
     hub.portal.call(hub.app.state.gateway.sync_catalog)
     ask(hub, roomy, [{"name": "short.pdf", "data": b64(long_pdf(12))}])
     assert "[page 12]\nSection 12." in roomy.prompts[0][-1]["content"]
+
+
+# --- 71.6: documents in an agent's folder and in a project ---
+
+
+def test_an_agent_and_a_project_read_documents(tmp_path, ctx, repo):  # noqa: F811
+    """Before 71.6 the agent's folder_read said of a PDF «not read: a binary file», and a project's read_file - «is
+    a binary file»: a report lying in the folder was closed to the model."""
+    db, _library = shelf(tmp_path)
+    folder = tmp_path / "Отчёты"
+    folder.mkdir()
+    files = {"устав.pdf": pdf(["Chapter one", "The fee is 500", f"The key is {SECRET}"]),
+             "продажи.docx": word_with_a_table(), "доклад.pptx": presentation(), "program.bin": b"MZ\0\0binary",
+             "сломан.pdf": b"%PDF-1.7\n...", "книга.pdf": long_pdf(900)}  # fmt: skip
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+        (repo / name).write_bytes(data)
+    db.call(lambda c: at.set_setting(c, at.FOLDERS, at.check_folders([{"path": str(folder)}])))
+
+    def read(name, **more):
+        return db.call(lambda c: at.folder_read(c, str(folder / name), **more))
+
+    text = read("устав.pdf")
+    assert text.startswith("[устав.pdf: a pdf document read as text, 3 pages]\n[page 1]\nChapter one\n\n[page 2]\n")
+    assert SECRET not in text and "[page 3]\nThe key is" in text  # through the secret filter
+    assert read("устав.pdf", page=2).startswith("[устав.pdf: a pdf document read as text, 3 pages - from page 2]\n"
+                                                "[page 2]\nThe fee is 500")  # fmt: skip
+    assert read("продажи.docx") == ("[продажи.docx: a docx document read as text]\n"
+                                    "Продажи за март\nТовар | Штук | Сумма\nЧай | 12 | 3 600\nИтог верен.")  # fmt: skip
+    assert "[slide 2]\nРост\nГод | Выручка" in read("доклад.pptx")
+    book = read("книга.pdf")  # more than one call gives: it says where to read on
+    assert len(book) <= at.READ_MAX + 200 and "are not shown: read on with page=" in book
+    on = int(book.rsplit("page=", 1)[1].rstrip("]"))
+    assert f"[page {on - 1}]\n" in book and f"[page {on}]\n" not in book
+    assert read("книга.pdf", page=on).split("\n", 2)[1] == f"[page {on}]"
+    with pytest.raises(at.AgentToolError, match="has 3 pages"):
+        read("устав.pdf", page=4)
+    with pytest.raises(at.AgentToolError, match="not read: a binary file"):
+        read("program.bin")  # not a document: as it was
+    with pytest.raises(at.AgentToolError, match="not read: "):
+        read("сломан.pdf")
+    assert "PDF" in next(t for t in at.TOOLS if t["name"] == "folder_read")["description"]
+
+    # the same files in a project: read_file gives a document's text by lines, as any text
+    first, error = tool("read_file", {"project": "proj", "path": "устав.pdf"}, ctx)
+    assert not error and first.startswith(
+        "устав.pdf (lines 1-8 of 8, a pdf document read as text: 3 pages)\n1| [page 1]"
+    )
+    assert "5| The fee is 500" in first and SECRET not in first
+    table, _ = tool("read_file", {"project": "proj", "path": "продажи.docx", "start_line": 2, "line_count": 2}, ctx)
+    assert table == ("продажи.docx (lines 2-3 of 4, a docx document read as text)\n2| Товар | Штук | Сумма\n"
+                     "3| Чай | 12 | 3 600\n[1 more lines: read on with start_line=4]")  # fmt: skip
+    binary, _ = tool("read_file", {"project": "proj", "path": "program.bin"}, ctx)
+    assert binary == "program.bin is a binary file (10 bytes)"
+    broken, error = tool("read_file", {"project": "proj", "path": "сломан.pdf"}, ctx)
+    assert error and broken.startswith("сломан.pdf: ")
