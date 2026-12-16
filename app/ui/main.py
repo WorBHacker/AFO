@@ -306,7 +306,9 @@ class QuickApp:
             # and the windows in the middle on that glass: a second picture over the window's, plates between (Д15.17)
             self.mac_glass.install(self.window, self.theme.dark)
         self.menu_bar = mac_window.menu_bar(self._settings_asked, self.quit_all)  # a Mac's «Настройки… ⌘,», ⌘Q
-        self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End, ⌃⌥⌘. (D41)
+        # ⌃⌥⌘. (D41); Windows' Ctrl+Alt+End is a shared key since 67.1 - heard once `listen_keys` is called
+        mac = sys.platform == "darwin"
+        self.stop_key = install_stop_key(app, self.window, self.controller.computer_view) if mac else None
         self._maximize = restore_geometry(self.window, self.settings, show=not hidden) and hidden
         self.controller.transfer_view.use_window(self.maximized, self.maximize)  # «окно во весь экран» (Н66)
         # notices outside the window (D21): an agent waits for an answer, or finished, while the window is behind
@@ -513,6 +515,8 @@ class QuickApp:
             log.info("keys from other programs: off (%s)", KEYS_ENV)
             return
         self.dictation.listen()
+        if sys.platform == "win32":  # (67.1) «Стоп», a shared key: heard with the window in the tray too
+            self.stop_key = install_stop_key(QGuiApplication.instance(), self.window, self.controller.computer_view)
 
     def close(self) -> None:
         if self.window is None:
@@ -525,8 +529,8 @@ class QuickApp:
             self.snap = None
         self.notifier.close()
         self.dictation.close()  # (68.5) its key given back, a recording dropped
-        if sys.platform == "darwin" and self.stop_key is not None:
-            self.stop_key.close()  # a Mac's hot key given back
+        if self.stop_key is not None:
+            self.stop_key.close()  # the hot key given back
         if self.menu_bar is not None:  # its actions call this window's: they go with it
             self.menu_bar.deleteLater()
             self.menu_bar = None

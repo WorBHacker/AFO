@@ -18,20 +18,18 @@ from collections.abc import Callable
 from ctypes import wintypes
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Property, QAbstractNativeEventFilter, QObject, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QWindow
 
 from common.i18n import tr
+
+from .hotkeys import Hotkeys
 
 if TYPE_CHECKING:
     from .controller import Controller
 
 log = logging.getLogger("app.ui.computer_view")
 
-WM_HOTKEY = 0x0312
-HOTKEY_ID = 0x4C43
-MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
-VK_END = 0x23
 MAC = sys.platform == "darwin"
 STOP_KEYS = "⌃⌥⌘." if MAC else "Ctrl+Alt+End"
 FOLLOW_MS = 33  # the frame follows its window this often while the agent acts
@@ -158,35 +156,38 @@ class ComputerView(QObject):
             self.app.flash(tr("Агент ждёт: вы работаете за компьютером — он продолжит, когда вы отпустите мышь"))
 
 
-class StopKey(QAbstractNativeEventFilter):
-    """Ctrl+Alt+End from anywhere stops the agent - registered only while it controls the computer."""
+class StopKey(QObject):
+    """Ctrl+Alt+End from anywhere stops the agent (D41) - one of the shared keys (app/ui/hotkeys.py; 67.1): a window
+    of keys of its own, so it is heard with AFO's window hidden in the tray too, and on only while the agent controls
+    the computer. Taken by another program - said in the log: «Стоп» works from the frame and the tray. `keys` - the
+    tests' own key in place of Ctrl+Alt+End."""
 
-    def __init__(self, hwnd: int, pressed: Callable[[], None]):
-        super().__init__()
-        self.hwnd = hwnd
-        self._pressed = pressed
-        self._on = False
+    def __init__(self, view: ComputerView, *, keys: str = STOP_KEYS):
+        super().__init__(view)
+        self._view = view
+        self._combo = keys
+        self._keys = Hotkeys(self)
+        self._keys.pressed.connect(lambda name: view.stop() if name == "stop" else None)
+        self.on = False
+        view.changed.connect(lambda: self.set_on(view.active))
 
     def set_on(self, on: bool) -> None:
-        if on == self._on:
+        if on == self.on:
             return
-        user32 = ctypes.windll.user32
-        if on:
-            if not user32.RegisterHotKey(self.hwnd, HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_END):
-                log.warning("%s is taken by another program: «Стоп» works from the frame and the tray", STOP_KEYS)
-                return
-        else:
-            user32.UnregisterHotKey(self.hwnd, HOTKEY_ID)
-        self._on = on
+        if on and self._keys.register("stop", self._combo):
+            log.warning("%s is taken by another program: «Стоп» works from the frame and the tray", self._combo)
+            return
+        if not on:
+            self._keys.unregister("stop")
+        self.on = on
 
-    def nativeEventFilter(self, event_type, message):
-        if bytes(event_type) != b"windows_generic_MSG":
-            return False, 0
-        msg = wintypes.MSG.from_address(int(message))
-        if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
-            self._pressed()
-            return True, 0
-        return False, 0
+    def press(self) -> None:
+        """A press as Windows tells it (the tests: no key is touched)."""
+        self._keys.press("stop")
+
+    def close(self) -> None:
+        self._keys.close()
+        self.on = False
 
 
 def keep_frame_shown(root: QObject) -> None:
@@ -202,16 +203,14 @@ def keep_frame_shown(root: QObject) -> None:
 
 
 def install_stop_key(app: QGuiApplication, window: QWindow | None, view: ComputerView) -> Any:
-    """The stop key from anywhere, on only while the agent acts: Windows' Ctrl+Alt+End, a Mac's ⌃⌥⌘."""
+    """The stop key from anywhere, on only while the agent acts: Windows' Ctrl+Alt+End (a shared key of its own
+    window, 67.1 - `window` is not needed for it), a Mac's ⌃⌥⌘."""
     if MAC:
         from .computer_view_mac import MacStopKey
 
         mac_key = MacStopKey(view.stop)
         view.changed.connect(lambda: mac_key.set_on(view.active))
         return mac_key
-    if sys.platform != "win32" or window is None:
+    if sys.platform != "win32":
         return None
-    key = StopKey(int(window.winId()), view.stop)
-    app.installNativeEventFilter(key)
-    view.changed.connect(lambda: key.set_on(view.active))
-    return key
+    return StopKey(view)

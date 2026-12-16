@@ -71,6 +71,51 @@ def test_a_key_is_heard_from_any_program_held_and_let_go(qapp):  # noqa: F811
     other.close()
 
 
+def test_the_agents_stop_key_is_one_of_the_shared_keys(qapp):  # noqa: F811
+    """67.1: «Стоп» (Ctrl+Alt+End while the agent controls the computer, D41) is a shared key now - a window of keys of
+    its own, so it is heard with AFO's window hidden in the tray too; on only while the agent acts; taken by another
+    program - not on, «Стоп» stays on the frame and in the tray; its press stops the agent. Before 67.1 it was
+    RegisterHotKey on the main window's own handle."""
+    from PySide6.QtCore import QObject, Signal
+
+    from app.ui import hotkeys
+    from app.ui.computer_view import StopKey
+
+    class View(QObject):
+        changed = Signal()
+
+        def __init__(self):
+            super().__init__()
+            self.active, self.stopped = False, 0
+
+        def stop(self):
+            self.stopped += 1
+
+    def acts(on):
+        view.active = on
+        view.changed.emit()
+
+    view = View()
+    key = StopKey(view, keys=KEY)  # a key nobody uses stands in for Ctrl+Alt+End
+    other = hotkeys.Hotkeys()  # another program's
+    try:
+        assert not key.on and other.register("theirs", KEY) == ""  # free while the agent does not act
+        other.unregister("theirs")
+        acts(True)
+        assert key.on and other.register("theirs", KEY) == "taken"
+        key.press()  # as Windows tells it
+        pump(0.2)
+        assert view.stopped == 1
+        acts(False)
+        assert not key.on and other.register("theirs", KEY) == ""  # given back
+        acts(True)  # another program holds it now: not on, said in the log
+        assert not key.on
+        other.unregister("theirs")
+    finally:
+        key.close()
+        other.close()
+
+
 @pytest.fixture
 def child():
     """Another program's real window with a text field - never shown, never in front."""
