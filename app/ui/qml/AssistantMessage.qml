@@ -168,6 +168,17 @@ Column {
             anchors.verticalCenter: parent.verticalCenter
         }
         CopyAnswer { objectName: "copyAnswer"; visible: answer.copyable; words: answer.row?.markdown || "" }
+        IconButton {  // (72.4) the answer becomes a canvas of its chat, beside the conversation
+            objectName: "toCanvas"
+            visible: answer.copyable
+            iconName: "file"
+            tint: Theme.p.faint
+            implicitWidth: 22
+            implicitHeight: 22
+            tip: qsTr("В холст")
+            anchors.verticalCenter: parent.verticalCenter
+            onClicked: ChatCanvas.fromAnswer(answer.row?.markdown || "")
+        }
         // the server broke the answer off (Э2): its model writes it on, here in the same answer
         PlainButton {
             id: goOn

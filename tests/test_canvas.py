@@ -10,6 +10,7 @@ import pytest
 from hub import canvas, store
 from hub.db import Database, migrate
 from tests.test_tools import hub  # noqa: F401 - the real hub, for the addresses (72.2)
+from tests.test_ui import qapp  # noqa: F401 - offscreen: the window's test does not show on the user's screen
 
 
 @pytest.fixture
@@ -234,3 +235,94 @@ def test_a_selection_is_rewritten_by_the_chats_model_and_the_rest_stays_byte_for
     said = refused.json()["detail"]["message"]
     assert said == "Правка: облачная модель, а в чате проект только для этого компьютера (D10)"
     assert cloudy.asked == []
+
+
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_the_canvas_beside_a_wide_chat_a_tab_of_a_narrow_one_and_its_own_in_each_area(hub, qapp):  # noqa: F811
+    """72.3, 72.4, 72.5, 72.6 in the window, on the real hub through the window's own client: «В холст» makes the
+    canvas and opens it beside a wide area; a hand's change is a version after a pause; a selection rewritten by the
+    chat's model is shown and taken («Принять») or not («Отклонить»); the versions listed, compared, one brought back;
+    narrowed, the canvas is a tab «Беседа | Холст»; a chat beside it and a chat in a window of its own have their own
+    canvases; no QML warnings."""
+    from tests.test_telegram import Talker
+    from tests.test_together import window_on
+    from tests.test_ui import item_named, wait_until
+
+    talker = Talker("talker")
+    talker.go.set()
+    talker.answers += ["Короче.", "Совсем иначе."]
+    hub.app.state.gateway.register(talker)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    cid, other, apart = (hub.post("/v1/conversations", json={}).json()["id"] for _ in range(3))
+    with window_on(hub, qapp) as quick:
+        app = quick.controller
+        app.setMode("chats")
+        quick.window.resize(1400, 860)
+        app.openChat(cid)
+        pane = app.pane
+        wait_until(lambda: pane.current == cid)
+        canvas = pane.canvas_view
+        canvas._saver.setInterval(50)
+        area = quick.areas.area_of(pane)
+        panel, chat = item_named(area, "canvasPanel"), item_named(area, "chatView")
+        assert panel.property("visible") is False
+
+        canvas.fromAnswer("# План\n\nПервый абзац.\n\nВторой абзац, длинный и подробный.\n")
+        wait_until(lambda: canvas.hasCanvas and canvas.shown and panel.property("visible"))
+        assert canvas.title == "План" and canvas.version == 1 and area.property("canvasBeside") is True
+        assert chat.property("width") + panel.property("width") == area.property("width")  # side by side
+        assert panel.property("x") == chat.property("width") and chat.property("width") >= 480
+
+        typed = canvas.text.replace("Первый абзац.", "Первый абзац, рукой.")
+        canvas.edited(typed)
+        wait_until(lambda: hub.get(f"/v1/canvases/{canvas.canvasId}").json()["version"] == 2)
+        wait_until(lambda: canvas.version == 2 and canvas.status == "версия 2")
+
+        pane.chooseModel("talker/m")
+        start = typed.index("Второй абзац, длинный и подробный.")
+        canvas.rewrite(start, start + len("Второй абзац, длинный и подробный."), "Сделай короче")
+        wait_until(lambda: canvas.pending)
+        assert [line["mark"] for line in canvas.pendingLines if line["mark"] in "+-"] == ["-", "+"]
+        canvas.accept()
+        wait_until(lambda: canvas.version == 3 and not canvas.pending)
+        assert canvas.text == typed.replace("Второй абзац, длинный и подробный.", "Короче.")
+        start = canvas.text.index("Короче.")
+        canvas.rewrite(start, start + len("Короче."), "Перепиши")
+        wait_until(lambda: canvas.pending)
+        canvas.decline()
+        assert not canvas.pending and canvas.version == 3  # «Отклонить»: nothing changed
+
+        canvas.openVersions()
+        wait_until(lambda: canvas.versionsOpen and len(canvas.versions) == 3)
+        assert [(v["number"], v["live"]) for v in canvas.versions] == [(3, True), (2, False), (1, False)]
+        canvas.compare(1, 0)
+        wait_until(lambda: canvas.compareLines)
+        assert canvas.compareTitle == "Версия 1 → версия 3"
+        canvas.restore(1)
+        wait_until(lambda: canvas.version == 4)
+        assert canvas.text == "# План\n\nПервый абзац.\n\nВторой абзац, длинный и подробный.\n"
+        canvas.closeVersions()
+
+        quick.window.resize(700, 860)  # narrow: a tab
+        wait_until(lambda: area.property("canvasTab") is True)
+        assert item_named(area, "canvasTabs").property("visible") is True
+        canvas.showTab("chat")
+        wait_until(lambda: chat.property("visible") and not panel.property("visible"))
+        canvas.showTab("canvas")
+        wait_until(lambda: panel.property("visible") and not chat.property("visible"))
+
+        quick.window.resize(1600, 860)
+        app.openBeside(other)
+        second = app.pane
+        wait_until(lambda: second is not pane and second.current == other)
+        assert not second.canvas_view.hasCanvas and pane.canvas_view.hasCanvas  # each its own
+
+        app.openApart(apart)
+        wait_until(lambda: any(p.current == apart for g in app.windows for p in g.places if g is not app.main))
+        own = next(p for g in app.windows for p in g.places if p.current == apart)
+        wait_until(lambda: quick.areas.area_of(own) is not None)
+        own.canvas_view.fromAnswer("Свой документ")
+        wait_until(lambda: own.canvas_view.hasCanvas)
+        assert own.canvas_view.canvasId != canvas.canvasId
+        assert item_named(quick.areas.area_of(own), "canvasPanel") is not None
+        assert quick.warnings == []

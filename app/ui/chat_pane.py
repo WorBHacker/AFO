@@ -34,6 +34,7 @@ from .models import ATTACH_ROLES, RowModel
 if TYPE_CHECKING:
     from .approvals import PaneCard
     from .autonomy import AutonomyView
+    from .canvas_view import CanvasView
     from .chat_folder import ChatFolder
     from .composer import Mentions
     from .controller import Controller
@@ -280,6 +281,7 @@ class ChatPane(QObject):
         self.chat_folder: ChatFolder
         self.goal_view: GoalView
         self.tasks_view: TasksView
+        self.canvas_view: CanvasView  # (72.3) its chat's canvas
         self.approval_card: PaneCard  # (66.2) its chat's requests: the card over its conversation
         # (66.6) its agent: the task its area shows in «Агент», or its new task's form, and the form's «Когда»
         self.autonomy_view: AutonomyView

@@ -41,6 +41,7 @@ def place_names(pane: ChatPane) -> dict[str, QObject]:
         "Goal": pane.goal_view,
         "Sandbox": pane.sandbox_view,
         "Tasks": pane.tasks_view,
+        "ChatCanvas": pane.canvas_view,  # (72.3) its chat's canvas («Canvas» is QtQuick's own type in QML)
         "ChatFolder": pane.chat_folder,
         "Mentions": pane.mentions,
         "Approvals": pane.approval_card,

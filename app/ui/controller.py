@@ -36,6 +36,7 @@ from .agents import Agents
 from .approvals import Approvals, PaneCard
 from .audio_view import AudioView
 from .autonomy import AgentRuns, AutonomyView
+from .canvas_view import CanvasView
 from .chat_folder import ChatFolder
 from .chat_pane import CHAT_TURNS, NEW_CHAT, PICTURE_SUFFIXES, ChatPane, LiveRun
 from .check_view import CheckView
@@ -369,6 +370,8 @@ class Controller(QObject):
         pane.chat_folder = ChatFolder(self, pane)  # Claude Code's folder in a chat with no project (31.7)
         pane.goal_view = GoalView(self, pane)  # a chat's goal: its bar, its contract card, steering (D44, 11.3)
         pane.tasks_view = TasksView(self, pane)  # a coordinator's board: its tasks, live (16.4, D50)
+        pane.canvas_view = CanvasView(self, pane)  # (72.3) its chat's canvas: the document beside the talk
+        pane.currentIdChanged.connect(pane.canvas_view.load)  # another chat, or a new one's id at its first message
         pane.contextChanged.connect(pane.sandbox_view.load)  # another chat, or its mode changed
         for view in (pane.goal_view, pane.chat_folder, pane.tasks_view):
             pane.currentChanged.connect(view.load)
@@ -2360,6 +2363,9 @@ class Controller(QObject):
         elif kind.startswith("goal."):
             for each in self.panes:
                 each.goal_view.on_event(kind, payload)
+        elif kind.startswith("canvas."):  # (72.3) a chat's canvas changed here, in another window, by the model
+            for each in self.panes:
+                each.canvas_view.on_event(kind, payload)
         elif kind.startswith("proving."):
             self.proving_view.on_event(kind, payload)
         elif kind == "agent.keys":

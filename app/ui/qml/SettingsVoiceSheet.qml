@@ -79,8 +79,14 @@ SettingsPage {
             warn: hearer.state === "missing"
             more: qsTr("Речь распознаёт программа на этом компьютере: запись никуда не уходит и удаляется, как только текст готов. Русский распознаёт GigaAM, остальные языки — Qwen3-ASR. «Как язык окна» — диктовка на том языке, на котором открыто окно AFO. Тот же язык слышит кнопка микрофона в чате.")
             Row {
+                // its width said outright: a Chip takes its row's width as its room (Chip.qml), and a row as wide as
+                // its children left the chip 39 points - its words past it (the window's bounds test)
+                width: (modelGet.visible ? modelGet.width + spacing : 0)
+                       + Math.min(Math.ceil(chipWords.advanceWidth) + languageChip.around + 2, 340)
                 spacing: Theme.gap.md
+                TextMetrics { id: chipWords; font.family: Theme.uiFont; font.pixelSize: Theme.font.md; text: Voice.languageName }
                 PlainButton {
+                    id: modelGet
                     objectName: "dictationModelGet"
                     visible: languageRow.hearer.state === "missing" || languageRow.hearer.state === "loading"
                     anchors.verticalCenter: parent.verticalCenter

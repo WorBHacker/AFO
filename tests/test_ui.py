@@ -2115,6 +2115,9 @@ class FakeClient:
         self.local_only = bool(local_only)
         return {"local_only": self.local_only}
 
+    def dictation(self):  # (68.6) «Голос»: no language chosen, no words of the person's
+        return {"language": "", "words": [], "languages": []}
+
     def claude_code(self):
         return {"installed": True, "command": ["claude.exe"], "detail": "", "running": []}
 

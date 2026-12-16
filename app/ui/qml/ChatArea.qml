@@ -6,6 +6,8 @@ import QtQuick.Controls.Basic
 // `Sandbox`, `Tasks`, `ChatFolder`, `Mentions` and `Approvals` here are its place's. Beside another one it has a head
 // - its chat's title and «×» -, and the active one a frame round it. A press in it makes it the active one: the
 // navigator, Ctrl+N, the model's menu are for it then, and the keyboard goes to it (PaneArea.qml).
+// (72.3) Its chat's canvas (`ChatCanvas`, CanvasPanel.qml): beside the conversation where the area is wider than 900 points,
+// else a tab «Беседа | Холст» under its head.
 FocusScope {
     id: area
     objectName: "chatArea"
@@ -20,6 +22,13 @@ FocusScope {
     readonly property bool active: Panes.activePlace === Chat
     readonly property bool split: Panes.count > 1
     readonly property real head: split ? 40 : 0
+    // (72.3) the canvas: beside, or the area's other tab; the conversation and its parts keep `chatWidth`
+    readonly property bool canvasBeside: ChatCanvas.shown && width > 900
+    readonly property bool canvasTab: ChatCanvas.shown && !canvasBeside
+    readonly property bool canvasOnly: canvasTab && ChatCanvas.tab === "canvas"
+    readonly property real canvasWidth: canvasBeside ? Math.round(Math.min(Math.max(width * 0.45, 380), width - 480)) : 0
+    readonly property real chatWidth: width - canvasWidth
+    readonly property real bodyTop: head + (canvasTab ? 40 : 0)  // under the head and the tabs
     property alias composer: composer
     // the bars over a chat's composer: what the conversation and the approval card leave them
     readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
@@ -82,75 +91,119 @@ FocusScope {
         }
     }
 
+    // (72.3) a narrow area with its canvas open: «Беседа | Холст»
+    Segmented {
+        objectName: "canvasTabs"
+        visible: area.canvasTab
+        x: 16
+        y: area.head + 6
+        options: [{ id: "chat", name: qsTr("Беседа") }, { id: "canvas", name: qsTr("Холст") }]
+        value: ChatCanvas.tab
+        onPicked: (id) => ChatCanvas.showTab(id)
+    }
+    IconButton {
+        objectName: "canvasTabClose"
+        visible: area.canvasTab
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        y: area.head + 6
+        iconName: "close"
+        tip: qsTr("Спрятать холст")
+        onClicked: ChatCanvas.close()
+    }
+
     ChatView {
         id: chatView
         objectName: "chatView"
+        visible: !area.canvasOnly
         // drawn by graphics (Design.md, Д7.2) the conversation runs on under the input's card, seen blurred
         // through its glass; its last message still ends above the input. Not under a bar over the input
         readonly property real underInput: area.bars > 0 ? 0 : composer.underCard
         reserve: approvalBanner.visible ? approvalBanner.height + 10 : 0
         bottomMargin: 24 + underInput  // ChatView's own 24 and the card's room
-        y: area.head
-        width: parent.width
-        height: Math.max(0, parent.height - area.head - composer.height - area.bars + underInput)
+        y: area.bodyTop
+        width: area.chatWidth
+        height: Math.max(0, parent.height - area.bodyTop - composer.height - area.bars + underInput)
     }
     TasksBar {
         id: tasksBar
-        visible: Tasks.shown
+        visible: Tasks.shown && !area.canvasOnly
         anchors.bottom: goalBar.visible ? goalBar.top : sandboxBar.visible ? sandboxBar.top : folderBar.visible
                         ? folderBar.top : composer.top
-        width: parent.width
+        width: area.chatWidth
         onBoardRequested: area.boardRequested()
     }
     GoalBar {
         id: goalBar
-        visible: Goal.shown
+        visible: Goal.shown && !area.canvasOnly
         anchors.bottom: sandboxBar.visible ? sandboxBar.top : folderBar.visible ? folderBar.top : composer.top
-        width: parent.width
+        width: area.chatWidth
         // the conversation keeps 160px and the bar takes 45% of the window at most: the rest of it scrolls
         // (2026-11-27)
-        room: Math.min(parent.height * 0.45, parent.height - area.head - composer.height - 160
+        room: Math.min(parent.height * 0.45, parent.height - area.bodyTop - composer.height - 160
                        - (sandboxBar.visible ? sandboxBar.height : 0) - (folderBar.visible ? folderBar.height : 0)
                        - (tasksBar.visible ? tasksBar.height : 0))
     }
     SandboxBar {
         id: sandboxBar
-        visible: Sandbox.active
+        visible: Sandbox.active && !area.canvasOnly
         anchors.bottom: folderBar.visible ? folderBar.top : composer.top
-        width: parent.width
+        width: area.chatWidth
         onReviewRequested: area.reviewRequested()
     }
     ChatFolderBar {  // what Claude Code made in a chat with no project (31.7)
         id: folderBar
-        visible: ChatFolder.shown
+        visible: ChatFolder.shown && !area.canvasOnly
         anchors.bottom: composer.top
-        width: parent.width
+        width: area.chatWidth
     }
     Composer {
         id: composer
-        visible: !area.cramped
+        visible: !area.cramped && !area.canvasOnly
         conversation: chatView
         anchors.bottom: parent.bottom
-        width: parent.width
+        width: area.chatWidth
         onModelMenuRequested: (anchor) => area.modelMenuRequested(anchor)
         onEffortMenuRequested: (anchor) => area.effortMenuRequested(anchor)
         onProjectMenuRequested: (anchor) => area.projectMenuRequested(anchor)
         onContextRequested: area.contextRequested()
         onFillRequested: area.fillRequested()
     }
+    // (72.3) the chat's canvas: beside the conversation, or the area's other tab
+    CanvasPanel {
+        id: canvasPanel
+        visible: area.canvasBeside || area.canvasOnly
+        beside: area.canvasBeside
+        x: area.canvasBeside ? area.chatWidth : 0
+        y: area.bodyTop
+        width: area.canvasBeside ? area.canvasWidth : area.width
+        height: Math.max(0, area.height - area.bodyTop)
+    }
+    IconButton {  // a canvas there, its panel hidden: brought back
+        objectName: "openCanvas"
+        visible: !ChatCanvas.shown && ChatCanvas.canvases.length > 0
+        z: 1
+        anchors.right: parent.right
+        anchors.rightMargin: 14
+        y: area.bodyTop + 10
+        iconName: "file"
+        tip: qsTr("Показать холст")
+        onClicked: ChatCanvas.open()
+    }
+
     // the chat's requests: a card over the top of its conversation (D38)
     ApprovalBanner {
         id: approvalBanner
         z: 2
-        column: Math.min(780, parent.width - 48)
-        x: (parent.width - width) / 2
+        column: Math.min(780, area.chatWidth - 48)
+        x: (area.chatWidth - width) / 2
         // (66.3, problem 337) where it does not fit between the head and the input - a low area, two of them one under
         // the other in a low window - it rises over the head: it ends above the input, which it covered
-        y: Math.max(0, Math.min(area.head + 10,
+        y: Math.max(0, Math.min(area.bodyTop + 10,
                                 parent.height - (area.cramped ? 0 : composer.height) - area.bars - 10 - height))
         // down to the bars over the composer: a goal's, the tasks', the sandbox's, the folder's (2026-11-27) - from
         // under the head, wherever it stands (its own height follows this)
-        room: parent.height - area.head - 10 - composer.height - area.bars - 10
+        room: parent.height - area.bodyTop - 10 - composer.height - area.bars - 10
         onFinished: composer.focusInput()
     }
 
