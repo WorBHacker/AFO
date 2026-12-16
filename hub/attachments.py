@@ -12,7 +12,9 @@ every request sends it the way the model takes it.
   part by part by hub/documents.py
   (stage 71.1); a PDF's pages and a presentation's slides stand under their marks («[page 3]»), and the block says
   how many there are - the model can name the page a fact is on. A long one is kept with its map (71.3): a model
-  whose window it would not fit in gets the map (`as_text` with `room`) and reads the pages with its tools.
+  whose window it would not fit in gets the map (`as_text` with `room`) and reads the pages with its tools. A scan -
+  a PDF of pictures, no text in it (71.5) - is taken by a chat that can read it: its pages are read by a model that
+  sees, one by one, when the chat's model asks for them.
 Anything else is refused with why - by the window already, as it reads the file for its row (`look`; the «Чаты» audit
 of 2026-12-14, Ч43: a table of Excel stood there «готов» and was refused once the message was sent). Claude Code is
 given the files' paths instead: it reads them itself.
@@ -252,11 +254,12 @@ Reader = Callable[[str, bytes], documents.Document | None]  # what reads a docum
 
 
 def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = None,
-           read: Reader = documents.read) -> list[dict[str, Any]]:  # fmt: skip
+           read: Reader = documents.read, scans: bool = False) -> list[dict[str, Any]]:  # fmt: skip
     """The message's blocks for the files sent with it ({name, data (base64)}): pictures by reference, text read
     out. Raises AttachmentError with what is wrong, before anything is kept. `service`: what the model's cloud
     service takes of pictures - one it would refuse is refused here, in words that say what to do. `read`: what
-    reads a document - the hub's keeps its pages in the database, and reads a file once (`documents.Library`)."""
+    reads a document - the hub's keeps its pages in the database, and reads a file once (`documents.Library`).
+    `scans` (71.5): the chat can read a scan - a PDF with no text in it is taken, its block marked `scan`."""
     if len(items) > MAX_FILES:
         raise AttachmentError(tr("не больше {count} файлов в одном сообщении", count=MAX_FILES))
     decoded = []
@@ -312,10 +315,20 @@ def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = No
                 parts = {"pages": len(document.pages), "unit": document.unit}
             if len(text) > 2 * documents.MAP_CHARS:  # long: its map, for a model it would not fit in (`as_text`)
                 parts |= {"chars": len(text), "map": clean(documents.chart(document))}
+            empty = sum(not page.text for page in document.pages) if document.kind == "pdf" else 0
+            if empty and text.strip():  # (71.5) scanned pages among pages of text: said to a chat that can read them
+                parts["empty"] = empty
         else:
             text, source = decode_text(data), "text"
             if text is None:
                 raise AttachmentError(tr("«{name}»: не текст и не картинка — такие файлы модель не прочтёт", name=name))
+        if not text.strip() and document is not None and document.kind == "pdf" and document.pages:
+            if not scans:
+                raise AttachmentError(tr("«{name}»: это скан — его страницы картинки, а не текст. В этом чате "
+                                         "прочитать их нечем: начните новый чат", name=name))  # fmt: skip
+            out.append({"type": "file", "name": name, "size": len(data), "source": source, "blob": keep(folder, data),
+                        "text": "", "cut": False, "scan": True, **parts})  # fmt: skip
+            continue
         if not text.strip():
             raise AttachmentError(tr("«{name}»: в файле нет текста", name=name))
         cut = len(text) > TEXT_CHARS
@@ -329,19 +342,32 @@ MAPPED = ("This document is too long to be sent whole ({size}). It is kept with 
           "from.")  # fmt: skip
 
 
+SCANNED = ("This document is a scan: its {pages} pages are pictures, not text. Read a page with doc_read - it is "
+           "read off its picture when first asked for, which takes a while, so ask only for the pages you need. "
+           "doc_search finds words only on the pages read before.")  # fmt: skip
+NO_TOOLS = "(a scan: its pages are pictures, and this chat has no tools to read them)"
+EMPTY = ("({count} of its pages hold no text here - scans, or pages with nothing on them: doc_read reads a scanned "
+         "page off its picture)")  # fmt: skip
+
+
 def as_text(block: dict[str, Any], room: int | None = None) -> str:
     """A file block as the model reads it. A document read part by part says how many parts it has: its text holds
     their marks. A block of before 71.1 has neither and reads as it did - a chat's earlier requests do not change.
     `room` (71.3): the characters of one file the model takes whole - a longer document that has a map goes as the
     map, and the model reads its pages with its tools; None - whole, as it was (a chat without those tools)."""
     parts = f' {block["unit"]}s="{block["pages"]}"' if block.get("unit") and block.get("pages") else ""
+    if block.get("scan"):  # (71.5) nothing to send but how to read it
+        said = SCANNED.format(pages=block.get("pages")) if room is not None else NO_TOOLS
+        return f'<attachment name="{block["name"]}"{parts} shown="scan">\n{said}\n</attachment>'
     chars = int(block.get("chars") or 0)
+    more = "\n" + EMPTY.format(count=block["empty"]) if room is not None and block.get("empty") else ""
     if room is not None and block.get("map") and chars > max(room, 2 * documents.MAP_CHARS):
         unit = block.get("unit") or "part"
         said = MAPPED.format(size=f"{block.get('pages')} {unit}s, {chars} characters", unit=unit)
-        return f'<attachment name="{block["name"]}"{parts} shown="map">\n{said}\n\n{block["map"]}\n</attachment>'
+        return f'<attachment name="{block["name"]}"{parts} shown="map">\n{said}\n\n{block["map"]}{more}\n</attachment>'
     cut = f' cut="first {TEXT_CHARS} characters"' if block.get("cut") else ""
-    return f'<attachment name="{block["name"]}"{parts}{cut}>\n{block.get("text", "").rstrip(chr(10))}\n</attachment>'
+    text = block.get("text", "").rstrip(chr(10))
+    return f'<attachment name="{block["name"]}"{parts}{cut}>\n{text}{more}\n</attachment>'
 
 
 def prompt_text(content: list[dict[str, Any]], room: int | None = None) -> str:

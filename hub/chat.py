@@ -46,6 +46,7 @@ agents do not hear of this end: they go on after the restart as the hub left the
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -141,6 +142,7 @@ from .gpu_card import (
     named,
     rank,
 )
+from .judge import JudgeError
 from .projects import ProjectError, get_project, list_projects, resolve_inside
 from .secret_filter import clean
 from .symbols import SymbolIndex
@@ -297,6 +299,7 @@ class ChatService:
         self._bus = bus
         self._gateway = gateway
         self.documents = documents.Library(db)  # (71.3) the documents sent with messages, read once, page by page
+        self.judge: Any = None  # hub.judge.Judge: a question to a model outside the chat's turns - a scan's page (71.5)
         self._runs: dict[str, asyncio.Event] = {}  # conversation_id -> cancel flag of its active run
         self._at_limit: dict[str, str] = {}  # runs stopped at a limit of their own, not by the user: which (ВО13)
         self._watches: dict[str, asyncio.Task] = {}  # a run's watch (a goal's minutes, ВО13): it ends with the run
@@ -392,7 +395,8 @@ class ChatService:
                 raise GatewayError(_gone(model))
             if model["locality"] == "cloud":
                 await self._check_cloud(conversation_id)
-            sent = await self._attached_files(model, files or [])  # kept once by their content: a resend reuses them
+            # kept once by their content: a resend reuses them
+            sent = await self._attached_files(model, files or [], conversation_id)
             user_blocks = [*([{"type": "text", "text": text}] if text.strip() or not sent else []), *sent]
             allowed: frozenset[int] = frozenset()
             if model["prices"]:  # local models are free and never held back
@@ -511,35 +515,111 @@ class ChatService:
         """The chat was deleted while its answer went on (one that did not end in `ended`'s time)."""
         return not await self._db.acall(lambda conn: store.conversation_exists(conn, conversation_id))
 
-    async def _attached_files(self, model: dict, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    async def _attached_files(self, model: dict, files: list[dict[str, Any]], conversation_id: str = ""
+                              ) -> list[dict[str, Any]]:  # fmt: skip
         """The blocks of the files sent with a message - refused (GatewayError) when one cannot be read, when the
-        model, as its settings say, does not see pictures, or when its cloud service would refuse a picture."""
+        model, as its settings say, does not see pictures, or when its cloud service would refuse a picture. (71.5)
+        A scan is taken by a chat that has the tools to read a document's pages - and refused in words when no
+        model would see them: neither the chat's own nor the one set for the role «Зрение»."""
         if not files:
             return []
         if self.blobs is None:
             raise GatewayError(tr("Этот хаб не хранит файлы: отправьте сообщение без них"))
+        agent = model["provider"] == CLAUDE_CODE  # it reads the files themselves
+
+        def reads(conn: sqlite3.Connection) -> bool:
+            """The chat's own tools, if it has been sent any: a new chat gets them with its first message."""
+            row = conn.execute("SELECT tools FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+            if row is None or row["tools"] is None:
+                return True
+            return row["tools"] != "v1" and any(tool.get("name") == documents.DOC_READ["name"]
+                                                for tool in json.loads(row["tools"]))  # fmt: skip
+
+        scans = agent or await self._db.acall(reads)
         try:
             found = await asyncio.to_thread(
-                attachments.blocks, self.blobs, files, attachments.takes(model), self.documents.read
+                attachments.blocks, self.blobs, files, attachments.takes(model), self.documents.read, scans
             )
         except attachments.AttachmentError as exc:
             raise GatewayError(str(exc)) from None
+        if not agent and any(block.get("scan") for block in found) and await self._scan_reader(model) is None:
+            raise GatewayError(tr("Чтобы прочитать скан, нужна модель, видящая картинки: выберите такую для этого чата "
+                                  "— или для роли «Зрение» в настройках моделей"))  # fmt: skip
         sees = (model.get("capabilities") or {}).get("vision")
         if attachments.has_images(found) and model["provider"] != CLAUDE_CODE and sees is False:
             raise GatewayError(tr("«{name}» не видит картинки: выберите модель со зрением — или отметьте «картинки» в "
                                   "настройке модели, если она их видит", name=model["name"]))  # fmt: skip
         return found
 
-    async def _document(self, conversation_id: str, call: dict[str, Any], most: int) -> tuple[str, bool]:
+    async def _scan_reader(self, model: dict | None) -> dict | None:
+        """The model that reads a scan's pages for a chat `model` leads (71.5): the chat's own if it sees pictures -
+        the person sends the file to it; else the one set for the role «Зрение», a local one that sees (a cloud one
+        other than the chat's own is not shown the person's pages). None - there is no such model."""
+        if model is not None and model["provider"] != CLAUDE_CODE and (model.get("capabilities") or {}).get("vision"):
+            return model
+
+        def eyes(conn: sqlite3.Connection) -> dict | None:
+            roles = model_settings.current(conn, model_settings.ALL)[1].get("roles") or {}
+            return store.get_model(conn, roles["vision"]) if roles.get("vision") else None
+
+        found = await self._db.acall(eyes)
+        sees = found is not None and found["enabled"] and found["locality"] == "local"
+        return found if sees and (found.get("capabilities") or {}).get("vision") else None
+
+    async def _document(self, conversation_id: str, call: dict[str, Any], most: int, model: dict | None = None,
+                        cancel: asyncio.Event | None = None) -> tuple[str, bool]:  # fmt: skip
         """doc_search and doc_read (71.4): the pages of a document sent to this chat, from the hub's database - no
-        more than `most` characters of them in one call."""
+        more than `most` characters of them in one call. (71.5) A scanned page asked for is read first - by a model
+        that sees (`_scan_reader`), off the page's picture, and kept: SEEN_PER_CALL pages a call."""
 
-        def answer(conn: sqlite3.Connection) -> tuple[str, bool]:
-            files = [block for message in store.get_messages(conn, conversation_id) for block in message.content
-                     if block.get("type") == "file" and block.get("blob")]  # fmt: skip
-            return documents.answer(conn, files, call["name"], call["input"], most)
+        def files(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            return [block for message in store.get_messages(conn, conversation_id) for block in message.content
+                    if block.get("type") == "file" and block.get("blob")]  # fmt: skip
 
-        return await self._db.acall(answer)
+        blank = ""
+        if call["name"] == documents.DOC_READ["name"]:
+            asked = await self._db.acall(lambda conn: documents.scans_asked(conn, files(conn), call["input"]))
+            if asked is not None:
+                blank = await self._see_pages(conversation_id, *asked, model, cancel or asyncio.Event())
+        return await self._db.acall(
+            lambda conn: documents.answer(conn, files(conn), call["name"], call["input"], most, blank)
+        )
+
+    async def _see_pages(self, conversation_id: str, blob: str, name: str, numbers: list[int], model: dict | None,
+                         cancel: asyncio.Event) -> str:  # fmt: skip
+        """Reads the scanned pages `numbers` of a document (71.5) - the first SEEN_PER_CALL of them - and keeps
+        their text. What to say of a page left unread: asked for too many at once - or why none could be read."""
+        reader = await self._scan_reader(model)
+        if reader is None or self.judge is None:
+            return (
+                "(a scan: no model here sees pictures - the user can choose one that does for this chat, or for the "
+                "vision role in the models' settings)"
+            )
+        data = await asyncio.to_thread(attachments.load, self.blobs, blob) if self.blobs is not None else None
+        if data is None:
+            return "(a scan whose file is no longer kept: it cannot be read)"
+        for number in numbers[: documents.SEEN_PER_CALL]:
+            if cancel.is_set():
+                break
+            try:
+                png = await asyncio.to_thread(documents.picture, data, number)
+                shown = [{"media_type": "image/png", "data": base64.b64encode(png).decode("ascii")}]
+                found = await self.judge.complete(
+                    reader["id"],
+                    documents.SEE_SYSTEM,
+                    documents.SEE_PROMPT.format(number=number, name=name),
+                    documents.seen,
+                    conversation_id=conversation_id,
+                    form="the page's text",
+                    images=shown,
+                    meta={"purpose": "document", "page": number},
+                    timeout_s=documents.SEE_TIMEOUT_S,
+                    cancel=cancel,
+                )
+            except (documents.DocumentError, JudgeError) as exc:
+                return f"(a scan that was not read: {exc})"
+            await asyncio.to_thread(documents.keep_seen, self._db, blob, number, found["text"])
+        return documents.NOT_SEEN
 
     def _files_for_agent(self, conversation_id: str, message_id: int, text: str, sent: list[dict[str, Any]]) -> str:
         """Claude Code's message with the files: put in a folder of the chat, their paths said (blocking)."""
@@ -1128,7 +1208,7 @@ class ChatService:
             answered = await self._answer_tools(conversation_id, completion.tool_calls, ctx, cancel, cloud=cloud,
                                                 counted=limits.autonomous, sees=sees,
                                                 as_text=await self._calls_as_text(model["id"]),
-                                                doc_chars=documents.read_chars(window))  # fmt: skip
+                                                doc_chars=documents.read_chars(window), model=model)  # fmt: skip
             failed = failures(completion.tool_calls, answered)  # Б3: the same call failing the same way again: stuck
             if failed and failed & last_failed and not cancel.is_set() and not limits.autonomous:
                 name, _asked, said = sorted(failed & last_failed)[0]
@@ -1377,12 +1457,14 @@ class ChatService:
         sees: bool = False,
         as_text: bool = False,
         doc_chars: int = documents.READ_CHARS,
+        model: dict | None = None,
     ) -> list[dict[str, Any]]:
         """Runs the calls (or answers them with `refuse` - but those in `let` -, or as not run once the user
         stopped), stores the results as one message and gives them back. `counted`: an autonomous run's - each call
         is counted (its plan standing still, D40); `sees`: the model takes pictures (page_check draws the page
         then); `as_text`: the model is known to write its calls as text - one read from its text is no guess;
-        `doc_chars`: the characters of a document's pages one doc_read call gives this model (71.4)."""
+        `doc_chars`: the characters of a document's pages one doc_read call gives this model (71.4); `model`: the
+        chat's - it reads a scan's pages if it sees (71.5)."""
         results = []
         had_projects = bool(ctx.projects)
         for call in calls:
@@ -1428,7 +1510,7 @@ class ChatService:
                 elif call["name"] == websearch.WEB_SEARCH["name"]:
                     output, error = await self._web_search(conversation_id, call, ctx, cancel)
                 elif call["name"] in documents.TOOL_NAMES:  # the pages of a document sent to the chat (71.4)
-                    output, error = await self._document(conversation_id, call, doc_chars)
+                    output, error = await self._document(conversation_id, call, doc_chars, model, cancel)
                 elif call["name"] in (visual.GENERATE_IMAGE["name"], visual.GENERATE_VIDEO["name"]):  # 29.6, 29.8б
                     output, error, picture = await self._draw(conversation_id, call, cancel)
                 elif call["name"] in agent_tools.TOOL_NAMES and self.toolbox is not None:  # beyond projects (9.4)
@@ -2658,12 +2740,14 @@ def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: P
 def _doc_room(model: dict, tools: list[dict] | None) -> int | None:
     """The characters of one document `model` takes whole in a chat with these tools (71.4): a quarter of its
     window - a longer one goes as its map, and the model reads its pages with doc_search and doc_read. None - whole,
-    whatever its length: the chat has no such tools (one begun before them keeps its own list, D14), the window is
-    not known, or it is Claude Code, which reads the files themselves."""
+    whatever its length: the chat has no such tools (one begun before them keeps its own list, D14), or it is Claude
+    Code, which reads the files themselves. A model whose window is not known takes a document of any length whole -
+    but a scan it reads with the tools all the same (71.5)."""
     has = any(tool.get("name") == documents.DOC_READ["name"] for tool in tools or ())
     if not has or model.get("provider") == CLAUDE_CODE:
         return None
-    return documents.whole_chars((model.get("capabilities") or {}).get("context"))
+    room = documents.whole_chars((model.get("capabilities") or {}).get("context"))
+    return room if room is not None else documents.ANY_LENGTH
 
 
 def _request(model: dict, history: list[store.MessageRow], cloud: bool, blobs: Path | None,

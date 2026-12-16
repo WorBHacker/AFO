@@ -299,6 +299,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.agents.goals = app.state.goals  # a coordinator's tasks are checked as goals are (16.3, D50)
         app.state.proving = ProvingGround(db, bus, app.state.chat, app.state.goals, paths.root / "proving")  # D45
         app.state.autonomy.judge = app.state.judge
+        app.state.chat.judge = app.state.judge  # a scan's page is read by a model that sees (71.5)
         # approvals from the phone (D21): talks to Telegram only once the user has set the bot's token
         app.state.mail = app.state.chat.mail = MailTools(db, secrets_store)  # the user's mailbox (9.4b, Q21)
         app.state.scheduler = Scheduler(db, bus, app.state.agents,  # goals on a schedule and on events (9.7)

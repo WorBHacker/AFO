@@ -4,11 +4,14 @@ what the model reads, a Word document's table comes row by row, and a PDF under 
 as its map, and its pages are found by words. (71.4) The model finds and reads the pages with its tools - doc_search
 and doc_read; a chat without them gets the document whole, as before. (71.6) An agent reads a document in a folder
 it is allowed, a chat - one in its project. (71.2) A workbook of Excel is read sheet by sheet, its rows under their
-numbers."""
+numbers. (71.5) A scanned page is drawn and read by a model that sees - once."""
 
+import base64
 import datetime
 import io
+import struct
 import zipfile
+import zlib
 
 import openpyxl
 import pypdf
@@ -486,3 +489,148 @@ def test_a_workbook_is_read_sheet_by_sheet(tmp_path):
     last = next(page for page in reversed(cut.pages) if page.text.startswith("Sheet «Продажи»"))
     assert "[the sheet goes on: rows after " in last.text and "are not read - it is too long]" in last.text
     assert cut.pages[-1].text.startswith("Sheet «Итоги»")  # the next sheet is read all the same
+
+
+# --- 71.5: scans ---
+
+
+def scan_pdf(pages: int = 2, text_first: str = "") -> bytes:
+    """A PDF of scanned pages, made without libraries: each page is one picture - its left half black, its right half
+    white - and holds no text. `text_first`: the first page is a page of text instead."""
+    picture = b"".join(b"\x00\x00\xff\xff" for _row in range(4))  # 4 x 4 dots of grey, a byte a dot
+    objects: list[bytes] = [b"<< /Type /Catalog /Pages 2 0 R >>", b"",
+                            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                            b"<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray "
+                            b"/BitsPerComponent 8 /Length 16 >>\nstream\n" + picture + b"\nendstream"]  # fmt: skip
+    kids = []
+    for number in range(1, pages + 1):
+        drawn = (f"BT /F1 18 Tf 72 720 Td ({text_first}) Tj ET" if text_first and number == 1
+                 else "q 612 0 0 792 0 0 cm /Im1 Do Q").encode()  # fmt: skip
+        objects.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(drawn), drawn))
+        objects.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources "
+                       b"<< /Font << /F1 3 0 R >> /XObject << /Im1 4 0 R >> >> >>" % len(objects))  # fmt: skip
+        kids.append(b"%d 0 R" % len(objects))
+    objects[1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(kids), len(kids))
+    out, offsets = b"%PDF-1.4\n", []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    return out + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+
+
+def dots(png: bytes) -> tuple[int, int, int, bytes]:
+    """A PNG as the hub writes one: its width, its height, bytes a dot, and its rows one after another."""
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    width, height, depth, colour = struct.unpack(">IIBB", png[16:26])
+    assert depth == 8 and colour in (0, 2)
+    packed, at = b"", 8
+    while at < len(png):
+        (size,), kind = struct.unpack(">I", png[at : at + 4]), png[at + 4 : at + 8]
+        packed += png[at + 8 : at + 8 + size] if kind == b"IDAT" else b""
+        at += size + 12
+    channels = 3 if colour == 2 else 1
+    rows = zlib.decompress(packed)
+    assert len(rows) == height * (1 + width * channels)
+    return width, height, channels, rows
+
+
+class Seeing(Small):
+    """A scripted model that sees pictures, its window 8 000 tokens."""
+
+    def __init__(self, name, script):
+        super().__init__(name, script)
+        self.models = [Model(f"{name}/m", name, "m", "Seeing", "local", {"context": 8192, "vision": True}, {})]
+
+
+def tool_answers(hub, conv):  # noqa: F811
+    kept = hub.get(f"/v1/conversations/{conv}").json()["messages"]
+    return [block["output"] for message in kept if message["role"] == "tool" for block in message["content"]]
+
+
+def test_a_scanned_page_is_drawn_for_a_model_that_sees():
+    png = documents.picture(scan_pdf(), 2)
+    width, height, channels, rows = dots(png)
+    assert (width, height) == (1237, 1600) and attachments.picture_side(png) == documents.SCAN_SIDE
+    assert len(png) < documents.PICTURE_BYTES
+
+    def dot(x, y):
+        at = y * (1 + width * channels) + 1 + x * channels
+        return rows[at]
+
+    assert dot(60, 800) < 40 and dot(width - 60, 800) > 215  # the page itself: black on the left, white on the right
+    with pytest.raises(documents.DocumentError, match="нет страницы 3"):
+        documents.picture(scan_pdf(), 3)
+    with pytest.raises(documents.DocumentError):
+        documents.picture(b"%PDF-1.7\n...", 1)
+
+
+def test_a_scan_is_read_by_a_model_that_sees_and_once(hub):  # noqa: F811
+    """Before 71.5 a scanned PDF was refused - «в файле нет текста»: its pages are pictures."""
+    reader = use(hub, Seeing("reader", [
+        [("doc_read", {"page": 1})],
+        "Договор аренды.\nПлата 500 в месяц.",  # what it reads off the first page's picture
+        [("doc_read", {"page": 1, "last": 2}), ("doc_search", {"query": "аренды"})],
+        f"Подписи сторон. Ключ {SECRET}",  # ... off the second: the first is not asked for again
+        "Плата — 500 в месяц (стр. 1).",
+    ]))  # fmt: skip
+    files = [{"name": "скан.pdf", "data": b64(scan_pdf())}]
+    conv = ask(hub, reader, files, text="Какая плата?")
+    assert len(reader.prompts) == 5
+    first = reader.prompts[0][-1]["content"]
+    assert first.startswith(
+        'Какая плата?\n\n<attachment name="скан.pdf" pages="2" shown="scan">\nThis document is a scan'
+    )
+    assert "doc_read" in first
+    asked = reader.prompts[1][-1]  # the question to the model that sees: the page's picture with it
+    (shown,) = asked["images"]
+    assert shown["media_type"] == "image/png" and dots(base64.b64decode(shown["data"]))[:2] == (1237, 1600)
+    assert "page 1" in asked["content"] and "скан.pdf" in asked["content"]
+    assert "page 2" in reader.prompts[3][-1]["content"]
+    one, both, found = tool_answers(hub, conv)
+    assert one == "[page 1]\nДоговор аренды.\nПлата 500 в месяц."
+    assert both == f"{one}\n\n[page 2]\nПодписи сторон. Ключ [REDACTED]"
+    assert found.startswith("скан.pdf: 2 pages. Found on 1:\n[page 1] ") and "[аренды]" in found
+    blob = hub.get(f"/v1/conversations/{conv}").json()["messages"][0]["content"][1]["blob"]
+    db = hub.app.state.db
+    kept = db.call(lambda conn: documents.pages(conn, blob))
+    assert [page.text for page in kept] == ["Договор аренды.\nПлата 500 в месяц.", "Подписи сторон. Ключ [REDACTED]"]
+
+    # the same scan in another chat: read already - no model is asked again
+    again = use(hub, Seeing("again", [[("doc_read", {"page": 2})], "Подписи есть."]))
+    other = ask(hub, again, files)
+    assert len(again.prompts) == 2 and tool_answers(hub, other) == ["[page 2]\nПодписи сторон. Ключ [REDACTED]"]
+
+    # a model that sees nothing, and no eyes set for it: said in words when the file is sent
+    blind = use(hub, Small("blind", ["Не вижу."]))
+    fresh = [{"name": "новый.pdf", "data": b64(scan_pdf(3))}]
+    chat_id = hub.post("/v1/conversations", json={}).json()["id"]
+    refused = hub.post(f"/v1/conversations/{chat_id}/messages",
+                       json={"content": "Что тут?", "model_id": "blind/m", "files": fresh})  # fmt: skip
+    assert refused.status_code == 409 and "нужна модель, видящая картинки" in refused.json()["detail"]
+
+    # ... with eyes set - a local model for the role «vision» - they read the page for it
+    eyes = use(hub, Seeing("eyes", ["Счёт на оплату № 7."]))
+    saved = hub.put("/v1/model_settings", json={"model_id": "", "settings": {"roles": {"vision": "eyes/m"}}})
+    assert saved.status_code == 200, saved.text
+    blind.script = [[("doc_read", {"file": "новый.pdf", "page": 3})], "Это счёт № 7."]
+    led = ask(hub, blind, fresh, text="Что тут?")
+    assert tool_answers(hub, led) == ["[page 3]\nСчёт на оплату № 7."]
+    assert len(eyes.prompts) == 1 and eyes.prompts[0][-1]["images"]
+
+    # a chat begun before the tools cannot read a scan: said in words
+    old = hub.post("/v1/conversations", json={}).json()["id"]
+    db.call(lambda conn: conn.execute("UPDATE conversations SET tools = '[]' WHERE id = ?", (old,)))
+    unseen = [{"name": "ещё.pdf", "data": b64(scan_pdf(4))}]
+    refused = hub.post(f"/v1/conversations/{old}/messages",
+                       json={"content": "Что тут?", "model_id": "reader/m", "files": unseen})  # fmt: skip
+    assert refused.status_code == 409 and "это скан" in refused.json()["detail"]
+
+    # a document of text with a scanned page in it: the text goes as ever, the scanned page is read when asked for
+    mixed = use(hub, Seeing("mixed", [[("doc_read", {"page": 1, "last": 2})], "Печать и подпись.", "Готово."]))
+    both_kinds = ask(hub, mixed, [{"name": "смесь.pdf", "data": b64(scan_pdf(2, text_first="Typed page"))}])
+    sent = mixed.prompts[0][-1]["content"]
+    assert "[page 1]\nTyped page\n(1 of its pages hold no text here - scans" in sent and "[page 2]" not in sent
+    assert tool_answers(hub, both_kinds) == ["[page 1]\nTyped page\n\n[page 2]\nПечать и подпись."]

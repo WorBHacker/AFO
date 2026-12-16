@@ -27,6 +27,10 @@ it, through the secret filter, and lives while the file does (`forget_missing`).
 call gives as much (`read_chars`).
 
 (71.6) A document that lies in a folder - an agent's allowed one, a project's - is read from its file (`from_file`).
+
+(71.5) A scan - a PDF whose pages are pictures - is read by a model that sees: a page is drawn (`picture`, the
+pypdfium2 package), the model writes out what stands on it, and that text is kept in the page's place (`keep_seen`)
+- once: the page is found by the search and read without a model from then on. Who reads, and when - hub/chat.py.
 """
 
 from __future__ import annotations
@@ -40,7 +44,10 @@ import logging
 import posixpath
 import re
 import sqlite3
+import struct
+import threading
 import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +84,21 @@ CHARS_PER_TOKEN = 3.0  # as hub/fit.py counts
 READ_CHARS = 12_000  # of the pages one doc_read call gives a model whose window is not known ...
 READ_LEAST, READ_MOST = 4_000, 40_000  # ... and the least and the most for one whose window is
 FILE_BYTES = 20 * 1024 * 1024  # of a document read from a folder: as much as of one sent with a message
+ANY_LENGTH = 10**12  # the characters of a document a model takes whole when its window is not known: any
+SCAN_SIDE = 1600  # dots of the longer side of a scanned page's picture
+PICTURE_BYTES = 3_000_000  # of that picture: less than a cloud service takes of one (hub/attachments.py)
+SEEN_PER_CALL = 3  # scanned pages one doc_read call has read: each is a question to a model that sees
+SEE_TIMEOUT_S = 240.0  # for one page
+EMPTY_PAGE = "(nothing readable on this page)"
+SEE_SYSTEM = ("You read scanned pages for a person who cannot see them. You write out what stands on the page - and "
+              "nothing of your own.")  # fmt: skip
+SEE_PROMPT = ("This is page {number} of the document «{name}». Write out all the text on it, as it stands and in its "
+              "own language: headings, paragraphs in their reading order, a table row by row with « | » between its "
+              "cells, numbers and dates as they are written. Do not translate, shorten or comment. A picture, a stamp "
+              "or a chart - one line in square brackets that says what it shows. If nothing can be read on the page, "
+              "answer with these words alone: " + EMPTY_PAGE)  # fmt: skip
+NOT_SEEN = "(a scan not read yet: ask for this page again)"
+_PDFIUM = threading.Lock()  # PDFium is not made for threads: one page is drawn at a time
 
 FILE = {"type": "string", "description": "The document's name, as its attachment says it. May be left out when the "
                                          "chat has one document."}  # fmt: skip
@@ -589,6 +611,84 @@ def search(conn: sqlite3.Connection, blob: str, query: str, limit: int = FOUND) 
     return []
 
 
+def unread(conn: sqlite3.Connection, blob: str, first: int = 1, last: int | None = None) -> list[int]:
+    """The numbers of a PDF's pages - among these - that hold no text: scans no model has read yet."""
+    known = facts(conn, blob)
+    if known is None or known["kind"] != "pdf":
+        return []
+    return [page.number for page in pages(conn, blob, first, last) if not page.text]
+
+
+def keep_seen(db: Database, blob: str, number: int, text: str) -> None:
+    """A scanned page's text, as a model that sees read it off the page's picture: kept in the empty page's place -
+    found by the search and read without a model from now on. Through the secret filter, as every page."""
+    said = clean(text).strip() or EMPTY_PAGE
+    with db.transaction() as conn:
+        if conn.execute("SELECT 1 FROM documents WHERE blob = ?", (blob,)).fetchone() is None:
+            return  # its file went meanwhile
+        conn.execute("DELETE FROM document_pages WHERE blob = ? AND number = ?", (blob, number))
+        conn.execute("INSERT INTO document_pages (blob, number, text) VALUES (?, ?, ?)", (blob, number, said))
+        conn.execute("UPDATE documents SET chars = chars + ? WHERE blob = ?", (len(said), blob))
+
+
+def seen(answer: str) -> dict[str, Any]:
+    """A seeing model's answer about a page, for hub/judge.py's `complete`: any words are an answer."""
+    return {"text": answer.strip()}
+
+
+def picture(data: bytes, number: int) -> bytes:
+    """Page `number` of a PDF as a PNG picture (the pypdfium2 package), its longer side SCAN_SIDE dots: what a model
+    that sees reads a scan from. In colour - or in grey, and then smaller, when the picture would be heavier than
+    PICTURE_BYTES. Raises DocumentError."""
+    try:
+        import pypdfium2
+    except ImportError:
+        raise DocumentError(tr("сканы пока не читаются: нужен пакет pypdfium2")) from None
+    with _PDFIUM:
+        try:
+            pdf = pypdfium2.PdfDocument(data)
+        except Exception as exc:
+            raise DocumentError(tr("PDF не читается ({error})", error=exc)) from None
+        try:
+            if not 1 <= number <= len(pdf):
+                raise DocumentError(tr("в документе нет страницы {number}", number=number))
+            try:
+                page = pdf[number - 1]
+                try:
+                    scale = SCAN_SIDE / max(*page.get_size(), 1)
+                    png = b""
+                    for grey, part in ((False, 1.0), (True, 1.0), (True, 0.7), (True, 0.5)):
+                        bitmap = page.render(scale=scale * part, grayscale=grey, rev_byteorder=True)
+                        try:
+                            png = _png(bitmap.width, bitmap.height, bitmap.n_channels, bitmap.stride,
+                                       bytes(bitmap.buffer))  # fmt: skip
+                        finally:
+                            bitmap.close()
+                        if len(png) <= PICTURE_BYTES:
+                            break
+                    return png
+                finally:
+                    page.close()
+            except Exception as exc:
+                raise DocumentError(tr("страница {number} не рисуется ({error})", number=number, error=exc)) from None
+        finally:
+            pdf.close()
+
+
+def _png(width: int, height: int, channels: int, stride: int, dots: bytes) -> bytes:
+    """A PNG file of a drawn page: `dots` are its rows, `stride` bytes each, `channels` bytes a dot - grey, RGB or
+    RGBA. Written by hand: the hub has no library that draws."""
+    row = width * channels
+    rows = b"".join(b"\x00" + dots[at : at + row] for at in range(0, height * stride, stride))
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    head = struct.pack(">IIBBBBB", width, height, 8, {1: 0, 3: 2, 4: 6}[channels], 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows, 6))
+            + chunk(b"IEND", b""))  # fmt: skip
+
+
 def forget(db: Database, blobs: Iterable[str]) -> None:
     """The pages of these documents go: their files are no more."""
     with db.transaction() as conn:
@@ -622,35 +722,59 @@ def read_chars(window: int | None) -> int:
     return READ_CHARS if room is None else max(READ_LEAST, min(READ_MOST, room))
 
 
-def answer(conn: sqlite3.Connection, files: list[dict[str, Any]], tool: str, args: Any, most: int) -> tuple[str, bool]:
-    """A doc_search or doc_read call answered - what the model reads, and whether it is a refusal. `files`: the
-    chat's file blocks, the latest last; `most`: the characters of pages one call gives."""
-    args = args if isinstance(args, dict) else {}
+def _named(conn: sqlite3.Connection, files: list[dict[str, Any]], args: dict[str, Any]) -> tuple[dict | None, str]:
+    """The chat's document a call names - (its file block, "") - or (None, why there is none)."""
     kept = {block["blob"]: block for block in files if facts(conn, str(block.get("blob") or "")) is not None}
     names = ", ".join(dict.fromkeys(str(block["name"]) for block in kept.values()))
     if not kept:
-        return "not done: this chat has no document kept page by page - a file's text stands in its message", True
+        return None, "not done: this chat has no document kept page by page - a file's text stands in its message"
     asked = " ".join(str(args.get("file") or "").split())
     if asked:
         same = [b for b in kept.values() if b["name"] == asked] or \
                [b for b in kept.values() if str(b["name"]).casefold() == asked.casefold()]  # fmt: skip
         if not same:
-            return f"not done: no document «{asked}» in this chat - its documents: {names}", True
-        block = same[-1]  # the latest sent under that name
-    elif len(kept) == 1:
-        (block,) = kept.values()
-    else:
-        return f"not done: say which document - `file`: {names}", True
+            return None, f"not done: no document «{asked}» in this chat - its documents: {names}"
+        return same[-1], ""  # the latest sent under that name
+    if len(kept) == 1:
+        return next(iter(kept.values())), ""
+    return None, f"not done: say which document - `file`: {names}"
+
+
+def scans_asked(conn: sqlite3.Connection, files: list[dict[str, Any]], args: Any) -> tuple[str, str, list[int]] | None:
+    """Of a doc_read call: the document it names - (its blob, its name) - and the pages it asks for that are scans
+    no model has read yet; None - it names no document, or no such pages."""
+    args = args if isinstance(args, dict) else {}
+    block, _why = _named(conn, files, args)
+    row = _row(args.get("page"), args.get("last"))
+    if block is None or row is None:
+        return None
+    numbers = unread(conn, str(block["blob"]), *row)
+    return (str(block["blob"]), str(block["name"]), numbers) if numbers else None
+
+
+def answer(conn: sqlite3.Connection, files: list[dict[str, Any]], tool: str, args: Any, most: int,
+           blank: str = "") -> tuple[str, bool]:  # fmt: skip
+    """A doc_search or doc_read call answered - what the model reads, and whether it is a refusal. `files`: the
+    chat's file blocks, the latest last; `most`: the characters of pages one call gives; `blank` (71.5): what
+    stands for a PDF's page that holds no text - why a scan was not read."""
+    args = args if isinstance(args, dict) else {}
+    block, why = _named(conn, files, args)
+    if block is None:
+        return why, True
     name, blob = str(block["name"]), str(block["blob"])
     known = facts(conn, blob) or {}
     unit, count = known.get("unit") or "part", int(known.get("pages") or 0)
     if tool == DOC_SEARCH["name"]:
         found = search(conn, blob, str(args.get("query") or ""))
+        waits = len(unread(conn, blob))
+        scans = (f" ({waits} of its {unit}s are scans not read yet - a search does not see them; doc_read reads a "
+                 f"{unit})") if waits else ""  # fmt: skip
         if not found:
             return (f"{name}: nothing found for these words in its {count} {unit}s. Try other words, or fewer of "
-                    f"them - or read {unit}s by their numbers with doc_read."), False  # fmt: skip
+                    f"them - or read {unit}s by their numbers with doc_read.{scans}"), False  # fmt: skip
         places = "\n".join(f"[{unit} {number}] {place}" for number, place in found)
-        return f"{name}: {count} {unit}s. Found on {len(found)}:\n{places}\nRead a {unit} whole with doc_read.", False
+        return (f"{name}: {count} {unit}s. Found on {len(found)}:\n{places}\nRead a {unit} whole with "
+                f"doc_read.{scans}"), False  # fmt: skip
     row = _row(args.get("page"), args.get("last"))
     if row is None:
         return f"not done: say which {unit} to read - `page`, a number from 1 to {count}", True
@@ -661,7 +785,8 @@ def answer(conn: sqlite3.Connection, files: list[dict[str, Any]], tool: str, arg
     shown: list[str] = []
     room = most
     for page in pages(conn, blob, first, last):
-        said = f"[{unit} {page.number}]\n{page.text or f'(no text on this {unit})'}"
+        empty = (blank if known.get("kind") == "pdf" else "") or f"(no text on this {unit})"
+        said = f"[{unit} {page.number}]\n{page.text or empty}"
         if shown and len(said) + 2 > room:
             shown.append(f"[{unit}s {page.number}-{last} are not shown: too much for one call - ask for them in the "
                          "next]")  # fmt: skip
