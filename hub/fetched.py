@@ -59,6 +59,7 @@ ENDINGS = {
     "audio/wave": ".wav", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/aac": ".aac", "audio/flac": ".flac",
     "audio/x-flac": ".flac", "audio/ogg": ".ogg", "audio/opus": ".opus",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",  # read since 71.1
 }  # fmt: skip
 PAGES = (".html", ".htm", ".xhtml")  # a file that is a page itself: asked for by its name
 _STAR = re.compile(r"filename\*\s*=\s*([^';]*)'[^']*'([^;]+)", re.I)

@@ -8,8 +8,9 @@ every request sends it the way the model takes it.
 - a text file (code, notes, CSV, JSON, HTML - UTF-8, or one of the encodings older programs write, guessed by its
   letters: `decode_text`): its text goes with the message in an <attachment> element, through the secret filter, cut
   at TEXT_CHARS - and the person is told of the cut.
-- a Word document (.docx): the text of its paragraphs (the file is a zip of XML: no library needed).
-- a PDF: its text, when the pypdf package is installed; else refused with why.
+- a document - a PDF, a Word file (.docx), a presentation (.pptx): its text, read part by part by hub/documents.py
+  (stage 71.1); a PDF's pages and a presentation's slides stand under their marks («[page 3]»), and the block says
+  how many there are - the model can name the page a fact is on.
 Anything else is refused with why - by the window already, as it reads the file for its row (`look`; the «Чаты» audit
 of 2026-12-14, Ч43: a table of Excel stood there «готов» and was refused once the message was sent). Claude Code is
 given the files' paths instead: it reads them itself.
@@ -24,18 +25,16 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-import io
 import ntpath
 import os
 import re
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree
 
 from common.i18n import tr
 
+from . import documents
 from .secret_filter import clean
 
 MAX_BYTES = 20 * 1024 * 1024  # one file
@@ -48,7 +47,6 @@ REFUSED = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # what Windows takes in no file'
 PICTURES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"),
             (b"GIF89a", "image/gif"))  # fmt: skip
 PHOTOS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis")  # HEIC and AVIF
-WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
 @dataclass(frozen=True)
@@ -172,40 +170,6 @@ def file_names(names: list[str]) -> list[str]:
     return out
 
 
-def docx_text(data: bytes) -> str:
-    """A Word document's text, paragraph by paragraph (tables' cells too, as they come)."""
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            root = ElementTree.fromstring(archive.read("word/document.xml"))
-    except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as exc:
-        raise AttachmentError(tr("документ Word не читается ({error})", error=exc)) from None
-    lines = []
-    for paragraph in root.iter(f"{WORD}p"):
-        parts = []
-        for node in paragraph.iter():
-            if node.tag == f"{WORD}t" and node.text:
-                parts.append(node.text)
-            elif node.tag == f"{WORD}tab":
-                parts.append("\t")
-            elif node.tag in (f"{WORD}br", f"{WORD}cr"):
-                parts.append("\n")
-        lines.append("".join(parts))
-    return "\n".join(lines).strip()
-
-
-def pdf_text(data: bytes) -> str:
-    try:
-        import pypdf
-    except ImportError:
-        raise AttachmentError(tr("PDF пока не читается: нужен пакет pypdf. Сохраните документ как текст или .docx")) \
-            from None  # fmt: skip
-    try:
-        reader = pypdf.PdfReader(io.BytesIO(data))
-        return "\n\n".join((page.extract_text() or "").strip() for page in reader.pages).strip()
-    except Exception as exc:  # a broken or encrypted file
-        raise AttachmentError(tr("PDF не читается ({error})", error=exc)) from None
-
-
 def decode_text(data: bytes) -> str | None:
     """A text file's text; None for one that is not text. UTF-16 with its mark at the start is text (the «Чаты»
     audit, Ч14: what `>` of PowerShell 5.1 writes) - its every second byte is zero, which else means «not text»."""
@@ -256,18 +220,20 @@ def is_photo(data: bytes) -> bool:
 def look(name: str, data: bytes) -> str:
     """What becomes of a file, for the window's row before the message goes: "" - it goes whole, "cut" - its first
     TEXT_CHARS characters; or why the hub will not take it - "empty", "photo" (HEIC, AVIF), "word" (not read),
-    "unknown" (no text and no picture), "blank" (no text in it). A PDF's pages are read by the hub alone."""
+    "unknown" (no text and no picture, or a presentation that is not read), "blank" (no text in it). A PDF's pages
+    are read by the hub alone."""
     if not data:
         return "empty"
-    if picture_type(data) or data.startswith(b"%PDF"):
+    kind = documents.kind_of(name, data)
+    if picture_type(data) or kind == "pdf":
         return ""
     if is_photo(data):
         return "photo"
-    if name.lower().endswith(".docx") and data.startswith(b"PK"):
+    if kind:
         try:
-            text: str | None = docx_text(data)
-        except AttachmentError:
-            return "word"
+            text: str | None = documents.read(name, data).text()  # type: ignore[union-attr] - it is a document
+        except documents.DocumentError:
+            return "word" if kind == "docx" else "unknown"
     else:
         text = decode_text(data)
     if text is None:
@@ -327,11 +293,15 @@ def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = No
         if is_photo(data):
             raise AttachmentError(tr("«{name}»: снимок в формате HEIC или AVIF — модели такой не читают, сохраните его "
                                      "как JPEG", name=name))  # fmt: skip
-        lower = name.lower()
-        if data.startswith(b"%PDF"):
-            text, source = pdf_text(data), "pdf"
-        elif lower.endswith(".docx") and data.startswith(b"PK"):
-            text, source = docx_text(data), "docx"
+        parts: dict[str, Any] = {}
+        try:
+            document = documents.read(name, data)
+        except documents.DocumentError as exc:
+            raise AttachmentError(str(exc)) from None
+        if document is not None:
+            text, source = document.text(), document.kind
+            if document.unit:  # its pages or slides are marked in the text
+                parts = {"pages": len(document.pages), "unit": document.unit}
         else:
             text, source = decode_text(data), "text"
             if text is None:
@@ -340,14 +310,16 @@ def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = No
             raise AttachmentError(tr("«{name}»: в файле нет текста", name=name))
         cut = len(text) > TEXT_CHARS
         out.append({"type": "file", "name": name, "size": len(data), "source": source, "blob": keep(folder, data),
-                    "text": clean(text[:TEXT_CHARS]), "cut": cut})  # fmt: skip
+                    "text": clean(text[:TEXT_CHARS]), "cut": cut, **parts})  # fmt: skip
     return out
 
 
 def as_text(block: dict[str, Any]) -> str:
-    """A file block as the model reads it."""
+    """A file block as the model reads it. A document read part by part says how many parts it has: its text holds
+    their marks. A block of before 71.1 has neither and reads as it did - a chat's earlier requests do not change."""
+    parts = f' {block["unit"]}s="{block["pages"]}"' if block.get("unit") and block.get("pages") else ""
     cut = f' cut="first {TEXT_CHARS} characters"' if block.get("cut") else ""
-    return f'<attachment name="{block["name"]}"{cut}>\n{block.get("text", "").rstrip(chr(10))}\n</attachment>'
+    return f'<attachment name="{block["name"]}"{parts}{cut}>\n{block.get("text", "").rstrip(chr(10))}\n</attachment>'
 
 
 def prompt_text(content: list[dict[str, Any]]) -> str:

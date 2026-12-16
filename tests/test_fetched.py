@@ -184,6 +184,8 @@ def test_a_fetched_files_name_is_a_plain_name_in_its_own_folder():
         assert fetched.name_of(said, "https://example.com/files/report.txt?v=2", "text/plain") == name
     assert fetched.name_of("", "https://example.com/", "") == "file"
     assert fetched.name_of("", "https://example.com/get?id=7", "image/jpeg") == "get.jpg"  # its kind's ending
+    show = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    assert fetched.name_of("", "https://example.com/get?id=8", show) == "get.pptx"  # a presentation is read (71.1)
     assert fetched.name_of("", "https://example.com/a.tar.gz", "image/png") == "a.tar.gz"  # it has its own
     assert fetched.name_of("", "https://example.com/%D1%84%D0%BE%D1%82%D0%BE.png", "") == "фото.png"
     assert len(fetched.name_of("", "https://example.com/" + "x" * 300 + ".png", "")) <= 100

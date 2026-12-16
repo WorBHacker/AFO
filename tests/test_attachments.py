@@ -139,7 +139,7 @@ def test_a_pdf_is_read_page_by_page(tmp_path, monkeypatch):
     (found,) = attachments.blocks(tmp_path, [{"name": "отчёт.pdf", "data": b64(pdf(["Hello from page one",
                                                                                   "Second page text"]))}])  # fmt: skip
     assert found["type"] == "file" and found["source"] == "pdf"
-    assert found["text"] == "Hello from page one\n\nSecond page text"
+    assert found["text"] == "[page 1]\nHello from page one\n\n[page 2]\nSecond page text"  # each under its mark (71.1)
     monkeypatch.setitem(sys.modules, "pypdf", None)  # without the package: refused with why
     with pytest.raises(attachments.AttachmentError, match="нужен пакет pypdf"):
         attachments.blocks(tmp_path, [{"name": "a.pdf", "data": b64(pdf(["x"]))}])
