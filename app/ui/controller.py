@@ -57,6 +57,7 @@ from .memory_view import MemoryView
 from .mic import Mic
 from .model_setup import ModelSetup
 from .models import CHAT_ROLES, RowModel
+from .overlay import Overlay
 from .pane_group import MAX_PANES, NO_MORE_PANES, PaneGroup
 from .programs import Programs
 from .projects import ProjectList, Projects
@@ -324,6 +325,7 @@ class Controller(QObject):
         self.film_view = FilmView(self)  # «Режиссёр» in the Studio: a film of scenes (50.9)
         self.audio_view = AudioView(self)  # «Аудио» in the Studio: pieces of sound of their own (portion 5)
         self.voice_view = VoiceView(self)  # (68.6) Settings → «Голос»: the dictation's language, own words
+        self.overlay = Overlay(self)  # (67.4) the small window over any program: a question asked once
         self.enhance_view = EnhanceView(self)  # «Улучшить ролик»: a video of the Studio's or a film's (54.6)
         for parts in (self.enhance_view.partsChanged, self.film_view.partsChanged):  # their downloads in «Установки»
             parts.connect(self.install_view.partsChanged)
@@ -2350,6 +2352,8 @@ class Controller(QObject):
             self.release_view.on_event(kind, payload)
         elif kind == "privacy.changed":  # (67.0б) turned in this window or another
             self._set_privacy(payload)
+        elif kind.startswith("quick."):  # (67.4) the overlay's answer: its pieces, its end
+            self.overlay.on_event(kind, payload)
         elif kind.startswith("sandbox."):
             for each in self.panes:
                 each.sandbox_view.on_event(kind, payload)

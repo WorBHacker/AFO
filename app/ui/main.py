@@ -245,6 +245,7 @@ class QuickApp:
         self.dictation = Dictation(self.controller, self.settings)
         context.setContextProperty("Dictation", self.dictation)
         context.setContextProperty("Voice", self.controller.voice_view)  # (68.6) Settings → «Голос»
+        context.setContextProperty("Ask", self.controller.overlay)  # (67.4) the overlay: AskOverlay.qml
         context.setContextProperty("Audio", self.controller.audio_view)  # «Аудио» in the Studio (portion 5)
         context.setContextProperty("Improve", self.controller.enhance_view)
         context.setContextProperty("Setup", self.controller.setup_view)

@@ -466,6 +466,14 @@ class HubClient:
         data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
         return self._call("POST", "/v1/sound/transcribe", {"data": data, "language": language}, timeout=180)
 
+    def quick(self, text: str, action: str = "", words: str = "", model: str = "") -> dict:
+        """(67.2) A question asked once, no chat kept - the overlay's: {id, model_id, name}; its answer comes in the
+        events `quick.*`. `model` '' - the hub picks (67.3)."""
+        return self._call("POST", "/v1/quick", {"text": text, "action": action, "words": words, "model": model})
+
+    def cancel_quick(self, quick_id: str) -> dict:
+        return self._call("POST", f"/v1/quick/{quick_id}/cancel")
+
     def privacy(self) -> dict:
         """(67.0) {local_only}: «Только локальные модели» - no request of the hub goes to a cloud model."""
         return self._call("GET", "/v1/privacy")
