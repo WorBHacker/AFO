@@ -75,7 +75,7 @@ OFFICE = {".docx": "docx", ".pptx": "pptx", ".xlsx": "xlsx", ".xlsm": "xlsx"}  #
 PART_BYTES = 64 * 1024 * 1024  # of one XML part unpacked: a zip that swells past it is not read
 BREAK = "\f"  # where Word began a page when it last showed the document
 PART_CHARS = 3000  # of a part of a long Word document that has no such marks: about a page
-SHEET_PART_CHARS = 6000  # of a part of a sheet of Excel: about a hundred rows
+SHEET_PART_CHARS = 3000  # of a part of a sheet of Excel: about fifty rows - a part one call gives whole (71.8)
 SHEET_CHARS = 2_000_000  # of one sheet's rows: past it the sheet is not read on
 CELL_CHARS = 2000  # of one cell
 MAP_CHARS = 3000  # of a long document's map (`chart`)
@@ -86,7 +86,10 @@ SPARE_S = 3600.0  # a document read this lately is not forgotten for its missing
 WHOLE_SHARE = 0.25  # of a model's window: a document up to this goes to it whole, a longer one as its map
 CHARS_PER_TOKEN = 3.0  # as hub/fit.py counts
 READ_CHARS = 12_000  # of the pages one doc_read call gives a model whose window is not known ...
-READ_LEAST, READ_MOST = 4_000, 40_000  # ... and the least and the most for one whose window is
+# ... an eighth of the window of one whose window is known (71.8: a quarter of 8192 was a part of 6 000 characters,
+# and the request no longer fitted - the hub cut its middle out, the row asked about with it, and the model had no
+# room left to think), at least a part or a page and at most so much
+READ_SHARE, READ_LEAST, READ_MOST = 0.125, 3_500, 40_000
 FILE_BYTES = 20 * 1024 * 1024  # of a document read from a folder: as much as of one sent with a message
 READ_S = 600.0  # a document is read no longer than this
 SAID_EVERY_S = 0.3  # ... and says how far it is no more often than this
@@ -649,8 +652,21 @@ def search(conn: sqlite3.Connection, blob: str, query: str, limit: int = FOUND) 
     for words in (asked.replace(" OR ", " AND "), asked):
         rows = conn.execute(found, (words, blob, limit)).fetchall()
         if rows:
-            return [(int(number), " ".join(str(place).split())) for number, place in rows]
+            sheet = (facts(conn, blob) or {}).get("kind") == "xlsx"
+            return [(int(number), _row_of(conn, blob, int(number), query) if sheet else " ".join(str(place).split()))
+                    for number, place in rows]  # fmt: skip
     return []
+
+
+def _row_of(conn: sqlite3.Connection, blob: str, number: int, query: str) -> str:
+    """(71.8) Of a workbook's part: the row that holds the words of `query` - whole, with its number, as «214: …»: a
+    snippet cut the row's number off, and the model read the whole part to find it."""
+    stems = [stem.strip('"*') for stem in match_query(query).split(" OR ")]
+    lines = [line for page in pages(conn, blob, number, number) for line in page.text.split("\n")]
+    folded = [(line, line.partition(": ")[2].casefold()) for line in lines]  # the cells, not the row's number
+    found = next((line for line, low in folded if all(stem in low for stem in stems)), None) or \
+        next((line for line, low in folded if any(stem in low for stem in stems)), "")  # fmt: skip
+    return found if len(found) <= TITLE_CHARS * 4 else found[: TITLE_CHARS * 4] + "…"
 
 
 def ranges(numbers: Iterable[int]) -> str:
@@ -774,8 +790,9 @@ def whole_chars(window: int | None) -> int | None:
 
 def read_chars(window: int | None) -> int:
     """The characters of pages one doc_read call gives a model with this window."""
-    room = whole_chars(window)
-    return READ_CHARS if room is None else max(READ_LEAST, min(READ_MOST, room))
+    if not window:
+        return READ_CHARS
+    return max(READ_LEAST, min(READ_MOST, int(window * CHARS_PER_TOKEN * READ_SHARE)))
 
 
 def _named(conn: sqlite3.Connection, files: list[dict[str, Any]], args: dict[str, Any]) -> tuple[dict | None, str]:

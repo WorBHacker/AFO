@@ -11,6 +11,7 @@ import base64
 import datetime
 import functools
 import io
+import re
 import struct
 import zipfile
 import zlib
@@ -334,7 +335,8 @@ def test_the_model_finds_and_reads_the_page_of_a_long_document(hub):  # noqa: F8
     assert page.startswith("[page 157]\nSection 157. The membership fee is 500 a year.") and "[page 158]" not in page
     assert last.startswith("[page 299]\nSection 299.") and "\n\n[page 300]\nSection 300." in last  # the chat's one
     assert row.startswith("[page 1]\nSection 1.") and len(row) <= documents.read_chars(8192) + 200
-    assert "[pages 9-300 are not shown: too much for one call - ask for them in the next]" in row
+    assert re.search(r"\[pages \d+-300 are not shown: too much for one call - ask for them in the next\]$", row)
+    assert documents.read_chars(8192) == 3_500 and documents.read_chars(131072) == 40_000  # (71.8) an eighth
     assert past == "not done: report.pdf has 300 pages - there is no page 301"
     assert unknown == "not done: no document «other.pdf» in this chat - its documents: report.pdf"
     assert nothing.startswith("report.pdf: nothing found for these words in its 300 pages")
@@ -479,6 +481,7 @@ def test_a_workbook_is_read_sheet_by_sheet(tmp_path):
     shown = attachments.prompt_text([block], room=20_000)
     assert 'parts="' in shown and 'shown="map"' in shown and "Sheet «Итоги»: 2 rows" in shown
     (number, place), *_ = db.call(lambda conn: documents.search(conn, block["blob"], "Товар 2999"))
+    assert place.startswith("3004: Товар 2999 | 2999 | 4498.5")  # (71.8) the row whole, with its number
     (page,) = db.call(lambda conn: documents.pages(conn, block["blob"], number, number))
     assert "3004: Товар 2999 | 2999 | 4498.5 | 2026-" in page.text and "2999" in place
 
