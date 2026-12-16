@@ -591,6 +591,7 @@ Glass {
             required property string title
             required property bool busy
             required property bool cloud
+            required property bool telegram  // (69.9) the chat the bot answers in
             readonly property bool selected: key === Chat.currentId
             width: chats.width
             height: 34
@@ -616,7 +617,8 @@ Glass {
                 Icon {
                     x: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    name: chatRow.cloud ? "cloud" : "cpu"
+                    objectName: "chatMark"
+                    name: chatRow.telegram ? "phone" : chatRow.cloud ? "cloud" : "cpu"
                     size: 14
                     tint: chatRow.selected ? Theme.p.text_soft : Theme.p.faint
                 }

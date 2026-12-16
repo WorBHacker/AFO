@@ -84,6 +84,7 @@ FOLLOWED = ("approval.requested", "approval.decided", "run.finished", "run.quest
 LINK_TTL_S = 600
 POLL_S = 25  # getUpdates long poll
 FILE_S = 300  # (69.6) a file of 50 MB on a slow line
+RETRY_MOST_S = 30.0  # a 429's wait, at most: a longer one ends in the window
 IDLE_S = 30.0  # without a token: look again this often
 BACKOFF_S = (2, 5, 15, 60)
 PREVIEW_LINES = 30
@@ -242,9 +243,10 @@ class Refused(httpx.HTTPError):
     """Telegram's own refusal - its answer «ok: false» -, `code` its error_code: a 429 (too many requests) or a 5xx
     passes, another (a bad request, the bot blocked) is the same at any try."""
 
-    def __init__(self, message: str, code: Any) -> None:
+    def __init__(self, message: str, code: Any, retry_after: Any = None) -> None:
         super().__init__(message)
         self.code = code if isinstance(code, int) else 0
+        self.retry_after = float(retry_after) if isinstance(retry_after, int | float) else 0.0  # a 429's wait
 
     @property
     def lasting(self) -> bool:
@@ -347,9 +349,17 @@ class TelegramBot:
             await self._asking_chat.stop()
 
     async def _plain(self, text: str) -> None:
-        """(69.4) A message of plain text to the linked chat - an answer, as the model wrote it."""
+        """(69.4) A message of plain text to the linked chat - an answer, as the model wrote it. Telegram's «too many
+        requests» (about one message a second in a chat - risk 5 of stage 69) is waited out as it says, once."""
         chat = await self._db.acall(linked_chat)
-        if chat is not None:
+        if chat is None:
+            return
+        try:
+            await self._call("sendMessage", chat_id=chat, text=text)
+        except Refused as exc:
+            if exc.code != 429:
+                raise
+            await asyncio.sleep(min(exc.retry_after or 1.0, RETRY_MOST_S))
             await self._call("sendMessage", chat_id=chat, text=text)
 
     async def _typing(self) -> None:
@@ -444,7 +454,8 @@ class TelegramBot:
         body = response.json()
         if not body.get("ok"):
             raise Refused(f"{method}: {body.get('description', response.status_code)}",
-                          body.get("error_code") or response.status_code)  # fmt: skip
+                          body.get("error_code") or response.status_code,
+                          (body.get("parameters") or {}).get("retry_after"))  # fmt: skip
         return body["result"]
 
     async def me(self) -> dict[str, Any]:

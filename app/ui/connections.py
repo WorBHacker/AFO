@@ -4,6 +4,10 @@ The sheet shows what is connected - never a key; while unlocked, a key's last fo
 Changes need the password: the hub gives a ticket that lives here, in memory only, and lapses after ten minutes
 without a change; closing the sheet locks at once. A wrong password, or a lapsed ticket, brings back the password
 field with why. The first time, the sheet asks the user to make up the password.
+
+(69.9) Under a linked bot - what it does with a message: the model of the chat «Telegram» and of the tasks from
+Telegram (by the roles when none is chosen), «В Telegram только уведомления» (69.8), the schedules any message to the
+bot would start (В2: give them a word) and a way to the chat «Telegram». Changed with the ticket, as the bot's token.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from PySide6.QtGui import QDesktopServices
 from common.i18n import tr
 from hub.connections import MIN_PASSWORD
 
+from .. import presenter
 from .install_view import with_hint
 from .models import ITEM_ROLES, RowModel
 
@@ -95,6 +100,7 @@ class Connections(QObject):
         self._choices: list[dict[str, Any]] = []
         self._picked: set[str] = set()
         self._query = ""
+        self._telegram: dict[str, Any] = {}  # (69.9) GET /v1/connections/telegram/settings
         # (step О9) the rows change in place, by name: the list handed to its Repeater whole made every row anew at
         # a row's change (a check's «Проверяю…») - what was typed in another row's field went
         self.item_model = RowModel(self, ITEM_ROLES)
@@ -153,6 +159,91 @@ class Connections(QObject):
     @Property(bool, notify=changed)
     def telegramLinked(self) -> bool:
         return bool((self._data.get("telegram") or {}).get("linked"))
+
+    # --- (69.9) what the bot does ---
+
+    @Property(bool, notify=changed)
+    def telegramNoticesOnly(self) -> bool:
+        return bool(self._telegram.get("notices_only"))
+
+    def _named(self, own: str, used: str, role: str) -> str:
+        """A model as the sheet names it: the one chosen, or the role's, said as the role's."""
+        if own:
+            model = self.app.models.get(own)
+            return model["name"] if model else tr("{model} — сейчас нет", model=own)
+        model = self.app.models.get(used) if used else None
+        return tr("как у роли «{role}»: {model}", role=tr(role), model=model["name"]) if model else \
+            tr("как у роли «{role}» — она не задана", role=tr(role))  # fmt: skip
+
+    @Property(str, notify=changed)
+    def telegramModelName(self) -> str:
+        uses = self._telegram.get("uses") or {}
+        return self._named(str(self._telegram.get("model") or ""), str(uses.get("model") or ""), "Модель нового чата")
+
+    @Property(str, notify=changed)
+    def telegramAgentName(self) -> str:
+        uses = self._telegram.get("uses") or {}
+        return self._named(str(self._telegram.get("agent") or ""), str(uses.get("agent") or ""), "Новые агенты")
+
+    @Property(list, notify=changed)
+    def telegramChoices(self) -> list:
+        """The models the bot's answers and tasks may have: «по роли», then every model (Claude Code is an agent of its
+        own - not one)."""
+        models = [m for m in presenter.sorted_models(self.app.model_list) if not m["id"].startswith("claude-code/")]
+        return [{"id": "", "name": tr("По роли (как в «Настройки» → «Модели»)"), "icon": "close"}] + [
+            {"id": m["id"], "name": m["name"], "icon": "cpu" if m.get("locality") == "local" else "cloud"}
+            for m in models]  # fmt: skip
+
+    @Property(str, notify=changed)
+    def telegramWarning(self) -> str:
+        """(В2) The schedules that start on any message to the bot: each question would start them too."""
+        found = [str(s.get("title") or "") for s in self._telegram.get("any_message") or []]
+        if not found:
+            return ""
+        names = ", ".join(f"«{name}»" for name in found[:5]) + ("…" if len(found) > 5 else "")
+        return tr("Расписания на любое сообщение боту ({names}) запустятся и на каждый вопрос в чат — задайте им "
+                  "слово в «Расписании»", names=names)  # fmt: skip
+
+    @Property(bool, notify=changed)
+    def telegramHasChat(self) -> bool:
+        return bool(self._telegram.get("conversation_id"))
+
+    @Slot(str)
+    def chooseTelegramModel(self, model_id: str) -> None:
+        self._set_telegram({"model": model_id})
+
+    @Slot(str)
+    def chooseTelegramAgent(self, model_id: str) -> None:
+        self._set_telegram({"agent": model_id})
+
+    @Slot(bool)
+    def setTelegramNoticesOnly(self, on: bool) -> None:
+        self._set_telegram({"notices_only": bool(on)})
+
+    @Slot()
+    def openTelegramChat(self) -> None:
+        if cid := self._telegram.get("conversation_id"):
+            self.app.openChat(cid)
+
+    def _set_telegram(self, fields: dict[str, Any]) -> None:
+        ticket = self._ticket
+
+        def saved(result: dict[str, Any]) -> None:
+            self._telegram = result
+
+        self._run(lambda: self.app.client.set_telegram_settings(fields, ticket), saved)
+
+    def _load_telegram(self) -> None:
+        """What the bot does - read while a bot is linked; nothing shown when the hub does not say."""
+        if not (self._data.get("telegram") or {}).get("linked") or self.app.client is None:
+            self._telegram = {}
+            return
+
+        def shown(result: dict[str, Any]) -> None:
+            self._telegram = result
+            self.changed.emit()
+
+        self.app._call(self.app.client.telegram_settings, shown, lambda _e: None)
 
     @Property(str, notify=changed)
     def choosing(self) -> str:
@@ -259,6 +350,7 @@ class Connections(QObject):
                 self._error = tr("Подключения закрылись (10 минут без изменений): введите пароль снова")
             self._data = data
             self.app.show_connections(data.get("connections", []))
+            self._load_telegram()
             self.changed.emit()
 
         self.app._call(lambda: self.app.client.connections(ticket), show, self._unread)
@@ -431,10 +523,14 @@ class Connections(QObject):
         if site.startswith("https://"):
             QDesktopServices.openUrl(QUrl(site))
 
-    def on_event(self, kind: str, _payload: dict[str, Any]) -> None:
+    def on_event(self, kind: str, payload: dict[str, Any]) -> None:
         if kind == "telegram.linked":
             self._link = ""
             self.app.flash(tr("Telegram-чат привязан: подтверждения придут и на телефон"))
+        if kind == "telegram.settings":  # (69.9) changed here or in another window: as the hub has it
+            self._telegram = payload
+            self.changed.emit()
+            return
         self.load()
 
     def _say(self, text: str) -> None:

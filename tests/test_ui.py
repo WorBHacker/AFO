@@ -27215,3 +27215,89 @@ def test_the_persons_chatgpt_subscription_in_the_window(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+class BotLinked(FakeClient):
+    """(69.9) A hub with a linked bot: what it does with a message, as GET/PUT /v1/connections/telegram/settings."""
+
+    def __init__(self):
+        super().__init__()
+        self.telegram = {"notices_only": False, "model": "", "agent": "",
+                         "uses": {"model": "llama-swap/coder", "agent": ""}, "conversation_id": "tg",
+                         "any_message": [{"id": "s1", "title": "Сводка"}]}  # fmt: skip
+        self.telegram_calls = []
+        now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        row = {"updated_at": now, "last_model_id": "llama-swap/coder"}
+        self.chat_list = [row | {"id": "tg", "title": "Telegram", "telegram": True},
+                          row | {"id": "c1", "title": "Первый"}]  # fmt: skip
+
+    def connections(self, ticket=""):
+        return super().connections(ticket) | {"telegram": {"linked": True}}
+
+    def telegram_settings(self):
+        return dict(self.telegram)
+
+    def set_telegram_settings(self, fields, ticket):
+        self._open(ticket)
+        self.telegram_calls.append(fields)
+        for key in ("model", "agent", "notices_only"):
+            if key in fields:
+                self.telegram[key] = fields[key]
+        return dict(self.telegram)
+
+
+def test_the_bots_settings_and_its_chat_in_the_window(qapp):
+    """69.9: under a linked bot the sheet «Подключения» says what a message does and lets the person choose the model
+    of its answers and of its tasks (by the roles when none), switch «В Telegram только уведомления» and open the chat
+    «Telegram»; a schedule any message would start is warned of (В2); the chat «Telegram» has its own mark - a phone -
+    in the list. Before 69.9 the window had none of it."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = BotLinked()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.chats)
+        assert [(c["id"], c["telegram"]) for c in app.chats] == [("tg", True), ("c1", False)]
+
+        def marks(root):  # the list's rows are not QObject children: through the visual tree
+            for child in root.childItems():
+                yield from ([child.property("name")] if child.objectName() == "chatMark" else []) + list(marks(child))
+
+        wait_until(lambda: sorted(marks(quick.window.contentItem())) == ["cpu", "phone"])
+
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: conns.state == "new")
+        wait_until(lambda: item_named(sheet, "telegramSettings") is not None)  # a row of the sheet's list
+        settings = item_named(sheet, "telegramSettings")
+        assert settings.property("visible") is False  # locked: nothing of it shown
+        conns.createPassword("секрет-1", "секрет-1")
+        wait_until(lambda: conns.state == "open" and conns.telegramModelName)
+        wait_until(lambda: settings.property("visible"))
+        assert conns.telegramModelName == "как у роли «Модель нового чата»: Coder"
+        assert conns.telegramAgentName == "как у роли «Новые агенты» — она не задана"
+        assert conns.telegramWarning == ("Расписания на любое сообщение боту («Сводка») запустятся и на каждый вопрос"
+                                         " в чат — задайте им слово в «Расписании»")  # fmt: skip
+        assert item_named(settings, "telegramWarning").property("visible") is True
+        assert [c["id"] for c in conns.telegramChoices] == ["", "llama-swap/coder", "anthropic/claude-opus-5-5"]
+
+        conns.chooseTelegramModel("anthropic/claude-opus-5-5")
+        wait_until(lambda: conns.telegramModelName == "Claude Opus 5.5")
+        conns.setTelegramNoticesOnly(True)
+        switch = item_named(settings, "telegramNoticesOnly")
+        wait_until(lambda: switch.property("checked") is True)
+        conns.chooseTelegramAgent("")
+        wait_until(lambda: not conns.busy and len(client.telegram_calls) == 3)
+        assert client.telegram_calls == [{"model": "anthropic/claude-opus-5-5"}, {"notices_only": True}, {"agent": ""}]
+
+        conns.on_event("telegram.settings", client.telegram | {"notices_only": False})  # changed in another window
+        assert conns.telegramNoticesOnly is False and switch.property("checked") is False
+        conns.openTelegramChat()
+        wait_until(lambda: app.pane.currentId == "tg")
+    finally:
+        quick.close()

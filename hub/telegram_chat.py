@@ -37,6 +37,7 @@ CONVERSATION_KEY = "telegram.conversation"
 MODEL_KEY = "telegram.model"
 QUEUE = 5  # questions that wait while one is answered
 READY = N_("Ответ готов — в окне AFO, в чате «Telegram»")  # (69.8) what the phone hears when the words stay here
+PIECE_S = 1.0  # between the messages of one answer: Telegram takes about one a second in a chat
 TYPING_S = 4.5  # Telegram shows «печатает…» for 5 s after each word of it
 ANSWER_S = 900.0  # an answer longer than this is waited no more: it ends in the window
 LIMIT = 4096  # Telegram's, in UTF-16 units
@@ -238,9 +239,11 @@ class TelegramChat:
             answer = await self._db.acall(lambda conn: _text_of(conn, event.payload.get("message_id")))
             made = await self._db.acall(lambda conn: media.of_answer(conn, getattr(self._chat, "blobs", None), cid,
                                                                      int((asked or {}).get("id") or 0)))  # fmt: skip
-            for piece in pieces(answer) or ([] if made else [tr("Модель ответила пустым сообщением")]):
+            for n, piece in enumerate(pieces(answer) or ([] if made else [tr("Модель ответила пустым сообщением")])):
+                await asyncio.sleep(PIECE_S if n else 0)  # risk 5: about one message a second in a chat
                 await self._say(piece)
             for item in made if self._send_file is not None else []:  # (69.6) its pictures and videos
+                await asyncio.sleep(PIECE_S)
                 if why_not := await self._send_file(item):
                     await self._say(why_not)
         finally:

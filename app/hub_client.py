@@ -1159,6 +1159,13 @@ class HubClient:
     def telegram_unlink(self, ticket: str) -> dict:
         return self._call("DELETE", "/v1/connections/telegram/link", headers=_unlock(ticket))
 
+    def telegram_settings(self) -> dict:
+        """(69.9) What the bot does: the chat's and the tasks' models, «только уведомления», the chat «Telegram»."""
+        return self._call("GET", "/v1/connections/telegram/settings")
+
+    def set_telegram_settings(self, fields: dict, ticket: str) -> dict:
+        return self._call("PUT", "/v1/connections/telegram/settings", fields, headers=_unlock(ticket))
+
     def provider_models(self, name: str) -> dict:
         """All the models of a provider whose models are chosen by hand (OpenRouter), and which are chosen."""
         return self._call("GET", f"/v1/connections/{name}/models")

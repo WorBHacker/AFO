@@ -7,6 +7,7 @@ POST .../messages returns at once with the stored user message, and the answer f
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from typing import Annotated, Literal
@@ -18,6 +19,7 @@ from .. import checkpoints, links, retention, sandbox, store
 from ..auth import APP_CLIENT, Client
 from ..chat import DEFAULT_EFFORT, BudgetReached, _attached
 from ..gateway import GatewayError
+from ..telegram_chat import CONVERSATION_KEY as TELEGRAM_CHAT
 from .deps import Words, own_conversation, require_client
 
 router = APIRouter(prefix="/v1")
@@ -57,9 +59,17 @@ class SendMessage(BaseModel):
     files: list[SentFile] = Field(default_factory=list)  # files and pictures sent with it (2026-10-29)
 
 
+def _listed(conn) -> list[dict]:
+    """The chats, the chat «Telegram» marked (69.9): the window shows it with its own mark."""
+    rows = store.list_conversations(conn)
+    kept = conn.execute("SELECT value FROM settings WHERE key = ?", (TELEGRAM_CHAT,)).fetchone()
+    phone = json.loads(kept["value"]) if kept else None
+    return [r | {"telegram": r["id"] == phone} for r in rows]
+
+
 @router.get("/conversations")
 async def list_conversations(request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
-    rows = await request.app.state.db.acall(store.list_conversations)
+    rows = await request.app.state.db.acall(_listed)
     busy = request.app.state.chat.busy
     if client.name != APP_CLIENT:  # another client: only what it began (D46)
         mine = await request.app.state.db.acall(lambda conn: store.owned_conversations(conn, client.id))

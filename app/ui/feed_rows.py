@@ -230,6 +230,9 @@ def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str
             return item("all", "chat", tr("Telegram-чат привязан: подтверждения приходят и на телефон"))
         case "telegram.unlinked":
             return item("all", "chat", tr("Telegram-чат отвязан"))
+        case "telegram.settings":  # (69.9) what the bot does was changed
+            return item("all", "chat", tr("Настройки Telegram изменены"),
+                        tr("в Telegram только уведомления") if p.get("notices_only") else "")  # fmt: skip
         case "autostart.changed":
             on = tr("AFO запускается при входе в macOS") if sys.platform == "darwin" else \
                 tr("AFO запускается при входе в Windows")  # fmt: skip

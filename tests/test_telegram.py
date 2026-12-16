@@ -4,6 +4,7 @@ which project, answering from it, and the message following the answer - against
 import asyncio
 import contextlib
 import html
+import itertools
 import json
 import re
 import shutil
@@ -12,7 +13,7 @@ import time
 import httpx
 import pytest
 
-from hub import telegram
+from hub import telegram, telegram_chat
 from hub.approvals import ApprovalQueue
 from hub.db import Database, migrate
 from hub.events import EventBus
@@ -54,6 +55,8 @@ class BotAPI:
         self.next_id = 100
         self.limit = 4096
         self.files: dict[str, bytes] = {}  # (69.7) what getFile gives, by its file_id
+        self.busy = 0  # (risk 5 of stage 69) so many next messages are refused «too many requests»
+        self.at: list[float] = []  # when each message came
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.startswith("/file/botTOKEN/"):  # (69.7) a file given to the bot
@@ -62,6 +65,10 @@ class BotAPI:
         assert request.url.path.startswith("/botTOKEN/")
         kind = request.headers.get("content-type", "")
         body = parts(kind, request.read()) if kind.startswith("multipart/") else json.loads(request.content or b"{}")
+        if method == "sendMessage" and self.busy:
+            self.busy -= 1
+            return httpx.Response(429, json={"ok": False, "error_code": 429, "parameters": {"retry_after": 0.05},
+                                             "description": "Too Many Requests: retry after 0.05"})  # fmt: skip
         if method == "sendMessage" and seen_length(body["text"]) > self.limit:
             self.refused.append(body)
             return httpx.Response(400, json={"ok": False, "error_code": 400,
@@ -72,6 +79,7 @@ class BotAPI:
             result = list(self.updates)
         elif method == "sendMessage":
             self.next_id += 1
+            self.at.append(time.monotonic())
             result = {"message_id": self.next_id}
         elif method == "getFile":
             result = {"file_id": body["file_id"], "file_path": f"files/{body['file_id']}"}
@@ -1034,6 +1042,8 @@ def test_a_message_is_a_question_in_the_telegram_chat_and_one_asked_meanwhile_wa
     cut = texts()[3:]
     assert len(cut) == 3 and all(seen_length(m) <= 4096 for m in cut) and "Абзац 0" in cut[0]
     assert "\n\n".join(cut).split() == long.split()  # every word, in order, cut at a paragraph's end
+    gaps = [b - a for a, b in itertools.pairwise(api.at[-3:])]
+    assert min(gaps) >= telegram_chat.PIECE_S * 0.9  # risk 5: about one message a second in a chat
 
     cid = db.call(lambda c: telegram._setting(c, "telegram.conversation"))
     chat = hub.get(f"/v1/conversations/{cid}").json()
@@ -1306,3 +1316,14 @@ def test_a_closed_projects_task_and_notices_only_keep_the_words_in_the_window(hu
     answers = [m for m in hub.get(f"/v1/conversations/{cid}").json()["messages"] if m["role"] == "assistant"]
     assert "Ответ на: Что в README?" in json.dumps(answers, ensure_ascii=False)
     hub.portal.call(bot.stop)
+
+
+def test_a_busy_telegram_is_waited_out_as_it_says(bot):
+    """Risk 5 of stage 69: Telegram takes about one message a second in a chat and says «too many requests, retry
+    after N» past it - an answer's message waits that long and goes; before, it was lost with «not sent»."""
+    tg, api, db, _queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    api.busy = 1
+    started = time.monotonic()
+    asyncio.run(tg._plain("Ответ"))
+    assert [m["text"] for m in api.sent()] == ["Ответ"] and time.monotonic() - started >= 0.05

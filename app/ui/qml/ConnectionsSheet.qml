@@ -412,8 +412,82 @@ SettingsPage {
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
                 }
+                // (69.9) what the bot does with a message, and what goes to the phone
+                Column {
+                    objectName: entry.row.telegram ? "telegramSettings" : ""  // each row has it: the bot's is named
+                    visible: entry.row.telegram && Services.state === "open" && Services.telegramLinked
+                    width: parent.width
+                    spacing: Theme.gap.sm
+                    Note {
+                        width: parent.width
+                        text: qsTr("Обычное сообщение боту — вопрос в чат «Telegram» в AFO. /do и задача — задача агенту: сначала план, его подтверждаете вы. /status, /stop, /tasks — что идёт сейчас.")
+                    }
+                    Flow {
+                        width: parent.width
+                        spacing: Theme.gap.md
+                        Note { text: qsTr("Отвечает в чате:"); height: telegramModel.height; verticalAlignment: Text.AlignVCenter }
+                        PlainButton {
+                            id: telegramModel
+                            objectName: "telegramModel"
+                            iconName: "chat"
+                            text: Services.telegramModelName
+                            enabled: !Services.busy
+                            onClicked: { telegramMenu.which = "model"; telegramMenu.anchor = telegramModel; telegramMenu.open() }
+                        }
+                    }
+                    Flow {
+                        width: parent.width
+                        spacing: Theme.gap.md
+                        Note { text: qsTr("Выполняет задачи /do:"); height: telegramAgent.height; verticalAlignment: Text.AlignVCenter }
+                        PlainButton {
+                            id: telegramAgent
+                            objectName: "telegramAgent"
+                            iconName: "agent"
+                            text: Services.telegramAgentName
+                            enabled: !Services.busy
+                            onClicked: { telegramMenu.which = "agent"; telegramMenu.anchor = telegramAgent; telegramMenu.open() }
+                        }
+                    }
+                    OnOff {
+                        objectName: "telegramNoticesOnly"
+                        text: qsTr("В Telegram только уведомления")
+                        maxWidth: parent.width
+                        checked: Services.telegramNoticesOnly
+                        enabled: !Services.busy
+                        onSwitched: (on) => Services.setTelegramNoticesOnly(on)
+                    }
+                    Note {
+                        width: parent.width
+                        text: qsTr("Ответы, вопросы агента и отчёты остаются в окне AFO, на телефон приходит только «ответ готов» или «ответьте в окне». В чатах и задачах с закрытым проектом так всегда: сообщения бота лежат на серверах Telegram.")
+                    }
+                    Text {
+                        objectName: "telegramWarning"
+                        visible: Services.telegramWarning !== ""
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: Services.telegramWarning
+                        color: Theme.p.warn
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.sm
+                    }
+                    PlainButton {
+                        objectName: "openTelegramChat"
+                        visible: Services.telegramHasChat
+                        iconName: "phone"
+                        text: qsTr("Открыть чат «Telegram»")
+                        onClicked: Services.openTelegramChat()
+                    }
+                }
             }
         }
+    }
+
+    MenuPopup {  // (69.9) the model of the bot's answers, or of its tasks
+        id: telegramMenu
+        property string which
+        menuWidth: 340
+        items: Services.telegramChoices
+        onChosen: (id) => which === "agent" ? Services.chooseTelegramAgent(id) : Services.chooseTelegramModel(id)
     }
 
     FileDialog {

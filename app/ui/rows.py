@@ -745,6 +745,7 @@ def chat_rows(
             "section": day_section(c.get("updated_at", ""), now),
             "busy": c["id"] in busy,
             "cloud": bool(c.get("last_model_id")) and not is_local(models, c.get("last_model_id")),
+            "telegram": bool(c.get("telegram")),  # (69.9) the chat the bot answers in: its own mark
         }
         for c in conversations
     ]

@@ -34,9 +34,13 @@ Each of these services works under its own privacy policy.
   ([SearXNG](https://docs.searxng.org) at your address, [Tavily](https://www.tavily.com/privacy) or
   [Brave Search](https://search.brave.com/help/privacy-policy) with your key); when it reads a page, the address is
   fetched.
-- **Telegram** ([privacy](https://telegram.org/privacy)) — if you link your own bot: requests for approval and finished
-  tasks go to your chat. For a project not allowed to the cloud, the message says only that something waits, without
-  code.
+- **Telegram** ([privacy](https://telegram.org/privacy)) — if you link your own bot: requests for approval, an
+  agent's questions and finished tasks go to your chat; what you write to the bot is a question to the chat
+  «Telegram» in AFO, and its answer, with the pictures and videos it made, comes back; «/do» gives an agent a task and
+  its plan and report come back. A file or a voice message you send is fetched from Telegram; a voice message is
+  heard on your computer. Everything the bot says is on Telegram's servers: for a chat or a task with a project not
+  allowed to the cloud — and for everything, with «Only notices to Telegram» on (Connections) — the message says
+  only that something waits or is ready, without its words.
 - **Mail** — if you connect a mailbox, AFO talks to your mail server (IMAP and SMTP).
 - **MCP servers you add** — whatever the models send to them.
 - **Hugging Face** ([privacy](https://huggingface.co/privacy)) and **GitHub**
@@ -86,8 +90,12 @@ MCP) нужен токен, который вы для неё создаёте.
   Управление данными. Список моделей и лимиты хаб спрашивает у Codex при запуске;
 - поиск и страницы в интернете — запрос уходит в подключённый вами поисковик (SearXNG по вашему адресу, Tavily или
   Brave Search с вашим ключом); страница, которую читает модель, скачивается по её адресу;
-- Telegram — если вы привязали своего бота: запросы подтверждения и законченные задачи приходят в ваш чат; у проекта
-  без облака — только что что-то ждёт, без кода;
+- Telegram — если вы привязали своего бота: запросы подтверждения, вопросы агента и законченные задачи приходят в
+  ваш чат; то, что вы пишете боту, — вопрос в чат «Telegram» в AFO, ответ с картинками и роликами, которые он сделал,
+  приходит обратно; «/do» ставит задачу агенту, его план и отчёт приходят обратно. Файл или голосовое, которое вы
+  прислали, AFO берёт у Telegram; голосовое распознаётся на вашем компьютере. Всё, что пишет бот, лежит на серверах
+  Telegram: у чата или задачи с проектом без облака — и у всего, если включено «В Telegram только уведомления»
+  («Подключения»), — только что что-то ждёт или готово, без слов;
 - почта — если подключить ящик, AFO работает с вашим почтовым сервером (IMAP и SMTP);
 - серверы MCP, которые вы добавили, — то, что им передают модели;
 - Hugging Face и GitHub — модели, движки и инструменты, которые вы скачиваете, и «Проверить систему», которая смотрит,
