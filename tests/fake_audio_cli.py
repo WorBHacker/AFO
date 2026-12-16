@@ -21,9 +21,10 @@ of 40 Hz under it, most of its energy, as the real model's quiet sounds do. (64.
 first makings of a scene's sound crackle: bursts in a noise 25 times a second, as the real model makes poured water.
 
 The recogniser (`--task asr`, 64.10) says what words a line was read with: they are kept in the line's WAV, after its
-sound. $FAKE_AUDIO_SPOILT - so many of the voice's first readings have their words spoilt, or «tone» - each reading in
-a tone (CosyVoice3's `instruct`). $FAKE_AUDIO_FLOAT - music comes in floating numbers, as the engine writes it asked so,
-this loud (1 - the full scale)."""
+sound. (68.2) A plain recording - a microphone's, no words kept in it - is heard by its pitch: the stand-in's speech
+tone (220 Hz) as `SPOKEN`, anything else as nothing. $FAKE_AUDIO_SPOILT - so many of the voice's first readings have
+their words spoilt, or «tone» - each reading in a tone (CosyVoice3's `instruct`). $FAKE_AUDIO_FLOAT - music comes in
+floating numbers, as the engine writes it asked so, this loud (1 - the full scale)."""
 
 import json
 import math
@@ -62,6 +63,7 @@ def pitch(path: str) -> float | None:
 
 
 SPOILT = "Клети плише"  # what is heard of a reading whose words are spoilt
+SPOKEN = "Привет, это проверка диктовки"  # (68.2) what is heard of a plain recording of the stand-in's speech tone
 
 
 def read_back(args: list[str]) -> int:
@@ -75,8 +77,17 @@ def read_back(args: list[str]) -> int:
         print("error: failed to read the audio file")
         return 1
     with open(audio, "rb") as f:
-        _sound, _mark, words = f.read().rpartition(b"WORD")
+        _sound, mark, words = f.read().rpartition(b"WORD")
     sys.stdout.reconfigure(encoding="utf-8")
+    if not mark:  # (68.2) a plain recording - a microphone's: its speech tone is a phrase, anything else nothing
+        try:
+            said = SPOKEN if pitch(audio) == 220.0 else ""
+        except wave.Error, EOFError, struct.error:
+            print("error: failed to read the audio file")
+            return 1
+        print("task=asr")
+        print("text_output=" + said)
+        return 0
     print("task=asr")
     print("text_output=" + words[4:].decode("utf-8").rstrip("\0"))
     return 0

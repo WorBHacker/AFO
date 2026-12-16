@@ -11,10 +11,17 @@ the latest, the newest first; POST /pieces {kind, words, voice, seconds, model} 
 /pieces/<id>/cancel - ✕; DELETE /pieces/<id> - gone for good, its file too; GET /pieces/<id>/file - its WAV. Event:
 sound.piece {piece} - one asked for, going on, done, failed, removed (status «removed»). («Доделки» П11) A piece's
 `waits` - "chat" while it waits for a local chat's answer to end, before the models are unloaded.
+
+(68.2) POST /transcribe {data (a WAV, base64), language} - the words of a recording the person made: {text,
+language, model}; text '' - nothing heard. The window's alone: a recording of the person is not another program's
+to send. On the processor; the recording is not kept.
 """
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import binascii
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -93,6 +100,23 @@ async def piece_file(request: Request, piece_id: str, client: Annotated[Client, 
 
 def _refusal(exc: s.SoundError) -> HTTPException:
     return HTTPException(status_code=exc.status, detail=str(exc))
+
+
+class Recording(BaseModel):
+    data: str = Field(max_length=8 * 1024 * 1024)  # base64 of a WAV: two minutes of 16 kHz mono and room to spare
+    language: str = Field(default="", max_length=8)  # a code of common/tongues.py; '' - the window's
+
+
+@router.post("/transcribe")
+async def transcribe(request: Request, body: Recording, client: Annotated[Client, Depends(require_app)]) -> dict:
+    try:
+        data = base64.b64decode(body.data, validate=True)
+    except binascii.Error, ValueError:
+        raise HTTPException(status_code=422, detail=tr("запись пришла повреждённой")) from None
+    try:
+        return await _sound(request).transcribe(data, asyncio.Event(), body.language)
+    except s.SoundError as exc:
+        raise _refusal(exc) from exc
 
 
 @router.get("")

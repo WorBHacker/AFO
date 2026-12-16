@@ -68,8 +68,8 @@ MODELS_REPO = "audio-cpp/audio.cpp-gguf"  # the repository on Hugging Face
 REVISION = "32c1ce1fea57a513eb9386aa62408d47b1cf7ab2"  # as it was on 2026-11-19: the files measured in 53.1
 PARTS: dict[str, str] = {
     "voice": N_("Голос диктора"), "music": N_("Музыка"), "effects": N_("Звуки сцен"), "listener": N_("Слушатель"),
-    "words": N_("Проверка голоса: русский"),
-    "words_all": N_("Проверка голоса: другие языки"),
+    "words": N_("Распознавание речи: русский"),  # (68.2) it hears the person's dictation too, not only the narrator
+    "words_all": N_("Распознавание речи: другие языки"),
 }  # fmt: skip
 # (64.1) what a licence asks of the person, when it is neither free for any work nor closed to it: said before the
 # download (hf.NotForWork). Stability AI Community License, as the engine's docs/model_licenses.md tells it
@@ -172,7 +172,7 @@ MODELS: dict[str, dict[str, Any]] = {
     },
     # (64.10; DirectorIssues, problem 280) says what words a line was read with: a reading with a spoilt word is no line
     "gigaam-v3": {
-        "part": "words", "name": "GigaAM v3", "about": N_("слышит, те ли слова прочитал диктор, — для русского"),
+        "part": "words", "name": "GigaAM v3", "about": N_("слышит речь — диктовку и слова диктора, — для русского"),
         "path": "GigaAM-ASR-GGUF/gigaam-v3-e2e-ctc-f16.gguf",
         "size": 442520704, "sha256": "3e7d33020a5c09bf30d6fb58570cd72e82b93ee2a66cbe10c838d9559d3206a6",
         "family": "gigaam_asr", "licence": "MIT", "languages": ("ru",),

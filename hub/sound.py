@@ -32,7 +32,7 @@ from typing import Any
 
 import httpx
 
-from common import spoken, tongues
+from common import i18n, spoken, tongues
 from common.i18n import decimal, tr
 
 from . import audio_cpp, ffmpeg, hearing, hf
@@ -44,6 +44,9 @@ log = logging.getLogger(__name__)
 ROOM = 1 << 30  # left free on the disk after a download
 TICK_S = 0.5  # how often a download is told to the window
 HEARERS = ("listener", "words", "words_all")  # the parts that make no sound: they hear one, on the processor
+
+
+DICTATION_S = 120.0  # (68.2) the longest recording heard at once: the engine's own wait for an answer (HEAR_TIMEOUT_S)
 
 
 class SoundError(Exception):
@@ -452,6 +455,44 @@ class Sound:
                 await asyncio.to_thread(target.unlink, True)
             raise SoundError(tr("движок звука записал нечитаемый файл: {error}", error=exc), 502) from None
         return target
+
+    async def transcribe(self, data: bytes, cancel: asyncio.Event, tongue: str = "") -> dict[str, str]:
+        """(68.2) The words of a recording the person made (a WAV - the window's: 16 kHz mono) - {text, language,
+        model}; '' - nothing was heard. `tongue` - its language, '' - the window's: Russian is heard by GigaAM, the
+        others by the recogniser of many, told which. On the processor, as the narrator's lines are checked: the card
+        is not taken. The recording is written for the engine and removed once heard - nothing of it is kept."""
+        tongue = tongue or i18n.language()
+        try:
+            with contextlib.closing(wave.open(__import__("io").BytesIO(data), "rb")) as sound:
+                seconds = sound.getnframes() / float(sound.getframerate() or 1)
+        except (wave.Error, EOFError) as exc:
+            raise SoundError(tr("запись не читается ({error})", error=exc), 422) from None
+        if seconds > DICTATION_S:
+            raise SoundError(tr("запись длиннее {minutes} мин — продиктуйте её частями",
+                                minutes=round(DICTATION_S / 60)), 413)  # fmt: skip
+        if not (part := audio_cpp.hears(tongue)):
+            raise SoundError(tr("язык «{language}» диктовка не распознаёт", language=tongues.name(tongue)), 422)
+        model = await self.makes(part)
+        if not model:
+            size = audio_cpp.MODELS[audio_cpp.first_of(part)]["size"]
+            weight = (tr("{size} МБ", size=round(size / 2**20)) if size < 2**30
+                      else tr("{size} ГБ", size=decimal(f"{size / 2**30:.1f}")))  # fmt: skip
+            raise SoundError(tr("Для диктовки нужна часть «{part}» ({size}): скачайте её в «Звуке фильма»",
+                                part=tr(audio_cpp.PARTS[part]), size=weight), 422)  # fmt: skip
+        folder = self.models / "audio" / ".heard"  # beside the models: the hub's own folder, not a shared temp
+        await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+        place = folder / f"{os.urandom(8).hex()}.wav"
+        await asyncio.to_thread(place.write_bytes, data)
+        args = audio_cpp.words_args(self.models, audio=place, tongue=tongue)
+        self._listens += 1  # its model is not removed meanwhile (`remove`)
+        try:
+            work = lambda program, _backend, halt: audio_cpp.read_back(program, args, halt)  # noqa: E731
+            text = await self._run(model, cancel, work)
+        finally:
+            self._listens -= 1
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(place.unlink, True)
+        return {"text": " ".join(text.split()), "language": tongue, "model": model}
 
     async def listen(self, path: Path, cancel: asyncio.Event) -> list[tuple[str, float]]:
         """What is heard in a sound file (a WAV): the listener's labels, the surest first - [(AudioSet's name, how

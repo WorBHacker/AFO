@@ -10,6 +10,7 @@ import itertools
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import sys
@@ -27,6 +28,7 @@ import pytest
 
 from common import i18n_catalog
 from hub import audio_cpp, engines, hf, sound
+from tests import fake_audio_cli as fake_cli
 from tests.test_visual import FakeDrawSwap, hub  # noqa: F401 - the Studio's stand
 
 CLI = Path(__file__).with_name("fake_audio_cli.py")
@@ -2960,3 +2962,55 @@ def test_the_studios_pieces_of_sound_are_made_listed_stopped_and_removed(stand, 
     assert hub.portal.call(hub.app.state.pieces.start) == 1
     assert _piece(hub, "left", "failed")["error"] == "хаб перезапускался — звук не сделан"
     assert [p.exists() for p in halves] == [False] * 3 and all(p.exists() for p in whole)  # old: they stayed
+
+
+def silence(path, seconds=1.0, rate=16000):
+    """A WAV of nothing, as a microphone the system keeps closed records."""
+    with wave.open(str(path), "wb") as clip:
+        clip.setnchannels(1)
+        clip.setsampwidth(2)
+        clip.setframerate(rate)
+        clip.writeframes(bytes(2 * int(seconds * rate)))
+    return path
+
+
+def test_a_recording_is_heard_as_text_for_the_window(stand, tmp_path, monkeypatch):
+    """68.2: the recogniser that checked the narrator's lines hears the person too - a recording the window made
+    (16 kHz mono) comes back as text, in the language asked (the window's own when none is). The stand-in engine hears
+    its «speech» tone as a phrase, silence as nothing. Before 68.2 the hub had no such address."""
+    import base64
+
+    speech = base64.b64encode(tone(tmp_path / "speech.wav", 220, seconds=1.5, rate=16000).read_bytes()).decode()
+    quiet = base64.b64encode(silence(tmp_path / "quiet.wav").read_bytes()).decode()
+
+    def heard(data, language="", **more):
+        return stand.post("/v1/sound/transcribe", json={"data": data, "language": language, **more})
+
+    refused = heard(speech, "ru")  # nothing to hear with yet: what to fetch, and how big it is
+    assert refused.status_code == 422, refused.text
+    assert re.fullmatch(r"Для диктовки нужна часть «Распознавание речи: русский» \(\d+ МБ\): скачайте её в «Звуке "
+                        r"фильма»", refused.json()["detail"])  # fmt: skip
+    install(stand, "words")
+    said = heard(speech, "ru")
+    assert said.status_code == 200, said.text
+    assert said.json() == {"text": fake_cli.SPOKEN, "language": "ru", "model": "gigaam-v3"}
+    asked = [a for a in stand.asked() if a["task"] == "asr"][-1]
+    assert asked["family"] == "gigaam_asr" and asked["backend"] == "cpu"  # on the processor: the card is not taken
+    assert not Path(asked["audio"]).exists()  # the recording is not kept once it is heard (В4)
+    assert heard(quiet, "ru").json()["text"] == ""  # silence: nothing - the window says so in its own words
+
+    english = heard(speech, "en")  # another language: the recogniser of many, told which - not fetched yet
+    assert english.status_code == 422 and "Распознавание речи: другие языки" in english.json()["detail"]
+    install(stand, "words_all")
+    assert heard(speech, "en").json() == {"text": fake_cli.SPOKEN, "language": "en", "model": "qwen3-asr-0.6b"}
+    asked = [a for a in stand.asked() if a["task"] == "asr"][-1]
+    assert "language=English" in asked["args"]
+    monkeypatch.setattr(sound.i18n, "language", lambda: "ru")  # none asked: the window's language
+    assert heard(speech).json()["language"] == "ru"
+    assert heard(speech, "he").status_code == 422  # Hebrew: no recogniser hears it - said, not guessed
+
+    assert heard("не звук").status_code == 422  # not base64
+    assert heard(base64.b64encode(b"RIFF....WAVEjunk").decode()).status_code == 422  # not a WAV the engine reads
+    long = base64.b64encode(silence(tmp_path / "long.wav", seconds=sound.DICTATION_S + 1).read_bytes()).decode()
+    too_long = heard(long, "ru")
+    assert too_long.status_code == 413 and "длиннее" in too_long.json()["detail"]
