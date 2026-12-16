@@ -22,8 +22,8 @@ from typing import Any
 
 from common.i18n import N_, tr
 
+from . import privacy, store
 from . import schedule as sc
-from . import store
 from .agents import AgentError, list_runs
 from .db import utc_now
 
@@ -53,13 +53,6 @@ def command_of(text: str) -> tuple[str, str]:
         return name, rest.strip()
     plain = words.casefold().strip(" .!?")
     return (WORDS[plain], "") if plain in WORDS else ("", "")
-
-
-def _open(conn: sqlite3.Connection, conversation_id: str) -> bool:
-    """Whether every project a chat or a task works over is open to the cloud - Telegram's servers are a cloud."""
-    found = conn.execute("SELECT COUNT(*) FROM conversation_projects cp JOIN projects p ON p.id = cp.project_id"
-                         " WHERE cp.conversation_id = ? AND p.cloud_ok = 0", (conversation_id,)).fetchone()  # fmt: skip
-    return found[0] == 0
 
 
 def _cut(text: str) -> str:
@@ -178,13 +171,14 @@ class Commands:
         busy = list(self._chat.busy) if self._chat is not None else []  # the chats answering now
 
         def look(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            out = []
+            out, notices = [], privacy.notices_only(conn)
             for run in list_runs(conn, 200):
                 if run["status"] not in ("queued", "running"):
                     continue
                 profile, goal = _cut(run.get("profile_name") or ""), _cut(run.get("goal") or run.get("task"))
-                said = (tr("задача «{profile}»: {goal}", profile=profile, goal=goal) if _open(conn, run["id"])
-                        else tr("задача «{profile}» в закрытом проекте", profile=profile))  # fmt: skip
+                said = (tr("задача «{profile}» в закрытом проекте", profile=profile) if privacy.closed(conn, run["id"])
+                        else tr("задача «{profile}»", profile=profile) if notices  # (69.8) notices only
+                        else tr("задача «{profile}»: {goal}", profile=profile, goal=goal))  # fmt: skip
                 if run["status"] == "queued":
                     said += tr(" — ждёт своей очереди")
                 elif run["waiting"]:
@@ -194,8 +188,8 @@ class Commands:
                 if any(item["id"] == cid for item in out):  # a task's own chat: said once, as the task
                     continue
                 title = store.get_title(conn, cid) or tr("Новый чат")
-                said = (tr("ответ в чате «{title}»", title=_cut(title)) if _open(conn, cid)
-                        else tr("ответ в чате закрытого проекта"))  # fmt: skip
+                said = (tr("ответ в чате закрытого проекта") if privacy.closed(conn, cid) else tr("ответ в чате")
+                        if notices else tr("ответ в чате «{title}»", title=_cut(title)))  # fmt: skip
                 out.append({"kind": "chat", "id": cid, "said": said})
             return out
 

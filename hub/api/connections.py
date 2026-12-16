@@ -4,11 +4,16 @@ GET lists them: set or not, an address as it is, a key's last four characters wh
 needs the password: POST /unlock gives a ticket the app sends as X-LocalChat-Unlock with each change; it lapses after
 ten minutes without use, and POST /lock ends it at once. Changing a provider's key refreshes the model catalog, so
 its models appear or disappear with it. Wrong passwords go to the event feed (connections.denied).
+
+(69.8) GET/PUT /telegram/settings - what the bot does: the model of the chat «Telegram», the model of the tasks from
+Telegram, «В Telegram только уведомления»; the GET also names the chat «Telegram» and the schedules any message to
+the bot starts. A change needs the password, as the bot's token does; it goes to the feed (telegram.settings).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -17,9 +22,16 @@ from pydantic import BaseModel, Field
 from common.i18n import tr
 
 from .. import connections as conns
+from .. import privacy, schedule, store
 from ..auth import APP_CLIENT, Client
+from ..db import utc_now
 from ..secrets import unkept
 from ..telegram import LINK_TTL_S, linked_chat, new_link_code, unlink
+from ..telegram_chat import CONVERSATION_KEY as TG_CONVERSATION
+from ..telegram_chat import MODEL_KEY as TG_MODEL
+from ..telegram_chat import chosen_model
+from ..telegram_commands import AGENT_KEY as TG_AGENT
+from ..telegram_commands import agent_model
 from .deps import require_client
 
 SYNC_WAIT_S = 20.0  # a key saved: its provider's models are asked this long (the window waits 30 s)
@@ -149,6 +161,63 @@ async def telegram_unlink(request: Request, client: Annotated[Client, Depends(re
     await request.app.state.db.acall(unlink)
     await request.app.state.bus.publish("telegram.unlinked", {})
     return {"linked": False}
+
+
+class TelegramSettings(BaseModel):
+    notices_only: bool | None = None  # (69.8) «В Telegram только уведомления»
+    model: str | None = Field(default=None, max_length=300)  # the chat «Telegram»'s; "" - «Модель нового чата»
+    agent: str | None = Field(default=None, max_length=300)  # the tasks from Telegram's; "" - «Новые агенты»
+
+
+def _telegram_settings(conn) -> dict[str, Any]:
+    """What the bot does with a message (69.4, 69.5), the switch of 69.8, the chat «Telegram» (its mark in the list),
+    and the schedules that start on any message to the bot - each question would start them (В2: the window offers a
+    word)."""
+    cid = _kept(conn, TG_CONVERSATION)
+    return {"notices_only": privacy.notices_only(conn), "model": _kept(conn, TG_MODEL) or "",
+            "agent": _kept(conn, TG_AGENT) or "", "uses": {"model": chosen_model(conn), "agent": agent_model(conn)},
+            "conversation_id": cid if cid and store.conversation_exists(conn, cid) else None,
+            "any_message": [{"id": s["id"], "title": s["title"]} for s in schedule.schedules(conn)
+                            if s["enabled"] and (s["trigger"] or {}).get("kind") == "telegram"
+                            and not str((s["trigger"] or {}).get("contains") or "").strip()]}  # fmt: skip
+
+
+def _kept(conn, key: str) -> Any:
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+@router.get("/telegram/settings")
+async def telegram_settings(request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
+    _app_only(client)
+    return await request.app.state.db.acall(_telegram_settings)
+
+
+@router.put("/telegram/settings")
+async def set_telegram_settings(body: TelegramSettings, request: Request, client: Annotated[Client, Depends(
+                                require_client)], ticket: Ticket = None) -> dict:  # fmt: skip
+    """A change - behind the password, as the bot's token and its link are: it decides what goes to Telegram."""
+    await _open(request, client, ticket)
+
+    def write(conn) -> dict[str, Any]:
+        for key, value in ((TG_MODEL, body.model), (TG_AGENT, body.agent)):
+            if value is None:
+                continue
+            if value and store.get_model(conn, value) is None:
+                raise HTTPException(status_code=422, detail=tr("нет такой модели: {model}", model=value))
+            if value:
+                conn.execute("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO"
+                             " UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                             (key, json.dumps(value), utc_now()))  # fmt: skip
+            else:
+                conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+        if body.notices_only is not None:
+            privacy.store_notices_only(conn, body.notices_only)
+        return _telegram_settings(conn)
+
+    answer = await request.app.state.db.acall(write)
+    await request.app.state.bus.publish("telegram.settings", answer)
+    return answer
 
 
 @router.put("/{name}")

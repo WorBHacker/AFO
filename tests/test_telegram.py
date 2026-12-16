@@ -1237,3 +1237,72 @@ def test_a_document_and_a_voice_message_from_the_phone_are_questions(stand, tmp_
     wait(lambda: api.sent()[-1].get("text", "").startswith("Файл больше 20 МБ"))
     assert len(talker.asked) == 2 and not any(name == "getFile" and body.get("file_id") == "big"
                                               for name, body in api.calls)  # fmt: skip
+
+
+def test_a_closed_projects_task_and_notices_only_keep_the_words_in_the_window(hub, tmp_path):  # noqa: F811
+    """69.8: a task over a project closed to the cloud - its plan, its notice and its question reach the phone without
+    their words («ответьте в окне AFO»), the question with no buttons of its answers; with «В Telegram только
+    уведомления» (GET/PUT /v1/connections/telegram/settings, behind the password) an answer of the chat «Telegram» is
+    «Ответ готов — в окне AFO», its words in the window. Before 69.8 a closed project's task's question and notice went
+    to Telegram word for word, and there was no such switch."""
+    from tests.test_autonomous import PLAN, Scripted, ended, start, use
+    from tests.test_changes import wait
+    from tests.test_connections import unlocked
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("ключ\n", encoding="utf-8")
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]  # local-only, as every new project
+    finish = {"summary": "Секретный ключ не тронут.", "goal_met": False, "not_done": ["Секретный файл оставлен"]}
+    asking = [("ask_user", {"question": "Удалить секретный файл?", "options": ["Да", "Нет"]})]
+    use(hub, Scripted("agent", [[PLAN], [("notify_user", {"text": "Нашёл секретный ключ в README"})], asking,
+                                [("finish", finish)]]))  # fmt: skip
+    talker = use(hub, Talker("talker"))
+    talker.go.set()
+    bot, db = hub.app.state.telegram, hub.app.state.db
+    hub.portal.call(bot.stop)  # its poll aside: the test hands the messages in itself
+    bot._quiet = None  # the night's hold aside: the test runs at any hour
+    api = BotAPI()
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(api.handler))
+    bot._api = "https://bot.test"
+    bot._store.set(telegram.TOKEN, "TOKEN")
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    hub.portal.call(following, bot)
+
+    def texts():
+        return [m.get("text", "") for m in api.sent()]
+
+    run_id = start(hub, goal="Разобрать секретный проект", autonomy="plan", project_ids=[pid])
+    plan = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]
+    wait(lambda: any("ждёт ответа" in t for t in texts()))
+    assert texts()[-1].endswith("Подробности — в приложении AFO.")  # the plan's steps stay in the window
+    hub.post(f"/v1/approvals/{plan['id']}", json={"allow": True})
+    wait(lambda: "<b>Агент спрашивает — ответьте в окне AFO</b>" in texts())
+    assert "<b>Агент сообщает — подробности в окне AFO</b>" in texts()
+    asked = next(m for m in api.sent() if m.get("text") == "<b>Агент спрашивает — ответьте в окне AFO</b>")
+    assert "reply_markup" not in asked
+    question = db.call(lambda c: c.execute("SELECT id FROM run_questions WHERE conversation_id = ? AND status ="
+                                           " 'pending'", (run_id,)).fetchone()[0])  # fmt: skip
+    hub.post(f"/v1/runs/{run_id}/questions/{question}", json={"answer": "Нет"})
+    assert ended(hub, run_id)["status"] == "done"
+    wait(lambda: "Агент «Автономный агент»: готово" in texts())
+    assert not [t for t in texts() if "екрет" in t or "Прочитать README" in t]  # none of the task's words
+
+    said = hub.get("/v1/connections/telegram/settings").json()
+    assert said == {"notices_only": False, "model": "", "agent": "", "uses": {"model": "", "agent": ""},
+                    "conversation_id": None, "any_message": []}  # fmt: skip
+    assert hub.put("/v1/connections/telegram/settings", json={"notices_only": True}).status_code != 200
+    ticket = unlocked(hub)
+    refused = hub.put("/v1/connections/telegram/settings", json={"model": "нет/такой"}, headers=ticket)
+    assert refused.status_code == 422 and refused.json()["detail"] == "нет такой модели: нет/такой"
+    changed = hub.put("/v1/connections/telegram/settings", json={"notices_only": True, "model": "talker/m"},
+                      headers=ticket).json()  # fmt: skip
+    assert changed["notices_only"] is True and changed["model"] == changed["uses"]["model"] == "talker/m"
+
+    hub.portal.call(bot._handle, message(CHAT, "Что в README?", update_id=20))
+    wait(lambda: "Ответ готов — в окне AFO, в чате «Telegram»" in texts())
+    assert not [t for t in texts() if t.startswith("Ответ на:")]  # the words stay in the window
+    cid = hub.get("/v1/connections/telegram/settings").json()["conversation_id"]
+    answers = [m for m in hub.get(f"/v1/conversations/{cid}").json()["messages"] if m["role"] == "assistant"]
+    assert "Ответ на: Что в README?" in json.dumps(answers, ensure_ascii=False)
+    hub.portal.call(bot.stop)

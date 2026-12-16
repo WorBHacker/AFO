@@ -50,7 +50,7 @@ import httpx
 
 from common.i18n import N_, tr
 
-from . import dictation, ffmpeg
+from . import dictation, ffmpeg, privacy
 from . import telegram_media as media
 from .approvals import ApprovalError, ApprovalQueue
 from .db import Database, utc_now
@@ -874,6 +874,14 @@ class TelegramBot:
         if chat is None or not self._store.get(TOKEN):
             return
         details = tr("Подробности — в приложении AFO.")
+        about = (payload.get("run_id") or payload.get("conversation_id") or (payload.get("run") or {}).get("id")
+                 or (payload.get("approval") or {}).get("conversation_id"))  # fmt: skip
+        shown = await self._db.acall(lambda conn: privacy.outward(conn, about))  # (69.8) words to the phone, or not
+        if kind in ("run.question", "run.notice") and not shown:  # (69.8) a closed project's, or notices only
+            head = tr("Агент спрашивает — ответьте в окне AFO") if kind == "run.question" else tr(
+                "Агент сообщает — подробности в окне AFO")  # fmt: skip
+            await self._call("sendMessage", chat_id=chat, text=f"<b>{head}</b>", parse_mode="HTML")
+            return
         if kind in ("run.question", "run.notice"):  # the autonomous agent asks, or says (9.4)
             asks = kind == "run.question" and self._commands is not None  # (69.5) answered from the phone too
             head = tr("Агент спрашивает (ответ — в окне AFO)") if kind == "run.question" else tr("Агент сообщает")
@@ -901,7 +909,9 @@ class TelegramBot:
             head = tr(GOAL_WORDS[status]) if status in GOAL_WORDS else None
             if status == "paused" and payload.get("subscription") is not None:  # Claude Code's limit (20.3)
                 head = tr(GOAL_LIMIT)
-            if head and not payload.get("proving"):  # a run of the proving ground (D45): not the person's goal
+            if head and not payload.get("proving") and not shown:  # (69.8) a closed project's, or notices only
+                await self._call("sendMessage", chat_id=chat, text=f"<b>{head}</b>\n{details}", parse_mode="HTML")
+            elif head and not payload.get("proving"):  # a run of the proving ground (D45): not the person's goal
                 goal = payload.get("goal") or {}
                 room = (LIMIT - units(head) - SPARE) // 2  # the goal's words and what became of it: a half each
                 text = (f"<b>{head}</b>\n{html.escape(fitted(str(goal.get('objective') or ''), room))}\n"
@@ -916,6 +926,10 @@ class TelegramBot:
                       status=words.get(run.get("status"), run.get("status")))  # fmt: skip
             report = report_of(run) if run.get("id") and await self._db.acall(
                 lambda conn: from_telegram(conn, run["id"])) else ""  # fmt: skip
+            if report and not shown:  # (69.8) notices only: the report stays in the window
+                await self._call("sendMessage", chat_id=chat, text=f"<b>{text}</b>\n" + tr("Отчёт — в окне AFO"),
+                                 parse_mode="HTML")  # fmt: skip
+                return
             if report:  # (69.5) a task begun from the phone: its report, not «готово» alone
                 full = f"<b>{text}</b>\n{html.escape(fitted(report, LIMIT - units(text) - SPARE - 7))}"
                 await self._say(chat, full, f"<b>{text}</b>\n{details}")
@@ -933,8 +947,8 @@ class TelegramBot:
         if kind == "approval.requested" and approval.get("status") == "pending":
             project = await self._db.acall(lambda conn: _project(conn, approval.get("project_id")))
             extra = {"reply_markup": buttons(approval)} if buttons(approval) else {}
-            sent = await self._say(chat, request_text(approval, project),
-                                   request_text(approval, project, short=True), **extra)  # fmt: skip
+            full = request_text(approval, project, short=not shown)  # (69.8) a closed project's chat or task: short
+            sent = await self._say(chat, full, request_text(approval, project, short=True), **extra)
             await self._asking()
             self._messages[approval["id"]] = sent["message_id"]
             await self._keep_messages()  # (П16) a restart before its answer still finds its message

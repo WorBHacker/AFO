@@ -24,9 +24,9 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from common.i18n import tr
+from common.i18n import N_, tr
 
-from . import store
+from . import privacy, store
 from . import telegram_media as media
 from .db import utc_now
 from .gateway.base import blocks_to_prompt_text
@@ -36,6 +36,7 @@ log = logging.getLogger("hub.telegram")
 CONVERSATION_KEY = "telegram.conversation"
 MODEL_KEY = "telegram.model"
 QUEUE = 5  # questions that wait while one is answered
+READY = N_("Ответ готов — в окне AFO, в чате «Telegram»")  # (69.8) what the phone hears when the words stay here
 TYPING_S = 4.5  # Telegram shows «печатает…» for 5 s after each word of it
 ANSWER_S = 900.0  # an answer longer than this is waited no more: it ends in the window
 LIMIT = 4096  # Telegram's, in UTF-16 units
@@ -230,6 +231,9 @@ class TelegramChat:
                 return
             if event.payload.get("cancelled"):
                 await self._say(tr("Ответ остановлен"))
+                return
+            if not await self._db.acall(lambda conn: privacy.outward(conn, cid)):  # (69.8) notices only, or the
+                await self._say(tr(READY))  # chat works over a project closed to the cloud: the words stay here
                 return
             answer = await self._db.acall(lambda conn: _text_of(conn, event.payload.get("message_id")))
             made = await self._db.acall(lambda conn: media.of_answer(conn, getattr(self._chat, "blobs", None), cid,
