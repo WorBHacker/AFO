@@ -2988,8 +2988,8 @@ def test_a_recording_is_heard_as_text_for_the_window(stand, tmp_path, monkeypatc
 
     refused = heard(speech, "ru")  # nothing to hear with yet: what to fetch, and how big it is
     assert refused.status_code == 422, refused.text
-    assert re.fullmatch(r"Для диктовки нужна часть «Распознавание речи: русский» \(\d+ МБ\): скачайте её в «Звуке "
-                        r"фильма»", refused.json()["detail"])  # fmt: skip
+    assert re.fullmatch(r"Для диктовки нужна часть «Распознавание речи: русский» \(\d+ МБ\): скачайте её в "
+                        r"«Настройки» → «Голос»", refused.json()["detail"])  # fmt: skip  # (68.6) where it is now
     install(stand, "words")
     said = heard(speech, "ru")
     assert said.status_code == 200, said.text
@@ -3014,3 +3014,52 @@ def test_a_recording_is_heard_as_text_for_the_window(stand, tmp_path, monkeypatc
     long = base64.b64encode(silence(tmp_path / "long.wav", seconds=sound.DICTATION_S + 1).read_bytes()).decode()
     too_long = heard(long, "ru")
     assert too_long.status_code == 413 and "длиннее" in too_long.json()["detail"]
+
+
+def test_the_persons_own_words_and_language_of_dictation(stand, tmp_path, monkeypatch):
+    """68.6: the person's own words - what the recogniser writes for a word, and how it is to be written - change each
+    phrase heard, a word only whole: «фор» stays inside «эйфория». The dictation's language, once chosen, is heard
+    when none is asked. Both kept by the hub, said wrong in words. Before 68.6 «AFO» came as «эй эф о» and stayed so,
+    and a dictation was always in the window's language."""
+    import base64
+
+    from common import own_words
+
+    named = base64.b64encode(tone(tmp_path / "named.wav", 440, seconds=1.5, rate=16000).read_bytes()).decode()
+    install(stand, "words", "words_all")
+    monkeypatch.setattr(sound.i18n, "language", lambda: "ru")
+
+    def heard(language=""):
+        said = stand.post("/v1/sound/transcribe", json={"data": named, "language": language})
+        assert said.status_code == 200, said.text
+        return said.json()
+
+    assert heard()["text"] == fake_cli.NAMED  # nothing of the person's yet: as the recogniser writes it
+    state = stand.get("/v1/sound/dictation").json()
+    assert state["language"] == "" and state["words"] == []
+    parts = {t["id"]: t["part"] for t in state["languages"]}
+    assert list(parts)[:2] == ["ru", "en"] and parts["ru"] == "words" and parts["en"] == "words_all"
+    assert "he" not in parts and "lo" not in parts  # Hebrew is not heard; Lao comes in Thai letters (64.12)
+
+    words = [{"heard": "эй эф о", "written": "AFO"}, {"heard": "фор", "written": "4"}]
+    kept = stand.put("/v1/sound/dictation", json={"words": words})
+    assert kept.status_code == 200 and kept.json()["words"] == words
+    assert heard()["text"] == "AFO пишет лучше, чем эйфория"  # «Эй» in capitals is the same word; «фор» - only whole
+
+    assert stand.put("/v1/sound/dictation", json={"language": "en"}).json()["language"] == "en"
+    assert heard() | {"text": ""} == {"text": "", "language": "en", "model": "qwen3-asr-0.6b"}  # none asked: chosen
+    assert heard("ru")["model"] == "gigaam-v3"  # asked: as asked
+    assert stand.get("/v1/sound/dictation").json()["words"] == words  # the language alone changed
+
+    for wrong, why in (({"language": "he"}, "не распознаёт"),
+                       ({"words": [{"heard": " ", "written": "x"}]}, "Заполните оба поля"),
+                       ({"words": [{"heard": "--", "written": "x"}]}, "ни буквы"),
+                       ({"words": [{"heard": "а" * (own_words.LONGEST + 1), "written": "x"}]}, "Слишком длинно"),
+                       ({"words": [{"heard": f"слово{n}", "written": "x"} for n in range(own_words.MOST + 1)]},
+                        "не больше")):  # fmt: skip
+        refused = stand.put("/v1/sound/dictation", json=wrong)
+        assert refused.status_code == 422 and why in refused.json()["detail"], (wrong, refused.text)
+    after = stand.get("/v1/sound/dictation").json()
+    assert after["language"] == "en" and after["words"] == words  # nothing kept of those
+    twice = stand.put("/v1/sound/dictation", json={"words": [*words, {"heard": "Эй-эф-о", "written": "A.F.O."}]})
+    assert twice.json()["words"] == [words[1], {"heard": "Эй-эф-о", "written": "A.F.O."}]  # heard alike: the later

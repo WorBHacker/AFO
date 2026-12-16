@@ -369,6 +369,7 @@ Window {
     SettingsWindow {
         id: settingsWindow
         SettingsLookSheet { id: settingsLook }
+        SettingsVoiceSheet { id: settingsVoice }  // (68.6) dictation: the key, the language, own words
         SettingsModelsSheet { id: settingsModels }
         ConnectionsSheet { id: connectionsSheet }
         SettingsAgentSheet { id: settingsAgent }
@@ -427,6 +428,7 @@ Window {
             if (what === "budgets") budgetsSheet.open()
             else if (what === "settings") settingsWindow.showSettings()
             else if (what === "settings-look") settingsLook.open()
+            else if (what === "settings-voice") settingsVoice.open()
             else if (what === "settings-models") settingsModels.open()
             else if (what === "settings-agent") settingsAgent.open()
             else if (what === "settings-startup") settingsStartup.open()

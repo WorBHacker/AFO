@@ -7,8 +7,9 @@ same time is told «busy» - and is heard by the hub on this computer, then remo
 The mark at the bottom of the screen (DictationBadge.qml) says how it goes: «Говорите…» with the voice's level,
 «Распознаю…», and a word that stays a moment - nothing heard, the text left in the clipboard and why.
 
-app.ini: `dictation/key` - the key (Ctrl+Alt+D: «D» for dictation), `dictation/mode` - "hold" or "press"; the
-page of settings comes with the voice's (68.6). The key is heard while the window's process lives - in the tray too
+app.ini: `dictation/key` - the key (Ctrl+Alt+D: «D» for dictation), `dictation/mode` - "hold" or "press"; both
+chosen in Settings → «Голос» (68.6, SettingsVoiceSheet.qml): the key by pressing it (`catchKey`) - heard at once, or
+refused in words and the one before kept. The key is heard while the window's process lives - in the tray too
 (`QuickApp.listen_keys`, called by `python -m app` alone, and not in a test's AFO: LOCALCHAT_KEYS=off)."""
 
 from __future__ import annotations
@@ -19,12 +20,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Property, QObject, QSettings, QTimer, Signal
+from PySide6.QtCore import Property, QEvent, QObject, QSettings, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCursor, QGuiApplication
 
 from common.i18n import N_, tr
 
-from . import grab
+from . import grab, hotkeys
 from .hotkeys import Hotkeys, is_down
 from .mic import WORDS
 
@@ -41,6 +42,9 @@ HELD_S = 3.0  # the words heard wait this long for the keys still held to be let
 LEFT = {"changed": N_("Окно сменилось — текст в буфере обмена, вставьте его Ctrl+V"),
         "elevated": N_("Программа запущена от администратора — текст в буфере обмена, вставьте его Ctrl+V"),
         "held": N_("Клавиши не отпущены — текст в буфере обмена, вставьте его Ctrl+V")}  # fmt: skip
+# (68.6) a key caught: its modifiers as the window writes them, in this order
+MODIFIERS = ((Qt.KeyboardModifier.ControlModifier, "Ctrl"), (Qt.KeyboardModifier.AltModifier, "Alt"),
+             (Qt.KeyboardModifier.ShiftModifier, "Shift"), (Qt.KeyboardModifier.MetaModifier, "Win"))  # fmt: skip
 
 
 class Dictation(QObject):
@@ -58,6 +62,9 @@ class Dictation(QObject):
         self._phase = ""  # "", "recording", "hearing", "said"
         self._words = ""
         self._target = 0  # the window in front when the dictation began
+        self._catching = False  # (68.6) the next key pressed in the window becomes the dictation's
+        self._note = ""  # (68.6) what is wrong with the key, for the page: taken by another program, not a key
+        self._lost = False  # (68.6) the dictation's key is not heard: another program holds it
         self._quiet = QTimer(self, singleShot=True, interval=SAID_MS)
         self._quiet.timeout.connect(lambda: self._set("", ""))
         app.mic.finished.connect(self._recorded)
@@ -87,10 +94,37 @@ class Dictation(QObject):
     def key(self) -> str:
         return str(self.settings.value("dictation/key", KEY) or KEY)
 
-    @property
+    @Property(str, notify=changed)
     def mode(self) -> str:
         mode = str(self.settings.value("dictation/mode", "hold"))
         return mode if mode in MODES else "hold"
+
+    @Property(bool, constant=True)
+    def available(self) -> bool:
+        """Whether a key is heard from other programs here: Windows (a Mac's keys - 68.8)."""
+        return hotkeys.WINDOWS
+
+    @Property(bool, notify=changed)
+    def catching(self) -> bool:
+        return self._catching
+
+    @Property(str, notify=changed)
+    def keyNote(self) -> str:
+        return self._note
+
+    @Property(bool, notify=changed)
+    def keyLost(self) -> bool:
+        """The dictation's key is not heard now - the section's dot; a key refused while the one before still is heard
+        is said (`keyNote`), with no dot."""
+        return self._lost
+
+    @Slot(str)
+    def setMode(self, mode: str) -> None:
+        """(68.6) «Держать и говорить» or «Нажать, сказать, нажать»."""
+        if mode in MODES and mode != self.mode:
+            self.settings.setValue("dictation/mode", mode)
+            self.settings.sync()
+            self.changed.emit()
 
     def _set(self, phase: str, words: str) -> None:
         if phase and not self._phase:  # the mark appears where the person looks: the screen under the cursor
@@ -119,8 +153,11 @@ class Dictation(QObject):
             self._keys = Hotkeys(self, watch=self._watch)
             self._connect(self._keys)
         why = self._keys.register(OWNER, self.key)
+        self._lost = why == "taken"
         if why == "taken":
             self.app.flash(tr("Клавиша диктовки {key} занята другой программой", key=self.key), error=True)
+            self._note = tr("{key} занята другой программой — выберите другую", key=self.key)
+            self.changed.emit()
         elif why == "unknown":
             log.warning("dictation/key %r is not a key AFO can listen to", self.key)
         return why
@@ -129,8 +166,80 @@ class Dictation(QObject):
         keys.pressed.connect(self._pressed)
         keys.released.connect(self._released)
 
+    @Slot(str, result=str)
+    def setKey(self, keys: str) -> str:
+        """(68.6) Another key for the dictation: "" - heard from now on, and kept in app.ini; else why not, in words -
+        and the key before is heard as it was. Where no key is heard (a test's AFO, LOCALCHAT_KEYS=off) it is kept
+        for the next start."""
+        before = self.key
+        if hotkeys.parse(keys) is None:
+            said = tr("Нужна хотя бы одна из клавиш Ctrl, Alt, Shift, Win и ещё одна")
+        elif self._keys is not None and self._keys.register(OWNER, keys) == "taken":
+            said = tr("{key} занята другой программой — осталась {before}", key=keys, before=before)
+        else:
+            self.settings.setValue("dictation/key", keys)
+            self.settings.sync()
+            said = ""
+        if said and self._keys is not None:
+            self._lost = self._keys.register(OWNER, before) == "taken"
+        elif not said:
+            self._lost = False
+        self._note = said
+        self.changed.emit()
+        return said
+
+    @Slot()
+    def catchKey(self) -> None:
+        """(68.6) «Изменить»: the next key pressed in the window, with its modifiers, becomes the dictation's
+        (`eventFilter`). Its own key is let go meanwhile - pressed again, it would begin a dictation and not be
+        caught."""
+        if self._catching:
+            return
+        if self._phase == "recording":  # its key let go of below would never be heard let go: the recording dropped
+            self.app.mic.cancel(OWNER)
+            self._set("", "")
+        self._catching, self._note = True, ""
+        if self._keys is not None:
+            self._keys.unregister(OWNER)
+        QGuiApplication.instance().installEventFilter(self)
+        self.changed.emit()
+
+    @Slot()
+    def stopCatching(self) -> None:
+        """Esc, the button pressed again, the page closed: the key as it was."""
+        if not self._catching:
+            return
+        self._catching = False
+        QGuiApplication.instance().removeEventFilter(self)
+        if self._keys is not None:
+            self._lost = self._keys.register(OWNER, self.key) == "taken"
+            if self._lost:
+                self._note = tr("{key} занята другой программой — выберите другую", key=self.key)
+        self.changed.emit()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """While a key is caught: no shortcut of the window's takes a key, the first one pressed that the dictation may
+        have is taken with its modifiers (a modifier alone, an arrow, Enter - the next); Esc alone - as it was."""
+        if not self._catching or event.type() not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+            return False
+        if event.type() == QEvent.Type.ShortcutOverride:
+            event.accept()  # the key comes to the window as a press, which is caught below
+            return True
+        mods = event.modifiers()
+        if event.key() == Qt.Key.Key_Escape and mods == Qt.KeyboardModifier.NoModifier:
+            self.stopCatching()
+            return True
+        if name := hotkeys.named(event.nativeVirtualKey()):
+            self._catching = False
+            QGuiApplication.instance().removeEventFilter(self)
+            self.setKey("+".join([*(shown for mod, shown in MODIFIERS if mods & mod), name]))
+        return True
+
     def close(self) -> None:
         self.app.mic.cancel(OWNER)
+        if self._catching:
+            self._catching = False
+            QGuiApplication.instance().removeEventFilter(self)
         if self._keys is not None:
             self._keys.close()
 

@@ -14,7 +14,12 @@ sound.piece {piece} - one asked for, going on, done, failed, removed (status «r
 
 (68.2) POST /transcribe {data (a WAV, base64), language} - the words of a recording the person made: {text,
 language, model}; text '' - nothing heard. The window's alone: a recording of the person is not another program's
-to send. On the processor; the recording is not kept.
+to send. On the processor; the recording is not kept. (68.6) No language asked - the dictation's (below), else the
+window's; the person's own words are written their way.
+
+(68.6) GET /dictation - the dictation's language ('' - the window's) and the person's own words {heard, written}, and
+the languages to choose, each with the part that hears it; PUT /dictation {language?, words?} - changed (the words
+whole), checked first: 422 with the words why. The window's alone (hub/dictation.py).
 """
 
 from __future__ import annotations
@@ -30,7 +35,7 @@ from pydantic import BaseModel, Field
 
 from common.i18n import tr
 
-from .. import hf
+from .. import dictation, hf
 from .. import sound as s
 from .. import sound_pieces as sp
 from ..auth import Client
@@ -113,10 +118,41 @@ async def transcribe(request: Request, body: Recording, client: Annotated[Client
         data = base64.b64decode(body.data, validate=True)
     except binascii.Error, ValueError:
         raise HTTPException(status_code=422, detail=tr("запись пришла повреждённой")) from None
+    kept = await request.app.state.db.acall(dictation.saved)  # (68.6) the person's language and own words
     try:
-        return await _sound(request).transcribe(data, asyncio.Event(), body.language)
+        return await _sound(request).transcribe(data, asyncio.Event(), body.language or kept["language"],
+                                                kept["words"])  # fmt: skip
     except s.SoundError as exc:
         raise _refusal(exc) from exc
+
+
+class OwnWord(BaseModel):
+    heard: str = Field(max_length=1000)  # the hub's own limit is said in words (common/own_words.py)
+    written: str = Field(max_length=1000)
+
+
+class Dictating(BaseModel):
+    language: str | None = Field(default=None, max_length=8)  # a code of common/tongues.py; '' - the window's
+    words: list[OwnWord] | None = Field(default=None, max_length=5000)
+
+
+@router.get("/dictation")
+async def dictation_state(request: Request, client: Annotated[Client, Depends(require_app)]) -> dict:
+    return await request.app.state.db.acall(dictation.shown)
+
+
+@router.put("/dictation")
+async def set_dictation(request: Request, body: Dictating, client: Annotated[Client, Depends(require_app)]) -> dict:
+    words = None if body.words is None else [w.model_dump() for w in body.words]
+
+    def put(conn):
+        dictation.save(conn, language=body.language, words=words)
+        return dictation.shown(conn)
+
+    try:
+        return await request.app.state.db.acall(put)
+    except ValueError as exc:  # a language not heard, a word wrong: its words
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("")

@@ -22,7 +22,8 @@ first makings of a scene's sound crackle: bursts in a noise 25 times a second, a
 
 The recogniser (`--task asr`, 64.10) says what words a line was read with: they are kept in the line's WAV, after its
 sound. (68.2) A plain recording - a microphone's, no words kept in it - is heard by its pitch: the stand-in's speech
-tone (220 Hz) as `SPOKEN`, anything else as nothing. $FAKE_AUDIO_SPOILT - so many of the voice's first readings have
+tone (220 Hz) as `SPOKEN`, (68.6) 440 Hz as `NAMED` - a phrase with a name the recogniser writes its own way -,
+anything else as nothing. $FAKE_AUDIO_SPOILT - so many of the voice's first readings have
 their words spoilt, or «tone» - each reading in a tone (CosyVoice3's `instruct`). $FAKE_AUDIO_FLOAT - music comes in
 floating numbers, as the engine writes it asked so, this loud (1 - the full scale)."""
 
@@ -64,6 +65,7 @@ def pitch(path: str) -> float | None:
 
 SPOILT = "Клети плише"  # what is heard of a reading whose words are spoilt
 SPOKEN = "Привет, это проверка диктовки"  # (68.2) what is heard of a plain recording of the stand-in's speech tone
+NAMED = "Эй эф о пишет лучше, чем эйфория"  # (68.6) ...of one at 440 Hz: «AFO» as the recogniser writes it
 
 
 def read_back(args: list[str]) -> int:
@@ -81,7 +83,7 @@ def read_back(args: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     if not mark:  # (68.2) a plain recording - a microphone's: its speech tone is a phrase, anything else nothing
         try:
-            said = SPOKEN if pitch(audio) == 220.0 else ""
+            said = {220.0: SPOKEN, 440.0: NAMED}.get(pitch(audio), "")
         except wave.Error, EOFError, struct.error:
             print("error: failed to read the audio file")
             return 1

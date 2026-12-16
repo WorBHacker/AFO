@@ -958,6 +958,7 @@ Item {
                     focusPolicy: composer.keys
                     objectName: "micButton"
                     phase: Chat.dictation
+                    busy: Chat.dictation === "hearing"  // «Распознаю…» with the dots of a wait
                     level: Chat.micLevel
                     tip: Chat.dictation === "recording" ? qsTr("Говорите… Нажмите ещё раз, когда закончите")
                          : Chat.dictation === "hearing" ? qsTr("Распознаю…")

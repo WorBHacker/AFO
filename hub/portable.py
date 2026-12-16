@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from common import invisible
+from common import invisible, own_words, tongues
 from common.i18n import N_, tr
 
 from . import (
@@ -31,6 +31,7 @@ from . import (
     agents,
     autostart,
     budgets,
+    dictation,
     llama_config,
     mail,
     mcp_client,
@@ -586,6 +587,52 @@ def _programs_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
     return items
 
 
+# ---------------------------------------------------------------- the voice: dictation (68.6)
+
+
+def _voice_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, Any]:
+    return dictation.saved(conn)
+
+
+def _voice_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) -> list[dict[str, str]]:
+    """The dictation's language, and the person's own words: those this hub has not are added, those it writes
+    otherwise take the file's writing; none goes away. What AFO will type in place of a word heard is shown first."""
+    items, now = [], dictation.saved(conn)
+    if "language" in value:
+        language, what = str(value["language"] or ""), tr("язык диктовки")
+        said = tongues.name(language) if language else tr("как язык окна")
+        if language == now["language"]:
+            items.append(_item(what, "same", said))
+        else:
+            try:
+                dictation.save(conn, language=language)
+            except ValueError as exc:
+                items.append(_item(what, "skip", str(exc)))
+            else:
+                items.append(_item(what, "change", said))
+    if "words" not in value:
+        return items
+    what = tr("свои слова для диктовки")
+    try:
+        came = own_words.checked(list(value["words"]))
+    except ValueError as exc:
+        return [*items, _item(what, "skip", str(exc))]
+    have = {own_words.key(w["heard"]): w["written"] for w in now["words"]}
+    new = [w for w in came if own_words.key(w["heard"]) not in have]
+    other = [w for w in came if have.get(own_words.key(w["heard"]), w["written"]) != w["written"]]
+    if not new and not other:
+        return [*items, _item(what, "same", tr("слов: {n}", n=len(came)))]
+    try:  # the file's after this hub's: a word heard alike takes the file's writing
+        dictation.save(conn, words=[*now["words"], *came])
+    except ValueError as exc:  # more than there may be, together
+        return [*items, _item(what, "skip", str(exc))]
+    changed = [*new, *other]
+    detail = "; ".join(f"{w['heard']} → {w['written']}" for w in changed[:10]) + ("…" if len(changed) > 10 else "")
+    warn = "; ".join(filter(None, (tr("при диктовке AFO будет писать эти слова вместо услышанного"),
+                                   _hidden(*(w["written"] for w in changed)))))  # fmt: skip
+    return [*items, _item(what, "add" if new else "change", detail, warn)]
+
+
 # ---------------------------------------------------------------- the hub itself
 
 
@@ -815,6 +862,7 @@ PARTS = (  # in the order of loading: what a later part names comes first
     Part("schedules", N_("Расписания"), _schedules_out, _schedules_in),
     Part("access", N_("Папки и сайты для агента"), _access_out, _access_in),
     Part("programs", N_("Программы для агента: что разрешено, что нет"), _programs_out, _programs_in),
+    Part("voice", N_("Голос: язык диктовки и свои слова"), _voice_out, _voice_in),
     Part("hub", N_("Хаб: тихие часы, хранение, движок"), _hub_out, _hub_in),
     Part("connections", N_("Подключения: адреса, выбранные модели, почта"), _connections_out, _connections_in, True),
     Part("mcp", N_("MCP-серверы"), _mcp_out, _mcp_in, True),

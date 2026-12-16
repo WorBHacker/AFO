@@ -10162,7 +10162,8 @@ def test_the_settings_sections_are_those_of_the_plan_and_login_is_said_once(qapp
     """Design.md, Д2.3: the sections are «Вид», «Модели», «Подключения», «Агент», «Запуск и трей», «Хаб и хранение»,
     «Перенос», «О программе» - «Запуск» and «Трей и видеокарта» are one page, and «Запускать AFO при входе» is on it
     once (З9: it was in both). «Вид» has «Движение»: as the system says, on, off - the window's moves follow at once,
-    not after the window opens again, and the choice is kept in app.ini and goes with «Перенос настроек»."""
+    not after the window opens again, and the choice is kept in app.ini and goes with «Перенос настроек». (68.6)
+    «Голос» - dictation: its key, its language, own words - after «Вид»."""
     from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp
@@ -10181,7 +10182,7 @@ def test_the_settings_sections_are_those_of_the_plan_and_login_is_said_once(qapp
         nav = item_named(win.property("contentItem"), "settingsNav")
         entries = sorted((i for i in items_below(nav) if i.objectName().startswith("settings_")), key=lambda i: i.y())
         startup = "Запуск и строка меню" if sys.platform == "darwin" else "Запуск и трей"  # a Mac's tray: its menu bar
-        assert [e.property("text") for e in entries] == ["Вид", "Модели", "Подключения", "Агент", startup,
+        assert [e.property("text") for e in entries] == ["Вид", "Голос", "Модели", "Подключения", "Агент", startup,
                                                          "Хаб и хранение", "Перенос", "О программе"]  # fmt: skip
         app.openUi("settings-tray")  # the old name leads to the page that took it in
         startup = quick.window.findChild(QObject, "settingsStartup")

@@ -17,6 +17,7 @@ from hub import (
     agents,
     autostart,
     budgets,
+    dictation,
     llama_config,
     mail,
     mcp_client,
@@ -111,6 +112,7 @@ def set_up(hub, site, gone) -> None:
         mail.set_account(conn, mail.check_account({"address": "me@yandex.ru"}))
         mcp_client.add_server(conn, {"name": "files", "target": "npx -y @modelcontextprotocol/server-filesystem C:\\w"})
         mcp_client.set_tool_class(conn, "files", "write_file", "write")
+        dictation.save(conn, language="en", words=[{"heard": "эй эф о", "written": "AFO"}])  # (68.6) the voice's
 
     hub.app.state.db.call(write)
     for name, value in ((conns.ANTHROPIC_API_KEY, KEY), ("mail_password", "почтовый-секрет"),
@@ -148,12 +150,15 @@ def test_all_the_settings_go_to_another_computer_without_a_secret(hubs, tmp_path
                             "classes": {"write_file": "write"}}]  # fmt: skip
     gone.rmdir()  # a folder the other computer does not have
 
+    theirs = {"heard": "шодмонов", "written": "Шодмонов"}  # (68.6) a word of the other computer's own
+    second.app.state.db.call(lambda conn: dictation.save(conn, words=[theirs]))
     before = tables(second)
     preview = second.post("/v1/settings/import/preview", json={"data": data}).json()
     assert tables(second) == before  # seeing what loading would do writes nothing
     parts = {p["id"]: p for p in preview["parts"]}
-    assert list(parts) == ["models", "budgets", "projects", "agents", "schedules", "access", "programs", "hub",
-                           "connections", "mcp"]  # fmt: skip
+    assert list(parts) == ["models", "budgets", "projects", "agents", "schedules", "access", "programs", "voice",
+                           "hub", "connections", "mcp"]  # fmt: skip
+    assert actions(parts["voice"]) == {"язык диктовки": "change", "свои слова для диктовки": "add"}
     assert actions(parts["projects"]) == {str(site.resolve()): "add", str(gone.resolve()): "skip"}
     assert actions(parts["agents"]) == {"Ревьюер": "add"} and actions(parts["schedules"]) == {"Утро": "add"}
     assert actions(parts["models"])["two/a"] == "add"
@@ -161,6 +166,7 @@ def test_all_the_settings_go_to_another_computer_without_a_secret(hubs, tmp_path
     shop = str(site.resolve())
     assert "облачным моделям" in warned["projects", shop] and "pytest -q" in warned["projects", shop]
     assert "писать в эту папку" in warned["access", shop] and "Доверенный" in warned["agents", "Ревьюер"]
+    assert "вместо услышанного" in warned["voice", "свои слова для диктовки"]  # what AFO will type, said first
     assert "выключенным" in warned["mcp", "files"] and "выключенным" in warned["schedules", "Утро"]
     assert parts["connections"]["locked"] and parts["mcp"]["locked"] and not parts["projects"]["locked"]
 
@@ -178,6 +184,7 @@ def test_all_the_settings_go_to_another_computer_without_a_secret(hubs, tmp_path
     profile = db.call(agents.list_profiles)[0]
     assert db.call(schedule.schedules)[0]["goal"]["profile_id"] == profile["id"]
     assert profile["project_ids"] == [p.id for p in db.call(projects.list_projects)]
+    assert db.call(dictation.saved) == {"language": "en", "words": [theirs, *data["voice"]["words"]]}  # none gone
 
     again = second.post("/v1/settings/import/preview", json={"data": data}, headers=ticket).json()
     assert {i["action"] for p in again["parts"] for i in p["items"]} == {"same", "skip"}  # the same file: no change

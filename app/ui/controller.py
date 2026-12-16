@@ -74,6 +74,7 @@ from .theme import MOTIONS, Theme, glass_share
 from .transfer_view import TransferView
 from .translator import LANGUAGE_KEY
 from .visual_view import VisualJobs, VisualView
+from .voice_view import VoiceView
 
 log = logging.getLogger("app.ui")
 
@@ -320,6 +321,7 @@ class Controller(QObject):
             self._studio_parts(pane)
         self.film_view = FilmView(self)  # «Режиссёр» in the Studio: a film of scenes (50.9)
         self.audio_view = AudioView(self)  # «Аудио» in the Studio: pieces of sound of their own (portion 5)
+        self.voice_view = VoiceView(self)  # (68.6) Settings → «Голос»: the dictation's language, own words
         self.enhance_view = EnhanceView(self)  # «Улучшить ролик»: a video of the Studio's or a film's (54.6)
         for parts in (self.enhance_view.partsChanged, self.film_view.partsChanged):  # their downloads in «Установки»
             parts.connect(self.install_view.partsChanged)
@@ -2302,8 +2304,9 @@ class Controller(QObject):
             self.visual_jobs.on_event(kind, payload)
         elif kind.startswith(("film.", "sound.")):  # the added sound is the film's (53.6)
             self.film_view.on_event(kind, payload)
-            if kind.startswith("sound."):  # the parts are the Studio's «Аудио»'s too (portion 5)
+            if kind.startswith("sound."):  # the parts are the Studio's «Аудио»'s too (portion 5) and «Голос»'s (68.6)
                 self.audio_view.on_event(kind, payload)
+                self.voice_view.on_event(kind, payload)
         elif kind.startswith("enhance."):
             self.enhance_view.on_event(kind, payload)
         elif kind.startswith("fetch."):  # a file by its link: how far, done, failed (63.5)

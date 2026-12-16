@@ -52,6 +52,16 @@ def parse(keys: str) -> tuple[int, int] | None:
     return None
 
 
+def named(vk: int) -> str:
+    """(68.6) A key by its virtual key, as `parse` reads it and the window shows it: «D», «7», «F9», «PageUp»; "" - not
+    one this module registers (a modifier, an arrow, Enter...)."""
+    if 0x41 <= vk <= 0x5A or 0x30 <= vk <= 0x39:
+        return chr(vk)
+    name = next((n for n, key in NAMED.items() if key == vk), "")
+    shown = name.upper() if name[:1] == "f" else name.capitalize()
+    return {"pageup": "PageUp", "pagedown": "PageDown"}.get(name, shown)
+
+
 def is_down(vk: int) -> bool:
     """Whether a key is held now, whichever program is in front."""
     return bool(_user32.GetAsyncKeyState(vk) & 0x8000) if WINDOWS else False

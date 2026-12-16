@@ -250,3 +250,162 @@ def test_dictation_from_a_key_to_the_field(qapp, tmp_path):  # noqa: F811
         assert window.warnings == []
     finally:
         window.close()
+
+
+def test_the_voice_page_chooses_the_key_the_language_and_own_words(qapp):  # noqa: F811
+    """68.6, Settings → «Голос»: the key chosen by pressing it - heard at once; one another program holds is refused in
+    words and the one before stays heard, as with Esc and a key without Ctrl, Alt, Shift or Win; how the key is held;
+    the dictation's language with the recogniser that hears it and «Скачать»; the person's own words added, refused in
+    words, taken away - each change sent to the hub after the one before, the latest last. Before 68.6 the key and the
+    mode were app.ini's alone, and a dictation was always in the window's language. Keys are pressed in AFO's own
+    window only, as Windows hands them to Qt - none on the person's desktop."""
+    import copy
+    import threading
+
+    from PySide6.QtCore import QEvent, QMetaObject, QObject, Qt
+    from PySide6.QtGui import QGuiApplication, QKeyEvent
+
+    from app.ui import hotkeys
+    from app.ui.main import QuickApp
+    from common import tongues
+    from common.paths import data_paths
+    from hub import audio_cpp, dictation
+    from tests.test_ui import FakeClient, click, item_named, item_saying, wait_until
+
+    class Hub(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.kept = {"language": "", "words": []}
+            self.puts = []
+            self.gate = threading.Event()  # cleared: the hub answers a change only when the test lets it
+            self.gate.set()
+
+        def dictation(self):
+            told = [{"id": c, "name": tongues.name(c), "part": audio_cpp.hears(c)} for c in dictation.languages()]
+            return {**copy.deepcopy(self.kept), "languages": told}
+
+        def set_dictation(self, language=None, words=None):
+            assert self.gate.wait(10)
+            body = {k: v for k, v in (("language", language), ("words", words)) if v is not None}
+            self.puts.append(copy.deepcopy(body))
+            self.kept.update(body)
+            return self.dictation()
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    other = hotkeys.Hotkeys()  # another program's keys
+    try:
+        app, client = quick.controller, Hub()
+        next(p for p in client.sound_state["parts"] if p["id"] == "words")["state"] = "ready"  # Russian's is here
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        keys = quick.dictation
+        assert keys.setKey(KEY) == ""  # a key nobody uses: no key is heard yet in a test's AFO - only kept
+        assert keys.listen() == ""  # heard, as `python -m app` does
+        quick.window.show()
+        page = quick.window.findChild(QObject, "settingsVoice")
+        QMetaObject.invokeMethod(page, "open")
+        wait_until(lambda: page.property("opened") and app.voice_view.loaded and not app.bg.busy)
+
+        def named(name):
+            return item_named(page, name)
+
+        def press(vk, mods=Qt.KeyboardModifier.NoModifier, key=Qt.Key.Key_unknown):
+            """A key pressed in AFO's window, as Windows hands it to Qt: its virtual key and modifiers."""
+            QGuiApplication.sendEvent(quick.window, QKeyEvent(QEvent.Type.KeyPress, key, mods, 0, vk, 0, ""))
+            qapp.processEvents()
+
+        def heard(combo):  # whether AFO holds a key: another program cannot take it then
+            if other.register("probe", combo) == "taken":
+                return True
+            other.unregister("probe")
+            return False
+
+        held = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier
+        hint = named("dictationKeyHint")
+        assert named("dictationKeyName").property("text") == KEY and heard(KEY)
+        click(quick.window, named("dictationKey"))  # «Изменить…»
+        assert keys.catching and not heard(KEY)  # its own key let go meanwhile: pressed, it would begin a dictation
+        assert hint.property("text") == "Нажмите новое сочетание клавиш — Esc оставит прежнее"
+        press(0x10, held, Qt.Key.Key_Shift)  # a modifier alone: the next key is waited for
+        assert keys.catching
+        press(0x86, held, Qt.Key.Key_F23)
+        new = "Ctrl+Alt+Shift+F23"
+        assert not keys.catching and keys.key == new == quick.settings.value("dictation/key") and keys.keyNote == ""
+        assert named("dictationKeyName").property("text") == new and heard(new) and not heard(KEY)
+
+        assert hint.property("text").startswith("Держите её в любой программе")
+        click(quick.window, item_saying(named("dictationMode"), "Нажать, сказать, нажать"))
+        assert quick.settings.value("dictation/mode") == "press" and keys.mode == "press"
+        assert hint.property("text").startswith("Нажмите её в любой программе, скажите и нажмите ещё раз")
+
+        assert other.register("theirs", "Ctrl+Alt+Shift+F22") == ""
+        click(quick.window, named("dictationKey"))
+        press(0x85, held, Qt.Key.Key_F22)  # another program's: refused in words, the one before heard again
+        said = f"Ctrl+Alt+Shift+F22 занята другой программой — осталась {new}"
+        assert keys.keyNote == said == hint.property("text") and heard(new)
+        assert quick.settings.value("dictation/key") == new and not page.property("warn")  # the old one works: no dot
+        other.unregister("theirs")
+        click(quick.window, named("dictationKey"))
+        press(0x1B, key=Qt.Key.Key_Escape)  # Esc: as it was
+        assert not keys.catching and keys.key == new and heard(new) and keys.keyNote == ""
+        click(quick.window, named("dictationKey"))
+        press(0x84, key=Qt.Key.Key_F21)  # no modifier: a bare key would be taken from every program
+        assert keys.keyNote == "Нужна хотя бы одна из клавиш Ctrl, Alt, Shift, Win и ещё одна" and heard(new)
+
+        keys._keys.unregister("dictation")  # AFO started again while another program holds its key: not heard
+        assert other.register("theirs", new) == ""
+        assert keys.listen() == "taken" and keys.keyLost and page.property("warn")  # the section's dot
+        assert hint.property("text") == f"{new} занята другой программой — выберите другую"
+        other.unregister("theirs")
+        click(quick.window, named("dictationKey"))
+        press(0x83, held, Qt.Key.Key_F20)  # another one: heard, the dot gone
+        assert keys.key == "Ctrl+Alt+Shift+F20" and heard(keys.key) and not keys.keyLost and not page.property("warn")
+
+        voice = app.voice_view
+        chip, language = named("dictationLanguage"), named("dictationLanguageHint")
+        get = named("dictationModelGet")
+        assert chip.property("text") == "Как язык окна — Русский" and not get.property("visible")
+        assert language.property("text") == "Распознаёт GigaAM v3"
+        menu = quick.window.findChild(QObject, "dictationLanguageMenu")
+        click(quick.window, chip)
+        wait_until(lambda: menu.property("opened"))
+        assert voice.languageChoices[0]["note"] == "GigaAM v3 · установлена"
+        quick.window.grabWindow()
+        click(quick.window, item_saying(menu.property("contentItem"), "Английский"))
+        wait_until(lambda: client.puts == [{"language": "en"}] and not app.bg.busy and not menu.property("visible"))
+        assert chip.property("text") == "Английский" and get.property("visible") and get.property("text") == "Скачать"
+        assert language.property("text") == "Нужна модель Qwen3-ASR 0.6B (1,1 ГБ): она распознаёт этот язык"
+        click(quick.window, get)  # as «Звук фильма…» fetches a part
+        wait_until(lambda: client.part_calls[-1:] == [("sound", "qwen3-asr-0.6b", False)] and not app.bg.busy)
+        app.on_event({"type": "sound.changed", "payload": client.sound()})  # the hub says how it goes
+        assert language.property("text") == "Qwen3-ASR 0.6B скачивается: 0 %" and get.property("text") == "Стоп"
+
+        heard_field, written_field, add = named("ownHeard"), named("ownWritten"), named("ownAdd")
+        assert named("ownNone").property("visible") and not add.property("enabled")
+        afo, name = {"heard": "эй эф о", "written": "AFO"}, {"heard": "шодмонов", "written": "Шодмонов"}
+        client.gate.clear()  # the hub slow: the next change waits for this one's answer
+        for word in (afo, name):
+            heard_field.setProperty("text", word["heard"])
+            written_field.setProperty("text", word["written"])
+            click(quick.window, add)
+            assert heard_field.property("text") == "" == written_field.property("text")
+        assert voice.words == [afo, name] and not named("ownNone").property("visible")
+        assert item_saying(page, "эй эф о  →  AFO") is not None
+        client.gate.set()
+        wait_until(lambda: len(client.puts) == 3 and not app.bg.busy)
+        assert client.puts[1:] == [{"words": [afo]}, {"words": [afo, name]}]  # one after another, the latest last
+        assert client.kept["words"] == [afo, name]
+
+        heard_field.setProperty("text", "--")
+        written_field.setProperty("text", "x")
+        click(quick.window, add)  # no letter in it: said, the fields keep what was typed
+        assert named("ownNote").property("text") == "В «--» нет ни буквы, ни цифры"
+        assert heard_field.property("text") == "--" and len(client.puts) == 3
+        row = item_saying(page, "эй эф о  →  AFO").parentItem().parentItem()  # the word's row: its name, its button
+        click(quick.window, item_named(row, "ownRemove"))
+        wait_until(lambda: len(client.puts) == 4 and not app.bg.busy)
+        assert client.puts[-1] == {"words": [name]} and voice.words == [name]
+        assert quick.warnings == []
+    finally:
+        other.close()
+        quick.close()

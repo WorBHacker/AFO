@@ -26,13 +26,13 @@ import tempfile
 import threading
 import time
 import wave
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from common import i18n, spoken, tongues
+from common import i18n, own_words, spoken, tongues
 from common.i18n import decimal, tr
 
 from . import audio_cpp, ffmpeg, hearing, hf
@@ -456,11 +456,13 @@ class Sound:
             raise SoundError(tr("движок звука записал нечитаемый файл: {error}", error=exc), 502) from None
         return target
 
-    async def transcribe(self, data: bytes, cancel: asyncio.Event, tongue: str = "") -> dict[str, str]:
+    async def transcribe(self, data: bytes, cancel: asyncio.Event, tongue: str = "",
+                         words: Iterable[Mapping[str, Any]] = ()) -> dict[str, str]:  # fmt: skip
         """(68.2) The words of a recording the person made (a WAV - the window's: 16 kHz mono) - {text, language,
         model}; '' - nothing was heard. `tongue` - its language, '' - the window's: Russian is heard by GigaAM, the
         others by the recogniser of many, told which. On the processor, as the narrator's lines are checked: the card
-        is not taken. The recording is written for the engine and removed once heard - nothing of it is kept."""
+        is not taken. The recording is written for the engine and removed once heard - nothing of it is kept.
+        (68.6) `words` - the person's own (hub/dictation.py): what is heard of them is written their way."""
         tongue = tongue or i18n.language()
         try:
             with contextlib.closing(wave.open(__import__("io").BytesIO(data), "rb")) as sound:
@@ -477,7 +479,7 @@ class Sound:
             size = audio_cpp.MODELS[audio_cpp.first_of(part)]["size"]
             weight = (tr("{size} МБ", size=round(size / 2**20)) if size < 2**30
                       else tr("{size} ГБ", size=decimal(f"{size / 2**30:.1f}")))  # fmt: skip
-            raise SoundError(tr("Для диктовки нужна часть «{part}» ({size}): скачайте её в «Звуке фильма»",
+            raise SoundError(tr("Для диктовки нужна часть «{part}» ({size}): скачайте её в «Настройки» → «Голос»",
                                 part=tr(audio_cpp.PARTS[part]), size=weight), 422)  # fmt: skip
         folder = self.models / "audio" / ".heard"  # beside the models: the hub's own folder, not a shared temp
         await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
@@ -492,7 +494,7 @@ class Sound:
             self._listens -= 1
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(place.unlink, True)
-        return {"text": " ".join(text.split()), "language": tongue, "model": model}
+        return {"text": own_words.fix(" ".join(text.split()), words), "language": tongue, "model": model}
 
     async def listen(self, path: Path, cancel: asyncio.Event) -> list[tuple[str, float]]:
         """What is heard in a sound file (a WAV): the listener's labels, the surest first - [(AudioSet's name, how

@@ -466,6 +466,16 @@ class HubClient:
         data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
         return self._call("POST", "/v1/sound/transcribe", {"data": data, "language": language}, timeout=180)
 
+    def dictation(self) -> dict:
+        """(68.6) The dictation's language ('' - the window's), the person's own words [{heard, written}] and the
+        languages to choose, each with the part of the engine of sound that hears it."""
+        return self._call("GET", "/v1/sound/dictation")
+
+    def set_dictation(self, language: str | None = None, words: list[dict] | None = None) -> dict:
+        """The language, the words (whole) or both; the hub says what is wrong with a word in words."""
+        body = {"language": language, "words": words}
+        return self._call("PUT", "/v1/sound/dictation", {k: v for k, v in body.items() if v is not None})
+
     def fetch_link(self, url: str, kind: str = "file", fetch_id: str = "") -> dict:
         """A file's fetch begun: {id, url, kind, name, got, total, state - loading | done | failed, error, path,
         picture}. `kind` - file | picture | music: how large it may be; `fetch_id` (32 hex) - the window's own name
