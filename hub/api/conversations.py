@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .. import checkpoints, links, retention, sandbox, store
 from ..auth import APP_CLIENT, Client
@@ -37,7 +37,16 @@ class ConversationPatch(BaseModel):
 
 class SentFile(BaseModel):
     name: Words = Field(min_length=1, max_length=300)
-    data: str  # the file's bytes, base64
+    data: str | None = None  # the file's bytes, base64
+    # (71.7) or where the file lies on this computer - the window's alone to say (`send_message`): the hub reads it
+    # itself, and a document may then be heavier than a message carries
+    path: str = Field(default="", max_length=4096)
+
+    @model_validator(mode="after")
+    def its_bytes_or_its_path(self) -> SentFile:
+        if self.data is None and not self.path:
+            raise ValueError("a file comes with its data or its path")
+        return self
 
 
 class SendMessage(BaseModel):
@@ -284,6 +293,9 @@ async def send_message(
     exists = await request.app.state.db.acall(lambda conn: store.conversation_exists(conn, conversation_id))
     if not exists:
         raise HTTPException(status_code=404, detail="no such conversation")
+    if client.name != APP_CLIENT and any(file.path for file in body.files):  # (71.7) the hub opens no file of this
+        # computer for a program that only names it
+        raise HTTPException(status_code=403, detail="a file by its path is the app's own to send: send its data")
     try:
         user_message = await request.app.state.chat.send(
             conversation_id,

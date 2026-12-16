@@ -28,10 +28,11 @@ def _verdict(name: str, data: bytes) -> str:
     """The hub's look at a file (hub/attachments.py); a look that fails says nothing - the hub will. A picture heavier
     than the hub takes of a file (problem 311) is looked at as it will go - made smaller (app/ui/pictures.py);
     "heavy" - it could not be: not a picture Qt reads, under a picture's name."""
-    from hub import attachments  # the program's own files; not at the window's start
+    from hub import attachments, documents  # the program's own files; not at the window's start
 
     try:
-        if len(data) > attachments.MAX_BYTES:
+        heavy = len(data) > attachments.MAX_BYTES
+        if heavy and not documents.kind_of(name, data[:8]):  # (71.7) a document goes by its path: its weight is its own
             data, name = pictures.fitted(data, name)
             if len(data) > attachments.MAX_BYTES:
                 return "heavy"
@@ -70,13 +71,15 @@ class FileReader(QObject):
 
     def _run(self, key: str, path: Path, stop: threading.Event) -> None:
         got, said, parts = 0, 0.0, []
+        kept = path.suffix.lower() != ".pdf"  # (71.7) a PDF's pages are the hub's to read: only how far it is read
         try:
             with path.open("rb") as handle:
                 while chunk := handle.read(CHUNK):
                     if stop.is_set():
                         return
                     got += len(chunk)
-                    parts.append(chunk)
+                    if kept or not parts:
+                        parts.append(chunk)
                     now = time.monotonic()
                     if now - said >= EVERY:
                         said = now

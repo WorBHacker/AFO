@@ -536,9 +536,22 @@ class ChatService:
                                                 for tool in json.loads(row["tools"]))  # fmt: skip
 
         scans = agent or await self._db.acall(reads)
+        loop = asyncio.get_running_loop()
+
+        def read(name: str, data: bytes) -> documents.Document | None:
+            """A document read for this message (71.7): a long PDF tells the window how far it is - and is not read
+            for ever (`documents.paced`). In the worker thread: the word goes to the hub's loop."""
+
+            def say(page: int, pages: int) -> None:
+                if pages >= documents.LONG_PAGES:
+                    told = {"conversation_id": conversation_id, "name": name, "page": page, "pages": pages}
+                    asyncio.run_coroutine_threadsafe(self._bus.publish("document.progress", told, persist=False), loop)
+
+            return self.documents.read(name, data, documents.paced(say, every_s=documents.TOLD_EVERY_S))
+
         try:
             found = await asyncio.to_thread(
-                attachments.blocks, self.blobs, files, attachments.takes(model), self.documents.read, scans
+                attachments.blocks, self.blobs, files, attachments.takes(model), read, scans
             )
         except attachments.AttachmentError as exc:
             raise GatewayError(str(exc)) from None
@@ -601,6 +614,10 @@ class ChatService:
         for number in numbers[: documents.SEEN_PER_CALL]:
             if cancel.is_set():
                 break
+            said = tr("Распознаю страницу {page} документа «{name}»", page=number, name=name)
+            await self._bus.publish(
+                "chat.loading", {"conversation_id": conversation_id, "memory": "", "text": said}, persist=False
+            )
             try:
                 png = await asyncio.to_thread(documents.picture, data, number)
                 shown = [{"media_type": "image/png", "data": base64.b64encode(png).decode("ascii")}]

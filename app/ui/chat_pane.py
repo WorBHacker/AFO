@@ -136,6 +136,10 @@ MAX_TOTAL_BYTES, TEXT_CHARS = 40 * 1024 * 1024, 200_000  # of one message's file
 
 
 PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
+# (71.7) a document goes to the hub by its path, not inside the message: the hub reads it where it lies, and it may
+# be as heavy as a scan of a hundred pages (hub/attachments.py, DOC_BYTES)
+DOCUMENT_SUFFIXES = {".pdf", ".docx", ".pptx", ".xlsx", ".xlsm"}
+DOCUMENT_BYTES = 200 * 1024 * 1024
 
 
 # (Ч43) what the hub would say of a file once the message went, said in its row as it is read (FileReader.looked)
@@ -158,11 +162,15 @@ def file_size(size: int) -> str:
 
 def read_files(files: list[dict[str, Any]]) -> list[dict[str, str]] | None:
     """The files for the hub: {name, data (base64)} (blocking: off the window's thread). A picture goes the size a
-    model's service takes (app/ui/pictures.py): a phone's photograph as it is would be refused by a cloud service."""
+    model's service takes (app/ui/pictures.py): a phone's photograph as it is would be refused by a cloud service.
+    A document chosen on this computer goes as {name, path}: the hub reads it itself (71.7)."""
     if not files:
         return None
     out = []
     for f in files:
+        if f.get("document"):  # (71.7) named, not carried
+            out.append({"name": f["name"], "path": f["path"]})
+            continue
         data, name = pictures.fitted(Path(f["path"]).read_bytes(), f["name"])
         out.append({"name": name, "data": base64.b64encode(data).decode("ascii")})
     return out
@@ -1055,10 +1063,15 @@ class ChatPane(QObject):
     def pictureLimitMb(self) -> int:
         return PICTURE_BYTES // (1024 * 1024)
 
+    @Property(int, constant=True)
+    def documentLimitMb(self) -> int:
+        return DOCUMENT_BYTES // (1024 * 1024)
+
     @staticmethod
     def _limit(f: dict[str, Any]) -> int:
-        """How heavy a file may be to go: a picture is made smaller as it goes (problem 311)."""
-        return PICTURE_BYTES if f.get("picture") else MAX_FILE_BYTES
+        """How heavy a file may be to go: a picture is made smaller as it goes (problem 311), a document is read by
+        the hub where it lies (71.7)."""
+        return PICTURE_BYTES if f.get("picture") else DOCUMENT_BYTES if f.get("document") else MAX_FILE_BYTES
 
     @Property(str, notify=attachmentsChanged)
     def attachSummary(self) -> str:
@@ -1087,7 +1100,8 @@ class ChatPane(QObject):
             return tr("«{name}» не видит картинки — выберите модель со зрением",
                       name=model.get("name") or self._model_id)  # fmt: skip
         # a picture is made smaller as it goes (app/ui/pictures.py): no more than that of its weight counts
-        total = sum(min(f["size"], pictures.BYTES) if f["picture"] else f["size"] for f in self._sendable())
+        carried = [f for f in self._sendable() if not f.get("document")]  # a document goes by its path (71.7)
+        total = sum(min(f["size"], pictures.BYTES) if f["picture"] else f["size"] for f in carried)
         if total > MAX_TOTAL_BYTES:
             return tr("Вместе файлы больше {size} МБ — отправьте их по частям", size=MAX_TOTAL_BYTES // (1024 * 1024))
         return ""
@@ -1146,7 +1160,7 @@ class ChatPane(QObject):
             size = path.stat().st_size
             entry = {"path": str(path), "name": path.name, "size": size, "key": uuid.uuid4().hex,
                      "picture": path.suffix.lower() in PICTURE_SUFFIXES, "got": 0, "why": "", "began": time.monotonic(),
-                     "state": "reading"}  # fmt: skip
+                     "document": path.suffix.lower() in DOCUMENT_SUFFIXES, "state": "reading"}  # fmt: skip
             if size > self._limit(entry):
                 entry["state"] = "big"
             files.append(entry)

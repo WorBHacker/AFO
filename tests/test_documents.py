@@ -4,10 +4,12 @@ what the model reads, a Word document's table comes row by row, and a PDF under 
 as its map, and its pages are found by words. (71.4) The model finds and reads the pages with its tools - doc_search
 and doc_read; a chat without them gets the document whole, as before. (71.6) An agent reads a document in a folder
 it is allowed, a chat - one in its project. (71.2) A workbook of Excel is read sheet by sheet, its rows under their
-numbers. (71.5) A scanned page is drawn and read by a model that sees - once."""
+numbers. (71.5) A scanned page is drawn and read by a model that sees - once. (71.7) A
+large document goes to the hub by its path: the window names the file, the hub reads it."""
 
 import base64
 import datetime
+import functools
 import io
 import struct
 import zipfile
@@ -19,12 +21,13 @@ import pytest
 
 from hub import agent_tools as at
 from hub import attachments, chat, documents
+from hub.auth import create_client
 from hub.db import Database, migrate
 from hub.gateway.base import Model
-from tests.test_attachments import b64, pdf
+from tests.test_attachments import b64, pdf, qapp  # noqa: F401 - qapp is a fixture
 from tests.test_autonomous import Scripted, use
 from tests.test_changes import wait
-from tests.test_tools import ctx, hub, tool  # noqa: F401 - the fixtures
+from tests.test_tools import WS_HOST, ctx, hub, tool  # noqa: F401 - the fixtures
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -188,7 +191,7 @@ def test_a_long_document_goes_as_its_map_and_is_found_by_words(tmp_path, monkeyp
     db, library = shelf(tmp_path)
     read = []
     whole = documents.pdf
-    monkeypatch.setattr(documents, "pdf", lambda data: read.append(len(data)) or whole(data))
+    monkeypatch.setattr(documents, "pdf", lambda data, *more: read.append(len(data)) or whole(data, *more))
     files = [{"name": "report.pdf", "data": b64(long_pdf())}]
     (block,) = attachments.blocks(tmp_path / "blobs", files, read=library.read)
     assert block["pages"] == 300 and block["chars"] > attachments.TEXT_CHARS and block["cut"] is True
@@ -261,7 +264,7 @@ def test_a_file_sent_to_two_chats_is_read_once(hub, monkeypatch):  # noqa: F811
     use(hub, Scripted("reader", ["Прочитал.", "Прочитал."]))
     read = []
     whole = documents.pdf
-    monkeypatch.setattr(documents, "pdf", lambda data: read.append(len(data)) or whole(data))
+    monkeypatch.setattr(documents, "pdf", lambda data, *more: read.append(len(data)) or whole(data, *more))
     files = [{"name": "устав.pdf", "data": b64(long_pdf(30))}]
     blobs = set()
     for _chat in range(2):
@@ -494,9 +497,10 @@ def test_a_workbook_is_read_sheet_by_sheet(tmp_path):
 # --- 71.5: scans ---
 
 
-def scan_pdf(pages: int = 2, text_first: str = "") -> bytes:
+def scan_pdf(pages: int = 2, text_first: str = "", ballast: int = 0) -> bytes:
     """A PDF of scanned pages, made without libraries: each page is one picture - its left half black, its right half
-    white - and holds no text. `text_first`: the first page is a page of text instead."""
+    white - and holds no text. `text_first`: the first page is a page of text instead. `ballast`: so many bytes more
+    in it, of nothing - a heavy file."""
     picture = b"".join(b"\x00\x00\xff\xff" for _row in range(4))  # 4 x 4 dots of grey, a byte a dot
     objects: list[bytes] = [b"<< /Type /Catalog /Pages 2 0 R >>", b"",
                             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
@@ -511,6 +515,8 @@ def scan_pdf(pages: int = 2, text_first: str = "") -> bytes:
                        b"<< /Font << /F1 3 0 R >> /XObject << /Im1 4 0 R >> >> >>" % len(objects))  # fmt: skip
         kids.append(b"%d 0 R" % len(objects))
     objects[1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(kids), len(kids))
+    if ballast:
+        objects.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (ballast, bytes(ballast)))
     out, offsets = b"%PDF-1.4\n", []
     for n, body in enumerate(objects, 1):
         offsets.append(len(out))
@@ -634,3 +640,141 @@ def test_a_scan_is_read_by_a_model_that_sees_and_once(hub):  # noqa: F811
     sent = mixed.prompts[0][-1]["content"]
     assert "[page 1]\nTyped page\n(1 of its pages hold no text here - scans" in sent and "[page 2]" not in sent
     assert tool_answers(hub, both_kinds) == ["[page 1]\nTyped page\n\n[page 2]\nПечать и подпись."]
+
+
+# --- 71.7: a large document goes to the hub by its path ---
+
+
+def test_a_large_document_goes_to_the_hub_by_its_path(hub, tmp_path):  # noqa: F811
+    """Before 71.7 a file went to the hub inside the message, and no heavier than 20 MB: a scan of a hundred pages
+    did not go at all."""
+    reader = use(hub, Seeing("reader", ["Вижу документ."]))
+    big = tmp_path / "большой.pdf"
+    big.write_bytes(scan_pdf(2, text_first="Typed page", ballast=21 * 1024 * 1024))
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    url = f"/v1/conversations/{conv}/messages"
+
+    def sent(files, **headers):
+        return hub.post(url, json={"content": "Что тут?", "model_id": "reader/m", "files": files}, headers=headers)
+
+    went = sent([{"name": "большой.pdf", "path": str(big)}])
+    assert went.status_code == 202, went.text
+    block = went.json()["user_message"]["content"][1]
+    assert block["size"] == big.stat().st_size > 20 * 1024 * 1024 and block["pages"] == 2
+    assert (hub.app.state.chat.blobs / block["blob"]).stat().st_size == block["size"]  # kept, as any file sent
+    wait(lambda: not reader.script and conv not in hub.get("/v1/conversations").json()["busy"])
+    assert "[page 1]\nTyped page" in reader.prompts[0][-1]["content"]
+
+    def refused(files, **headers):
+        answer = sent(files, **headers)
+        assert answer.status_code in (403, 409, 422), answer.text
+        return answer.status_code, str(answer.json()["detail"])
+
+    # inside the message it is refused as before - and so is a file that is no document, however it comes
+    assert "больше 20 МБ" in refused([{"name": "большой.pdf", "data": b64(big.read_bytes())}])[1]
+    logs = tmp_path / "логи.txt"
+    logs.write_bytes(b"line of a log\n" * (2 * 1024 * 1024))
+    assert "больше 20 МБ" in refused([{"name": "логи.txt", "path": str(logs)}])[1]
+    assert "не прочитался" in refused([{"name": "нет.pdf", "path": str(tmp_path / "нет.pdf")}])[1]
+    assert refused([{"name": "пусто.pdf"}])[0] == 422  # neither its bytes nor its path
+    # a long one says how far its reading is - to the window, as the message goes
+    book = tmp_path / "книга.pdf"
+    book.write_bytes(long_pdf(60))
+    use(hub, Small("second", ["Прочитал."]))
+    with hub.websocket_connect("/v1/events", headers={**dict(hub.headers), **WS_HOST}) as ws:
+        ws.receive_json()
+        went = hub.post(url, json={"content": "А тут?", "model_id": "second/m",
+                                   "files": [{"name": "книга.pdf", "path": str(book)}]})  # fmt: skip
+        assert went.status_code == 202, went.text
+        events = []
+        while not events or events[-1]["type"] not in ("chat.done", "chat.error"):
+            events.append(ws.receive_json())
+    told = [event["payload"] for event in events if event["type"] == "document.progress"]
+    assert told[0] == {"conversation_id": conv, "name": "книга.pdf", "page": 1, "pages": 60}
+    assert told[-1]["page"] == 60 and len(told) < 10  # the last page always, and not a word a page
+    # a path is the window's alone to name: another program's is not read
+    cline = hub.app.state.db.call(lambda conn: create_client(conn, "cline"))
+    mine = hub.post("/v1/conversations", json={}, headers={"Authorization": f"Bearer {cline}"}).json()["id"]
+    answer = hub.post(f"/v1/conversations/{mine}/messages", headers={"Authorization": f"Bearer {cline}"},
+                      json={"content": "Что тут?", "model_id": "reader/m",
+                            "files": [{"name": "большой.pdf", "path": str(big)}]})  # fmt: skip
+    assert answer.status_code == 403 and "path" in str(answer.json()["detail"])
+
+
+def test_a_long_read_says_how_far_it_is_and_has_an_end(tmp_path):
+    db, library = shelf(tmp_path)
+    said = []
+    files = [{"name": "report.pdf", "data": b64(long_pdf(40))}]
+    telling = functools.partial(library.read, progress=lambda page, pages: said.append((page, pages)))
+    attachments.blocks(tmp_path / "blobs", files, read=telling)
+    assert said[0] == (1, 40) and said[-1] == (40, 40) and len(said) == 40
+    said.clear()
+    attachments.blocks(tmp_path / "blobs", files, read=telling)
+    assert said == []  # read before: nothing to wait for
+
+    # told no more often than the window can show, the last page always; and not for ever
+    clock = iter([0.0, 0.0, 0.1, 0.2, 0.5, 0.6, 700.0])
+    told = []
+    pace = documents.paced(lambda page, pages: told.append(page), limit_s=600, every_s=0.3, clock=lambda: next(clock))
+    for page in range(1, 6):
+        pace(page, 5)
+    assert told == [1, 4, 5]
+    with pytest.raises(documents.DocumentError, match="читается дольше 10 мин"):
+        pace(6, 9)
+
+    def late(page, pages):
+        raise documents.DocumentError("слишком долго")
+
+    with pytest.raises(attachments.AttachmentError, match="слишком долго"):
+        attachments.blocks(tmp_path / "blobs", [{"name": "other.pdf", "data": b64(long_pdf(41))}],
+                           read=functools.partial(library.read, progress=late))  # fmt: skip
+    assert db.call(lambda conn: conn.execute("SELECT count(*) FROM documents").fetchone()[0]) == 1  # not kept half
+
+
+def test_the_composer_sends_a_document_by_its_path(qapp, tmp_path):  # noqa: F811
+    """Before 71.7 the window refused a file over 20 MB in its row - «больше 20 МБ — не отправится» - a document too."""
+    from app.ui.main import QuickApp
+    from common.paths import data_paths
+    from tests.test_ui import FakeClient, opened, wait_until
+
+    scan = tmp_path / "скан.pdf"
+    scan.write_bytes(scan_pdf(2, text_first="Typed page", ballast=21 * 1024 * 1024))
+    book = tmp_path / "книга.pdf"
+    book.write_bytes(scan_pdf(3, text_first="Another", ballast=21 * 1024 * 1024))
+    logs = tmp_path / "логи.txt"
+    logs.write_bytes(b"line of a log\n" * (2 * 1024 * 1024))
+    notes = tmp_path / "notes.md"
+    notes.write_bytes(b"# Notes")
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        app.pane.attachFiles([str(scan), str(book), str(logs), str(notes)])
+        wait_until(lambda: all(a["phase"] != "reading" for a in app.pane.attachments), timeout=60)
+        rows_ = {a["name"]: a for a in app.pane.attachments}
+        assert rows_["скан.pdf"]["phase"] == rows_["книга.pdf"]["phase"] == rows_["notes.md"]["phase"] == "ready"
+        assert rows_["логи.txt"]["phase"] == "big" and "20" in rows_["логи.txt"]["note"]  # no document: as before
+        assert app.pane.attachWarning == ""  # two documents of 21 MB each: they are not carried in the message
+        assert app.pane.documentLimitMb == 200
+        app.pane.send("Что тут?")
+        wait_until(lambda: not app.bg.busy and client.sent)
+        assert client.files_sent[:2] == [
+            {"name": "скан.pdf", "path": str(scan)},
+            {"name": "книга.pdf", "path": str(book)},
+        ]
+        assert (
+            client.files_sent[2]["name"] == "notes.md" and base64.b64decode(client.files_sent[2]["data"]) == b"# Notes"
+        )
+        assert len(client.files_sent) == 3
+        # the hub's word of a long document it reads as the message goes: shown as it comes
+        word = {"conversation_id": "c1", "name": "книга.pdf", "page": 120, "pages": 300}
+        app.on_event({"type": "document.progress", "payload": word})
+        assert app.flashText == "Читаю «книга.pdf»: страница 120 из 300"
+        for _ in range(10):
+            qapp.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()

@@ -23,6 +23,8 @@ Item {
             return Theme.p.accent
         if (["xls", "xlsx", "csv", "ods", "tsv", "numb"].indexOf(k) >= 0)
             return Theme.p.ok
+        if (["ppt", "pptx", "odp", "key"].indexOf(k) >= 0)  // (71.7) a presentation: read since 71.1
+            return Theme.p.warn
         if (["mp4", "mov", "mkv", "webm", "avi", "m4v", "mp3", "wav", "m4a", "flac", "ogg", "opus", "aac"].indexOf(k) >= 0)
             return Theme.p.warn
         return Theme.p.muted

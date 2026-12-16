@@ -2172,6 +2172,9 @@ class Controller(QObject):
                 pane._ensure_live_row()
             self.busyChanged.emit()
             self.chatsChanged.emit()
+        elif kind == "document.progress":  # (71.7) a long document read as its message goes: how far it is
+            self.flash(tr("Читаю «{name}»: страница {page} из {pages}", name=payload.get("name", ""),
+                          page=payload.get("page", 0), pages=payload.get("pages", 0)))  # fmt: skip
         elif kind == "chat.loading":
             run = self.live.setdefault(cid, LiveRun(self._run_models.get(cid, "")))
             lines = [line for line in payload.get("text", "").splitlines() if line.strip()]

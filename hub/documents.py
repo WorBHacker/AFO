@@ -31,6 +31,9 @@ call gives as much (`read_chars`).
 (71.5) A scan - a PDF whose pages are pictures - is read by a model that sees: a page is drawn (`picture`, the
 pypdfium2 package), the model writes out what stands on it, and that text is kept in the page's place (`keep_seen`)
 - once: the page is found by the search and read without a model from then on. Who reads, and when - hub/chat.py.
+
+(71.7) A long PDF says how far its reading is, page by page (`pdf` with `progress`), and is not read for ever
+(`paced`).
 """
 
 from __future__ import annotations
@@ -46,9 +49,10 @@ import re
 import sqlite3
 import struct
 import threading
+import time
 import zipfile
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -84,6 +88,11 @@ CHARS_PER_TOKEN = 3.0  # as hub/fit.py counts
 READ_CHARS = 12_000  # of the pages one doc_read call gives a model whose window is not known ...
 READ_LEAST, READ_MOST = 4_000, 40_000  # ... and the least and the most for one whose window is
 FILE_BYTES = 20 * 1024 * 1024  # of a document read from a folder: as much as of one sent with a message
+READ_S = 600.0  # a document is read no longer than this
+SAID_EVERY_S = 0.3  # ... and says how far it is no more often than this
+TOLD_EVERY_S = 1.0  # ... to the window: a line the person reads
+LONG_PAGES = 50  # a PDF of fewer pages is read before anyone would look
+Progress = Callable[[int, int], None]  # (the page being read, the pages there are)
 ANY_LENGTH = 10**12  # the characters of a document a model takes whole when its window is not known: any
 SCAN_SIDE = 1600  # dots of the longer side of a scanned page's picture
 PICTURE_BYTES = 3_000_000  # of that picture: less than a cloud service takes of one (hub/attachments.py)
@@ -175,10 +184,32 @@ def kind_of(name: str, data: bytes) -> str:
     return ""
 
 
-def read(name: str, data: bytes) -> Document | None:
-    """The document in `data`; None - not a document (a text file, a picture, a table). Raises DocumentError."""
+def read(name: str, data: bytes, progress: Progress | None = None) -> Document | None:
+    """The document in `data`; None - not a document (a text file, a picture, a table). Raises DocumentError.
+    `progress` (71.7): told of every page of a PDF as it is read - and may end the reading by raising."""
     kind = kind_of(name, data)
+    if kind == "pdf" and progress is not None:
+        return pdf(data, progress)
     return {"pdf": pdf, "docx": docx, "pptx": pptx, "xlsx": xlsx}[kind](data) if kind else None
+
+
+def paced(say: Progress, limit_s: float = READ_S, every_s: float = SAID_EVERY_S,
+          clock: Callable[[], float] = time.monotonic) -> Progress:  # fmt: skip
+    """A reading's progress that tells `say` no more often than every `every_s` seconds - the last page always -
+    and ends the reading (DocumentError) once it has taken `limit_s`: a file made to be read for ever is not."""
+    began = clock()
+    said: list[float] = []
+
+    def progress(page: int, pages: int) -> None:
+        now = clock()
+        if now - began > limit_s:
+            raise DocumentError(tr("документ читается дольше {minutes} мин — отправьте его по частям",
+                                   minutes=round(limit_s / 60)))  # fmt: skip
+        if not said or now - said[-1] >= every_s or page == pages:
+            said.append(now)
+            say(page, pages)
+
+    return progress
 
 
 def from_file(path: Path) -> Document | None:
@@ -194,7 +225,7 @@ def from_file(path: Path) -> Document | None:
     return read(path.name, data)
 
 
-def pdf(data: bytes) -> Document:
+def pdf(data: bytes, progress: Progress | None = None) -> Document:
     try:
         import pypdf
     except ImportError:
@@ -203,9 +234,16 @@ def pdf(data: bytes) -> Document:
     try:
         reader = pypdf.PdfReader(io.BytesIO(data))
         locked = reader.is_encrypted and not reader.decrypt("")  # no password opens what is locked against changes
-        pages = () if locked else tuple(Page(number, (page.extract_text() or "").strip())
-                                        for number, page in enumerate(reader.pages, 1))  # fmt: skip
+        found: list[Page] = []
+        count = 0 if locked else len(reader.pages)
+        for number in range(1, count + 1):
+            if progress is not None:
+                progress(number, count)
+            found.append(Page(number, (reader.pages[number - 1].extract_text() or "").strip()))
+        pages = tuple(found)
         contents = () if locked else _bookmarks(reader)
+    except DocumentError:  # its reading ended by `progress`
+        raise
     except Exception as exc:  # a broken file
         raise DocumentError(tr("PDF не читается ({error})", error=exc)) from None
     if locked:
@@ -540,7 +578,7 @@ class Library:
     def __init__(self, db: Database):
         self._db = db
 
-    def read(self, name: str, data: bytes) -> Document | None:
+    def read(self, name: str, data: bytes, progress: Progress | None = None) -> Document | None:
         """As `read` - but a document read before comes from the database, and one read now is kept there, its text
         through the secret filter: as a model reads it. Blocking - for a worker thread."""
         if not kind_of(name, data):
@@ -549,7 +587,7 @@ class Library:
         kept = self._db.call(lambda conn: _kept(conn, blob))
         if kept is not None:
             return kept
-        found = read(name, data)
+        found = read(name, data, progress)
         assert found is not None  # it is a document: `kind_of` said so
         cleaned = tuple(Page(page.number, clean(page.text)) for page in found.pages)
         found = dataclasses.replace(

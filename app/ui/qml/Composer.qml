@@ -816,8 +816,9 @@ Item {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     // a picture is made smaller as it goes: it may be heavier (problem 311)
-                    text: qsTr("Картинки до %1 МБ, текст и код, Word, PDF — до %2 МБ каждый")
-                          .arg(Chat.pictureLimitMb).arg(Chat.attachLimitMb)
+                    // (71.7) a document goes to the hub by its path: it may be as heavy as a long scan
+                    text: qsTr("Картинки до %1 МБ, PDF, Word, Excel и презентации до %3 МБ, текст и код — до %2 МБ")
+                          .arg(Chat.pictureLimitMb).arg(Chat.attachLimitMb).arg(Chat.documentLimitMb)
                     textFormat: Text.PlainText
                     color: Theme.p.faint
                     font.family: Theme.uiFont

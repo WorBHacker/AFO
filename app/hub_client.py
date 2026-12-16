@@ -25,6 +25,7 @@ log = logging.getLogger("app.hub")
 
 LONG_S = 30.0  # a request given more than the usual 30 s is a long wait (0.1.16 step 9б)
 PRUNE_WAIT_S = 600.0  # «Очистить старое сейчас» on a big store (Н51)
+DOCUMENT_WAIT_S = 660.0  # a message with a document the hub reads by its path (71.7): its reading's own limit and more
 RESTART_WAIT_S = 90.0  # llama-swap stopped and started again, its answer waited for (Н10)
 
 
@@ -857,9 +858,11 @@ class HubClient:
     def send(self, conversation_id: str, text: str, model_id: str, effort: str, *, confirm_over_budget=False,
              files: list[dict] | None = None) -> dict:  # fmt: skip
         body = {"content": text, "model_id": model_id, "effort": effort, "confirm_over_budget": confirm_over_budget}
-        if files:  # files and pictures sent with it: {name, data (base64)}
+        if files:  # files and pictures sent with it: {name, data (base64)} - a document by its path: {name, path}
             body["files"] = files
-        return self._call("POST", f"/v1/conversations/{conversation_id}/messages", body, timeout=120 if files else None)
+        # (71.7) a document the hub reads where it lies may be long: it is read for up to ten minutes (hub/documents.py)
+        wait = DOCUMENT_WAIT_S if any(f.get("path") for f in files or ()) else 120 if files else None
+        return self._call("POST", f"/v1/conversations/{conversation_id}/messages", body, timeout=wait)
 
     def cancel(self, conversation_id: str) -> bool:
         return self._call("POST", f"/v1/conversations/{conversation_id}/cancel")["cancelled"]

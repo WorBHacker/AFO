@@ -15,6 +15,8 @@ every request sends it the way the model takes it.
   whose window it would not fit in gets the map (`as_text` with `room`) and reads the pages with its tools. A scan -
   a PDF of pictures, no text in it (71.5) - is taken by a chat that can read it: its pages are read by a model that
   sees, one by one, when the chat's model asks for them.
+A file comes inside the message ({name, data}) - or, from the window alone, by where it lies on this computer ({name,
+path}, 71.7): the hub reads it itself, and a document may then weigh DOC_BYTES.
 Anything else is refused with why - by the window already, as it reads the file for its row (`look`; the «Чаты» audit
 of 2026-12-14, Ч43: a table of Excel stood there «готов» and was refused once the message was sent). Claude Code is
 given the files' paths instead: it reads them itself.
@@ -43,6 +45,7 @@ from . import documents
 from .secret_filter import clean
 
 MAX_BYTES = 20 * 1024 * 1024  # one file
+DOC_BYTES = 200 * 1024 * 1024  # ... a document the window names by its path (71.7): a scan of a hundred pages
 MAX_TOTAL = 40 * 1024 * 1024  # one message's
 MAX_FILES = 10
 TEXT_CHARS = 200_000  # of one file's text the model reads
@@ -267,6 +270,9 @@ def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = No
     unnamed = tr("файл")
     for item in items:
         name = " ".join(str(item.get("name") or unnamed).split())[:200] or unnamed
+        if item.get("path"):  # (71.7) read where it lies: not carried in the message, so not counted with those
+            decoded.append((name, _from_path(name, Path(str(item["path"])))))
+            continue
         try:
             data = base64.b64decode(str(item.get("data") or ""), validate=True)
         except binascii.Error, ValueError:
@@ -348,6 +354,24 @@ SCANNED = ("This document is a scan: its {pages} pages are pictures, not text. R
 NO_TOOLS = "(a scan: its pages are pictures, and this chat has no tools to read them)"
 EMPTY = ("({count} of its pages hold no text here - scans, or pages with nothing on them: doc_read reads a scanned "
          "page off its picture)")  # fmt: skip
+
+
+def _from_path(name: str, path: Path) -> bytes:
+    """A file's bytes, read where it lies (71.7): a document - known by its first bytes and its name - of up to
+    DOC_BYTES, any other file of MAX_BYTES, as one that comes inside the message. Raises AttachmentError."""
+    try:
+        with path.open("rb") as file:
+            head = file.read(8)
+            limit = DOC_BYTES if documents.kind_of(name, head) else MAX_BYTES
+            data = head + file.read(limit + 1 - len(head))
+    except OSError as exc:
+        raise AttachmentError(tr("«{name}»: файл не прочитался ({error})", name=name,
+                                 error=exc.strerror or type(exc).__name__)) from None  # fmt: skip
+    if not data:
+        raise AttachmentError(tr("«{name}»: файл пустой", name=name))
+    if len(data) > limit:
+        raise AttachmentError(tr("«{name}»: больше {size} МБ", name=name, size=limit // (1024 * 1024)))
+    return data
 
 
 def as_text(block: dict[str, Any], room: int | None = None) -> str:
