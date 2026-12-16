@@ -159,7 +159,7 @@ def test_answering_from_the_phone(bot):
         requested = await sub.queue.get()
         await tg._send(requested.type, requested.payload)
         approval_id = requested.payload["approval"]["id"]
-        press = {"id": "q1", "data": f"ok:{approval_id}", "message": {"chat": {"id": CHAT}}}
+        press = {"id": "q1", "data": f"ok:{approval_id}", "from": {"id": CHAT}, "message": {"chat": {"id": CHAT}}}
         await tg._handle({"update_id": 2, "callback_query": {**press, "message": {"chat": {"id": 13}}}})  # stranger
         assert not asking.done()
         await tg._handle({"update_id": 3, "callback_query": press})
@@ -780,3 +780,86 @@ def test_a_subscription_the_bus_gave_up_on_is_taken_anew(bot, monkeypatch):
         await tg.stop()
 
     asyncio.run(scenario())
+
+
+def test_only_its_owner_in_a_private_chat_is_heard(bot):
+    """69.2: a group is never linked - each of its members would be heard -, the right code still works from the
+    person's own chat, and they are kept as its owner: another person's words and button presses are not heard; a group
+    linked before 69.2 is not honoured. Before 69.2 the chat's number alone was checked, and a linked group let anyone
+    in."""
+    tg, api, db, queue = bot
+    code = db.call(telegram.new_link_code)
+
+    async def scenario():
+        heard = tg._bus.subscribe(("telegram.message",))
+        await tg._handle(message(-1001, f"/link {code}", kind="supergroup", author=CHAT))  # a group, the right code
+        assert db.call(telegram.linked_chat) is None
+        await tg._handle(message(CHAT, f"/link {code}"))  # the person's own chat with the bot
+        assert db.call(telegram.linked_chat) == CHAT and db.call(telegram.owner) == CHAT
+        await tg._handle(message(CHAT, "чужие слова", author=777))  # the author is checked, not the chat alone
+        await tg._handle(message(CHAT, "свои слова"))
+        said = (await asyncio.wait_for(heard.queue.get(), 5)).payload["text"]
+        assert heard.queue.empty()
+        sub = tg._bus.subscribe(("approval.*",))
+        asking = asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                               project_id="p1"))  # fmt: skip
+        approval_id = (await sub.queue.get()).payload["approval"]["id"]
+        await tg._handle(press(f"ok:{approval_id}", 5, author=777))  # another person's press: not heard
+        assert not asking.done() and api.sent("answerCallbackQuery") == []
+        await tg._handle(press(f"ok:{approval_id}", 6))
+        assert (await asyncio.wait_for(asking, 5)).allow is True
+        db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, -1002))  # a group linked before 69.2
+        assert db.call(telegram.linked_chat) is None
+        await tg._handle(message(-1002, "из группы", kind="group", author=CHAT))
+        assert heard.queue.empty()
+        return said
+
+    assert asyncio.run(scenario()) == "свои слова"
+
+
+def test_a_link_code_takes_five_wrong_tries_and_the_sixth_ends_it(bot):
+    """69.2: «/link» had no limit of tries. Now five wrong codes leave the code working; the sixth ends it."""
+    tg, _api, db, _queue = bot
+
+    def wrong(code):
+        return "000000" if code != "000000" else "111111"
+
+    async def scenario():
+        code = db.call(telegram.new_link_code)
+        for n in range(5):
+            await tg._handle(message(999, f"/link {wrong(code)}", update_id=n))
+        await tg._handle(message(CHAT, f"/link {code}"))  # five wrong ones: the code still works
+        assert db.call(telegram.linked_chat) == CHAT
+        code = db.call(telegram.new_link_code)
+        for n in range(6):
+            await tg._handle(message(999, f"/link {wrong(code)}", update_id=10 + n))
+        await tg._handle(message(5151, f"/link {code}"))  # the sixth wrong one ended it
+        assert db.call(telegram.linked_chat) == CHAT
+
+    asyncio.run(scenario())
+
+
+def test_an_unlinking_from_the_command_line_reaches_the_running_bot(bot):
+    """69.2: `python -m hub telegram unlink` runs apart from the hub - its unlinking is not on the hub's bus, and the
+    running bot kept the requests' messages: a chat linked later had the old one's edited in it. Now the bot sees the
+    chat it wrote to gone."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    async def scenario():
+        tg.start()
+        await asyncio.sleep(0.1)  # its first look, and it hears the bus
+        asking = asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                               project_id="p1"))  # fmt: skip
+        await until(lambda: len(api.sent()) == 1, "the request is not sent to the phone")
+        db.call(telegram.unlink)  # as the command line does it: no event
+        db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, 5151))  # another chat linked
+        [asked] = await queue.pending()
+        await queue.decide(asked["id"], allow=True, by="app")  # answered in the window
+        await asking
+        await asyncio.sleep(0.3)
+        await tg.stop()
+
+    asyncio.run(scenario())
+    assert api.sent("editMessageReplyMarkup") == []  # the old code: the old chat's message edited in chat 5151
+    assert [m["chat_id"] for m in api.sent()] == [CHAT]

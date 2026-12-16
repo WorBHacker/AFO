@@ -23,6 +23,11 @@ older than STALE_S - it came while AFO was off, or could not be reached - is not
 bot asks «Пока AFO был выключен, пришло сообщений: N. Выполнить?» (В5 of stage 69). Messages are worked on one after
 another in their own task, the poll does not wait for them; a button press is answered at once, in a task of its own.
 A subscription the bus gave up on (its queue full) is taken anew, and the requests waiting meanwhile are looked up.
+
+(69.2) Its owner only: a private chat alone is linked (a group's every member would be heard), and its owner - the one
+who sent «/link» - is kept (`telegram.owner`); a message or a button press from anyone else is not heard. A group linked
+before is not honoured. A code takes five wrong tries; the sixth ends it. An unlinking the bus does not carry (the
+command line's runs apart from the hub) is seen by the bot itself: the chat it wrote to is gone.
 """
 
 from __future__ import annotations
@@ -53,7 +58,9 @@ log = logging.getLogger("hub.telegram")
 TOKEN = "telegram_bot_token"
 API = "https://api.telegram.org"
 CHAT_KEY = "telegram.chat_id"
+OWNER_KEY = "telegram.owner"  # (69.2) the person who linked the chat: only they are heard
 LINK_KEY = "telegram.link"
+LINK_TRIES = 5  # (69.2) wrong codes a link code takes; the next one ends it
 HELD_KEY = "telegram.held"  # what waits for the morning, or for the next try (N3: it outlives a restart)
 # a request's id -> the message that asks about it («доделки» П16: it outlives a restart, so a request the stopped
 # hub let go loses its buttons on the phone)
@@ -103,24 +110,48 @@ def new_link_code(conn: sqlite3.Connection) -> str:
 
 
 def linked_chat(conn: sqlite3.Connection) -> int | None:
-    return _setting(conn, CHAT_KEY)
+    """The linked chat - a private one: Telegram numbers groups and channels below zero, and a group linked before
+    69.2 is not honoured (each of its members was heard)."""
+    chat = _setting(conn, CHAT_KEY)
+    return chat if isinstance(chat, int) and chat > 0 else None
 
 
-def try_link(conn: sqlite3.Connection, chat_id: int, code: str) -> bool:
+def owner(conn: sqlite3.Connection) -> int | None:
+    """(69.2) Who is heard: the person who linked the chat - in a chat linked before 69.2, its own number (a private
+    chat's number is its person's)."""
+    return _setting(conn, OWNER_KEY) or linked_chat(conn)
+
+
+def try_link(conn: sqlite3.Connection, chat_id: int, code: str, *, private: bool = True,
+             person: int | None = None) -> bool:  # fmt: skip
+    """«/link <code>»: the chat linked when the code is right and still valid - a private chat alone (69.2), its
+    person kept as the owner. A wrong code counts: the sixth wrong one ends the code."""
     pending = _setting(conn, LINK_KEY)
     if not pending or time.time() > pending["until"]:
         return False
     if hashlib.sha256(code.strip().encode()).hexdigest() != pending["hash"]:
+        tries = int(pending.get("tries") or 0) + 1
+        if tries > LINK_TRIES:
+            conn.execute("DELETE FROM settings WHERE key = ?", (LINK_KEY,))
+            log.warning("telegram: %s wrong link codes - the code is ended (a new one: python -m hub telegram link)",
+                        tries)  # fmt: skip
+        else:
+            _set(conn, LINK_KEY, {**pending, "tries": tries})
         return False
+    if not private:
+        return False  # a group or a channel: each of its members would be heard (69.2)
     _set(conn, CHAT_KEY, chat_id)
+    _set(conn, OWNER_KEY, person if person is not None else chat_id)
     conn.execute("DELETE FROM settings WHERE key = ?", (LINK_KEY,))
     return True
 
 
 def unlink(conn: sqlite3.Connection) -> None:
     """The chat unlinked - and (problem 156, Ф2) the requests' messages in it forgotten: a chat linked later had them
-    edited in it at the answer. The running bot forgets its own copy when it hears `telegram.unlinked`."""
-    conn.execute("DELETE FROM settings WHERE key IN (?, ?, ?, ?)", (CHAT_KEY, LINK_KEY, MESSAGES_KEY, STALE_KEY))
+    edited in it at the answer. The running bot forgets its own copy when it hears `telegram.unlinked` - or sees the
+    chat gone (69.2: the command line's unlinking is not on the hub's bus)."""
+    conn.execute("DELETE FROM settings WHERE key IN (?, ?, ?, ?, ?)",
+                 (CHAT_KEY, OWNER_KEY, LINK_KEY, MESSAGES_KEY, STALE_KEY))  # fmt: skip
 
 
 def stash(conn: sqlite3.Connection, message: dict[str, Any]) -> int:
@@ -282,6 +313,7 @@ class TelegramBot:
         self._pressed: set[asyncio.Task] = set()  # button presses being answered, each in a task of its own
         self._stale_new = False  # messages that came while AFO was off were kept: the person is asked about them
         self._subscription: Any = None  # the follower's on the bus (69.1: taken anew when the bus gives up on it)
+        self._chat_seen: int | None = None  # (69.2) the chat the requests' messages went to: gone - they are forgotten
 
     def start(self) -> None:
         self._tasks = [asyncio.create_task(self._poll()), asyncio.create_task(self._follow()),
@@ -402,16 +434,22 @@ class TelegramBot:
     async def _message(self, message: dict[str, Any], *, old_ok: bool = False) -> None:
         """A message: «/link <code>» from anyone; from the linked chat its words go to the schedules (9.7) - or, sent
         while AFO was off, wait for the person's word (69.1). Nothing else is answered: the bot talks to its user."""
-        chat = await self._db.acall(linked_chat)
+        chat, who = await self._db.acall(lambda conn: (linked_chat(conn), owner(conn)))
         chat_id, text = message["chat"]["id"], str(message.get("text") or "")
+        person = (message.get("from") or {}).get("id")
         code = text.removeprefix("/link ") if text.startswith("/link ") else None
-        if code is not None and await self._db.acall(lambda conn: try_link(conn, chat_id, code)):
+        private = (message["chat"].get("type") or ("private" if chat_id > 0 else "group")) == "private"
+        if code is not None and await self._db.acall(lambda conn: try_link(conn, chat_id, code, private=private,
+                                                                             person=person)):  # fmt: skip
+            if chat is not None and chat != chat_id:  # another chat linked: the requests' messages were in the old one
+                await self._forget()
+            self._chat_seen = chat_id
             await self._call("sendMessage", chat_id=chat_id,
                              text=tr("Готово: этот чат получает запросы подтверждения AFO."))  # fmt: skip
             await self._bus.publish("telegram.linked", {"chat_id": chat_id})
             return
-        if chat is None or chat_id != chat or not text or text.startswith("/"):
-            return
+        if chat is None or chat_id != chat or person != who or not text or text.startswith("/"):
+            return  # (69.2) its owner alone, in its own chat
         if not old_ok and time.time() - float(message.get("date") or time.time()) > STALE_S:
             await self._db.acall(lambda conn: stash(conn, message))
             self._stale_new = True
@@ -432,10 +470,10 @@ class TelegramBot:
     async def _press(self, query: dict[str, Any]) -> None:
         """A button pressed in the linked chat: a request answered, or (69.1) the messages that waited - done or let
         go."""
-        chat = await self._db.acall(linked_chat)
+        chat, who = await self._db.acall(lambda conn: (linked_chat(conn), owner(conn)))
         asked_in = query.get("message") or {}
-        if chat is None or asked_in.get("chat", {}).get("id") != chat:
-            return
+        if chat is None or asked_in.get("chat", {}).get("id") != chat or (query.get("from") or {}).get("id") != who:
+            return  # (69.2) pressed by its owner alone
         verb, _, approval_id = str(query.get("data") or "").partition(":")
         note = tr("Готово")
         if verb == "old":
@@ -667,6 +705,10 @@ class TelegramBot:
 
     async def _send(self, kind: str, payload: dict[str, Any]) -> None:
         chat = await self._db.acall(linked_chat)
+        if chat != self._chat_seen:  # (69.2) unlinked, or another chat linked, where the bus did not say it
+            if self._chat_seen is not None:
+                await self._forget()
+            self._chat_seen = chat
         if chat is None or not self._store.get(TOKEN):
             return
         details = tr("Подробности — в приложении AFO.")
