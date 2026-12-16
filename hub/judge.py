@@ -102,9 +102,11 @@ def _git(root: Path, *args: str, env: dict[str, str] | None = None) -> str:
     try:
         done = projects.git(root, *args, timeout=GIT_TIMEOUT, env=env)  # paths as they are, no locks, no prompts
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise JudgeError(f"git did not run: {exc}") from exc
+        raise JudgeError(tr("git не запустился: {error}", error=exc)) from exc
     if done.returncode != 0:
-        raise JudgeError((done.stderr or done.stdout).decode("utf-8", "replace").strip()[:300] or "git failed")
+        raise JudgeError(
+            (done.stderr or done.stdout).decode("utf-8", "replace").strip()[:300] or tr("git завершился с ошибкой")
+        )
     return done.stdout.decode("utf-8", "replace")
 
 
@@ -510,14 +512,15 @@ def check_model(conn: sqlite3.Connection, model_id: str, projects: list[Project]
     allows the cloud (D10)."""
     model = store.get_model(conn, model_id)
     if model is None or not model["enabled"]:
-        raise JudgeError(f"the judge's model {model_id!r} is not available now")
+        raise JudgeError(tr("модель проверки «{model}» сейчас недоступна", model=(model or {}).get("name") or model_id))
     if model["provider"] == CLAUDE_CODE:
-        raise JudgeError("Claude Code is an agent, not a judge: choose another model to check goals")
+        raise JudgeError(tr("Claude Code — агент, а не проверяющий: выберите для проверки целей другую модель"))
     local_only = [p.name for p in projects if not p.cloud_ok]
     if model["locality"] == "cloud" and local_only:
         names = ", ".join(f"«{n}»" for n in local_only)
-        raise JudgeError(f"the judge «{model['name']}» is a cloud model, and {names} only local models may see "
-                         "(D10): choose a local judge or allow the cloud in the project's settings")  # fmt: skip
+        raise JudgeError(tr("проверяющая «{model}» — облачная модель, а {projects} видят только локальные модели "
+                            "(D10): выберите локальную проверяющую или разрешите облако в настройках проекта",
+                            model=model["name"], projects=names))  # fmt: skip
     return model
 
 
@@ -601,7 +604,7 @@ class Judge:
         one of the model's own settings stays)."""
         model = await self._db.acall(lambda conn: store.get_model(conn, model_id))
         if model is None or not model["enabled"]:
-            raise JudgeError(f"the model {model_id!r} is not available now")
+            raise JudgeError(tr("модель «{model}» сейчас недоступна", model=(model or {}).get("name") or model_id))
         if images and (model.get("capabilities") or {}).get("vision") is False:
             raise JudgeError(tr("модель «{name}» не видит картинок", name=model["name"]))
         cancel = cancel or asyncio.Event()
@@ -620,7 +623,7 @@ class Judge:
             estimate = budgets.upper_cost(model, fit.estimate(messages), params)
             over = await self._db.acall(lambda conn: budgets.too_dear(conn, model_id, estimate))
             if over and all(b["state"] == "hard" for b in over):
-                raise JudgeError(f"the budget of «{model['name']}» is used up")
+                raise JudgeError(tr("бюджет модели «{model}» исчерпан", model=model["name"]))
             if over:
                 raise JudgeError(budgets.held_back(over, f"a question to «{model['name']}»"))
         tokens, cost = 0, 0.0

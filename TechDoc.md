@@ -14219,6 +14219,19 @@ Mac ничего не запускалось, номера строк — на `
   `send`. `test_a_refused_message_is_said_in_the_persons_language` ждёт `can_confirm` True. `tests/test_budgets.py`,
   `tests/test_i18n.py`, тесты «Продолжить» с настоящим сервером (`tests/test_together.py`) и бюджетов окна — без
   падений. Записи — Р482.
+- 329 отказы ✓ через `tr` (каталог `common/locale/en.json`, английский — прежние слова): `hub/goals.py` — все
+  `GoalError` (`check_contract`, `_check_workers`, `check_milestones`, `check_criteria`, `_limits`, `_project_of`,
+  `draft`); `hub/judge.py` — `_git`, `check_model`, `complete` (кроме `budgets.held_back`, его слова — бюджетов);
+  `hub/agents.py` — те, что доходят до человека: `save_profile`, `get_profile`, `get_run`, `create_run`, `check_goal`,
+  `_check_ticked`, `run`, `run_autonomous`. По-английски — инструменты координатора (`save_batch`, `task_profile`,
+  `task_files`, `_criteria`, `_judge_ready`, `_own_checks`, `delegate`, `delegate_many`, `task_folder`): их читает
+  модель (правило «свои инструменты агента говорят по-английски»). `_criteria` оборачивает `GoalError` —
+  координатор читает «task 'a': критерий 1: …» на языке окна. Найдено по дороге: `hub/api/agents.py` `_error`
+  выбирал 404 по английскому началу «no such» — теперь по виду: `AgentMissing(AgentError)` у профиля и задачи,
+  которых нет. `common/plain_errors.py`: правило «Проект только для локальных моделей» узнаёт и новые слова
+  («видят только локальные модели»). Тесты, сверявшие английские слова, сверяют русские: `tests/test_goals.py`,
+  `test_agents.py`, `test_judge.py`, `test_autonomous.py`. Без падений: эти четыре файла, `tests/test_schedule.py`,
+  `test_portable.py`, `test_advisor.py`, `test_goal_ui.py`, `test_plain.py`, `test_i18n.py`. Записи — Р483.
 
 ### Подписка ChatGPT в чате (2026-12-14)
 

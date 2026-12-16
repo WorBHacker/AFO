@@ -194,10 +194,10 @@ def test_a_cloud_judge_sees_no_local_only_project(hub, repo):  # noqa: F811
     hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]})
     body = {"objective": "x", "model_id": "agent/m", "criteria": [{"command": "exit 0"}], "judge_model_id": "sky/m"}
     refused = hub.put(f"/v1/conversations/{conv}/goal", json=body)
-    assert refused.status_code == 422 and "only local models may see" in refused.json()["detail"]
+    assert refused.status_code == 422 and "видят только локальные модели" in refused.json()["detail"]
     roles(hub, judge="sky/m")  # the role says the same when the goal names none
     body.pop("judge_model_id")
-    assert "cloud model" in hub.put(f"/v1/conversations/{conv}/goal", json=body).json()["detail"]
+    assert "облачная модель" in hub.put(f"/v1/conversations/{conv}/goal", json=body).json()["detail"]
 
 
 def test_a_file_with_cyrillic_in_its_name_is_seen_as_it_is(repo):

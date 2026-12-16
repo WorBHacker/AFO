@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from common.i18n import tr
 
 from .. import agent_tools, agents, autonomous
-from ..agents import AgentError
+from ..agents import AgentError, AgentMissing
 from ..auth import APP_CLIENT, Client
 from ..sandbox import SandboxError
 from .connections import Ticket, _open, unkept_said
@@ -50,7 +50,8 @@ def _app_only(client: Client) -> None:
 
 def _error(exc: AgentError) -> HTTPException:
     text = str(exc)
-    return HTTPException(status_code=404 if text.startswith("no such") else 422, detail=text)
+    missing = isinstance(exc, AgentMissing) or text.startswith("no such")  # a profile, a run - by its kind (329)
+    return HTTPException(status_code=404 if missing else 422, detail=text)
 
 
 async def _db(request: Request, fn) -> Any:
