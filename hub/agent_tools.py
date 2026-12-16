@@ -76,7 +76,8 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "folder_list", "description": "List a folder the user allowed you (outside projects).",
      "parameters": {"type": "object", "properties": {"path": PATH}, "required": ["path"]}},
     {"name": "folder_read", "description": "Read a text file in a folder the user allowed you - or a PDF, a Word "
-     "document (.docx) or a presentation (.pptx): its text, page by page; a long one goes on from `page`.",
+     "document (.docx), a presentation (.pptx) or a workbook of Excel (.xlsx): its text, page by page; a long one "
+     "goes on from `page`.",
      "parameters": {"type": "object", "properties": {
          "path": PATH,
          "page": {"type": "integer", "description": "For a document: the page to read from (default 1)."}},

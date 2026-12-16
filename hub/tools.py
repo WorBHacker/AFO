@@ -61,7 +61,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "read_file",
         "description": f"Read a text file of a project, {FILE_LINES} lines at a time, with line numbers. For a "
         "longer file call again with start_line. Files with secrets (.env, keys) cannot be read. A PDF, a Word "
-        "document (.docx) or a presentation (.pptx) is read as its text, its pages under their marks.",
+        "document (.docx), a presentation (.pptx) or a workbook of Excel (.xlsx) is read as its text, its pages "
+        "under their marks.",
         "parameters": {
             "type": "object",
             "properties": {

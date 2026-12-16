@@ -8,11 +8,14 @@
 - a Word document (.docx): its paragraphs, a table row by row. The file holds no pages - Word counts them as it
   shows the document - but Word leaves a mark where each page began when it last showed it: a file with the marks is
   read by them, page by page; a long one without them (another program's) in parts of about a page («[part 4]»); a
-  short one is one part.
+  short one is one part;
+- a workbook of Excel (.xlsx, .xlsm - the openpyxl package, 71.2): sheet by sheet, each row under its own number,
+  its cells as the person sees them - a date as a date, a share in per cent, a formula's result; a long sheet comes
+  in parts by its rows, each saying which sheet and which rows it holds.
 
-No library but pypdf: the Office files are zips of XML. `Document.text` is what a model reads: each part under its
-mark - «[page 3]», «[slide 2]» - so that it can say where a fact stands. A part without text has no mark, and the
-others keep their own numbers.
+Word and PowerPoint need no library: the files are zips of XML. `Document.text` is what a model reads: each part
+under its mark - «[page 3]», «[slide 2]» - so that it can say where a fact stands. A part without text has no mark,
+and the others keep their own numbers.
 
 (71.3) The documents read are kept in the hub's database page by page (`Library`, migration 092): a file is read
 once, by its content, whichever chats it is sent to; its pages are found by words (`search`) and given by number
@@ -29,6 +32,7 @@ call gives as much (`read_chars`).
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import hashlib
 import io
 import json
@@ -56,9 +60,13 @@ LINK = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 RELATION = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
 FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"  # the same text for older programs
 TITLES = ("title", "ctrTitle")
+OFFICE = {".docx": "docx", ".pptx": "pptx", ".xlsx": "xlsx", ".xlsm": "xlsx"}  # an Office file by its name's end
 PART_BYTES = 64 * 1024 * 1024  # of one XML part unpacked: a zip that swells past it is not read
 BREAK = "\f"  # where Word began a page when it last showed the document
 PART_CHARS = 3000  # of a part of a long Word document that has no such marks: about a page
+SHEET_PART_CHARS = 6000  # of a part of a sheet of Excel: about a hundred rows
+SHEET_CHARS = 2_000_000  # of one sheet's rows: past it the sheet is not read on
+CELL_CHARS = 2000  # of one cell
 MAP_CHARS = 3000  # of a long document's map (`chart`)
 CONTENTS = 200  # entries of a document's own contents that are kept
 TITLE_CHARS = 80  # of one of them
@@ -123,7 +131,7 @@ class Page:
 
 @dataclass(frozen=True)
 class Document:
-    kind: str  # "pdf", "docx", "pptx"
+    kind: str  # "pdf", "docx", "pptx", "xlsx"
     unit: str  # what a part is - "page", "slide", "part"; "" - the text is one part
     pages: tuple[Page, ...]
     contents: tuple[tuple[int, str], ...] = ()  # what stands where, as the file says it: (page, title)
@@ -136,19 +144,19 @@ class Document:
 
 
 def kind_of(name: str, data: bytes) -> str:
-    """Which document a file is - "pdf", "docx", "pptx"; "" - not one this module reads."""
+    """Which document a file is - "pdf", "docx", "pptx", "xlsx"; "" - not one this module reads."""
     if data.startswith(b"%PDF"):
         return "pdf"
     if data.startswith(b"PK"):
         lower = name.lower()
-        return "docx" if lower.endswith(".docx") else "pptx" if lower.endswith(".pptx") else ""
+        return next((kind for ending, kind in OFFICE.items() if lower.endswith(ending)), "")
     return ""
 
 
 def read(name: str, data: bytes) -> Document | None:
     """The document in `data`; None - not a document (a text file, a picture, a table). Raises DocumentError."""
     kind = kind_of(name, data)
-    return {"pdf": pdf, "docx": docx, "pptx": pptx}[kind](data) if kind else None
+    return {"pdf": pdf, "docx": docx, "pptx": pptx, "xlsx": xlsx}[kind](data) if kind else None
 
 
 def from_file(path: Path) -> Document | None:
@@ -256,6 +264,103 @@ def pptx(data: bytes) -> Document:
         raise DocumentError(tr("презентация не читается ({error})", error=exc)) from None
     titles = tuple((page.number, page.text.split("\n", 1)[0][:TITLE_CHARS]) for page in pages if page.text)
     return Document("pptx", "slide", tuple(pages), titles[:CONTENTS])
+
+
+def xlsx(data: bytes, sheet_chars: int = SHEET_CHARS) -> Document:
+    """A workbook of Excel: its sheets one after another, each in parts by its rows (a short one is one part). A row
+    stands under its own number - «7: Чай | 12 | 300.5» - without its empty cells at the end; an empty row is left
+    out. A formula gives the value Excel kept for it. A sheet is read up to `sheet_chars` characters of rows."""
+    try:
+        import openpyxl
+    except ImportError:
+        raise DocumentError(tr("таблица Excel пока не читается: нужен пакет openpyxl. Сохраните её как CSV")) from None
+    pages: list[Page] = []
+    contents: list[tuple[int, str]] = []
+    try:
+        book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        try:
+            for sheet in book.worksheets:
+                rows, cut = _sheet_rows(sheet, sheet_chars)
+                if not rows:
+                    continue
+                title = f"Sheet «{sheet.title}»" + ("" if sheet.sheet_state == "visible" else " (hidden)")
+                contents.append((len(pages) + 1, f"{title}: {rows[-1][0]} rows"[:TITLE_CHARS]))
+                note = f"[the sheet goes on: rows after {rows[-1][0]} are not read - it is too long]" if cut else ""
+                pages += [Page(len(pages) + n, part) for n, part in enumerate(_sheet_parts(title, rows, note), 1)]
+        finally:
+            book.close()
+    except Exception as exc:  # not a workbook, or a broken one
+        raise DocumentError(tr("таблица Excel не читается ({error})", error=exc)) from None
+    return Document("xlsx", "part", tuple(pages), tuple(contents[:CONTENTS]))
+
+
+def _sheet_rows(sheet: Any, most: int) -> tuple[list[tuple[int, str]], bool]:
+    """A sheet's rows that hold something - (the row's number, its cells in a line) - and whether the sheet was
+    left before its end: its rows came to more than `most` characters."""
+    rows: list[tuple[int, str]] = []
+    size = 0
+    for row in sheet.iter_rows():
+        number = next((cell.row for cell in row if cell.value is not None), None)
+        if number is None:
+            continue
+        cells = [_cell(cell) for cell in row]
+        while cells and not cells[-1]:
+            cells.pop()
+        if not cells:
+            continue
+        if size > most:
+            return rows, True
+        line = f"{number}: " + " | ".join(cells)
+        rows.append((number, line))
+        size += len(line) + 1
+    return rows, False
+
+
+def _cell(cell: Any) -> str:
+    """A cell as the person sees it, on one line."""
+    value = cell.value
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, datetime.datetime):
+        if (value.hour, value.minute, value.second) == (0, 0, 0):
+            return value.strftime("%Y-%m-%d")
+        return value.strftime("%Y-%m-%d %H:%M:%S" if value.second else "%Y-%m-%d %H:%M")
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    if isinstance(value, datetime.time):
+        return value.strftime("%H:%M:%S" if value.second else "%H:%M")
+    if isinstance(value, int | float):
+        if str(getattr(cell, "number_format", "") or "").endswith("%"):
+            return f"{value * 100:.10g}%"
+        return f"{value:.12g}" if isinstance(value, float) else str(value)
+    said = " ".join(str(value).split())
+    return said if len(said) <= CELL_CHARS else said[:CELL_CHARS] + "…"
+
+
+def _sheet_parts(title: str, rows: list[tuple[int, str]], note: str) -> list[str]:
+    """A sheet's rows in parts of about SHEET_PART_CHARS characters, each under a line that says which rows of the
+    sheet it holds; `note` ends the last."""
+    last = rows[-1][0]
+    parts: list[str] = []
+    held: list[tuple[int, str]] = []
+    size = 0
+
+    def close() -> None:
+        head = f"{title}: rows {held[0][0]}-{held[-1][0]} of {last}"
+        parts.append("\n".join([head, *(line for _number, line in held)]))
+
+    for number, line in rows:
+        if held and size + len(line) + 1 > SHEET_PART_CHARS:
+            close()
+            held, size = [], 0
+        held.append((number, line))
+        size += len(line) + 1
+    close()
+    if note:
+        parts[-1] += "\n" + note
+    return parts
 
 
 def chart(document: Document, most: int = MAP_CHARS) -> str:

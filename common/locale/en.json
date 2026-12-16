@@ -4622,6 +4622,8 @@
  "сцены не проверены: выберите модель для роли «Режиссёр»": "the scenes were not checked: choose a model for the “Director” role",
  "сцены сняты в разном размере — переснимите их одной моделью": "the scenes were filmed in different sizes — film them again with one model",
  "та же модель": "the same model",
+ "таблица Excel не читается ({error})": "the Excel workbook cannot be read ({error})",
+ "таблица Excel пока не читается: нужен пакет openpyxl. Сохраните её как CSV": "Excel workbooks cannot be read yet: the openpyxl package is needed. Save it as CSV",
  "таблица создана, несколько строк сверены с исходными файлами": "the table is made, a few rows are checked against the source files",
  "табуляция": "tabs",
  "так сцена начаться не может: у фильма нет фото товара или модель видео так не снимает": "the scene cannot begin this way: the film has no product photo, or the video model does not film like this",

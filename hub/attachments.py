@@ -8,7 +8,8 @@ every request sends it the way the model takes it.
 - a text file (code, notes, CSV, JSON, HTML - UTF-8, or one of the encodings older programs write, guessed by its
   letters: `decode_text`): its text goes with the message in an <attachment> element, through the secret filter, cut
   at TEXT_CHARS - and the person is told of the cut.
-- a document - a PDF, a Word file (.docx), a presentation (.pptx): its text, read part by part by hub/documents.py
+- a document - a PDF, a Word file (.docx), a presentation (.pptx), a workbook of Excel (.xlsx, 71.2): its text, read
+  part by part by hub/documents.py
   (stage 71.1); a PDF's pages and a presentation's slides stand under their marks («[page 3]»), and the block says
   how many there are - the model can name the page a fact is on. A long one is kept with its map (71.3): a model
   whose window it would not fit in gets the map (`as_text` with `room`) and reads the pages with its tools.

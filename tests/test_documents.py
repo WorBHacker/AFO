@@ -3,11 +3,14 @@ what the model reads, a Word document's table comes row by row, and a PDF under 
 (71.3) A document's pages are kept in the database - once, whichever chats it is sent to; a long one goes to the model
 as its map, and its pages are found by words. (71.4) The model finds and reads the pages with its tools - doc_search
 and doc_read; a chat without them gets the document whole, as before. (71.6) An agent reads a document in a folder
-it is allowed, a chat - one in its project."""
+it is allowed, a chat - one in its project. (71.2) A workbook of Excel is read sheet by sheet, its rows under their
+numbers."""
 
+import datetime
 import io
 import zipfile
 
+import openpyxl
 import pypdf
 import pytest
 
@@ -401,3 +404,85 @@ def test_an_agent_and_a_project_read_documents(tmp_path, ctx, repo):  # noqa: F8
     assert binary == "program.bin is a binary file (10 bytes)"
     broken, error = tool("read_file", {"project": "proj", "path": "сломан.pdf"}, ctx)
     assert error and broken.startswith("сломан.pdf: ")
+
+
+# --- 71.2: Excel ---
+
+
+def workbook(rows: int = 0) -> bytes:
+    """A real workbook of two sheets, as openpyxl writes it: text, whole and broken numbers, a date, a date with its
+    hour, a share in per cent, an empty row; `rows` more rows on the first sheet."""
+    book = openpyxl.Workbook()
+    sales = book.active
+    sales.title = "Продажи"
+    sales.append(["Товар", "Штук", "Цена", "Дата", "Доля"])
+    sales.append(["Чай", 12, 300.5, datetime.date(2026, 3, 15), 0.25])
+    sales.append([])
+    sales.append(["Кофе", 7, 700.0, datetime.datetime(2026, 3, 16, 14, 30), 0.75])
+    sales["E2"].number_format = sales["E4"].number_format = "0%"
+    for n in range(rows):
+        sales.append([f"Товар {n}", n, n * 1.5, datetime.date(2026, 1, 1) + datetime.timedelta(days=n % 300), 0.5])
+    totals = book.create_sheet("Итоги")
+    totals.append(["Всего штук", 19])
+    totals.append(["Ключ", SECRET])
+    book.create_sheet("Пустой")
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_a_workbook_is_read_sheet_by_sheet(tmp_path):
+    """Before 71.2 a table of Excel was refused: «не текст и не картинка»."""
+    db, library = shelf(tmp_path)
+    (found,) = attachments.blocks(tmp_path / "blobs", [{"name": "продажи.xlsx", "data": b64(workbook())}],
+                                  read=library.read)  # fmt: skip
+    assert found["source"] == "xlsx" and found["unit"] == "part" and found["pages"] == 2
+    assert found["text"] == (
+        "[part 1]\nSheet «Продажи»: rows 1-4 of 4\n"
+        "1: Товар | Штук | Цена | Дата | Доля\n"
+        "2: Чай | 12 | 300.5 | 2026-03-15 | 25%\n"  # a date as a date, a share as it is shown
+        "4: Кофе | 7 | 700 | 2026-03-16 14:30 | 75%\n\n"  # a row keeps its own number
+        "[part 2]\nSheet «Итоги»: rows 1-2 of 2\n1: Всего штук | 19\n2: Ключ | [REDACTED]"
+    )
+    assert attachments.prompt_text([found]).startswith('<attachment name="продажи.xlsx" parts="2">\n[part 1]\nSheet')
+    assert attachments.look("продажи.xlsx", workbook()) == ""  # the window's row: it goes
+    assert attachments.look("макрос.xlsm", workbook()) == ""
+    broken = b"PK\x03\x04\x14\x00\x00\x00"
+    assert attachments.look("продажи.xlsx", broken) == "unknown"
+    with pytest.raises(attachments.AttachmentError, match="таблица Excel не читается"):
+        attachments.blocks(tmp_path / "blobs", [{"name": "продажи.xlsx", "data": b64(broken)}])
+
+    # a long sheet: in parts by its rows, each saying which rows it holds - found by words, read by number
+    long = documents.read("склад.xlsx", workbook(rows=3000))
+    assert long.unit == "part" and len(long.pages) > 10
+    assert all(len(page.text) <= documents.SHEET_PART_CHARS + 200 for page in long.pages)
+    assert (
+        long.pages[0].text.startswith("Sheet «Продажи»: rows 1-") and " of 3004\n1: Товар | Штук" in long.pages[0].text
+    )
+    assert long.pages[-1].text.startswith("Sheet «Итоги»: rows 1-2 of 2")
+    assert long.contents[0][1] == "Sheet «Продажи»: 3004 rows" and long.contents[-1] == (
+        len(long.pages),
+        "Sheet «Итоги»: 2 rows",
+    )
+    (block,) = attachments.blocks(tmp_path / "blobs", [{"name": "склад.xlsx", "data": b64(workbook(rows=3000))}],
+                                  read=library.read)  # fmt: skip
+    shown = attachments.prompt_text([block], room=20_000)
+    assert 'parts="' in shown and 'shown="map"' in shown and "Sheet «Итоги»: 2 rows" in shown
+    (number, place), *_ = db.call(lambda conn: documents.search(conn, block["blob"], "Товар 2999"))
+    (page,) = db.call(lambda conn: documents.pages(conn, block["blob"], number, number))
+    assert "3004: Товар 2999 | 2999 | 4498.5 | 2026-" in page.text and "2999" in place
+
+    # an agent reads a workbook that lies in a folder it is allowed (71.6)
+    folder = tmp_path / "Таблицы"
+    folder.mkdir()
+    (folder / "продажи.xlsx").write_bytes(workbook())
+    db.call(lambda c: at.set_setting(c, at.FOLDERS, at.check_folders([{"path": str(folder)}])))
+    said = db.call(lambda c: at.folder_read(c, str(folder / "продажи.xlsx")))
+    assert said.startswith("[продажи.xlsx: a xlsx document read as text, 2 parts]\n[part 1]\nSheet «Продажи»: rows 1-4")
+    assert SECRET not in said and "2: Чай | 12 | 300.5 | 2026-03-15 | 25%" in said
+
+    # more rows than a sheet is read to: it says where it stopped
+    cut = documents.xlsx(workbook(rows=3000), sheet_chars=30_000)
+    last = next(page for page in reversed(cut.pages) if page.text.startswith("Sheet «Продажи»"))
+    assert "[the sheet goes on: rows after " in last.text and "are not read - it is too long]" in last.text
+    assert cut.pages[-1].text.startswith("Sheet «Итоги»")  # the next sheet is read all the same
