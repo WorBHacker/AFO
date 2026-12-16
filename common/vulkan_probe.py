@@ -1,4 +1,4 @@
-"""Which graphics devices Vulkan sees, and the version each speaks (stage 67.1): asked of the loader as an engine
+"""Which graphics devices Vulkan sees, and the version each speaks (stage 95.1): asked of the loader as an engine
 would ask it - vkCreateInstance, vkEnumeratePhysicalDevices, vkGetPhysicalDeviceProperties - through ctypes, nothing
 installed. It loads every graphics driver's Vulkan part into the process that asks, and an old driver may fall over
 in there: so it runs in a child process of its own (common.hardware.vulkan_devices), which writes what it found into

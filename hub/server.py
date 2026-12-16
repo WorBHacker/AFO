@@ -372,7 +372,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         )  # the first-run wizard (10.2)
         app.state.setup.on_updated = lambda: app.state.tuner.request_all(auto=True)  # a newer llama.cpp: measured anew
         app.state.installer.engine_coming = lambda: app.state.setup.job.get("status") in FETCHING  # 39.3
-        app.state.installer.engine_unfit = app.state.setup.unfit  # (67.5) a start that failed: was it the card?
+        app.state.installer.engine_unfit = app.state.setup.unfit  # (95.5) a start that failed: was it the card?
         # what local models need, on the disk: AFO's own engine missing - fetched at the start and when the window
         # comes (39.1); the person's own llama-swap never touched
         app.state.resources = Resources(

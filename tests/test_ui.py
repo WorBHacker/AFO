@@ -1109,7 +1109,7 @@ class FakeClient:
     def setup_update_info(self):
         return dict(self.build_info)
 
-    def setup_update(self, target="checked", build=""):  # `build` - «Движок моделей» (67.4)
+    def setup_update(self, target="checked", build=""):  # `build` - «Движок моделей» (95.4)
         self.install_calls.append(("update", target, *([build] if build else [])))
         return {"job": {"status": "downloading", "update": True, "done": 0, "total": 0}}
 
@@ -18133,7 +18133,7 @@ def test_the_memory_reserves_in_the_models_settings(qapp):
 
 
 def test_the_settings_say_which_engine_runs_and_put_another_the_card_can_run(qapp):
-    """Stage 67.3-67.4 (the user's word 2026-12-16: «в настройках нужно добавить пункт для замены»): «Настройки →
+    """Stage 95.3-95.4 (the user's word 2026-12-16: «в настройках нужно добавить пункт для замены»): «Настройки →
     Модели» → «Движок моделей» says which build runs - and that this card cannot run it, when so (a CUDA 13 on a
     Quadro P2000) - offers the builds to choose of, those the card cannot run muted with why on hover and not chosen,
     and «Заменить» puts the chosen one."""

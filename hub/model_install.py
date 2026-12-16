@@ -781,7 +781,7 @@ class Installer:
         self._files = asyncio.Lock()
         # the engine on its way (39.3: the scanner, the wizard): an install waits for it, not a 409; set by the server
         self.engine_coming: Callable[[], bool] = lambda: False
-        # (stage 67.5) Setup.unfit: the engine running, when this card cannot run it - a start that failed says so
+        # (stage 95.5) Setup.unfit: the engine running, when this card cannot run it - a start that failed says so
         self.engine_unfit: Callable[[], Awaitable[dict[str, str] | None]] | None = None
         self.machine: Callable[[], dict[str, Any]] = this_computer  # what pictures it can make (tests give their own)
         self._task: asyncio.Task | None = None
@@ -3153,7 +3153,7 @@ class Installer:
         await self._set(job_id, status="failed", error=await self._not_started(result))
 
     async def _not_started(self, result: dict[str, Any]) -> str:
-        """Why a model downloaded did not start, in words. (stage 67.5) The engine this card cannot run - a CUDA 13
+        """Why a model downloaded did not start, in words. (stage 95.5) The engine this card cannot run - a CUDA 13
         on a card before 7.5 - is said so: «файл повреждён, слишком новый» led the person astray (Quadro P2000)."""
         unfit = None
         if self.engine_unfit is not None:

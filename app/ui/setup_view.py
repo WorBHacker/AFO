@@ -132,18 +132,18 @@ class SetupView(QObject):
         return (self._state.get("build") or {}).get("why", "")
 
     def _why_not(self, build: str) -> str:
-        """(stage 67.3) Why this card cannot run the build, in words; '' - it can."""
+        """(stage 95.3) Why this card cannot run the build, in words; '' - it can."""
         return ((self._state.get("build") or {}).get("options") or {}).get(build, "")
 
     @Property(list, notify=changed)
     def builds(self) -> list:
-        """The builds to choose of: those this card cannot run say why on hover, their words muted (67.3)."""
+        """The builds to choose of: those this card cannot run say why on hover, their words muted (95.3)."""
         return [{"id": k, "name": v, **({"tip": why} if (why := self._why_not(k)) else {})}
                 for k, v in (self._state.get("builds") or {}).items()]  # fmt: skip
 
     @Property(str, notify=changed)
     def build(self) -> str:
-        """The build chosen: the person's; else the one running when this card runs it (67.4: «Движок моделей» offers
+        """The build chosen: the person's; else the one running when this card runs it (95.4: «Движок моделей» offers
         no change by itself); else the one this card wants."""
         running = self._update.get("build", "")
         if self._build:
@@ -154,12 +154,12 @@ class SetupView(QObject):
 
     @Property(str, notify=changed)
     def runningBuild(self) -> str:
-        """(67.4) The kind of the llama.cpp running (cuda-13 | cuda-12 | vulkan | cpu | metal); '' - none known."""
+        """(95.4) The kind of the llama.cpp running (cuda-13 | cuda-12 | vulkan | cpu | metal); '' - none known."""
         return self._update.get("build", "")
 
     @Property(str, notify=changed)
     def engineNow(self) -> str:
-        """(67.4) «Движок моделей» in the settings: the build running, in words - and when this card cannot run it."""
+        """(95.4) «Движок моделей» in the settings: the build running, in words - and when this card cannot run it."""
         running = self.runningBuild
         if not running:
             return ""
@@ -171,7 +171,7 @@ class SetupView(QObject):
 
     @Property(bool, notify=changed)
     def canReplace(self) -> bool:
-        """(67.4) «Заменить»: another build chosen, one this card runs, and nothing being put now."""
+        """(95.4) «Заменить»: another build chosen, one this card runs, and nothing being put now."""
         chosen = self.build
         return bool(self.runningBuild and chosen and chosen != self.runningBuild and not self._why_not(chosen)
                     and not self._updating and self.jobStatus not in ("downloading", "starting"))  # fmt: skip
@@ -225,7 +225,7 @@ class SetupView(QObject):
         else:
             text = (
                 tr("Ставлю движок, который умеет эту видеокарту…")
-                if job.get("update")  # (67.4) by itself
+                if job.get("update")  # (95.4) by itself
                 else tr("Скачиваю программу для локальных моделей…")
             ) + (f" {far}" if far else "")
             # the tip in plain words (DirectorIssues 193б): «llama.cpp b8000 (…) и llama-swap v180» stood in it - the
@@ -421,7 +421,7 @@ class SetupView(QObject):
     @Slot(str)
     def setBuild(self, build: str) -> None:
         why = self._why_not(build)
-        if why:  # (67.3) not chosen: its models would not start - said why
+        if why:  # (95.3) not chosen: its models would not start - said why
             self.app.show_error(tr("Этот вариант не подходит: {why}", why=why))
             return
         self._build = build
@@ -429,7 +429,7 @@ class SetupView(QObject):
 
     @Slot()
     def replaceEngine(self) -> None:
-        """(67.4, the user's word 2026-12-16) «Заменить» in «Настройки → Модели»: the chosen build of the checked
+        """(95.4, the user's word 2026-12-16) «Заменить» in «Настройки → Модели»: the chosen build of the checked
         version beside the running one, the models' settings pointed at it."""
         if not self.canReplace:
             return

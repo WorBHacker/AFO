@@ -233,7 +233,7 @@ def test_asking_the_graphics_again_and_again_keeps_no_memory():
 
 
 def nvml(cuda, *cards):
-    """NVIDIA's driver as nvidia_driver() says it (67.1): each card (name, compute, GiB) in PCI order."""
+    """NVIDIA's driver as nvidia_driver() says it (95.1): each card (name, compute, GiB) in PCI order."""
     found = [{"index": n, "name": name, "compute": list(compute), "memory_gib": gib}
              for n, (name, compute, gib) in enumerate(cards)]  # fmt: skip
     return {"version": "580.88", "cuda": cuda, "compute": found[0]["compute"] if found else None, "cards": found}
@@ -243,7 +243,7 @@ VULKAN_13 = [{"name": "any", "vendor": "nvidia", "type": "discrete", "api": "1.3
 
 
 def test_each_engine_gets_a_build_the_card_can_run():
-    """Stage 67 (the user's Quadro P2000, 2026-12-16: «Qwen3.5 0.8B — failed»): llama.cpp's build was chosen by the
+    """Stage 95 (the user's Quadro P2000, 2026-12-16: «Qwen3.5 0.8B — failed»): llama.cpp's build was chosen by the
     driver's CUDA version - 13.0 and newer, CUDA 13 - and that build has no code for a card before 7.5 (its fatbin:
     86, 89, 120, 121 and PTX from 75): the model downloaded and did not start. Each engine's build now by the card's
     generation and its own table (CUDA_FLOORS): llama.cpp's CUDA 12 from 5.0, audio.cpp's from 6.1; none - Vulkan
@@ -302,7 +302,7 @@ def test_each_engine_gets_a_build_the_card_can_run():
 
 
 def test_two_cards_of_different_generations_each_engine_sees_those_it_can_run(monkeypatch):
-    """Stage 67.6: a CUDA build sees every NVIDIA card, and its first work on one it has no code for makes it fall
+    """Stage 95.6: a CUDA build sees every NVIDIA card, and its first work on one it has no code for makes it fall
     over. With two of different generations each engine is shown only those it can run - in PCI order, as NVML numbers
     them; one card, all fitting, a non-CUDA build or the person's own CUDA_VISIBLE_DEVICES - nothing is set."""
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
@@ -321,7 +321,7 @@ def test_two_cards_of_different_generations_each_engine_sees_those_it_can_run(mo
 
 @windows
 def test_vulkan_says_its_devices_from_a_process_of_its_own():
-    """Stage 67.1: Vulkan's devices and their versions, asked as an engine asks them - in a child process, so a driver
+    """Stage 95.1: Vulkan's devices and their versions, asked as an engine asks them - in a child process, so a driver
     that falls over takes only it down. Here: each NVIDIA or AMD card with its driver speaks Vulkan 1.2 and newer."""
     found = hardware.vulkan_devices()
     if not hardware.vulkan_loader():

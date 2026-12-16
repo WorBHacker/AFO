@@ -59,7 +59,7 @@ def server_path() -> Path | None:
 
 
 def running_build_now() -> str:
-    """(67.6) The kind of the llama.cpp llama-swap starts (cuda-13 | cuda-12 | vulkan | cpu | metal); '' - not known."""
+    """(95.6) The kind of the llama.cpp llama-swap starts (cuda-13 | cuda-12 | vulkan | cpu | metal); '' - not known."""
     server = server_path()
     found = engines.running_build(server) if server else None
     return (found or {}).get("build", "")
@@ -127,7 +127,7 @@ class Setup:
     async def state(self) -> dict[str, Any]:
         cards = await asyncio.to_thread(hardware.adapters)
         nvidia = await asyncio.to_thread(hardware.nvidia_driver)
-        vulkan = await asyncio.to_thread(hardware.vulkan_devices)  # (67.1) a device that speaks it, asked aside
+        vulkan = await asyncio.to_thread(hardware.vulkan_devices)  # (95.1) a device that speaks it, asked aside
         build = hardware.build_for(cards, nvidia, vulkan)
         cards = hardware.running_first(cards, build["card"])  # the card AFO runs on first (the fix after 0.1.15)
         memory = await asyncio.to_thread(memory_sample)
@@ -155,7 +155,7 @@ class Setup:
         return (await self.wanted())["build"]
 
     async def wanted(self) -> dict[str, Any]:
-        """(stage 67.2) hardware.build_for of this computer, Vulkan's devices asked: the build, the card, why, and
+        """(stage 95.2) hardware.build_for of this computer, Vulkan's devices asked: the build, the card, why, and
         each build's word of why it cannot run here."""
         cards = await asyncio.to_thread(hardware.adapters)
         nvidia = await asyncio.to_thread(hardware.nvidia_driver)
@@ -163,7 +163,7 @@ class Setup:
         return hardware.build_for(cards, nvidia, vulkan)
 
     async def unfit(self) -> dict[str, str] | None:
-        """(stage 67.4) The llama.cpp build running, when this card cannot run it - {running, wanted, why}: AFO puts the
+        """(stage 95.4) The llama.cpp build running, when this card cannot run it - {running, wanted, why}: AFO puts the
         build that fits beside it (Resources.check, by itself; «Настройки → Модели», by the person); None - it fits,
         or nothing is known of it."""
         server = await asyncio.to_thread(self._server)
@@ -177,7 +177,7 @@ class Setup:
         return {"running": running["build"], "wanted": wanted["build"], "why": why}
 
     async def audio_build(self) -> str:
-        """(stage 67.2) audio.cpp's build for this card - by its own table, not llama.cpp's (hardware.audio_build)."""
+        """(stage 95.2) audio.cpp's build for this card - by its own table, not llama.cpp's (hardware.audio_build)."""
         cards = await asyncio.to_thread(hardware.adapters)
         nvidia = await asyncio.to_thread(hardware.nvidia_driver)
         return hardware.audio_build(cards, nvidia)

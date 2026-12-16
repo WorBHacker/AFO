@@ -481,7 +481,7 @@ def start_command(script: Path, url: str) -> list[str] | str:
 
 def start_env(script: Path) -> dict[str, str] | None:
     """What start_command's command needs in its environment besides the hub's own: a script's path on Windows;
-    (stage 67.6) with two NVIDIA cards of different generations, the cards its llama.cpp has code for."""
+    (stage 95.6) with two NVIDIA cards of different generations, the cards its llama.cpp has code for."""
     env = {START_VARIABLE: str(script)} if os.name == "nt" and not is_program(script) else {}
     try:
         from common import hardware

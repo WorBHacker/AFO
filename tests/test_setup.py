@@ -158,7 +158,7 @@ def mac_engines(github, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def vulkan_not_asked(monkeypatch):
-    """(stage 67.1) The cards here are stand-ins: this computer's own Vulkan devices are not theirs - not known, as a
+    """(stage 95.1) The cards here are stand-ins: this computer's own Vulkan devices are not theirs - not known, as a
     probe that did not answer (a test that needs them says its own)."""
     monkeypatch.setattr(hardware, "vulkan_devices", lambda: None)
 
@@ -275,7 +275,7 @@ def test_the_engine_for_a_computer_that_has_none(hub, github, monkeypatch, tmp_p
     events = hub.get("/v1/feed", params={"types": "setup.changed"}).json()["events"]
     assert "done" in [e["payload"]["job"]["status"] for e in events]
 
-    refused = hub.post("/v1/setup/engine", json={"build": "cuda-13"})  # (67.3) a build this card cannot run
+    refused = hub.post("/v1/setup/engine", json={"build": "cuda-13"})  # (95.3) a build this card cannot run
     assert refused.status_code == 422 and refused.json()["detail"] == "нужна видеокарта NVIDIA"
     rtx = {"name": "NVIDIA GeForce RTX 5080", "vendor": "nvidia", "vram_gib": 15.9, "driver": "32.0"}
     monkeypatch.setattr(hardware, "adapters", lambda: [rtx])  # an NVIDIA card put in: its build beside the other
@@ -724,7 +724,7 @@ P2000 = {"name": "NVIDIA Quadro P2000", "vendor": "nvidia", "vram_gib": 4.0, "dr
 
 
 def test_an_engine_the_card_cannot_run_is_replaced_by_itself_and_by_the_settings(hub, github, monkeypatch, tmp_path):  # noqa: F811
-    """Stage 67.4 (the user's Quadro P2000, 2026-12-16; their word: «Менять самому но только ещё в настройках нужно
+    """Stage 95.4 (the user's Quadro P2000, 2026-12-16; their word: «Менять самому но только ещё в настройках нужно
     добавить пункт для замены»): AFO's own llama.cpp of CUDA 13 - chosen for this card by the old code - has no code
     for it, and its models did not start. The hub says the build cannot run here, puts the one that fits by itself -
     the checked version, beside the old one, the config pointed at it - and says nothing more once it fits. «Движок

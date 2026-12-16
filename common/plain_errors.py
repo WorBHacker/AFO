@@ -92,7 +92,7 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
             "иначе или возьмите другую сборку модели."
         ),
     ),
-    (  # (stage 67.5) llama.cpp's and the engines' CUDA, on a card their build has no code for, or an old driver
+    (  # (stage 95.5) llama.cpp's and the engines' CUDA, on a card their build has no code for, or an old driver
         re.compile(
             r"(?i)no kernel image is available|cudaErrorNoKernelImageForDevice|unsupported gpu architecture|"
             r"CUDA driver version is insufficient|PTX was compiled with an unsupported toolchain"

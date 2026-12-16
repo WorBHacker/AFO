@@ -1,6 +1,6 @@
-"""Which NVIDIA card generations a CUDA library of an engine has code for (stage 67.7): its fatbins' entries - ready
+"""Which NVIDIA card generations a CUDA library of an engine has code for (stage 95.7): its fatbins' entries - ready
 code (ELF, an `sm`) runs on that generation, PTX is compiled by the driver for that generation and newer. Run by hand
-when an engine's version changes; the table in common/hardware.py (CUDA_FLOORS) and TechDoc «Этап 67» follow it:
+when an engine's version changes; the table in common/hardware.py (CUDA_FLOORS) and TechDoc «Этап 95» follow it:
 
     python tests/fatbin_arches.py <engine folder>/ggml-cuda.dll [<torch>/lib/torch_cuda.dll ...]
 """

@@ -379,7 +379,7 @@ def _started(program: Path, args: list[str], cancel: threading.Event, timeout: f
     (hub/winjob.py, M1.3г): what it started goes with it at a stop."""
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     began = time.monotonic()
-    # (stage 67.6) two NVIDIA cards of different generations: the build (its folder's name says it) sees those it can
+    # (stage 95.6) two NVIDIA cards of different generations: the build (its folder's name says it) sees those it can
     build = next((b for b in ("cuda-13", "cuda-12") if program.parent.name.endswith(b)), "")
     seen = hardware.cuda_devices_env("audio.cpp", build, hardware.nvidia_driver()) if build else {}
     with tempfile.TemporaryFile() as said, winjob.Job(None) as job:

@@ -212,7 +212,7 @@ class Resources:
             self._strata_failed = (time.monotonic(), str(exc))
 
     async def _fit_engine(self) -> str:
-        """(stage 67.4, the user's word 2026-12-16: «Менять самому») AFO's own llama.cpp of a build this card cannot run
+        """(stage 95.4, the user's word 2026-12-16: «Менять самому») AFO's own llama.cpp of a build this card cannot run
         - a CUDA 13 on a card before 7.5: its models do not start - is replaced by itself with the build that fits, the
         same checked version, beside the old one (Setup.start(update=True)); a failed one waits RETRY_S, as a fetch.
         The person's own engine is never touched. Its words for the status; '' - nothing to do."""
