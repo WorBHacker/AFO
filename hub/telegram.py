@@ -53,7 +53,7 @@ from .db import Database, utc_now
 from .events import EventBus
 from .secrets import SecretStore
 from .telegram_chat import TelegramChat, for_schedule
-from .telegram_commands import MENU, command_of
+from .telegram_commands import MENU, command_of, from_telegram, report_of
 
 log = logging.getLogger("hub.telegram")
 
@@ -67,6 +67,7 @@ HELD_KEY = "telegram.held"  # what waits for the morning, or for the next try (N
 # a request's id -> the message that asks about it («доделки» П16: it outlives a restart, so a request the stopped
 # hub let go loses its buttons on the phone)
 MESSAGES_KEY = "telegram.messages"
+QUESTIONS_KEY = "telegram.questions"  # (69.5) an agent's question's message -> its id: a reply to it answers it
 OFFSET_KEY = "telegram.offset"  # (69.1) the next update to take: a restart reads on from it
 STALE_KEY = "telegram.stale"  # (69.1) messages that came while AFO was off: done only when the person says so
 STALE_S = 300  # a message older than this when it is taken was not sent to an AFO that was there to hear it
@@ -213,8 +214,10 @@ def request_text(approval: dict[str, Any], project: dict[str, Any] | None, *, sh
         head += "\n" + tr("⚠️ Разрушительное действие — ответить можно только в приложении.")
     if approval.get("unsaved"):  # D47
         head += "\n" + tr("⚠️ Файл открыт в редакторе AFO с несохранёнными правками.")
-    if short or not project or not project.get("cloud_ok"):  # D21: a local-only project's code stays out of the cloud
-        return head + "\n" + tr("Подробности — в приложении AFO.")
+    own_plan = approval.get("tool") == "set_plan" and not approval.get("project_id")  # (69.5) a task of no project:
+    # its plan is the person's own goal in steps - shown, «Разрешить» needs it
+    if short or (not own_plan and (not project or not project.get("cloud_ok"))):  # D21: a local-only project's code
+        return head + "\n" + tr("Подробности — в приложении AFO.")  # stays out of the cloud
     preview = approval.get("preview") or {}
     lines = str(preview.get("text") or "").splitlines()
     more = "\n" + tr("… ещё {count} строк", count=len(lines) - PREVIEW_LINES) if len(lines) > PREVIEW_LINES else ""
@@ -479,10 +482,20 @@ class TelegramBot:
         if chat is None or chat_id != chat or person != who or not text:
             return  # (69.2) its owner alone, in its own chat
         old = not old_ok and time.time() - float(message.get("date") or time.time()) > STALE_S
+        replied = message.get("reply_to_message") or {}
+        asked = (await self._db.acall(lambda conn: _setting(conn, QUESTIONS_KEY)) or {}).get(
+            str(replied.get("message_id")))  # fmt: skip
+        if asked and self._commands is not None and not text.startswith("/"):  # (69.5) a reply to an agent's
+            if not old:  # question: its answer, in the person's words
+                note = await self._commands.answer_question(asked, text)
+                under = {"reply_parameters": {"message_id": message["message_id"]}} if "message_id" in message else {}
+                await self._call("sendMessage", chat_id=chat, text=note, **under)
+            return
         name, rest = command_of(text) if self._commands is not None else ("", "")
         if name:  # (69.3) answered at once, by night too: the person asked; an old command is not done at all
             if not old:
-                reply, keys = await self._commands.answer(name, rest)
+                quoted = str(replied.get("text") or "") if name == "do" else ""  # (69.5) a forwarded message the
+                reply, keys = await self._commands.answer(name, rest, quoted=quoted)  # «/do» answered: data
                 await self._say(chat, reply, reply, **({"reply_markup": keys} if keys else {}))
             return
         if text.startswith("/"):
@@ -529,6 +542,12 @@ class TelegramBot:
                                  reply_markup={"inline_keyboard": []})  # fmt: skip
         elif verb in ("stop", "run") and self._commands is not None:  # (69.3) a command's answer's buttons
             note = await self._commands.press(verb, approval_id)
+        elif verb == "ans" and self._commands is not None:  # (69.5) an agent's question: an offered answer
+            question_id, _, number = approval_id.partition(":")
+            note = await self._commands.answer_question(question_id, int(number) if number.isdigit() else -1)
+            if asked_in.get("message_id") is not None and note == tr("Ответ передан агенту"):  # its buttons are spent
+                await self._call("editMessageReplyMarkup", chat_id=chat, message_id=asked_in["message_id"],
+                                 reply_markup={"inline_keyboard": []})  # fmt: skip
         else:
             try:
                 if verb in ("ok", "no"):
@@ -686,8 +705,20 @@ class TelegramBot:
                          reply_markup={"inline_keyboard": []})  # fmt: skip
         await self._say(chat, said, short, reply_parameters={"message_id": message_id})
 
+    async def _direct(self, event: Any) -> bool:
+        """(69.5) Whether the event is of a task the person set from the phone - its plan, its question, its end: the
+        answer to what they did now, not held for the morning."""
+        if event is None:
+            return False
+        payload = event.payload or {}
+        run_id = ((payload.get("approval") or {}).get("conversation_id") or payload.get("run_id")
+                  or (payload.get("run") or {}).get("id"))  # fmt: skip
+        return bool(run_id) and await self._db.acall(lambda conn: from_telegram(conn, run_id))
+
     async def _holding(self, event: Any) -> bool:
         quiet = await self._quiet() if self._quiet is not None else None
+        if quiet is not None and await self._direct(event):
+            quiet = None
         if event is not None and event.type in ANSWERED:
             kept = [h for h in self._held if not _answers(event, h)]
             answered_held = len(kept) != len(self._held)
@@ -754,10 +785,27 @@ class TelegramBot:
         if chat is None or not self._store.get(TOKEN):
             return
         details = tr("Подробности — в приложении AFO.")
-        if kind in ("run.question", "run.notice"):  # the autonomous agent asks, or says (9.4): answered in the window
+        if kind in ("run.question", "run.notice"):  # the autonomous agent asks, or says (9.4)
+            asks = kind == "run.question" and self._commands is not None  # (69.5) answered from the phone too
             head = tr("Агент спрашивает (ответ — в окне AFO)") if kind == "run.question" else tr("Агент сообщает")
+            if asks:
+                head = tr("Агент спрашивает — ответьте кнопкой или ответом на это сообщение")
             said = fitted(str(payload.get("question") or payload.get("text") or ""), LIMIT - units(head) - SPARE)
-            await self._say(chat, f"<b>{head}</b>\n{html.escape(said)}", f"<b>{head}</b>\n{details}")
+            offered = [str(o.get("label") if isinstance(o, dict) else o) for o in payload.get("options") or []]
+            offered = offered[:10] if asks else []
+            rows = [[{"text": fitted(option, 60), "callback_data": f"ans:{payload.get('id')}:{n}"}]
+                    for n, option in enumerate(offered)]  # fmt: skip
+            keys = {"reply_markup": {"inline_keyboard": rows}} if rows else {}
+            sent = await self._say(chat, f"<b>{head}</b>\n{html.escape(said)}", f"<b>{head}</b>\n{details}", **keys)
+            if asks and payload.get("id") and isinstance(sent, dict):  # a reply to this message answers the question
+                message_id, question = str(sent.get("message_id")), str(payload["id"])
+
+                def keep(conn: sqlite3.Connection) -> None:
+                    kept = _setting(conn, QUESTIONS_KEY) or {}
+                    kept[message_id] = question
+                    _set(conn, QUESTIONS_KEY, dict(list(kept.items())[-50:]))
+
+                await self._db.acall(keep)
             return
         if kind == "goal.status":  # a chat's goal met, or waiting for the human (D44): what to do is in the window
             status = payload.get("status") or ""
@@ -777,6 +825,12 @@ class TelegramBot:
             name = fitted(str(run.get("profile_name") or ""), 200)  # a profile's name has no limit (ВО112, «Мельче»)
             text = tr("Агент «{name}»: {status}", name=html.escape(name),
                       status=words.get(run.get("status"), run.get("status")))  # fmt: skip
+            report = report_of(run) if run.get("id") and await self._db.acall(
+                lambda conn: from_telegram(conn, run["id"])) else ""  # fmt: skip
+            if report:  # (69.5) a task begun from the phone: its report, not «готово» alone
+                full = f"<b>{text}</b>\n{html.escape(fitted(report, LIMIT - units(text) - SPARE - 7))}"
+                await self._say(chat, full, f"<b>{text}</b>\n{details}")
+                return
             await self._call("sendMessage", chat_id=chat, text=text, parse_mode="HTML")
             return
         approval = payload.get("approval") or {}

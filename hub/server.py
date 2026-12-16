@@ -314,7 +314,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.mail = app.state.chat.mail = MailTools(db, secrets_store)  # the user's mailbox (9.4b, Q21)
         app.state.scheduler = Scheduler(db, bus, app.state.agents,  # goals on a schedule and on events (9.7)
                                         tick_s=settings.schedule_tick_s or 20.0, mail=app.state.mail)  # fmt: skip
-        commands = Commands(db, app.state.approvals, app.state.agents, app.state.chat, app.state.scheduler)  # 69.3
+        state = app.state  # (69.3, 69.5) the bot's commands: agents, chats, schedules, the agents' questions
+        commands = Commands(db, state.approvals, state.agents, state.chat, state.scheduler, autonomy=state.autonomy)
         app.state.telegram = TelegramBot(db, bus, app.state.approvals, secrets_store,
                                          quiet=app.state.scheduler.quiet_now, commands=commands,
                                          chat=app.state.chat)  # (69.4) the person's words - questions  # fmt: skip
