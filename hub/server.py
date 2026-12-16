@@ -402,6 +402,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.sound = Sound(bus, card=app.state.card, llama_swap_url=settings.llama_swap_url,
                                 tools=app.state.visual.tools, models=models_home(),
                                 build=app.state.setup.audio_build)  # fmt: skip
+        app.state.telegram.sound = app.state.sound  # (69.7) a voice message from the phone heard here
         app.state.pieces = Pieces(db, bus, app.state.sound, paths.media)  # the Studio's «Аудио» (portion 5)
         # «Улучшить ролик» (54): its programs beside ffmpeg, RelayVSR's weights beside the models
         app.state.enhance = Enhance(bus, tools=app.state.visual.tools, models=models_home(),

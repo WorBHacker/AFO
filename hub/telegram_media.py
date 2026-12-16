@@ -1,4 +1,10 @@
-"""(69.6) Files to the phone: the pictures and videos of a chat's answer in the chat «Telegram», the files of a report
+"""(69.6) Files to the phone, (69.7) files and voice from it.
+
+From the phone (69.7): a document or a photo becomes a file of the question to the chat «Telegram» (hub/attachments.py
+reads it - 20 MB at most, Telegram gives a bot no bigger), its caption the question; a voice message is heard on this
+computer (Sound.transcribe, 68.2, after ffmpeg makes its OGG a WAV) and the bot says back what it heard before it asks.
+
+To the phone (69.6): the pictures and videos of a chat's answer in the chat «Telegram», the files of a report
 of a task begun from Telegram. A picture goes as a photo (Bot API: 10 MB at most), a bigger one as a file; a video
 filmed with sound as a video (its MP4 beside the copy, hub/retention.py), a silent one as its WebP file; a file -
 50 MB at most. What Telegram does not take is said in words: «заберите в окне».
@@ -73,3 +79,23 @@ def fits(item: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
 
 
 FIELDS = {"photo": ("sendPhoto", "photo"), "video": ("sendVideo", "video"), "document": ("sendDocument", "document")}
+
+# (69.7) files from the phone
+TAKEN_MOST = 20 * 1024 * 1024  # Bot API's getFile: a bot is given no bigger file
+TOO_BIG_IN = N_("Файл больше 20 МБ — Telegram не отдаёт ботам такие файлы; откройте его в окне AFO")
+
+
+def incoming(message: dict[str, Any]) -> dict[str, Any] | None:
+    """(69.7) The file in the person's message: {kind: voice, document or photo; file_id, name, size, seconds}; None -
+    there is none. A photo comes in several sizes: the biggest is taken."""
+    if voice := message.get("voice"):
+        return {"kind": "voice", "file_id": voice["file_id"], "name": "voice.ogg",
+                "size": int(voice.get("file_size") or 0), "seconds": float(voice.get("duration") or 0)}  # fmt: skip
+    if document := message.get("document") or message.get("audio"):
+        return {"kind": "document", "file_id": document["file_id"], "name": str(document.get("file_name") or "file"),
+                "size": int(document.get("file_size") or 0)}  # fmt: skip
+    if photos := message.get("photo"):
+        best = max(photos, key=lambda p: int(p.get("file_size") or 0) or p.get("width", 0) * p.get("height", 0))
+        return {"kind": "photo", "file_id": best["file_id"], "name": "photo.jpg",
+                "size": int(best.get("file_size") or 0)}  # fmt: skip
+    return None

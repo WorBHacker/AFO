@@ -15,6 +15,7 @@ after a web page, and the message says so to the model."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import contextlib
 import json
@@ -108,30 +109,35 @@ class TelegramChat:
 
     def __init__(self, db: Any, bus: Any, chat: Any, say: Callable[[str], Awaitable[Any]],
                  typing: Callable[[], Awaitable[Any]],
-                 send_file: Callable[[dict[str, Any]], Awaitable[str]] | None = None):  # fmt: skip
+                 send_file: Callable[[dict[str, Any]], Awaitable[str]] | None = None,
+                 fetch: Callable[[dict[str, Any]], Awaitable[bytes]] | None = None,
+                 hear: Callable[[bytes, float], Awaitable[str]] | None = None):  # fmt: skip
         self._db = db
         self._bus = bus
         self._chat = chat
         self._say = say
         self._typing = typing
         self._send_file = send_file  # (69.6) the answer's pictures and videos: "" sent, else why not
-        self._waiting: collections.deque[tuple[str, bool]] = collections.deque()
+        self._fetch = fetch  # (69.7) a file of the person's message, from Telegram
+        self._hear = hear  # (69.7) a voice message heard on this computer
+        self._waiting: collections.deque[tuple[str, bool, dict[str, Any] | None]] = collections.deque()
         self._task: asyncio.Task | None = None
 
     @property
     def answering(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    async def ask(self, text: str, *, forwarded: bool = False) -> None:
-        """A question: answered now, or after those before it (QUEUE at most wait)."""
+    async def ask(self, text: str, *, forwarded: bool = False, incoming: dict[str, Any] | None = None) -> None:
+        """A question: answered now, or after those before it (QUEUE at most wait). `incoming` (69.7) - the file or
+        the voice message it came with (hub/telegram_media.py `incoming`)."""
         if self.answering:
             if len(self._waiting) >= QUEUE:
                 await self._say(tr("Уже ждут {count} вопросов — дождитесь ответа", count=QUEUE))
                 return
-            self._waiting.append((text, forwarded))
+            self._waiting.append((text, forwarded, incoming))
             await self._say(tr("Вопрос в очереди: сначала ответ на прошлый"))
             return
-        self._waiting.append((text, forwarded))
+        self._waiting.append((text, forwarded, incoming))
         self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
@@ -142,9 +148,9 @@ class TelegramChat:
 
     async def _run(self) -> None:
         while self._waiting:
-            text, forwarded = self._waiting.popleft()
+            text, forwarded, incoming = self._waiting.popleft()
             try:
-                await self._answer(text, forwarded)
+                await self._answer(text, forwarded, incoming)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -169,12 +175,40 @@ class TelegramChat:
 
         return await self._db.acall(find)
 
-    async def _answer(self, text: str, forwarded: bool) -> None:
+    async def _taken(self, text: str, incoming: dict[str, Any]) -> tuple[str, list[dict[str, Any]] | None]:
+        """(69.7) The question's words and files from the person's file or voice message: a voice - what was heard,
+        said back first; a document or a photo - a file of the question, its caption the words. ValueError - the
+        words why not."""
+        if self._fetch is None:
+            raise ValueError(tr("Файлы из Telegram здесь не принимаются"))
+        try:
+            data = await self._fetch(incoming)
+        except ValueError:
+            raise
+        except Exception as exc:  # the network, Telegram's refusal
+            raise ValueError(tr("Файл не получен из Telegram: {why}", why=str(exc) or type(exc).__name__)) from None
+        if incoming["kind"] == "voice":
+            heard = (await self._hear(data, float(incoming.get("seconds") or 0))).strip() if self._hear else ""
+            if not heard:
+                raise ValueError(tr("Ничего не услышал — скажите ещё раз"))
+            await self._say(tr("Услышал: {text}", text=heard))
+            return heard, None
+        files = [{"name": incoming["name"], "data": base64.b64encode(data).decode()}]
+        return text.strip() or tr("Что в этом файле?"), files
+
+    async def _answer(self, text: str, forwarded: bool, incoming: dict[str, Any] | None = None) -> None:
         model = await self._db.acall(chosen_model)
         if not model:
             await self._say(tr("Модель для ответов в Telegram не выбрана — выберите «Модель нового чата» в окне AFO: "
                                "«Настройки» → «Модели»"))  # fmt: skip
             return
+        files = None
+        if incoming is not None:
+            try:
+                text, files = await self._taken(text, incoming)
+            except ValueError as exc:
+                await self._say(str(exc))
+                return
         cid = await self.conversation()
         if forwarded:
             self._chat.outside.add(cid)  # someone else's words: its writes and commands are asked (D19)
@@ -183,7 +217,7 @@ class TelegramChat:
         try:
             await self._ended(sub, cid, lambda: cid not in self._chat.busy)  # the window answers in it now
             try:
-                asked = await self._chat.send(cid, text, model)
+                asked = await self._chat.send(cid, text, model, **({"files": files} if files else {}))
             except Exception as exc:  # busy, the cloud turned off, a budget, the hub stopping: in its words
                 await self._say(tr("Ответа нет: {why}", why=str(exc) or type(exc).__name__))
                 return

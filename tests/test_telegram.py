@@ -6,6 +6,7 @@ import contextlib
 import html
 import json
 import re
+import shutil
 import time
 
 import httpx
@@ -16,6 +17,7 @@ from hub.approvals import ApprovalQueue
 from hub.db import Database, migrate
 from hub.events import EventBus
 from hub.secrets import MemorySecretStore
+from tests.test_sound import stand  # noqa: F401 - the hub with the stand-in engine of sound (69.7)
 from tests.test_tools import hub  # noqa: F401 - the real hub, for the commands (69.3)
 
 CHAT = 4242
@@ -51,8 +53,11 @@ class BotAPI:
         self.updates: list[dict] = []
         self.next_id = 100
         self.limit = 4096
+        self.files: dict[str, bytes] = {}  # (69.7) what getFile gives, by its file_id
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/file/botTOKEN/"):  # (69.7) a file given to the bot
+            return httpx.Response(200, content=self.files[request.url.path.rsplit("/", 1)[-1]])
         method = request.url.path.rsplit("/", 1)[-1]
         assert request.url.path.startswith("/botTOKEN/")
         kind = request.headers.get("content-type", "")
@@ -68,6 +73,8 @@ class BotAPI:
         elif method == "sendMessage":
             self.next_id += 1
             result = {"message_id": self.next_id}
+        elif method == "getFile":
+            result = {"file_id": body["file_id"], "file_path": f"files/{body['file_id']}"}
         else:
             result = True
         return httpx.Response(200, json={"ok": True, "result": result})
@@ -1168,3 +1175,65 @@ def test_an_answers_pictures_go_as_photos_and_a_file_too_big_is_said(bot, tmp_pa
     kept.write_text("итог", encoding="utf-8")
     files, left = media.of_report({"files": [str(kept), "src/нет.py"]})
     assert [(f["kind"], f["name"]) for f in files] == [("document", "отчёт.txt")] and left == ["src/нет.py"]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_document_and_a_voice_message_from_the_phone_are_questions(stand, tmp_path, monkeypatch):  # noqa: F811
+    """69.7: a PDF sent to the bot is a file of the question to the chat «Telegram», its caption the words - the
+    model reads it; a voice message (a real OGG, made a WAV by a real ffmpeg, heard by the stand-in engine) - the bot
+    says back what it heard, and that is the question; a file bigger than Telegram gives a bot - words. Before 69.7 the
+    bot read the text of a message alone."""
+    import subprocess
+    from pathlib import Path
+
+    from hub import ffmpeg
+    from tests.test_attachments import pdf
+    from tests.test_autonomous import use
+    from tests.test_changes import wait
+    from tests.test_sound import fake_cli, install, tone
+
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    install(stand, "words")
+    talker = use(stand, Talker("talker"))
+    talker.go.set()
+    bot, db = stand.app.state.telegram, stand.app.state.db
+    stand.portal.call(bot.stop)  # its poll aside: the test hands the messages in itself
+    api = BotAPI()
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(api.handler))
+    bot._api = "https://bot.test"
+    bot._store.set(telegram.TOKEN, "TOKEN")
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    db.call(lambda c: telegram._set(c, "telegram.model", "talker/m"))
+
+    def sent(file, update_id, caption="", **more):
+        api.files[more.get("file_id", "f")] = file
+        given = message(CHAT, "", update_id)
+        del given["message"]["text"]
+        return given["message"] | ({"caption": caption} if caption else {})
+
+    report = pdf(["Quarterly report: revenue 42 million"])  # the tests' PDF maker writes Latin letters
+    asking = sent(report, 2, caption="Сколько выручка?", file_id="doc1")
+    asking["document"] = {"file_id": "doc1", "file_name": "отчёт.pdf", "file_size": len(report)}
+    stand.portal.call(bot._handle, {"update_id": 2, "message": asking})
+    wait(lambda: len(talker.asked) == 1)
+    assert "Сколько выручка?" in talker.asked[0] and "revenue 42 million" in talker.asked[0]
+    wait(lambda: any(m.get("text", "").startswith("Ответ на:") for m in api.sent()))
+
+    voice_wav = tone(tmp_path / "voice.wav", 220, seconds=1.5, rate=16000)  # the stand-in engine hears it as words
+    voice = tmp_path / "voice.ogg"
+    subprocess.run([str(program), "-loglevel", "error", "-i", str(voice_wav), "-c:a", "libopus", str(voice)],
+                   check=True)  # fmt: skip
+    speaking = sent(voice.read_bytes(), 3, file_id="voice1")
+    speaking["voice"] = {"file_id": "voice1", "duration": 2, "file_size": voice.stat().st_size}
+    stand.portal.call(bot._handle, {"update_id": 3, "message": speaking})
+    wait(lambda: len(talker.asked) == 2)
+    assert f"Услышал: {fake_cli.SPOKEN}" in [m.get("text") for m in api.sent()]
+    assert talker.asked[1] == fake_cli.SPOKEN
+
+    huge = sent(b"", 4, file_id="big")
+    huge["document"] = {"file_id": "big", "file_name": "фильм.mkv", "file_size": 25 * 1024 * 1024}
+    stand.portal.call(bot._handle, {"update_id": 4, "message": huge})
+    wait(lambda: api.sent()[-1].get("text", "").startswith("Файл больше 20 МБ"))
+    assert len(talker.asked) == 2 and not any(name == "getFile" and body.get("file_id") == "big"
+                                              for name, body in api.calls)  # fmt: skip

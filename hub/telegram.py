@@ -40,7 +40,9 @@ import json
 import logging
 import secrets
 import sqlite3
+import tempfile
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -48,11 +50,13 @@ import httpx
 
 from common.i18n import N_, tr
 
+from . import dictation, ffmpeg
 from . import telegram_media as media
 from .approvals import ApprovalError, ApprovalQueue
 from .db import Database, utc_now
 from .events import EventBus
 from .secrets import SecretStore
+from .sound import SoundError
 from .telegram_chat import TelegramChat, for_schedule
 from .telegram_commands import MENU, command_of, from_telegram, report_of
 
@@ -304,8 +308,9 @@ class TelegramBot:
         self._commands = commands  # (69.3) hub/telegram_commands.py's: /status, /stop, /tasks, /help
         self._menu_set = False  # (69.3) the commands' menu told to Telegram once a poll went through
         # (69.4) the person's words - a question in the chat «Telegram» (hub/telegram_chat.py)
-        self._asking_chat = (TelegramChat(db, bus, chat, self._plain, self._typing, send_file=self._send_file)
-                             if chat is not None else None)  # fmt: skip
+        files = {"send_file": self._send_file, "fetch": self._fetch, "hear": self._hear}  # (69.6, 69.7)
+        self._asking_chat = None if chat is None else TelegramChat(db, bus, chat, self._plain, self._typing, **files)
+        self.sound: Any = None  # (69.7) set by the server: the recogniser that hears a voice message
         self._db = db
         self._bus = bus
         self._approvals = approvals
@@ -352,6 +357,52 @@ class TelegramBot:
         chat = await self._db.acall(linked_chat)
         if chat is not None:
             await self._call("sendChatAction", chat_id=chat, action="typing")
+
+    async def _fetch(self, item: dict[str, Any]) -> bytes:
+        """(69.7) A file of the person's message, taken from Telegram; ValueError - the words why not (bigger than
+        Telegram gives a bot)."""
+        if int(item.get("size") or 0) > media.TAKEN_MOST:
+            raise ValueError(tr(media.TOO_BIG_IN))
+        found = await self._call("getFile", file_id=item["file_id"])
+        if not isinstance(found, dict) or not found.get("file_path"):
+            raise ValueError(tr(media.TOO_BIG_IN))
+        http = self._http or httpx.AsyncClient(timeout=FILE_S)
+        try:
+            response = await http.get(f"{self._api}/file/bot{self._store.get(TOKEN)}/{found['file_path']}",
+                                      timeout=FILE_S)  # fmt: skip
+            response.raise_for_status()
+        finally:
+            if self._http is None:
+                await http.aclose()
+        if len(response.content) > media.TAKEN_MOST:
+            raise ValueError(tr(media.TOO_BIG_IN))
+        return response.content
+
+    async def _hear(self, data: bytes, seconds: float) -> str:
+        """(69.7) A voice message heard on this computer: its OGG made a WAV of 16 kHz by ffmpeg, then heard by the
+        dictation's recogniser (68.2) in the person's language, with their own words (68.6). Nothing of it is kept.
+        ValueError - the words why not."""
+        sound = self.sound
+        program = ffmpeg.find(sound.tools) if sound is not None else None
+        if program is None:
+            raise ValueError(tr("Голосовое не распознано: нет ffmpeg — его ставит мастер первого запуска"))
+        folder = sound.models / "audio" / ".heard"  # beside the models, as the dictation's own recordings
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder) as work:
+            voice, wav = Path(work) / "voice.ogg", Path(work) / "voice.wav"
+            voice.write_bytes(data)
+            try:
+                await asyncio.to_thread(ffmpeg.voice_track, program, voice, wav, seconds=(seconds or 120) + 0.3,
+                                        rate=16000, channels=1)  # fmt: skip
+            except Exception as exc:  # a file ffmpeg does not read
+                raise ValueError(tr("Голосовое не распознано: {why}", why=str(exc))) from None
+            heard = wav.read_bytes()
+        kept = await self._db.acall(dictation.saved)
+        try:
+            said = await sound.transcribe(heard, asyncio.Event(), kept["language"], kept["words"])
+        except SoundError as exc:
+            raise ValueError(str(exc)) from None
+        return str(said.get("text") or "")
 
     async def _send_file(self, item: dict[str, Any]) -> str:
         """(69.6) A picture, a video or a file to the linked chat: "" - sent; else the words why not (too big for
@@ -507,9 +558,20 @@ class TelegramBot:
                              text=tr("Готово: этот чат получает запросы подтверждения AFO."))  # fmt: skip
             await self._bus.publish("telegram.linked", {"chat_id": chat_id})
             return
-        if chat is None or chat_id != chat or person != who or not text:
+        if chat is None or chat_id != chat or person != who:
             return  # (69.2) its owner alone, in its own chat
+        incoming = media.incoming(message)
+        if not text and not incoming:
+            return
         old = not old_ok and time.time() - float(message.get("date") or time.time()) > STALE_S
+        forwarded = any(message.get(key) for key in ("forward_origin", "forward_from", "forward_sender_name"))
+        if incoming:  # (69.7) a document, a photo, a voice message: a question to the chat «Telegram»
+            if old:
+                await self._db.acall(lambda conn: stash(conn, message))
+                self._stale_new = True
+            elif self._asking_chat is not None:
+                await self._asking_chat.ask(str(message.get("caption") or ""), forwarded=forwarded, incoming=incoming)
+            return
         replied = message.get("reply_to_message") or {}
         asked = (await self._db.acall(lambda conn: _setting(conn, QUESTIONS_KEY)) or {}).get(
             str(replied.get("message_id")))  # fmt: skip
@@ -534,7 +596,6 @@ class TelegramBot:
             return
         await self._bus.publish("telegram.message", {"text": text[:2000]})  # schedules wait for it (9.7)
         if self._asking_chat is not None and not await self._db.acall(lambda conn: for_schedule(conn, text)):
-            forwarded = any(message.get(key) for key in ("forward_origin", "forward_from", "forward_sender_name"))
             await self._asking_chat.ask(text, forwarded=forwarded)  # (69.4) a question in the chat «Telegram»
 
     async def _ask_stale(self) -> None:
