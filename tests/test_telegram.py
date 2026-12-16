@@ -6,6 +6,7 @@ import contextlib
 import html
 import json
 import re
+import time
 
 import httpx
 import pytest
@@ -26,8 +27,9 @@ def seen_length(text: str) -> int:
 
 
 class BotAPI:
-    """Records the calls; getUpdates hands out what the test queued. A message longer than Telegram takes (4096,
-    counted as it counts) is refused in its words and kept apart, in `refused`."""
+    """Records the calls; getUpdates hands out what the test queued - as Telegram does, again and again until a poll's
+    `offset` passes it (the update is confirmed then). A message longer than Telegram takes (4096, counted as it
+    counts) is refused in its words and kept apart, in `refused`."""
 
     def __init__(self):
         self.calls: list[tuple[str, dict]] = []
@@ -46,7 +48,8 @@ class BotAPI:
                                              "description": "Bad Request: message is too long"})  # fmt: skip
         self.calls.append((method, body))
         if method == "getUpdates":
-            result, self.updates = self.updates, []
+            self.updates = [u for u in self.updates if u["update_id"] >= int(body.get("offset") or 0)]
+            result = list(self.updates)
         elif method == "sendMessage":
             self.next_id += 1
             result = {"message_id": self.next_id}
@@ -75,8 +78,26 @@ def bot(tmp_path):
     db.close()
 
 
-def message(chat_id, text, update_id=1):
-    return {"update_id": update_id, "message": {"chat": {"id": chat_id}, "text": text}}
+def message(chat_id, text, update_id=1, *, author=None, kind="private", ago=0):
+    """A message as Telegram hands it: its chat and its kind, its author, when it was sent (`ago` seconds back)."""
+    return {"update_id": update_id, "message": {"chat": {"id": chat_id, "type": kind},
+                                                "from": {"id": chat_id if author is None else author},
+                                                "date": int(time.time() - ago), "text": text}}  # fmt: skip
+
+
+def press(data, update_id, *, author=CHAT, chat=CHAT, message_id=None):
+    """A button pressed under a message of the chat, as Telegram hands it."""
+    asked_in = {"chat": {"id": chat}, **({"message_id": message_id} if message_id is not None else {})}
+    return {"update_id": update_id, "callback_query": {"id": f"q{update_id}", "data": data, "from": {"id": author},
+                                                       "message": asked_in}}  # fmt: skip
+
+
+async def until(what, what_for, seconds=5.0):
+    for _ in range(int(seconds / 0.01)):
+        if what():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(what_for)
 
 
 def test_a_chat_is_linked_by_a_one_time_code(bot):
@@ -661,3 +682,101 @@ def test_the_poll_outlives_the_secret_storages_trouble(bot, monkeypatch, caplog)
         "telegram: KeyringError: the Credential Manager did not answer; again in 0 s",
         "telegram: KeyringError: the Credential Manager did not answer - 1 more times in a row",
     ]
+
+
+def test_a_restart_does_not_do_a_message_again_and_asks_about_those_that_came_while_off(bot):
+    """69.1: the last update taken is kept - the hub started again polls on from it, and a message Telegram hands out
+    again (the hub stopped before its next poll confirmed it) does not run its schedule a second time; a message sent
+    while AFO was off is not done but kept, and the bot asks «…пришло сообщений: 1. Выполнить?» - «Выполнить» does it.
+    Before 69.1 the number lived in memory: after a restart Telegram handed out all again, and a schedule ran twice."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    api.updates = [message(CHAT, "Пришли сводку", update_id=7)]
+    heard = []
+
+    async def scenario():
+        sub = tg._bus.subscribe(("telegram.message",))
+        tg.start()
+        heard.append((await asyncio.wait_for(sub.queue.get(), 5)).payload["text"])
+        await until(lambda: db.call(lambda c: telegram._setting(c, telegram.OFFSET_KEY)) == 8, "the offset not kept")
+        await tg.stop()
+        polled = len(api.sent("getUpdates"))
+        again_given = message(CHAT, "Пришли сводку", update_id=7)  # handed out again, as Telegram does
+        api.updates = [again_given, message(CHAT, "Старое поручение", update_id=9, ago=3600)]  # sent while AFO was off
+        again = telegram.TelegramBot(db, tg._bus, queue, tg._store, http=tg._http, api="https://bot.test")
+        again.start()
+        await until(lambda: any("Выполнить?" in m.get("text", "") for m in api.sent()), "the old one not asked about")
+        assert api.sent("getUpdates")[polled]["offset"] == 8  # on from where the hub stopped
+        assert sub.queue.empty()  # neither the message taken before nor the old one done
+        [asked] = [m for m in api.sent() if "Выполнить?" in m.get("text", "")]
+        assert asked["text"] == "Пока AFO был выключен, пришло сообщений: 1. Выполнить?"
+        assert [b["callback_data"] for b in asked["reply_markup"]["inline_keyboard"][0]] == ["old:run", "old:skip"]
+        api.updates = [press("old:run", 10, message_id=555)]
+        heard.append((await asyncio.wait_for(sub.queue.get(), 5)).payload["text"])  # done once the person said so
+        await until(lambda: api.sent("answerCallbackQuery"), "the press not answered")
+        await again.stop()
+
+    asyncio.run(scenario())
+    assert heard == ["Пришли сводку", "Старое поручение"]
+    assert api.sent("answerCallbackQuery")[-1]["text"] == "Выполняю: 1"
+    assert api.sent("editMessageReplyMarkup")[-1] == {"chat_id": CHAT, "message_id": 555,
+                                                      "reply_markup": {"inline_keyboard": []}}  # fmt: skip
+    assert db.call(lambda c: telegram._setting(c, telegram.STALE_KEY)) is None
+
+
+def test_a_button_is_answered_while_a_message_is_still_worked_on(bot):
+    """69.1: messages are worked on apart from the poll - a request's button pressed behind a long one is answered at
+    once. Before 69.1 the poll worked on each update itself, and a slow one held the buttons too."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    async def scenario():
+        working, release = asyncio.Event(), asyncio.Event()
+        worked = tg._message
+
+        async def long(message_, **flags):  # a question the chat answers for minutes (69.4)
+            working.set()
+            await release.wait()
+            await worked(message_, **flags)
+
+        tg._message = long
+        sub = tg._bus.subscribe(("approval.*",))
+        asking = asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                               project_id="p1"))  # fmt: skip
+        approval_id = (await sub.queue.get()).payload["approval"]["id"]
+        api.updates = [message(CHAT, "Долгий вопрос", update_id=1), press(f"ok:{approval_id}", 2)]
+        tg.start()
+        await asyncio.wait_for(working.wait(), 5)
+        decision = await asyncio.wait_for(asking, 5)  # answered while the message is still worked on
+        assert not release.is_set()
+        release.set()
+        await tg.stop()
+        return decision
+
+    assert asyncio.run(scenario()).allow is True
+    assert api.sent("answerCallbackQuery")[0]["text"] == "Готово"
+
+
+def test_a_subscription_the_bus_gave_up_on_is_taken_anew(bot, monkeypatch):
+    """69.1 (the plan's risk 2): a full queue makes the bus drop every event after it, the bot did not see it - a
+    request asked then never reached the phone. Now the bot takes a new subscription and looks the waiting requests
+    up."""
+    monkeypatch.setattr(telegram, "WAKE_S", 0.05)
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    async def scenario():
+        tg.start()
+        await until(lambda: tg._subscription is not None, "no subscription")
+        gave_up = tg._subscription
+        gave_up.overflowed = True  # as a full queue leaves it: the request's event below is dropped
+        asking = asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                               project_id="p1"))  # fmt: skip
+        await until(lambda: any("pytest -q" in m["text"] for m in api.sent()), "the request did not reach the phone")
+        assert tg._subscription is not gave_up
+        [asked] = await queue.pending()
+        await queue.decide(asked["id"], allow=False, by="app")
+        await asking
+        await tg.stop()
+
+    asyncio.run(scenario())

@@ -16,6 +16,13 @@ Telegram takes a message of 4096 characters at most (counted in UTF-16 units, on
 longer one whole. What we show is cut to that by characters, «полностью — в окне AFO» said; a message refused as too
 long all the same goes again short, with its buttons (ВО64): a request that did not reach the phone is an agent
 waiting for an answer nobody was asked.
+
+(69.1) Taken once: the number of the last update taken is kept in the settings (`telegram.offset`) - a restart reads on
+from it, and Telegram does not hand out again what the hub took before it stopped (a schedule ran twice). A message
+older than STALE_S - it came while AFO was off, or could not be reached - is not done: it is kept and counted, and the
+bot asks «Пока AFO был выключен, пришло сообщений: N. Выполнить?» (В5 of stage 69). Messages are worked on one after
+another in their own task, the poll does not wait for them; a button press is answered at once, in a task of its own.
+A subscription the bus gave up on (its queue full) is taken anew, and the requests waiting meanwhile are looked up.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ import logging
 import secrets
 import sqlite3
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -50,6 +58,14 @@ HELD_KEY = "telegram.held"  # what waits for the morning, or for the next try (N
 # a request's id -> the message that asks about it («доделки» П16: it outlives a restart, so a request the stopped
 # hub let go loses its buttons on the phone)
 MESSAGES_KEY = "telegram.messages"
+OFFSET_KEY = "telegram.offset"  # (69.1) the next update to take: a restart reads on from it
+STALE_KEY = "telegram.stale"  # (69.1) messages that came while AFO was off: done only when the person says so
+STALE_S = 300  # a message older than this when it is taken was not sent to an AFO that was there to hear it
+STALE_MOST = 50  # of such messages, the last ones kept
+STALE_ASK = N_("Пока AFO был выключен, пришло сообщений: {count}. Выполнить?")
+WAKE_S = 60.0  # the follower looks at the night's list and at its subscription this often, with no event
+FOLLOWED = ("approval.requested", "approval.decided", "run.finished", "run.question", "run.answered", "run.notice",
+            "goal.status", "telegram.unlinked")  # fmt: skip
 LINK_TTL_S = 600
 POLL_S = 25  # getUpdates long poll
 IDLE_S = 30.0  # without a token: look again this often
@@ -104,7 +120,21 @@ def try_link(conn: sqlite3.Connection, chat_id: int, code: str) -> bool:
 def unlink(conn: sqlite3.Connection) -> None:
     """The chat unlinked - and (problem 156, Ф2) the requests' messages in it forgotten: a chat linked later had them
     edited in it at the answer. The running bot forgets its own copy when it hears `telegram.unlinked`."""
-    conn.execute("DELETE FROM settings WHERE key IN (?, ?, ?)", (CHAT_KEY, LINK_KEY, MESSAGES_KEY))
+    conn.execute("DELETE FROM settings WHERE key IN (?, ?, ?, ?)", (CHAT_KEY, LINK_KEY, MESSAGES_KEY, STALE_KEY))
+
+
+def stash(conn: sqlite3.Connection, message: dict[str, Any]) -> int:
+    """(69.1) A message that came while AFO was off, kept to be done when the person says so; how many wait now."""
+    kept = [*(_setting(conn, STALE_KEY) or []), message][-STALE_MOST:]
+    _set(conn, STALE_KEY, kept)
+    return len(kept)
+
+
+def take_stale(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """(69.1) The messages that waited, taken out: «Выполнить» does them, «Пропустить» lets them go."""
+    kept = _setting(conn, STALE_KEY) or []
+    conn.execute("DELETE FROM settings WHERE key = ?", (STALE_KEY,))
+    return kept
 
 
 # --- what goes to the phone ---
@@ -247,14 +277,20 @@ class TelegramBot:
         self._held: list[tuple[str, dict[str, Any]]] = []  # what waits for the morning
         self._kept: str | None = None  # the held list as the database has it (HELD_KEY); None - not read yet
         self._trouble = ""  # why the night's list did not go through last time (said once)
+        # (69.1) the person's messages, worked on one after another apart from the poll: (message, done though old)
+        self._inbox: asyncio.Queue[tuple[dict[str, Any], bool]] = asyncio.Queue()
+        self._pressed: set[asyncio.Task] = set()  # button presses being answered, each in a task of its own
+        self._stale_new = False  # messages that came while AFO was off were kept: the person is asked about them
+        self._subscription: Any = None  # the follower's on the bus (69.1: taken anew when the bus gives up on it)
 
     def start(self) -> None:
-        self._tasks = [asyncio.create_task(self._poll()), asyncio.create_task(self._follow())]
+        self._tasks = [asyncio.create_task(self._poll()), asyncio.create_task(self._follow()),
+                       asyncio.create_task(self._work())]  # fmt: skip
 
     async def stop(self) -> None:
-        for task in self._tasks:
+        for task in [*self._tasks, *self._pressed]:
             task.cancel()
-        for task in self._tasks:
+        for task in [*self._tasks, *self._pressed]:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
 
@@ -284,6 +320,10 @@ class TelegramBot:
 
     async def _poll(self) -> None:
         trouble, last, repeats = 0, "", 0  # the same trouble in a row is one line, its count when it ends (23.1)
+        try:  # (69.1) where the hub stopped: what was taken before it is not handed out again
+            self._offset = max(self._offset, int(await self._db.acall(lambda conn: _setting(conn, OFFSET_KEY)) or 0))
+        except Exception as exc:
+            log.warning("telegram: the last update taken is not read, from Telegram's own: %s", why(exc))
         while True:
             await asyncio.sleep(0)  # a poll that answers at once must not hold the loop
             try:
@@ -298,61 +338,142 @@ class TelegramBot:
                 # without a word, till the hub's restart
                 wait = BACKOFF_S[min(trouble, len(BACKOFF_S) - 1)]
                 trouble += 1
-                if why(exc) == last:
+                said = why(exc)
+                if isinstance(exc, Refused) and exc.code == 409:  # (69.1) another AFO polls the same bot: it takes
+                    said = "the bot is polled by another copy of AFO (409)"  # the messages, and this one sees none
+                if said == last:
                     repeats += 1
                 else:
                     _repeated(last, repeats)
-                    last, repeats = why(exc), 0
+                    last, repeats = said, 0
                     log.warning("telegram: %s; again in %s s", last, wait)
                 await asyncio.sleep(wait)
                 continue
             _repeated(last, repeats)
             last, repeats = "", 0
+            if not updates:
+                continue
             for update in updates:
                 self._offset = max(self._offset, update["update_id"] + 1)
+            try:  # taken: kept before it is done - a restart does not do it a second time (69.1)
+                await self._db.acall(lambda conn, taken=self._offset: _set(conn, OFFSET_KEY, taken))
+            except Exception as exc:
+                log.warning("telegram: the last update taken is not kept: %s", why(exc))
+            for update in updates:
+                if "callback_query" in update:  # answered at once - a long message's work does not hold it
+                    self._spawn(self._press(update["callback_query"]))
+                elif "message" in update:
+                    self._inbox.put_nowait((update["message"], False))
+
+    def _spawn(self, work: Any) -> None:
+        async def quietly() -> None:
+            try:
+                await work
+            except Exception:
+                log.exception("telegram: a button press failed")
+
+        task = asyncio.create_task(quietly())
+        self._pressed.add(task)
+        task.add_done_callback(self._pressed.discard)
+
+    async def _work(self) -> None:
+        """(69.1) The person's messages, one after another in the order they came; then the question about those that
+        came while AFO was off, if some were kept."""
+        while True:
+            message, old_ok = await self._inbox.get()
+            try:
+                await self._message(message, old_ok=old_ok)
+            except Exception:
+                log.exception("telegram: a message failed")
+            if self._inbox.empty() and self._stale_new:
+                self._stale_new = False
                 try:
-                    await self._handle(update)
-                except Exception:
-                    log.exception("telegram update %s failed", update.get("update_id"))
+                    await self._ask_stale()
+                except (httpx.HTTPError, ValueError, LookupError) as exc:
+                    log.warning("telegram: the question about the messages that waited is not sent: %s", why(exc))
 
     async def _handle(self, update: dict[str, Any]) -> None:
-        chat = await self._db.acall(linked_chat)
+        """One update, worked on here and now (the poll hands them on: `_work`, `_spawn`)."""
         if "message" in update:
-            message = update["message"]
-            chat_id, text = message["chat"]["id"], str(message.get("text") or "")
-            code = text.removeprefix("/link ") if text.startswith("/link ") else None
-            if code is not None and await self._db.acall(lambda conn: try_link(conn, chat_id, code)):
-                await self._call("sendMessage", chat_id=chat_id,
-                                 text=tr("Готово: этот чат получает запросы подтверждения AFO."))  # fmt: skip
-                await self._bus.publish("telegram.linked", {"chat_id": chat_id})
-            if chat is not None and chat_id == chat and text and not text.startswith("/"):  # the user's own word
-                await self._bus.publish("telegram.message", {"text": text[:2000]})  # schedules wait for it (9.7)
-            return  # nothing else is answered: the bot talks to its user only
-        query = update.get("callback_query")
-        if not query:
+            await self._message(update["message"])
+        elif update.get("callback_query"):
+            await self._press(update["callback_query"])
+
+    async def _message(self, message: dict[str, Any], *, old_ok: bool = False) -> None:
+        """A message: «/link <code>» from anyone; from the linked chat its words go to the schedules (9.7) - or, sent
+        while AFO was off, wait for the person's word (69.1). Nothing else is answered: the bot talks to its user."""
+        chat = await self._db.acall(linked_chat)
+        chat_id, text = message["chat"]["id"], str(message.get("text") or "")
+        code = text.removeprefix("/link ") if text.startswith("/link ") else None
+        if code is not None and await self._db.acall(lambda conn: try_link(conn, chat_id, code)):
+            await self._call("sendMessage", chat_id=chat_id,
+                             text=tr("Готово: этот чат получает запросы подтверждения AFO."))  # fmt: skip
+            await self._bus.publish("telegram.linked", {"chat_id": chat_id})
             return
-        from_chat = (query.get("message") or {}).get("chat", {}).get("id")
-        if chat is None or from_chat != chat:
+        if chat is None or chat_id != chat or not text or text.startswith("/"):
+            return
+        if not old_ok and time.time() - float(message.get("date") or time.time()) > STALE_S:
+            await self._db.acall(lambda conn: stash(conn, message))
+            self._stale_new = True
+            return
+        await self._bus.publish("telegram.message", {"text": text[:2000]})  # schedules wait for it (9.7)
+
+    async def _ask_stale(self) -> None:
+        """(69.1) «Пока AFO был выключен, пришло сообщений: N. Выполнить?» - with «Выполнить» and «Пропустить»."""
+        chat = await self._db.acall(linked_chat)
+        count = len(await self._db.acall(lambda conn: _setting(conn, STALE_KEY)) or [])
+        if chat is None or not count:
+            return
+        keys = [[{"text": tr("Выполнить"), "callback_data": "old:run"},
+                 {"text": tr("Пропустить"), "callback_data": "old:skip"}]]  # fmt: skip
+        await self._call("sendMessage", chat_id=chat, text=tr(STALE_ASK, count=count),
+                         reply_markup={"inline_keyboard": keys})  # fmt: skip
+
+    async def _press(self, query: dict[str, Any]) -> None:
+        """A button pressed in the linked chat: a request answered, or (69.1) the messages that waited - done or let
+        go."""
+        chat = await self._db.acall(linked_chat)
+        asked_in = query.get("message") or {}
+        if chat is None or asked_in.get("chat", {}).get("id") != chat:
             return
         verb, _, approval_id = str(query.get("data") or "").partition(":")
         note = tr("Готово")
-        try:
-            if verb in ("ok", "no"):
-                await self._approvals.decide(approval_id, allow=verb == "ok", by="telegram")
-        except ApprovalError:
-            note = tr("На этот запрос уже ответили")
+        if verb == "old":
+            waited = await self._db.acall(take_stale)
+            if approval_id == "run":
+                for message in waited:
+                    self._inbox.put_nowait((message, True))
+                note = tr("Выполняю: {count}", count=len(waited)) if waited else tr("Уже нечего выполнять")
+            else:
+                note = tr("Пропущено")
+            if asked_in.get("message_id") is not None:  # its buttons are spent
+                await self._call("editMessageReplyMarkup", chat_id=chat, message_id=asked_in["message_id"],
+                                 reply_markup={"inline_keyboard": []})  # fmt: skip
+        else:
+            try:
+                if verb in ("ok", "no"):
+                    await self._approvals.decide(approval_id, allow=verb == "ok", by="telegram")
+            except ApprovalError:
+                note = tr("На этот запрос уже ответили")
         await self._call("answerCallbackQuery", callback_query_id=query["id"], text=note)
 
     # --- outgoing: requests, answers, finished runs ---
 
     async def _follow(self) -> None:
-        subscription = self._bus.subscribe(("approval.requested", "approval.decided", "run.finished",
-                                            "run.question", "run.answered", "run.notice", "goal.status",
-                                            "telegram.unlinked"))  # fmt: skip
+        self._subscription = self._bus.subscribe(FOLLOWED)
         first = True  # («доделки» П16) the first look at once, not after a minute: what the stopped hub let go is shown
         while True:
+            if self._subscription.overflowed and self._subscription.queue.empty():  # (69.1) its queue was full: the
+                # bus dropped every event after it, and would drop all to come - what it still held is done, then
+                log.warning("telegram: the bus gave up on the bot's subscription; a new one, the requests looked up")
+                self._bus.unsubscribe(self._subscription)
+                self._subscription = self._bus.subscribe(FOLLOWED)
+                try:
+                    await self._catch_up()
+                except Exception as exc:
+                    log.warning("telegram: the waiting requests not looked up: %s", why(exc))
             try:
-                event = None if first else await asyncio.wait_for(subscription.queue.get(), 60)
+                event = None if first else await asyncio.wait_for(self._subscription.queue.get(), WAKE_S)
             except TimeoutError:
                 event = None
             first = False
@@ -374,6 +495,17 @@ class TelegramBot:
                 log.warning("telegram: %s not sent: %s", getattr(event, "type", "the night's"), why(exc))
             except Exception:
                 log.exception("telegram: %s failed", getattr(event, "type", "the night's"))
+
+    async def _catch_up(self) -> None:
+        """(69.1) After a subscription the bus gave up on: each request still waiting whose message never went to the
+        phone goes now - held for the morning in the quiet hours, as one heard on the bus."""
+        asked = await self._asking()
+        for approval in await self._approvals.pending():
+            if approval["id"] in asked:
+                continue
+            missed = SimpleNamespace(type="approval.requested", payload={"approval": approval})
+            if not await self._hold(missed):
+                await self._send(missed.type, missed.payload)
 
     async def _hold(self, event: Any) -> bool:
         """In the quiet hours requests and the agent's words wait for the morning (Q23); then they go, in order -
