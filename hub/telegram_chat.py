@@ -26,6 +26,7 @@ from typing import Any
 from common.i18n import tr
 
 from . import store
+from . import telegram_media as media
 from .db import utc_now
 from .gateway.base import blocks_to_prompt_text
 
@@ -106,12 +107,14 @@ class TelegramChat:
     `typing()` shows «печатает…» there."""
 
     def __init__(self, db: Any, bus: Any, chat: Any, say: Callable[[str], Awaitable[Any]],
-                 typing: Callable[[], Awaitable[Any]]):  # fmt: skip
+                 typing: Callable[[], Awaitable[Any]],
+                 send_file: Callable[[dict[str, Any]], Awaitable[str]] | None = None):  # fmt: skip
         self._db = db
         self._bus = bus
         self._chat = chat
         self._say = say
         self._typing = typing
+        self._send_file = send_file  # (69.6) the answer's pictures and videos: "" sent, else why not
         self._waiting: collections.deque[tuple[str, bool]] = collections.deque()
         self._task: asyncio.Task | None = None
 
@@ -180,7 +183,7 @@ class TelegramChat:
         try:
             await self._ended(sub, cid, lambda: cid not in self._chat.busy)  # the window answers in it now
             try:
-                await self._chat.send(cid, text, model)
+                asked = await self._chat.send(cid, text, model)
             except Exception as exc:  # busy, the cloud turned off, a budget, the hub stopping: in its words
                 await self._say(tr("Ответа нет: {why}", why=str(exc) or type(exc).__name__))
                 return
@@ -195,8 +198,13 @@ class TelegramChat:
                 await self._say(tr("Ответ остановлен"))
                 return
             answer = await self._db.acall(lambda conn: _text_of(conn, event.payload.get("message_id")))
-            for piece in pieces(answer) or [tr("Модель ответила пустым сообщением")]:
+            made = await self._db.acall(lambda conn: media.of_answer(conn, getattr(self._chat, "blobs", None), cid,
+                                                                     int((asked or {}).get("id") or 0)))  # fmt: skip
+            for piece in pieces(answer) or ([] if made else [tr("Модель ответила пустым сообщением")]):
                 await self._say(piece)
+            for item in made if self._send_file is not None else []:  # (69.6) its pictures and videos
+                if why_not := await self._send_file(item):
+                    await self._say(why_not)
         finally:
             self._bus.unsubscribe(sub)
 

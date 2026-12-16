@@ -48,6 +48,7 @@ import httpx
 
 from common.i18n import N_, tr
 
+from . import telegram_media as media
 from .approvals import ApprovalError, ApprovalQueue
 from .db import Database, utc_now
 from .events import EventBus
@@ -78,6 +79,7 @@ FOLLOWED = ("approval.requested", "approval.decided", "run.finished", "run.quest
             "goal.status", "telegram.unlinked")  # fmt: skip
 LINK_TTL_S = 600
 POLL_S = 25  # getUpdates long poll
+FILE_S = 300  # (69.6) a file of 50 MB on a slow line
 IDLE_S = 30.0  # without a token: look again this often
 BACKOFF_S = (2, 5, 15, 60)
 PREVIEW_LINES = 30
@@ -302,7 +304,8 @@ class TelegramBot:
         self._commands = commands  # (69.3) hub/telegram_commands.py's: /status, /stop, /tasks, /help
         self._menu_set = False  # (69.3) the commands' menu told to Telegram once a poll went through
         # (69.4) the person's words - a question in the chat «Telegram» (hub/telegram_chat.py)
-        self._asking_chat = TelegramChat(db, bus, chat, self._plain, self._typing) if chat is not None else None
+        self._asking_chat = (TelegramChat(db, bus, chat, self._plain, self._typing, send_file=self._send_file)
+                             if chat is not None else None)  # fmt: skip
         self._db = db
         self._bus = bus
         self._approvals = approvals
@@ -350,15 +353,40 @@ class TelegramBot:
         if chat is not None:
             await self._call("sendChatAction", chat_id=chat, action="typing")
 
+    async def _send_file(self, item: dict[str, Any]) -> str:
+        """(69.6) A picture, a video or a file to the linked chat: "" - sent; else the words why not (too big for
+        Telegram, gone, refused)."""
+        chat = await self._db.acall(linked_chat)
+        if chat is None:
+            return ""
+        sent, why_not = media.fits(item)
+        if sent is None:
+            return why_not
+        method, field = media.FIELDS[sent["kind"]]
+        data = await asyncio.to_thread(sent["path"].read_bytes)
+        try:
+            await self._call(method, files={field: (sent["name"], data)}, chat_id=chat)
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("telegram: %s not sent: %s", sent["name"], why(exc))
+            return tr("Файл «{name}» не ушёл в Telegram — он в окне AFO", name=sent["name"])
+        return ""
+
     # --- the Bot API ---
 
-    async def _call(self, method: str, **params: Any) -> Any:
+    async def _call(self, method: str, files: dict[str, tuple[str, bytes]] | None = None, **params: Any) -> Any:
+        """A Bot API method; `files` - a file sent in parts (69.6: sendPhoto, sendVideo, sendDocument), the other
+        fields beside it as form fields."""
         token = self._store.get(TOKEN)
         if not token:
             raise LookupError("no bot token")
         http = self._http or httpx.AsyncClient(timeout=POLL_S + 10)
+        url = f"{self._api}/bot{token}/{method}"
         try:
-            response = await http.post(f"{self._api}/bot{token}/{method}", json=params, timeout=POLL_S + 10)
+            if files:
+                form = {k: json.dumps(v) if isinstance(v, dict | list) else str(v) for k, v in params.items()}
+                response = await http.post(url, data=form, files=files, timeout=FILE_S)
+            else:
+                response = await http.post(url, json=params, timeout=POLL_S + 10)
         finally:
             if self._http is None:
                 await http.aclose()
@@ -830,6 +858,13 @@ class TelegramBot:
             if report:  # (69.5) a task begun from the phone: its report, not «готово» alone
                 full = f"<b>{text}</b>\n{html.escape(fitted(report, LIMIT - units(text) - SPARE - 7))}"
                 await self._say(chat, full, f"<b>{text}</b>\n{details}")
+                files, left = media.of_report(run.get("report"))  # (69.6) the files it names, sent
+                for item in files:
+                    if why_not := await self._send_file(item):
+                        await self._call("sendMessage", chat_id=chat, text=why_not)
+                if left:
+                    await self._call("sendMessage", chat_id=chat, text=fitted(
+                        tr("Файлы отчёта — в окне AFO: {names}", names=", ".join(left)), LIMIT - SPARE))  # fmt: skip
                 return
             await self._call("sendMessage", chat_id=chat, text=text, parse_mode="HTML")
             return

@@ -27,6 +27,19 @@ def seen_length(text: str) -> int:
     return len(seen.encode("utf-16-le")) // 2
 
 
+def parts(kind: str, content: bytes) -> dict:
+    """A file sent in parts (69.6), as the Bot API reads it: the form's fields, and a file as {filename, bytes}."""
+    from email.parser import BytesParser
+    from email.policy import default
+
+    found = BytesParser(policy=default).parsebytes(f"Content-Type: {kind}\r\n\r\n".encode() + content)
+    out = {}
+    for part in found.iter_parts():
+        name, data = part.get_param("name", header="content-disposition"), part.get_payload(decode=True)
+        out[name] = {"filename": part.get_filename(), "bytes": data} if part.get_filename() else data.decode()
+    return out
+
+
 class BotAPI:
     """Records the calls; getUpdates hands out what the test queued - as Telegram does, again and again until a poll's
     `offset` passes it (the update is confirmed then). A message longer than Telegram takes (4096, counted as it
@@ -42,7 +55,8 @@ class BotAPI:
     def handler(self, request: httpx.Request) -> httpx.Response:
         method = request.url.path.rsplit("/", 1)[-1]
         assert request.url.path.startswith("/botTOKEN/")
-        body = json.loads(request.content or b"{}")
+        kind = request.headers.get("content-type", "")
+        body = parts(kind, request.read()) if kind.startswith("multipart/") else json.loads(request.content or b"{}")
         if method == "sendMessage" and seen_length(body["text"]) > self.limit:
             self.refused.append(body)
             return httpx.Response(400, json={"ok": False, "error_code": 400,
@@ -1096,3 +1110,61 @@ def test_a_task_from_the_phone_its_plan_and_questions_answered_there_and_its_rep
     answered = results(agent)
     assert "The user answered: Загрузки" in answered and "The user answered: Только pdf" in answered
     hub.portal.call(bot.stop)
+
+
+def test_an_answers_pictures_go_as_photos_and_a_file_too_big_is_said(bot, tmp_path, monkeypatch):
+    """69.6: the pictures and videos an answer made - a photo with the same bytes, one too big for a photo as a file, a
+    film with sound as its MP4 video, one Telegram does not take said in words («заберите его в окне»); a task's
+    report's files - those there sent, the others named. Before 69.6 nothing but text went to the phone."""
+    import hashlib
+
+    from hub import store
+    from hub import telegram_media as media
+
+    monkeypatch.setattr(media, "PHOTO_MOST", 4000)
+    monkeypatch.setattr(media, "FILE_MOST", 8000)
+    tg, api, db, _queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    made = {"picture": b"\x89PNG small" + bytes(2000), "big": b"\x89PNG big" + bytes(5000),
+            "film": b"RIFF WEBP" + bytes(300), "huge": b"\x89PNG huge" + bytes(9000)}  # fmt: skip
+    names = {key: hashlib.sha256(data).hexdigest() for key, data in made.items()}
+    for key, data in made.items():
+        (blobs / names[key]).write_bytes(data)
+    sound = b"\x00\x00\x00 ftypmp4" + bytes(500)
+    (blobs / f"{names['film']}.mp4").write_bytes(sound)  # a film with sound: its MP4 beside the copy
+
+    def result(key, tool="generate_image", **more):
+        return {"type": "tool_result", "id": key, "name": tool, "output": "ok", "blob": names[key],
+                "media_type": "image/png", **more}  # fmt: skip
+
+    def write(conn):
+        asked = store.add_message(conn, "c1", "user", [{"type": "text", "text": "Нарисуй кота"}])
+        store.add_message(conn, "c1", "tool", [result("picture"), result("big"), result(
+            "film", "generate_video", media_type="image/webp", sound=True), result("huge")])  # fmt: skip
+        store.add_message(conn, "c1", "assistant", [{"type": "text", "text": "Готово"}])
+        return asked.id
+
+    asked = db.call(write)
+    items = db.call(lambda c: media.of_answer(c, blobs, "c1", asked))
+    assert [(i["kind"], i["name"]) for i in items] == [("photo", "picture.png"), ("photo", "picture.png"),
+                                                      ("video", "video.mp4"), ("photo", "picture.png")]  # fmt: skip
+
+    async def scenario():
+        return [await tg._send_file(item) for item in items]
+
+    said = asyncio.run(scenario())
+    assert said[:3] == ["", "", ""]
+    assert said[3].startswith("Файл «picture.png» (0.0 МБ) больше, чем принимает Telegram, — заберите его в окне AFO")
+    [photo] = api.sent("sendPhoto")
+    assert photo["photo"] == {"filename": "picture.png", "bytes": made["picture"]} and photo["chat_id"] == str(CHAT)
+    [document] = api.sent("sendDocument")  # too big for a photo: a file
+    assert document["document"]["bytes"] == made["big"]
+    [video] = api.sent("sendVideo")
+    assert video["video"] == {"filename": "video.mp4", "bytes": sound}
+
+    kept = tmp_path / "отчёт.txt"
+    kept.write_text("итог", encoding="utf-8")
+    files, left = media.of_report({"files": [str(kept), "src/нет.py"]})
+    assert [(f["kind"], f["name"]) for f in files] == [("document", "отчёт.txt")] and left == ["src/нет.py"]
