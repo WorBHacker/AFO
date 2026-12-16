@@ -48,7 +48,7 @@ def walk(item):
 
 
 def test_scrolling_the_chat_and_the_settings(qapp):
-    from PySide6.QtCore import QObject
+    from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp
 
@@ -76,14 +76,29 @@ def test_scrolling_the_chat_and_the_settings(qapp):
         note("прокрутка чата (1000 сообщений, 2560×1400): кадр, медиана", statistics.median(first), "мс", 40)
         note("прокрутка чата, второй проход: 90 % кадров не дольше", again[int(len(again) * 0.9)], "мс", 40)
         note("прокрутка чата, второй проход: самый долгий кадр", again[-1], "мс", 80)
-        settings = window.findChild(QObject, "settingsSheet")
-        settings.open()
+        # the settings are pages of the settings sheet since the new look (Design.md, Д2) - the old one long
+        # «settingsSheet» is gone (the test fell on it, problem 335): the longest page, scrolled as the sheet was
+        longest = None
+        for name in ("settingsLook", "settingsModels", "connectionsSheet", "settingsAgent", "settingsStartup",
+                     "settingsHub", "settingsTransfer", "settingsAbout"):  # fmt: skip
+            page = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(page, "open")
+            wait_until(lambda page=page: page.property("opened"))
+            for _ in range(30):
+                qapp.processEvents()
+            window.grabWindow()
+            flick = next(i for i in walk(page) if i.objectName() == "sheetFlick")
+            room = flick.property("contentHeight") - flick.property("height")
+            if longest is None or room > longest[0]:
+                longest = (room, page, flick)
+        room, settings, flick = longest
+        assert room > STEP * 3, f"no page of the settings is longer than the sheet: {room:.0f} px"
+        QMetaObject.invokeMethod(settings, "open")
+        wait_until(lambda: settings.property("opened"))
         for _ in range(100):
             qapp.processEvents()
             time.sleep(0.01)
-        flick = next(i for i in walk(window.contentItem().parentItem() or window.contentItem())
-                     if i.objectName() == "sheetFlick" and i.isVisible() and i.property("height") > 100)  # fmt: skip
-        sheet = frames(qapp, window, flick)
+        sheet = frames(qapp, flick.window(), flick)
         note("прокрутка настроек: 90 % кадров не дольше", sheet[int(len(sheet) * 0.9)], "мс", 30)
         assert quick.warnings == []
     finally:

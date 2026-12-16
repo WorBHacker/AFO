@@ -23379,6 +23379,7 @@ def test_only_the_object_clicked_on_a_frame_is_kept_by_clicks(qapp):
     предмет» - the format gone, the point and the words wanted, the job asks for both and the speed chosen. (59)
     «Перерисовать всё» - no frame to click, «Глубина кадра» and the words wanted, the job asks for them. Real QML,
     mouse clicks, keys, no screen."""
+    import threading
     from pathlib import Path
 
     from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QObject, QPoint, QPointF
@@ -23485,14 +23486,28 @@ def test_only_the_object_clicked_on_a_frame_is_kept_by_clicks(qapp):
         assert go.property("enabled") and not need.property("visible")
 
         click_on(named("improveMoment"), 0.75, 0.5)  # another moment: its frame, the point gone
+        # (problem 335) the sheet changes before the slider's moment is taken - the outline of the click coming back,
+        # a part's word: the knob went back, and the frame was not asked (half the runs failed here)
+        hub_parts()
         wait_until(lambda: len(client.frame_calls) == 2 and not app.bg.busy)
         share = client.frame_calls[-1][1]
         assert 0.65 < share < 0.85 and improve.moment == share and client.frame_calls[-1][0] == {"from_job": "q1"}
         window.grabWindow()
         assert not improve.picked and not named("improveDot").property("visible")
         assert need.property("text") == "Щёлкните по предмету на кадре" and not go.property("enabled")
+        # (problem 335) the hub's look at the click comes seconds later: what is under the frame - «Улучшить» - stays
+        # where it was (the note of the look came in and took it a line down: the click on it went past it)
+        looked, gate = client.improve_outline, threading.Event()
+        client.improve_outline = lambda *args: gate.wait(10) and looked(*args)
         click_on(area, 0.5, 0.4)
-        wait_until(lambda: improve.picked)
+        wait_until(lambda: improve.picked and improve.frameNote != "")
+        window.grabWindow()
+        before = go.mapToScene(QPointF(0, 0)).y()
+        gate.set()
+        wait_until(lambda: improve.outlined and not app.bg.busy)
+        window.grabWindow()
+        assert go.mapToScene(QPointF(0, 0)).y() == before
+        client.improve_outline = looked
         click(window, go)
         wait_until(lambda: not app.bg.busy and client.visual_calls and client.visual_calls[-1][0] == "improve")
         spec = client.visual_calls[-1][1]
@@ -23891,7 +23906,7 @@ def test_what_a_click_picks_is_shown_on_the_frame_before_the_video_is_made_by_cl
         wait_until(lambda: improve.picked and not app.bg.busy)
         window.grabWindow()
         assert client.outline_calls == [] and not improve.outlined  # the part is not here: nothing to look with
-        assert not seen.property("visible") and shown()[2] > 150
+        assert seen.property("opacity") == 0 and shown()[2] > 150  # its room kept, the words unseen (problem 335)
 
         hub_state = client.enhance()
         next(p for p in hub_state["parts"] if p["id"] == "select")["state"] = "ready"
@@ -23901,7 +23916,7 @@ def test_what_a_click_picks_is_shown_on_the_frame_before_the_video_is_made_by_cl
         ((target, share, x, y),) = client.outline_calls
         assert target == {"from_job": "wide"} and share == 0.0 and abs(x - 0.25) < 0.01 and abs(y - 0.75) < 0.01
         assert max(shown()) < 60 and frames[-1] != frames[-2]  # the hub's picture in the frame's place, shown anew
-        assert seen.property("visible") and "выделится на всём ролике" in seen.property("text")
+        assert seen.property("opacity") == 1 and "выделится на всём ролике" in seen.property("text")
         assert named("improveDot").property("visible") and go.property("enabled")
         assert named("improveFrameNote").property("text") == ""
 
@@ -23912,7 +23927,7 @@ def test_what_a_click_picks_is_shown_on_the_frame_before_the_video_is_made_by_cl
         click_on(named("improveMoment"), 0.75, 0.5)  # another moment: its plain frame, nothing picked
         wait_until(lambda: len(client.frame_calls) == 2 and not app.bg.busy)
         window.grabWindow()
-        assert not improve.picked and not improve.outlined and not seen.property("visible")
+        assert not improve.picked and not improve.outlined and seen.property("opacity") == 0
         assert shown()[2] > 150 and len(client.outline_calls) == 2
 
         client.outline_error = "«Выделение предмета» не справилось: мало памяти"
