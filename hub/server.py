@@ -61,6 +61,7 @@ from .api import (
     proving,
     release,
     sandbox,
+    scenarios,
     schedules,
     setup,
     sound,
@@ -574,6 +575,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(support.router)
     app.include_router(memory.router)
     app.include_router(schedules.router)
+    app.include_router(scenarios.router)  # (70.1) the empty chat's cards
     app.include_router(mcp_servers.router)
     app.include_router(mail.router)
     app.include_router(sandbox.router)

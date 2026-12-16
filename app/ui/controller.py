@@ -66,6 +66,7 @@ from .proving_view import ProvingView
 from .reader import Readers
 from .release_view import ReleaseView
 from .sandbox_view import SandboxView
+from .scenarios_view import ScenariosView
 from .scenes import Scenes
 from .schedule_view import ScheduleForm, SchedulesView
 from .setup_view import SetupView
@@ -309,6 +310,7 @@ class Controller(QObject):
         self.subscriptions = Subscriptions(self)  # ChatGPT's and Claude Code's, a section of Connections
         self.install_view = InstallView(self)  # local models from Hugging Face (10.1, D37)
         self.setup_view = SetupView(self)  # the first-run wizard (10.2)
+        self.scenarios_view = ScenariosView(self)  # (70.2) the empty chat's cards: what can be done right now
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -1388,6 +1390,7 @@ class Controller(QObject):
         # first: on a computer without an engine the wizard opens by itself (10.2) - right away, not ~15 s later
         # behind the other calls (4 threads), over whatever the user has started doing by then (2026-10-28)
         self.setup_view.load()
+        self.scenarios_view.load()  # (70.2)
         self.load_models()
         self.release_view.load()
         self.load_conversations()
@@ -2024,6 +2027,9 @@ class Controller(QObject):
             if value == "new":
                 self.setMode("chats")
                 self.newChat()
+            elif value == "scenarios":  # (70.5) «Что умеет AFO»: the cards back, in a new chat
+                self.setMode("chats")
+                self.scenarios_view.show()
             elif value.startswith("mode:"):
                 self.setMode(value.removeprefix("mode:"))
             elif value in (
@@ -2198,6 +2204,7 @@ class Controller(QObject):
         cid = payload.get("conversation_id")
         for each in self.panes:
             each.chat_folder.on_event(kind, payload)
+        self.scenarios_view.on_event(kind, payload)  # (70.2) what the empty chat's cards stand on: read again
         pane = self.pane_of(cid)  # (66.1) the place the chat is open in: what it shows of the chat changes
         if kind in CHAT_TURNS and pane is not None:
             pane._chat_seen += 1

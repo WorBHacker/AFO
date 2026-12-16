@@ -1159,6 +1159,10 @@ class HubClient:
     def telegram_unlink(self, ticket: str) -> dict:
         return self._call("DELETE", "/v1/connections/telegram/link", headers=_unlock(ticket))
 
+    def scenarios(self) -> dict:
+        """(70.1) What can be done here right now: the empty chat's cards."""
+        return self._call("GET", "/v1/scenarios")
+
     # --- (72.2) a chat's canvases ---
 
     def canvases(self, conversation_id: str) -> dict:

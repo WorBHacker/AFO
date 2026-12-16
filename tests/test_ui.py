@@ -2118,6 +2118,19 @@ class FakeClient:
     def dictation(self):  # (68.6) «Голос»: no language chosen, no words of the person's
         return {"language": "", "words": [], "languages": []}
 
+    def scenarios(self):  # (70.1) the empty chat's cards, as the hub says them
+        states = [("ready", "Готово"), ("ready", "Готово"), ("cloud", "Через облако"), ("download", "Скачать 4,7 ГБ"),
+                  ("download", "Скачать 850 МБ"), ("ready", "Готово"), ("ready", "Готово"),
+                  ("impossible", "На этом компьютере нельзя")]  # fmt: skip
+        names = [("ask", "Спросить что угодно", "chat"), ("file", "Вопрос по файлу", "file"),
+                 ("picture", "Объяснить картинку", "image"), ("draw", "Нарисовать", "sparkle"),
+                 ("speak", "Озвучить текст", "sound"), ("agent", "Поручить агенту", "agent"),
+                 ("goal", "Цель в проекте", "target"), ("film", "Снять ролик", "video")]  # fmt: skip
+        return {"scenarios": [{"id": i, "title": title, "hint": f"Что делает «{title}»", "icon": icon,
+                               "needs": "chat", "state": state, "words": words, "size": 0, "why": "",
+                               "time": "секунды", "sample": ""}
+                              for (i, title, icon), (state, words) in zip(names, states, strict=True)]}  # fmt: skip
+
     def claude_code(self):
         return {"installed": True, "command": ["claude.exe"], "detail": "", "running": []}
 

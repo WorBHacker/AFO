@@ -19,6 +19,7 @@ TERMINAL_KEY = "Meta" if sys.platform == "darwin" else "Ctrl"
 # name, title, icon, key hint; "current" - only with a chat open
 ACTIONS: list[tuple[str, str, str, str, bool]] = [
     ("new", N_("Новый чат"), "plus", "Ctrl N", False),
+    ("scenarios", N_("Что умеет AFO: карточки в пустом чате"), "sparkle", "", False),  # (70.5)
     ("mode:chats", N_("Перейти к чатам"), "chat", "Ctrl 1", False),
     ("mode:projects", N_("Перейти к проектам"), "folder", "Ctrl 2", False),
     ("mode:agent", N_("Перейти к агенту: задачи автономного агента"), "agent", "Ctrl 3", False),

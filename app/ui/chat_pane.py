@@ -268,6 +268,7 @@ class ChatPane(QObject):
         self._reader.looked.connect(self._file_looked)
         self.attached = RowModel(self, ATTACH_ROLES)  # the same rows for the composer, kept in place
         self._dictation = ""  # (68.4) "", "recording", "hearing"
+        self._send_when_read = ""  # (70.3) «На примере»: words sent once the example's file is read
         app.mic.finished.connect(self._recorded)
         app.mic.levelChanged.connect(self._mic_level)
         self._project_chat = False  # «Проекты»: the open session in the main area instead of the project's overview
@@ -1284,6 +1285,9 @@ class ChatPane(QObject):
                 if done or why:
                     self._reader.stop(key)
                 self.attachmentsChanged.emit()
+                if self._send_when_read and not any(f.get("state") == "reading" for f in self._files):
+                    text, self._send_when_read = self._send_when_read, ""
+                    self.send(text)  # (70.3) the example's file is read: its words go
                 return
 
     @Slot(int)
@@ -1343,6 +1347,14 @@ class ChatPane(QObject):
             return True
         self.attachFiles([str(path)])
         return True
+
+    @Slot(str)
+    def sendWhenReady(self, text: str) -> None:
+        """(70.3) «На примере»: the example's words sent - once its file is read (that is done in a thread)."""
+        if any(f.get("state") == "reading" for f in self._files):
+            self._send_when_read = text
+            return
+        self.send(text)
 
     @Slot(str)
     def send(self, text: str) -> None:

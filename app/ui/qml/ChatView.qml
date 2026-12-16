@@ -152,10 +152,29 @@ ListView {
         ToolTip.text: qsTr("К последнему сообщению")
     }
 
+    // (70.2) the empty new chat: what can be done right now - unless the person put the cards away
+    Flickable {
+        objectName: "scenariosView"
+        parent: list  // over the list, not inside its content: it fills the view and scrolls on its own
+        z: 4
+        visible: list.count === 0 && !Chat.chatReading && !Scenarios.hidden && Scenarios.cards.length > 0
+        anchors.fill: parent
+        anchors.bottomMargin: list.bottomMargin
+        contentHeight: Math.max(height, scenarioCards.height + 48)
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ThinScrollBar {}
+        ScenarioCards {
+            id: scenarioCards
+            room: Math.min(860, parent.width - 48)
+            x: (parent.width - width) / 2
+            y: Math.max(24, (parent.height - height) / 2)
+        }
+    }
     Column {
         anchors.centerIn: parent
         objectName: "emptyChat"
-        visible: list.count === 0 && !Chat.chatReading  // a chat being read is no new one (Ч73)
+        visible: list.count === 0 && !Chat.chatReading && (Scenarios.hidden || Scenarios.cards.length === 0)  // Ч73
         spacing: Theme.gap.lg
         Icon { name: "chat"; size: 28; tint: Theme.p.faint; anchors.horizontalCenter: parent.horizontalCenter }
         Text {

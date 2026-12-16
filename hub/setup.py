@@ -105,6 +105,7 @@ class Setup:
         self._url = llama_swap_url
         self._logs = logs
         self._starting = starting  # the hub's lock on starting llama-swap (the settings' audit, Н46)
+        self.last_offers: dict[str, Any] = {}  # (70.1) the models the wizard offered last, with their sizes
         self._task: asyncio.Task | None = None
         self._cancel = threading.Event()
         self.job: dict[str, Any] = {"status": "idle"}  # idle | downloading | starting | done | failed | cancelled
@@ -146,6 +147,7 @@ class Setup:
         pictures = await self._installer.picture_catalog()  # «Рисовать» (29.3): the tier this computer draws on
         best = next((p for p in pictures if p["recommended"] and not p.get("error")), None)
         found["image"] = mi.picture_offer(best) if best else None
+        self.last_offers = found  # (70.1) the empty chat's cards say these sizes, without asking the network again
         return found
 
     # --- the engine ---
