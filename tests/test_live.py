@@ -613,6 +613,7 @@ def test_a_living_drawing_in_the_window_goes_on_the_clock_and_rests_unseen_or_st
         picture = element.findChild(QObject, "liveImage")
         assert picture.property("source").toString().startswith(f"image://live/{ring}/")
 
+        app.set_tray(True)  # the offscreen platform has no tray: as on the desktop (hidden with none, AFO quits)
         window.hide()  # in the tray: it rests, the clock stands
         wait_until(lambda: not clock._timer.isActive())
         assert element.property("frame") == 3

@@ -12386,6 +12386,7 @@ def test_the_studios_player_goes_to_any_frame_and_keeps_none(qapp):
         # «Стабилизация» from 48.12 (2026-11-27): the window in the tray or minimized - the clip went on playing and
         # decoding; now it pauses where it is, the clip kept, and goes on from there when the window is back
         source = media.source()
+        app.set_tray(True)  # the offscreen platform has no tray: as on the desktop (hidden with none, AFO quits)
         quick.window.hide()  # the cross: into the tray
         wait_until(lambda: media.playbackState() == QMediaPlayer.PausedState)  # on the old code it plays on
         at = media.position()
@@ -16071,6 +16072,9 @@ def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_g
         thinking = shown("thinkingScene")
         assert thinking.property("drawing") == "tea" and thinking.property("going")
 
+        # the offscreen platform has no tray: as on the desktop. Hidden with none, AFO quits - it keeps the areas as
+        # they stand and lays them out so at the next list of chats: the Studio asked below went back to «Чаты»
+        app.set_tray(True)
         window.hide()  # in the tray: nothing is seen, the clock stands
         wait_until(lambda: not clock._timer.isActive())
         assert capsule.property("frame") == 2  # the cup at rest: its steam seen
