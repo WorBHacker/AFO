@@ -26,6 +26,9 @@ Item {
     readonly property real shape: frameWidth > 0 && frameHeight > 0 ? frameWidth / frameHeight : 1
     readonly property real cardWidth: Math.round(shape >= 1 ? room : room * shape)
     readonly property real cardHeight: Math.round(shape >= 1 ? room / shape : room)
+    // the words under the card and the room between: one line each, whatever the card's size - so the canvas knows
+    // the room the card needs at its least (StudioView, «Стабилизация» from 66.8)
+    readonly property real under: lines.height + column.spacing
     // the point the dots swell round, in the card's points: it wanders, and follows the mouse; read at the clock's tick
     property point aim: Qt.point(cardWidth / 2, cardHeight / 2)
     // their example's easing: quick out, long to settle
@@ -137,6 +140,7 @@ Item {
             HoverHandler { id: hover; enabled: card.active && !Theme.still }
         }
         Column {
+            id: lines
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.max(card.cardWidth, 200)
             spacing: Theme.gap.xxs

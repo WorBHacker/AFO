@@ -176,15 +176,16 @@ Item {
         calm: !studio.byHand ? Qt.rect(filmSide.idleAt.x, filmSide.idleAt.y, Math.min(filmSide.idleWide / 2 + 80, most), 120)
               : studio.audio ? Qt.rect(width / 2, audioTop.y + audioTop.height / 2,
                                        Math.min(audioSaid.contentWidth / 2 + 80, most), 120)
-                             : Qt.rect(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2,
+                             : Qt.rect(canvas.x + canvas.width / 2, canvas.y - stageFlick.contentY + canvas.height / 2,
                                        Math.min(canvasWords.contentWidth / 2 + 80, most), 120)
         // the work begins: the particles fall together into a ball where its card - or the film's orb - will
         // stand, and that comes out of the ball (Д15.9)
         working: studio.visible && (!studio.byHand ? filmSide.working
                                     : !studio.audio && Visual.busy && Visual.failure === "" && canvas.empty)
+        // (the centre scrolled in a low area: where the canvas is seen)
         ball: !studio.byHand ? filmSide.workAt  // the card's tile: over the words under it
-                             : Qt.point(canvas.x + canvas.width / 2,
-                                        canvas.y + (canvas.height - workCard.height + workCard.cardHeight) / 2)
+                             : Qt.point(canvas.x + canvas.width / 2, canvas.y - stageFlick.contentY
+                                        + (canvas.height - workCard.height + workCard.cardHeight) / 2)
         ballRadius: !studio.byHand ? filmSide.workRadius : 0.38 * Math.min(workCard.cardWidth, workCard.cardHeight)
     }
 
@@ -729,12 +730,31 @@ Item {
         }
     }
 
-    // the centre: the picture or the video, and what to do with it; below - the latest
-    Item {
-        id: stage
+    // the centre: the picture or the video, and what to do with it; below - the latest. («Стабилизация» from 66.8, the
+    // picture of 900×560) Two Studios one under the other have some 210 points each: the canvas got 72, and the work's
+    // card - 160 at the least, its words under it - went over the area's head and under the queue's strip. The canvas
+    // keeps its card's room now, and the centre scrolls, as the form beside it does; at its full height nothing does
+    Flickable {
+        id: stageFlick
+        objectName: "stageFlick"
         visible: Visual.hasModels && studio.byHand && !studio.audio
         width: parent.width
         height: parent.height
+        contentWidth: width
+        contentHeight: stage.height
+        interactive: contentHeight > height + 0.5
+        clip: interactive  // the full height: drawn as it was, the card's swell not cut
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ThinScrollBar {}  // it scrolls, and says so (З25)
+    }
+    Item {
+        id: stage
+        parent: stageFlick.contentItem
+        // under the canvas: the work's buttons, the video's controls, the queue's strip, «Последние», the margins
+        readonly property real below: actions.height + latest.height + queueStrip.height
+                                      + (player.visible ? player.height + 8 : 0) + 36
+        width: stageFlick.width
+        height: Math.max(stageFlick.height, canvas.y + canvas.least + below)
 
         Text {
             objectName: "visualStatus"
@@ -774,11 +794,13 @@ Item {
             objectName: "visualCanvas"
             // nothing made is shown: none yet, or one is being made - its preview is the card's (Д15.8), not the tile's
             readonly property bool empty: Visual.videoFile === "" && (Visual.busy || Visual.pictureSource === "")
+            // its least: the work's card at its least with its words, or the orb that did not come out with why - the
+            // scene and its words need less; a margin round them
+            readonly property real least: 16 + Math.max(160 + workCard.under, 160 + Theme.gap.lg + canvasWords.height)
             x: 20
             y: 46
             width: parent.width - 40
-            height: parent.height - y - actions.height - latest.height - queueStrip.height
-                    - (player.visible ? player.height + 8 : 0) - 36
+            height: parent.height - y - stage.below
             radius: Theme.radius.lg
             color: empty ? "transparent" : Theme.p.card
             border.color: empty ? "transparent" : Theme.p.hairline

@@ -1311,3 +1311,52 @@ def test_two_studios_stand_side_by_side_in_the_window(quick):
     settle(quick)
     assert quick.areas.view_of(second, "studio") is None and views[0].isVisible()
     assert quick.warnings == []
+
+
+def test_two_studios_one_under_the_other_keep_their_work_whole_and_scroll_to_the_queue(quick):
+    """«Стабилизация» from 66.8 (the picture of 900×560): two Studios one under the other have some 210 points each,
+    and the canvas got 72 of them - the work's card, 160 at the least and its words under it, went up over the area's
+    head and under the queue's strip, which hid its words. The canvas keeps its card's room now and the centre
+    scrolls, as the form beside it does; at its full height nothing scrolls."""
+    control, window = quick.controller, quick.window
+    root = window.contentItem()
+    control.client.visual_videos = [WAN]
+    window.resize(900, 560)
+    settle(quick)
+    sidebar = item_named(root, "sidebar")
+    tab = item_named(sidebar, "tab-studio")
+    click(window, tab)
+    wait_until(lambda: control.mode == "studio" and control.visual_view.hasVideo)
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier, middle(tab))
+    wait_until(lambda: len(control.main.places) == 2)
+    settle(quick)
+    first, second = control.main.places
+    views = [quick.areas.view_of(p, "studio") for p in (first, second)]
+    assert box(views[1]).top() >= box(views[0]).bottom() - 1  # one under the other
+    first.visual_view.setPrompt("рыжая лиса в снегу на опушке зимнего леса")
+    second.visual_view.setPrompt("кот на крыше под луной")
+    for place in (first, second):  # each its job on its canvas, the other's in its queue's strip
+        place.visual_view.draw()
+        wait_until(lambda place=place: not control.bg.busy and place.visual_view.shown_job().get("id"))
+    studios = [item_named(v, "studioView") for v in views]
+    cards = [item_named(s, "visualCard") for s in studios]
+    wait_until(lambda: all(c.property("active") for c in cards))
+    settle(quick)
+    for studio, card in zip(studios, cards, strict=True):
+        canvas, queue = item_named(studio, "visualCanvas"), item_named(studio, "visualQueue")
+        assert queue.isVisible() and queue.property("count") == 1
+        assert box(card).top() >= box(canvas).top() - 0.5 and box(card).bottom() <= box(canvas).bottom() + 0.5
+        assert box(card).top() >= box(studio).top()  # not over the area's head
+        assert box(queue).top() >= box(card).bottom()  # the strip under the card's words, not over them
+        flick = item_named(studio, "stageFlick")
+        assert flick.property("interactive")  # the centre scrolls - to the strip, below
+        flick.setProperty("contentY", flick.property("contentHeight") - flick.property("height"))
+        settle(quick)
+        assert box(queue).bottom() <= box(studio).bottom() + 0.5
+    window.resize(1280, 820)  # side by side, the full height: nothing scrolls, the centre at its top
+    settle(quick)
+    assert box(views[1]).left() >= box(views[0]).right() - 1
+    for studio in studios:
+        flick = item_named(studio, "stageFlick")
+        assert not flick.property("interactive") and flick.property("contentY") == 0
+    assert quick.warnings == []
