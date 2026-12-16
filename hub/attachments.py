@@ -10,7 +10,8 @@ every request sends it the way the model takes it.
   at TEXT_CHARS - and the person is told of the cut.
 - a document - a PDF, a Word file (.docx), a presentation (.pptx): its text, read part by part by hub/documents.py
   (stage 71.1); a PDF's pages and a presentation's slides stand under their marks («[page 3]»), and the block says
-  how many there are - the model can name the page a fact is on.
+  how many there are - the model can name the page a fact is on. A long one is kept with its map (71.3): a model
+  whose window it would not fit in gets the map (`as_text` with `room`) and reads the pages with its tools.
 Anything else is refused with why - by the window already, as it reads the file for its row (`look`; the «Чаты» audit
 of 2026-12-14, Ч43: a table of Excel stood there «готов» and was refused once the message was sent). Claude Code is
 given the files' paths instead: it reads them itself.
@@ -28,6 +29,7 @@ import hashlib
 import ntpath
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -245,10 +247,15 @@ def _controls(text: str) -> int:
     return sum(1 for ch in text[:8192] if ord(ch) < 32 and ch not in "\r\n\t\f")
 
 
-def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = None) -> list[dict[str, Any]]:
+Reader = Callable[[str, bytes], documents.Document | None]  # what reads a document out of a file's name and bytes
+
+
+def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = None,
+           read: Reader = documents.read) -> list[dict[str, Any]]:  # fmt: skip
     """The message's blocks for the files sent with it ({name, data (base64)}): pictures by reference, text read
     out. Raises AttachmentError with what is wrong, before anything is kept. `service`: what the model's cloud
-    service takes of pictures - one it would refuse is refused here, in words that say what to do."""
+    service takes of pictures - one it would refuse is refused here, in words that say what to do. `read`: what
+    reads a document - the hub's keeps its pages in the database, and reads a file once (`documents.Library`)."""
     if len(items) > MAX_FILES:
         raise AttachmentError(tr("не больше {count} файлов в одном сообщении", count=MAX_FILES))
     decoded = []
@@ -295,13 +302,15 @@ def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = No
                                      "как JPEG", name=name))  # fmt: skip
         parts: dict[str, Any] = {}
         try:
-            document = documents.read(name, data)
+            document = read(name, data)
         except documents.DocumentError as exc:
             raise AttachmentError(str(exc)) from None
         if document is not None:
             text, source = document.text(), document.kind
             if document.unit:  # its pages or slides are marked in the text
                 parts = {"pages": len(document.pages), "unit": document.unit}
+            if len(text) > 2 * documents.MAP_CHARS:  # long: its map, for a model it would not fit in (`as_text`)
+                parts |= {"chars": len(text), "map": clean(documents.chart(document))}
         else:
             text, source = decode_text(data), "text"
             if text is None:
@@ -314,18 +323,31 @@ def blocks(folder: Path, items: list[dict[str, Any]], service: Takes | None = No
     return out
 
 
-def as_text(block: dict[str, Any]) -> str:
+MAPPED = ("This document is too long to be sent whole ({size}). It is kept with the chat: find the {unit}s that hold "
+          "given words with doc_search, read {unit}s by their numbers with doc_read, and name the {unit} you answer "
+          "from.")  # fmt: skip
+
+
+def as_text(block: dict[str, Any], room: int | None = None) -> str:
     """A file block as the model reads it. A document read part by part says how many parts it has: its text holds
-    their marks. A block of before 71.1 has neither and reads as it did - a chat's earlier requests do not change."""
+    their marks. A block of before 71.1 has neither and reads as it did - a chat's earlier requests do not change.
+    `room` (71.3): the characters of one file the model takes whole - a longer document that has a map goes as the
+    map, and the model reads its pages with its tools; None - whole, as it was (a chat without those tools)."""
     parts = f' {block["unit"]}s="{block["pages"]}"' if block.get("unit") and block.get("pages") else ""
+    chars = int(block.get("chars") or 0)
+    if room is not None and block.get("map") and chars > max(room, 2 * documents.MAP_CHARS):
+        unit = block.get("unit") or "part"
+        said = MAPPED.format(size=f"{block.get('pages')} {unit}s, {chars} characters", unit=unit)
+        return f'<attachment name="{block["name"]}"{parts} shown="map">\n{said}\n\n{block["map"]}\n</attachment>'
     cut = f' cut="first {TEXT_CHARS} characters"' if block.get("cut") else ""
     return f'<attachment name="{block["name"]}"{parts}{cut}>\n{block.get("text", "").rstrip(chr(10))}\n</attachment>'
 
 
-def prompt_text(content: list[dict[str, Any]]) -> str:
-    """A user message's text for the model: what was typed, then the files' text."""
+def prompt_text(content: list[dict[str, Any]], room: int | None = None) -> str:
+    """A user message's text for the model: what was typed, then the files' text - a document longer than `room`
+    as its map (`as_text`)."""
     typed = "".join(b.get("text", "") for b in content if b.get("type") == "text")
-    files = [as_text(b) for b in content if b.get("type") == "file"]
+    files = [as_text(b, room) for b in content if b.get("type") == "file"]
     pictures = [b["name"] for b in content if b.get("type") == "image"]
     note = f"[pictures attached: {', '.join(pictures)}]" if pictures else ""
     return "\n\n".join(p for p in (typed, *files, note) if p)

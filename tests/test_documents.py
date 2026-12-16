@@ -1,5 +1,7 @@
 """Documents read part by part (stage 71.1): a PDF's pages and a presentation's slides stand under their marks in
-what the model reads, a Word document's table comes row by row, and a PDF under a password is refused in words."""
+what the model reads, a Word document's table comes row by row, and a PDF under a password is refused in words.
+(71.3) A document's pages are kept in the database - once, whichever chats it is sent to; a long one goes to the model
+as its map, and its pages are found by words."""
 
 import io
 import zipfile
@@ -8,6 +10,7 @@ import pypdf
 import pytest
 
 from hub import attachments, documents
+from hub.db import Database, migrate
 from tests.test_attachments import b64, pdf
 from tests.test_autonomous import Scripted, use
 from tests.test_changes import wait
@@ -148,3 +151,118 @@ def test_the_model_is_told_which_page_it_reads(hub):  # noqa: F811
     asked = reader.prompts[0][-1]["content"]
     assert '<attachment name="устав.pdf" pages="3">' in asked and "[page 2]\nThe fee is 500" in asked
     wait(lambda: conv not in hub.get("/v1/conversations").json()["busy"])
+
+
+# --- 71.3: a document's pages in the database, its map, the search ---
+
+SECRET = "sk-ant-api03-" + "x" * 40
+FILLER = " ".join(["quarterly figures of the northern branch were reviewed and found in order"] * 9)  # ~700 letters
+
+
+def long_pdf(pages: int = 300) -> bytes:
+    """A report of `pages` pages, each about 700 letters long: more than a model reads at once. One page names the
+    fee, another holds a key."""
+    said = {157: "The membership fee is 500 a year.", 201: f"The key of the archive is {SECRET} for now."}
+    return pdf([f"Section {n}. {said.get(n, '')} {FILLER}" for n in range(1, pages + 1)])
+
+
+def shelf(tmp_path):
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    return db, documents.Library(db)
+
+
+def test_a_long_document_goes_as_its_map_and_is_found_by_words(tmp_path, monkeypatch):
+    """Before 71.3 a PDF of 300 pages went to the model as its first 200 000 characters with every request: more than
+    a local model's window, so the middle was cut - and what stood past the cut was nowhere at all."""
+    db, library = shelf(tmp_path)
+    read = []
+    whole = documents.pdf
+    monkeypatch.setattr(documents, "pdf", lambda data: read.append(len(data)) or whole(data))
+    files = [{"name": "report.pdf", "data": b64(long_pdf())}]
+    (block,) = attachments.blocks(tmp_path / "blobs", files, read=library.read)
+    assert block["pages"] == 300 and block["chars"] > attachments.TEXT_CHARS and block["cut"] is True
+    assert SECRET not in block["text"] and SECRET not in block["map"]
+
+    as_before = attachments.prompt_text([block])  # no word of how much the model takes: whole, as it was
+    assert len(as_before) > attachments.TEXT_CHARS and "[page 157]" in as_before
+    shown = attachments.prompt_text([block], room=20_000)  # a model with a small window
+    assert shown.startswith('<attachment name="report.pdf" pages="300" shown="map">') and len(shown) < 5_000
+    assert "doc_search" in shown and "doc_read" in shown and "[page 1]\nSection 1." in shown
+    assert "[page 157]" not in shown  # the fee's page is not in the map: it is found
+    small = attachments.blocks(tmp_path / "blobs", [{"name": "a.pdf", "data": b64(pdf(["One page"]))}],
+                               read=library.read)  # fmt: skip
+    assert "map" not in small[0] and "[page 1]\nOne page" in attachments.prompt_text(small, room=20_000)
+
+    blob = block["blob"]
+    assert db.call(lambda conn: documents.facts(conn, blob)) == {"kind": "pdf", "unit": "page", "pages": 300,
+                                                                 "chars": block["chars"]}  # fmt: skip
+    found = db.call(lambda conn: documents.search(conn, blob, "membership fees"))
+    assert found[0][0] == 157 and "[membership]" in found[0][1]  # one word of the two is there: found all the same
+    assert db.call(lambda conn: documents.search(conn, blob, "fee of the membership"))[0][0] == 157
+    assert db.call(lambda conn: documents.search(conn, blob, "zebra")) == []
+    assert db.call(lambda conn: documents.search(conn, blob, '"); DROP TABLE documents; --')) == []
+    pages = db.call(lambda conn: documents.pages(conn, blob, 157, 158))
+    assert [page.number for page in pages] == [157, 158] and pages[0].text.startswith("Section 157. The membership")
+    (kept,) = db.call(lambda conn: documents.pages(conn, blob, 201, 201))
+    assert SECRET not in kept.text and "The key of the archive is" in kept.text  # kept as the model reads it
+
+    (again,) = attachments.blocks(tmp_path / "blobs", [{"name": "copy.pdf", "data": files[0]["data"]}],
+                                  read=library.read)  # fmt: skip
+    assert len(read) == 2 and again["blob"] == blob  # the long one and the small one: each read once
+    assert {k: v for k, v in again.items() if k != "name"} == {k: v for k, v in block.items() if k != "name"}
+
+    assert documents.forget_missing(db, tmp_path / "blobs", spare_s=0) == 0  # the files are there: so are the pages
+    (tmp_path / "blobs" / blob).unlink()
+    assert documents.forget_missing(db, tmp_path / "blobs") == 0  # read just now: its file may be on its way
+    assert documents.forget_missing(db, tmp_path / "blobs", spare_s=0) == 1  # the pages live while the file does
+    assert db.call(lambda conn: documents.facts(conn, blob)) is None
+    assert db.call(lambda conn: documents.search(conn, blob, "membership")) == []
+    assert db.call(lambda conn: conn.execute("SELECT count(*) FROM document_pages").fetchone()[0]) == 1
+    db.call(lambda conn: conn.execute("INSERT INTO document_pages_fts(document_pages_fts) VALUES ('integrity-check')"))
+    db.close()
+
+
+def test_a_word_document_has_the_pages_word_left_in_it(tmp_path):
+    """A Word file holds no pages - but Word leaves a mark where each began when it last showed the document. A file
+    with the marks is read by them; a long one without them (another program's) - in parts of about a page."""
+
+    def paragraph(text, mark=False):
+        return f"<w:p><w:r>{'<w:lastRenderedPageBreak/>' if mark else ''}<w:t>{text}</w:t></w:r></w:p>"
+
+    def word(body):
+        return zipped({"word/document.xml": f'<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>'})
+
+    marked = documents.read("договор.docx", word(paragraph("Стороны договора") + paragraph("Предмет", mark=True)
+                                                 + paragraph("Подписи", mark=True)))  # fmt: skip
+    assert marked.unit == "page" and [(p.number, p.text) for p in marked.pages] == [
+        (1, "Стороны договора"), (2, "Предмет"), (3, "Подписи")]  # fmt: skip
+    plain = documents.read("заметка.docx", word(paragraph("Короткая заметка")))
+    assert plain.unit == "" and plain.text() == "Короткая заметка"
+    long = documents.read("книга.docx", word("".join(paragraph(f"Абзац {n}. " + "слово " * 80) for n in range(40))))
+    assert long.unit == "part" and len(long.pages) > 5
+    assert all(len(page.text) <= documents.PART_CHARS for page in long.pages)
+    whole = "\n".join(f"Абзац {n}. " + "слово " * 80 for n in range(40)).strip()
+    assert "\n".join(page.text for page in long.pages) == whole  # nothing is lost between the parts
+    assert long.text().startswith("[part 1]\nАбзац 0.")
+
+
+def test_a_file_sent_to_two_chats_is_read_once(hub, monkeypatch):  # noqa: F811
+    use(hub, Scripted("reader", ["Прочитал.", "Прочитал."]))
+    read = []
+    whole = documents.pdf
+    monkeypatch.setattr(documents, "pdf", lambda data: read.append(len(data)) or whole(data))
+    files = [{"name": "устав.pdf", "data": b64(long_pdf(30))}]
+    blobs = set()
+    for _chat in range(2):
+        conv = hub.post("/v1/conversations", json={}).json()["id"]
+        sent = hub.post(f"/v1/conversations/{conv}/messages",
+                        json={"content": "Прочти", "model_id": "reader/m", "files": files})  # fmt: skip
+        assert sent.status_code == 202, sent.text
+        blobs.add(sent.json()["user_message"]["content"][1]["blob"])
+        wait(lambda conv=conv: conv not in hub.get("/v1/conversations").json()["busy"])
+    assert len(read) == 1 and len(blobs) == 1
+    (blob,) = blobs
+    db = hub.app.state.db
+    assert db.call(lambda conn: documents.facts(conn, blob))["pages"] == 30
+    assert db.call(lambda conn: documents.search(conn, blob, "northern branch"))[0][0] in range(1, 31)

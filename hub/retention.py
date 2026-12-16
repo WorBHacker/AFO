@@ -33,7 +33,7 @@ from typing import Any
 
 from common.i18n import tr
 
-from . import checkpoints, director, store, visual
+from . import checkpoints, director, documents, store, visual
 from .db import Database, utc_now
 from .events import EventBus
 from .terminals import prune_logs
@@ -180,6 +180,7 @@ def prune_blobs(db: Database, folder: Path, *, days: int, now: float | None = No
             with contextlib.suppress(OSError):
                 path.unlink()
                 removed += 1
+    documents.forget_missing(db, folder)  # (71.3) a document's pages live while its file does
     return removed
 
 
@@ -192,6 +193,7 @@ def drop_chats_files(db: Database, blobs: Path, conversation_id: str, named: set
     for name in left:
         with contextlib.suppress(OSError):
             (blobs / name).unlink()
+    documents.forget(db, left)  # (71.3) and the pages read out of them
 
 
 def owner(name: str) -> str:

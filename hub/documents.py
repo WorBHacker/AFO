@@ -5,26 +5,42 @@
 - a presentation (.pptx): slide by slide, in the order of the show (the list in ppt/presentation.xml - the slides'
   files are numbered as they were made): the title first, a table row by row, the speaker's notes last - a slide is
   a part;
-- a Word document (.docx): its paragraphs, a table row by row - one part: the file does not hold its pages, Word
-  counts them as it shows the document (the marks Word leaves of its last showing are not read: a file from another
-  program has none).
+- a Word document (.docx): its paragraphs, a table row by row. The file holds no pages - Word counts them as it
+  shows the document - but Word leaves a mark where each page began when it last showed it: a file with the marks is
+  read by them, page by page; a long one without them (another program's) in parts of about a page («[part 4]»); a
+  short one is one part.
 
 No library but pypdf: the Office files are zips of XML. `Document.text` is what a model reads: each part under its
 mark - «[page 3]», «[slide 2]» - so that it can say where a fact stands. A part without text has no mark, and the
 others keep their own numbers.
+
+(71.3) The documents read are kept in the hub's database page by page (`Library`, migration 092): a file is read
+once, by its content, whichever chats it is sent to; its pages are found by words (`search`) and given by number
+(`pages`) - a long document goes to the model as its map (`chart`), not whole. The text is kept as a model reads
+it, through the secret filter, and lives while the file does (`forget_missing`).
 """
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import io
+import json
 import logging
 import posixpath
+import sqlite3
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 from xml.etree import ElementTree
 
 from common.i18n import tr
+
+from .db import Database
+from .memory import match_query
+from .secret_filter import clean
 
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 DRAWING = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -34,6 +50,13 @@ RELATION = "{http://schemas.openxmlformats.org/package/2006/relationships}Relati
 FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"  # the same text for older programs
 TITLES = ("title", "ctrTitle")
 PART_BYTES = 64 * 1024 * 1024  # of one XML part unpacked: a zip that swells past it is not read
+BREAK = "\f"  # where Word began a page when it last showed the document
+PART_CHARS = 3000  # of a part of a long Word document that has no such marks: about a page
+MAP_CHARS = 3000  # of a long document's map (`chart`)
+CONTENTS = 200  # entries of a document's own contents that are kept
+TITLE_CHARS = 80  # of one of them
+FOUND = 8  # pages a search gives
+SPARE_S = 3600.0  # a document read this lately is not forgotten for its missing file: the file may be on its way
 
 # pypdf warns of every line of a font's table it cannot read - three lines a page of a PDF made by PyMuPDF, hundreds
 # in the hub's log for one document; the text is read all the same
@@ -53,8 +76,9 @@ class Page:
 @dataclass(frozen=True)
 class Document:
     kind: str  # "pdf", "docx", "pptx"
-    unit: str  # what a part is - "page", "slide"; "" - the text is one part
+    unit: str  # what a part is - "page", "slide", "part"; "" - the text is one part
     pages: tuple[Page, ...]
+    contents: tuple[tuple[int, str], ...] = ()  # what stands where, as the file says it: (page, title)
 
     def text(self) -> str:
         """As a model reads it: each part that has text under its mark."""
@@ -90,11 +114,33 @@ def pdf(data: bytes) -> Document:
         locked = reader.is_encrypted and not reader.decrypt("")  # no password opens what is locked against changes
         pages = () if locked else tuple(Page(number, (page.extract_text() or "").strip())
                                         for number, page in enumerate(reader.pages, 1))  # fmt: skip
+        contents = () if locked else _bookmarks(reader)
     except Exception as exc:  # a broken file
         raise DocumentError(tr("PDF не читается ({error})", error=exc)) from None
     if locked:
         raise DocumentError(tr("PDF защищён паролем: снимите пароль и отправьте файл снова"))
-    return Document("pdf", "page", pages)
+    return Document("pdf", "page", pages, contents)
+
+
+def _bookmarks(reader: Any) -> tuple[tuple[int, str], ...]:
+    """A PDF's own contents - (page, title), in their order; a broken list is no list."""
+    found: list[tuple[int, str]] = []
+
+    def walk(items: Any) -> None:
+        for item in items:
+            if isinstance(item, list):
+                walk(item)
+            elif len(found) < CONTENTS:
+                number = reader.get_destination_page_number(item)
+                title = " ".join(str(item.title or "").split())
+                if number is not None and number >= 0 and title:
+                    found.append((number + 1, title[:TITLE_CHARS]))
+
+    try:
+        walk(reader.outline)
+    except Exception:
+        return ()
+    return tuple(found)
 
 
 def docx(data: bytes) -> Document:
@@ -103,7 +149,36 @@ def docx(data: bytes) -> Document:
             root = _xml(archive, "word/document.xml")
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as exc:
         raise DocumentError(tr("документ Word не читается ({error})", error=exc)) from None
-    return Document("docx", "", (Page(1, "\n".join(_written(root)).strip()),))
+    text = "\n".join(_written(root))
+    if BREAK in text:  # Word's marks of where its pages began
+        return Document("docx", "page", tuple(Page(n, part.strip()) for n, part in enumerate(text.split(BREAK), 1)))
+    text = text.strip()
+    if len(text) <= PART_CHARS:
+        return Document("docx", "", (Page(1, text),))
+    return Document("docx", "part", tuple(Page(n, part) for n, part in enumerate(_parts(text), 1)))
+
+
+def _parts(text: str, most: int = PART_CHARS) -> list[str]:
+    """`text` in parts of at most `most` characters, cut at the ends of lines; a line longer than a part is cut
+    where it must be."""
+    parts: list[str] = []
+    lines: list[str] = []
+    size = 0
+    for line in text.split("\n"):
+        while len(line) > most:
+            if lines:
+                parts.append("\n".join(lines))
+                lines, size = [], 0
+            parts.append(line[:most])
+            line = line[most:]
+        if lines and size + 1 + len(line) > most:
+            parts.append("\n".join(lines))
+            lines, size = [], 0
+        size += len(line) + (1 if lines else 0)
+        lines.append(line)
+    if lines:
+        parts.append("\n".join(lines))
+    return parts
 
 
 def pptx(data: bytes) -> Document:
@@ -118,7 +193,24 @@ def pptx(data: bytes) -> Document:
                 pages.append(Page(number, "\n".join(lines).strip()))
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as exc:
         raise DocumentError(tr("презентация не читается ({error})", error=exc)) from None
-    return Document("pptx", "slide", tuple(pages))
+    titles = tuple((page.number, page.text.split("\n", 1)[0][:TITLE_CHARS]) for page in pages if page.text)
+    return Document("pptx", "slide", tuple(pages), titles[:CONTENTS])
+
+
+def chart(document: Document, most: int = MAP_CHARS) -> str:
+    """A long document's map, for a model that cannot take it whole: what stands where, as the file itself says it
+    (a PDF's contents, a show's slide titles) - in half of `most` characters - then how the document begins."""
+    lines: list[str] = []
+    room = most // 2
+    for number, title in document.contents:
+        line = f"[{document.unit} {number}] {title}"
+        if len(line) + 1 > room:
+            lines.append("…")
+            break
+        lines.append(line)
+        room -= len(line) + 1
+    listed = "Contents:\n" + "\n".join(lines) + "\n\n" if lines else ""
+    return f"{listed}It begins:\n{document.text()[: most - len(listed)].rstrip()}"
 
 
 def _xml(archive: zipfile.ZipFile, path: str) -> ElementTree.Element:
@@ -174,6 +266,8 @@ def _runs(node: ElementTree.Element) -> Iterator[str]:
             continue
         if child.tag == f"{WORD}t":
             yield child.text or ""
+        elif child.tag == f"{WORD}lastRenderedPageBreak":
+            yield BREAK
         elif child.tag == f"{WORD}tab":
             yield "\t"
         elif child.tag in (f"{WORD}br", f"{WORD}cr"):
@@ -246,3 +340,103 @@ def _notes(archive: zipfile.ZipFile, slide: str) -> str:
             said = (shape for shape in root.iter(f"{SHOW}sp") if _place(shape) == "body")
             return " ".join(line for shape in said for line in _drawn(shape))
     return ""
+
+
+# --- the documents read so far (71.3) ---
+
+
+class Library:
+    """The documents the hub has read, in its database: a file is read once, by its content, whichever chats it is
+    sent to."""
+
+    def __init__(self, db: Database):
+        self._db = db
+
+    def read(self, name: str, data: bytes) -> Document | None:
+        """As `read` - but a document read before comes from the database, and one read now is kept there, its text
+        through the secret filter: as a model reads it. Blocking - for a worker thread."""
+        if not kind_of(name, data):
+            return None
+        blob = hashlib.sha256(data).hexdigest()
+        kept = self._db.call(lambda conn: _kept(conn, blob))
+        if kept is not None:
+            return kept
+        found = read(name, data)
+        assert found is not None  # it is a document: `kind_of` said so
+        cleaned = tuple(Page(page.number, clean(page.text)) for page in found.pages)
+        found = dataclasses.replace(
+            found, pages=cleaned, contents=tuple((number, clean(title)) for number, title in found.contents)
+        )
+        with self._db.transaction() as conn:
+            _keep(conn, blob, found)
+        return found
+
+
+def _kept(conn: sqlite3.Connection, blob: str) -> Document | None:
+    row = conn.execute("SELECT kind, unit, contents FROM documents WHERE blob = ?", (blob,)).fetchone()
+    if row is None:
+        return None
+    contents = tuple((int(number), str(title)) for number, title in json.loads(row["contents"]))
+    return Document(row["kind"], row["unit"], tuple(pages(conn, blob)), contents)
+
+
+def _keep(conn: sqlite3.Connection, blob: str, document: Document) -> None:
+    """The document's pages, once: another answer of the hub may have kept the same file meanwhile."""
+    added = conn.execute("INSERT OR IGNORE INTO documents (blob, kind, unit, pages, chars, contents) "
+                         "VALUES (?, ?, ?, ?, ?, ?)",
+                         (blob, document.kind, document.unit, len(document.pages), len(document.text()),
+                          json.dumps(document.contents, ensure_ascii=False)))  # fmt: skip
+    if added.rowcount:
+        conn.executemany("INSERT INTO document_pages (blob, number, text) VALUES (?, ?, ?)",
+                         [(blob, page.number, page.text) for page in document.pages])  # fmt: skip
+
+
+def facts(conn: sqlite3.Connection, blob: str) -> dict[str, Any] | None:
+    """Of a document read: its kind, what its parts are, how many, how long its text is; None - not read."""
+    row = conn.execute("SELECT kind, unit, pages, chars FROM documents WHERE blob = ?", (blob,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def pages(conn: sqlite3.Connection, blob: str, first: int = 1, last: int | None = None) -> list[Page]:
+    """The document's parts from `first` to `last`, both counted; to its end without `last`."""
+    asked = "SELECT number, text FROM document_pages WHERE blob = ? AND number >= ?"
+    values: tuple[Any, ...] = (blob, first)
+    if last is not None:
+        asked, values = f"{asked} AND number <= ?", (*values, last)
+    return [Page(int(number), str(text)) for number, text in conn.execute(f"{asked} ORDER BY number", values)]
+
+
+def search(conn: sqlite3.Connection, blob: str, query: str, limit: int = FOUND) -> list[tuple[int, str]]:
+    """The document's parts that hold the words of `query` - (number, the place in it, the words found in square
+    brackets), the best first. Words are matched by their beginnings (hub/memory.py, `match_query`): parts that hold
+    them all, and with none such - any of them."""
+    asked = match_query(query)
+    if not asked:
+        return []
+    found = ("SELECT p.number, snippet(document_pages_fts, 0, '[', ']', '…', 24) FROM document_pages_fts "
+             "JOIN document_pages p ON p.id = document_pages_fts.rowid WHERE document_pages_fts MATCH ? AND p.blob = ? "
+             "ORDER BY bm25(document_pages_fts), p.number LIMIT ?")  # fmt: skip
+    for words in (asked.replace(" OR ", " AND "), asked):
+        rows = conn.execute(found, (words, blob, limit)).fetchall()
+        if rows:
+            return [(int(number), " ".join(str(place).split())) for number, place in rows]
+    return []
+
+
+def forget(db: Database, blobs: Iterable[str]) -> None:
+    """The pages of these documents go: their files are no more."""
+    with db.transaction() as conn:
+        for blob in blobs:
+            conn.execute("DELETE FROM document_pages WHERE blob = ?", (blob,))
+            conn.execute("DELETE FROM documents WHERE blob = ?", (blob,))
+
+
+def forget_missing(db: Database, folder: Path, spare_s: float = SPARE_S) -> int:
+    """Forgets the documents whose files are no longer in `folder` (data/blobs): the pages live while the file does.
+    One read in the last `spare_s` seconds stays - its file may not be written yet. How many were forgotten."""
+    asked = "SELECT blob FROM documents WHERE read_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)"
+    known = db.call(lambda conn: [row[0] for row in conn.execute(asked, (f"-{spare_s:.3f} seconds",))])
+    gone = [blob for blob in known if not (folder / blob).is_file()]
+    if gone:
+        forget(db, gone)
+    return len(gone)

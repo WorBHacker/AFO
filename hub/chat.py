@@ -75,6 +75,7 @@ from . import (
     compact,
     computer,
     context,
+    documents,
     fit,
     guard,
     limits,
@@ -293,6 +294,7 @@ class ChatService:
         self._db = db
         self._bus = bus
         self._gateway = gateway
+        self.documents = documents.Library(db)  # (71.3) the documents sent with messages, read once, page by page
         self._runs: dict[str, asyncio.Event] = {}  # conversation_id -> cancel flag of its active run
         self._at_limit: dict[str, str] = {}  # runs stopped at a limit of their own, not by the user: which (ВО13)
         self._watches: dict[str, asyncio.Task] = {}  # a run's watch (a goal's minutes, ВО13): it ends with the run
@@ -515,7 +517,9 @@ class ChatService:
         if self.blobs is None:
             raise GatewayError(tr("Этот хаб не хранит файлы: отправьте сообщение без них"))
         try:
-            found = await asyncio.to_thread(attachments.blocks, self.blobs, files, attachments.takes(model))
+            found = await asyncio.to_thread(
+                attachments.blocks, self.blobs, files, attachments.takes(model), self.documents.read
+            )
         except attachments.AttachmentError as exc:
             raise GatewayError(str(exc)) from None
         sees = (model.get("capabilities") or {}).get("vision")
