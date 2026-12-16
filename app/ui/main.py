@@ -518,6 +518,7 @@ class QuickApp:
         self.dictation.listen()
         if sys.platform == "win32":  # (67.1) «Стоп», a shared key: heard with the window in the tray too
             self.stop_key = install_stop_key(QGuiApplication.instance(), self.window, self.controller.computer_view)
+            self.controller.overlay.listen()  # (67.5) «Спросить AFO» over any program (a Mac's - 67.8)
 
     def close(self) -> None:
         if self.window is None:
@@ -530,6 +531,7 @@ class QuickApp:
             self.snap = None
         self.notifier.close()
         self.dictation.close()  # (68.5) its key given back, a recording dropped
+        self.controller.overlay.close()  # (67.5) its key given back, its reading thread let go
         if self.stop_key is not None:
             self.stop_key.close()  # the hot key given back
         if self.menu_bar is not None:  # its actions call this window's: they go with it

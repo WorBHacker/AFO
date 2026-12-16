@@ -84,10 +84,14 @@ Window {
                     }
                 }
                 Text {
+                    objectName: "askUntaken"
                     visible: taken.text === ""
                     x: 8
                     y: 6
-                    text: qsTr("Текста нет — впишите вопрос ниже")
+                    width: parent.width - 16
+                    elide: Text.ElideRight
+                    // (67.5) why the selected text was not taken - or that there is none
+                    text: Ask.untaken !== "" ? Ask.untaken : qsTr("Текста нет — впишите вопрос ниже")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
@@ -179,6 +183,13 @@ Window {
                     iconName: "copy"
                     text: qsTr("Копировать")
                     onClicked: Ask.copy()
+                }
+                PlainButton {  // (67.5) the answer where the selection was, in the window the overlay was called over
+                    objectName: "askPutBack"
+                    visible: Ask.phase === "done" && Ask.answer !== "" && Ask.canPutBack
+                    iconName: "back"
+                    text: qsTr("Вставить обратно")
+                    onClicked: Ask.putBack()
                 }
             }
         }

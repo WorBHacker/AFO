@@ -1,29 +1,51 @@
 """The overlay (stage 67): a small window of AFO over any program - the text taken there, «Объяснить», «Перевести»,
 «Переписать», «Ответить» or the person's own question about it, and the answer as it comes: the hub's question asked
-once (hub/quick.py, its events `quick.*`). Then «Копировать»; «Вставить обратно» (67.5) and «Открыть в чате» (67.6)
-come with their steps. Esc hides it. It is no window kept in `ui/places`: after a restart it does not come back.
+once (hub/quick.py, its events `quick.*`). Then «Копировать», «Вставить обратно» (67.5); «Открыть в чате» (67.6)
+comes with its step. Esc hides it. It is no window kept in `ui/places`: after a restart it does not come back.
 
 Its QML is AskOverlay.qml, its name in QML `Ask`: Qt Quick Controls' own type is called Overlay (`Overlay.overlay` in
 every popup of the window) - a file of that name would hide it.
+
+(67.5) Its key (Ctrl+Alt+Space unless app.ini's `ask/key` says another; В3 of stage 67), heard from any program while
+AFO runs (`QuickApp.listen_keys`): the text selected in the window in front is taken (app/ui/grab.py: accessibility,
+else Ctrl+C) before the overlay takes the front - and that window is remembered: «Вставить обратно» puts the answer
+where the selection was, typed or pasted as dictation puts its words (68.5).
 
 An event may come before the hub's answer that names the question (its pieces go out as it begins): those that come
 while it is being asked wait, and are read once its id is known."""
 
 from __future__ import annotations
 
+import logging
+import os
+import time
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QCursor, QGuiApplication
 
 from common.i18n import N_, tr
 
+from . import grab
+from .dictation import LEFT
+from .hotkeys import Hotkeys
+
 if TYPE_CHECKING:
     from .controller import Controller
+
+log = logging.getLogger("app.overlay")
 
 ACTIONS = [("explain", N_("Объяснить")), ("translate", N_("Перевести")), ("rewrite", N_("Переписать")),
            ("answer", N_("Ответить"))]  # fmt: skip
 GOING = ("asking", "waiting", "answering")  # a question on its way: «Стоп», not the actions
+KEY = "Ctrl+Alt+Space"  # (67.5) the overlay's key, unless app.ini's `ask/key` says another
+OWNER = "ask"
+BRING_S = 0.6  # «Вставить обратно»: the window asked from is in front by then, or the answer waits in the clipboard
+# (67.5) why nothing was taken from the window in front: said in the empty text's place
+NOT_TAKEN = {"terminal": N_("Выделенное в терминале не взято — вставьте его сами"),
+             "elevated": N_("Программа запущена от администратора — выделенное не взято, вставьте его сами"),
+             "held": N_("Клавиши не отпущены — выделенное не взято")}  # fmt: skip
+GONE = N_("Окна, из которого спросили, уже нет — ответ в буфере обмена, вставьте его Ctrl+V")
 
 
 class Overlay(QObject):
@@ -41,7 +63,11 @@ class Overlay(QObject):
         self._id = ""  # the hub's question
         self._early: list[tuple[str, dict[str, Any]]] = []  # events come before the question's id
         self._place = [0, 0, 1280, 800]  # the screen under the cursor as it was opened: x, y, width, height
-        self.source = 0  # (67.5) the window it was opened over
+        self._source = 0  # (67.5) the window it was called over: «Вставить обратно» puts the answer there
+        self._untaken = ""  # (67.5) why the selected text was not taken
+        self._grabbing = False  # (67.5) the key pressed: the selection is being read
+        self._keys: Hotkeys | None = None
+        self._reader: grab.Reader | None = None
 
     # ================= for QML =================
 
@@ -81,19 +107,131 @@ class Overlay(QObject):
     def place(self) -> list:
         return self._place
 
+    @Property(bool, notify=changed)
+    def canPutBack(self) -> bool:
+        """(67.5) Called over another program's window: the answer may go back there."""
+        return bool(self._source)
+
+    @Property(str, notify=changed)
+    def untaken(self) -> str:
+        return self._untaken
+
+    @Property(str, notify=changed)
+    def key(self) -> str:
+        return str(self.app.settings.value("ask/key", KEY) or KEY)
+
     # ================= the person's =================
 
     @Slot(str)
-    def open(self, text: str = "") -> None:
-        """Shown over the program in front, on the screen under the cursor, with this text; the answer before gone."""
+    def open(self, text: str = "", source: int = 0) -> None:
+        """Shown over the program in front, on the screen under the cursor, with this text; the answer before gone.
+        `source` - the window it was called over (the key's, 67.5)."""
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         if screen is not None:
             free = screen.availableGeometry()
             self._place = [free.x(), free.y(), free.width(), free.height()]
         self._stop()
         self._text, self._answer, self._phase, self._note, self._model, self._id = text, "", "", "", "", ""
+        self._source, self._untaken = source, ""
         self._shown = True
         self.changed.emit()
+
+    def summon(self, source: int = 0) -> None:
+        """(67.5) The key: the text selected in the window in front (`source`, by default the one in front now) taken
+        - before the overlay takes the front: Ctrl+C goes to the program in front -, then the overlay shown with it.
+        Pressed over AFO's own window - shown with no text, or hidden if it is the overlay that is in front."""
+        source = source or grab.foreground()
+        if not source or grab.process_of(source) == os.getpid():
+            if self._shown and source:
+                self.hide()
+            else:
+                self.open("")
+            return
+        if self._grabbing:
+            return
+        self._grabbing = True
+        front = grab.foreground() == source
+        reading, began = self.reader().selected(source, front=front), time.monotonic()
+
+        def look() -> None:
+            if not reading.done() and time.monotonic() - began < grab.READ_S:
+                QTimer.singleShot(10, look)
+                return
+            text = reading.result() if reading.done() and reading.exception() is None else None
+            if reading.done() and reading.exception() is not None:
+                log.info("the selection was not read by accessibility: %s", reading.exception())
+            if text is None and front:  # nothing read: Ctrl+C, in the program in front
+                grab.take(source, self.app._clipboard(), lambda taken, how: self._taken(source, taken, how))
+            else:
+                self._taken(source, text or "", "read")
+
+        look()
+
+    def _taken(self, source: int, text: str, how: str) -> None:
+        self._grabbing = False
+        self.open(text, source)
+        if not text and how in NOT_TAKEN:
+            self._untaken = tr(NOT_TAKEN[how])
+            self.changed.emit()
+
+    @Slot()
+    def putBack(self) -> None:
+        """(67.5) «Вставить обратно»: the answer where the person's selection was, in the window they called the
+        overlay over - typed, or pasted (app/ui/grab.py `deliver`, dictation's way); the window closed, another one
+        in front, a program run as administrator - the answer is left in the clipboard, and why is said."""
+        if not self._answer or self._phase != "done" or not self._source:
+            return
+        clipboard, answer, source = self.app._clipboard(), self._answer, self._source
+        if not grab.alive(source):
+            grab.leave(answer, clipboard)
+            self.app.flash(tr(GONE))
+            return
+        grab.bring(source)  # while the overlay is in front: Windows lets it give the front away
+        self._shown = False
+        self.changed.emit()
+        began = time.monotonic()
+
+        def put() -> None:
+            if grab.foreground() != source and time.monotonic() - began < BRING_S:
+                QTimer.singleShot(20, put)
+                return
+            how = grab.deliver(answer, source, clipboard)
+            if how in LEFT:
+                self.app.flash(tr(LEFT[how]))
+
+        put()
+
+    # ================= the key =================
+
+    def listen(self, keys: str = "") -> str:
+        """(67.5) The overlay's key heard from any program (`QuickApp.listen_keys`): "" - it is; else why not
+        («taken», «unknown», «unavailable»)."""
+        if self._keys is None:
+            self._keys = Hotkeys(self)
+            self._keys.pressed.connect(lambda name: self.summon() if name == OWNER else None)
+        key = keys or self.key
+        why = self._keys.register(OWNER, key)
+        if why == "taken":
+            self.app.flash(tr("Клавиша «Спросить AFO» {key} занята другой программой", key=key), error=True)
+        elif why == "unknown":
+            log.warning("ask/key %r is not a key AFO can listen to", key)
+        if grab.WINDOWS:
+            self.reader().warm()
+        return why
+
+    def reader(self) -> grab.Reader:
+        if self._reader is None:
+            self._reader = grab.Reader()
+        return self._reader
+
+    def close(self) -> None:
+        """AFO closes: its key given back, the reading thread let go."""
+        if self._keys is not None:
+            self._keys.close()
+            self._keys = None
+        if self._reader is not None:
+            self._reader.close()
+            self._reader = None
 
     @Slot()
     def hide(self) -> None:

@@ -1,7 +1,13 @@
 """The overlay (stage 67): a small window of AFO over any program - real QML with no screen (the window tests' qapp),
-the hub a stand-in client: the text shown, an action sent, the answer growing by its pieces, Esc hiding it."""
+the hub a stand-in client: the text shown, an action sent, the answer growing by its pieces, Esc hiding it; (67.5) the
+text selected in another program's real window taken - no key ever pressed on the person's desktop, no window of theirs
+brought to the front, their clipboard never used: the keystrokes into a real program are checked live (67.10)."""
 
+import subprocess
+import sys
 import threading
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, Qt
@@ -9,6 +15,9 @@ from PySide6.QtGui import QGuiApplication, QKeyEvent
 
 from common.paths import data_paths
 from tests.test_ui import FakeClient, click, item_named, qapp, wait_until  # noqa: F401 - offscreen, as every window test
+
+CHILD = Path(__file__).with_name("fake_text_window.py")
+KEY = "Ctrl+Alt+Shift+F23"  # nobody's: the test holds it for a moment (the dictation's tests hold F24)
 
 
 class Hub(FakeClient):
@@ -92,4 +101,116 @@ def test_the_overlay_shows_the_text_asks_and_grows_the_answer_by_its_pieces(over
     press(window, Qt.Key.Key_Escape)
     wait_until(lambda: not window.isVisible() and not app.bg.busy)
     assert client.stopped == ["q2"]  # hidden while it went on: stopped
+    assert quick.warnings == []
+
+
+@contextmanager
+def other_program(*args):
+    """Another program's real window with a text field (tests/fake_text_window.py) - never shown, never in front."""
+    process = subprocess.Popen([sys.executable, str(CHILD), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               text=True)  # fmt: skip
+    try:
+        pid, window, field = (int(n) for n in process.stdout.readline().split())
+        yield pid, window, field
+    finally:
+        process.stdin.close()
+        process.wait(timeout=10)
+
+
+class Board:
+    """A clipboard as the window holds it - its every format, and Windows' count of its changes; the person's own is
+    never used."""
+
+    def __init__(self, text):
+        from PySide6.QtCore import QMimeData
+
+        self.data, self.changes = QMimeData(), 0
+        self.data.setText(text)
+        self.data.setData("text/html", b"<b>theirs</b>")
+
+    def mimeData(self):
+        return self.data
+
+    def setMimeData(self, data):
+        self.data, self.changes = data, self.changes + 1
+
+    def setText(self, text):
+        from PySide6.QtCore import QMimeData
+
+        data = QMimeData()
+        data.setText(text)
+        self.setMimeData(data)
+
+    def text(self):
+        return self.data.text()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' accessibility and windows (a Mac's - 67.8)")
+def test_the_key_takes_the_text_selected_in_another_program_and_the_answer_goes_back(overlay):
+    """67.5: the text selected in another program's field read through accessibility (a RichEdit, as WordPad's) and by
+    a plain field's own messages (EDIT: its accessibility gives no selection) - from real windows of another process,
+    never in front, with no key pressed; the overlay opened over such a window with it; its key heard; Ctrl+C only
+    once the keys are let go and never into a terminal, the clipboard's own content back after it; «Вставить обратно»
+    with that window closed - the answer in the clipboard, and why. Before 67.5 the overlay opened from code alone,
+    with no text, and nothing could be put back."""
+    from app.ui import grab
+
+    quick, client, window = overlay
+    app, ask = quick.controller, quick.controller.overlay
+    assert ask.listen(KEY) == ""  # heard from any program; not pressed here - it would read the person's window
+    with (other_program("Привет, мир и всё остальное", "8:11", "rich") as (_pid, rich_window, rich),
+          other_program("Привет, мир 😀 и всё", "8:15") as (_pid2, edit_window, edit),
+          other_program("Ничего не выделено", "", "rich") as (_pid3, empty_window, _field)):  # fmt: skip
+        assert grab.foreground() not in (rich_window, edit_window, empty_window)  # none in front: the test brings none
+        assert grab.focus_of(rich_window) == rich and grab.focus_of(edit_window) == edit  # their programs' own focus
+        reader = ask.reader()
+        assert reader.selected(rich_window, front=False).result(10) == "мир"  # accessibility
+        assert reader.selected(edit_window, front=False).result(10) == "мир 😀 "  # a plain field's messages, whole
+        assert reader.selected(empty_window, front=False).result(10) == ""  # nothing selected
+        ask.summon(rich_window)  # the key's work, over that window
+        wait_until(lambda: window.isVisible() and ask.text == "мир")
+        assert ask.canPutBack and item_named(window.contentItem(), "askText").property("text") == "мир"
+    wait_until(lambda: not grab.alive(rich_window))  # the window asked from is closed meanwhile
+
+    click(window, item_named(window.contentItem(), "askAction_explain"))
+    wait_until(lambda: not app.bg.busy and client.asked == [("мир", "explain", "", "")])
+    app.on_event({"type": "quick.done", "payload": {"id": "q1", "text": "Это слово «мир»", "name": "Coder",
+                                                    "cancelled": False}})  # fmt: skip
+    put = item_named(window.contentItem(), "askPutBack")
+    assert put.property("visible")
+    click(window, put)
+    assert app._clipboard().text() == "Это слово «мир»"  # the window is gone: the answer waits in the clipboard
+    assert app.flashText == "Окна, из которого спросили, уже нет — ответ в буфере обмена, вставьте его Ctrl+V"
+
+    with (other_program("Привет", "0:6") as (_pid, plain_window, _field),
+          other_program("", "", "edit", "ConsoleWindowClass") as (_pid2, terminal, _field2)):  # fmt: skip
+        board, sent, results = Board("их текст"), [], []
+
+        def program(strokes):  # the program in front answers Ctrl+C: its selection into the clipboard
+            sent.append([vk for vk, _scan, _flags in strokes])
+            board.setText("Привет")
+            return len(strokes)
+
+        looks = iter([True, True])  # Ctrl and Alt still held for two looks, then let go
+        grab.take(plain_window, board, lambda text, how: results.append((text, how)), front=lambda: plain_window,
+                  send=program, watch=lambda vk: next(looks, False), changes=lambda: board.changes)  # fmt: skip
+        assert sent == []  # not while the keys are held: Ctrl+C with Alt would be another shortcut
+        wait_until(lambda: results)
+        assert results == [("Привет", "copied")] and sent == [[0x11, 0x43, 0x43, 0x11]]
+        assert board.text() == "их текст" and board.data.data("text/html") == b"<b>theirs</b>"  # theirs back, whole
+        assert all(bytes(board.data.data(kind)) == b"\0\0\0\0" for kind in grab.UNREMEMBERED)  # not in Win+V's history
+
+        results.clear()
+        grab.take(plain_window, board, lambda text, how: results.append((text, how)), front=lambda: plain_window,
+                  send=lambda strokes: len(strokes), watch=lambda vk: False, changes=lambda: board.changes)  # fmt: skip
+        wait_until(lambda: results)
+        assert results == [("", "none")] and board.text() == "их текст"  # nothing selected: the clipboard as it was
+
+        results.clear()
+        for target, front in ((plain_window, lambda: 0), (terminal, lambda: terminal)):
+            grab.take(target, board, lambda text, how: results.append((text, how)), front=front, send=program,
+                      watch=lambda vk: False, changes=lambda: board.changes)  # fmt: skip
+        wait_until(lambda: len(results) == 2)
+        assert results == [("", "changed"), ("", "terminal")]  # another window in front; a terminal: Ctrl+C would
+        assert len(sent) == 1  # stop its program - no key sent either time
     assert quick.warnings == []
