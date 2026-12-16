@@ -1091,6 +1091,21 @@ def test_a_video_poll_error_stops_the_job_in_the_engine(hub, monkeypatch):
     assert not hub.app.state.card.holder
 
 
+def test_video_start_gateway_error_with_loaded_model_blocks_the_queue(hub, monkeypatch):
+    send = FakeDrawSwap._send
+
+    def lost_reply(self, code, data):
+        if self.path.endswith("/vid_gen") and code == 202:
+            return send(self, 502, {"error": "lost reply"})
+        return send(self, code, data)
+
+    monkeypatch.setattr(FakeDrawSwap, "_send", lost_reply)
+    _install(hub, "clip", CLIP_PLAN)
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip"}).json()["job"]
+    assert "не подтверждена" in _wait(hub, job["id"], "failed")["error"]
+    assert not hub.app.state.card.free.is_set() and not FakeDrawSwap.cancels
+
+
 def test_unconfirmed_video_stop_holds_local_work_until_fresh_unload(hub, monkeypatch):
     get = FakeDrawSwap.do_GET
 

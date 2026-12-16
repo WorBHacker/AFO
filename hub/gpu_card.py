@@ -165,6 +165,7 @@ class GpuCard:
         # program's model (after 45.5) - {"kind": "game" | "drawing" | "program", "name", "gib"?}, None - nothing;
         # «drawing» - no known game, drawing hard now (portion 11)
         self.load: Callable[[], float | None] = lambda: None
+        self.fresh_load: Callable[[], bool] = lambda: True
         self.other: Callable[[], dict | None] = lambda: None
         # when what `other` says was looked at (time.monotonic, 43.6's look every CHECK_S); by default now
         self.looked: Callable[[], float] = time.monotonic
@@ -503,7 +504,7 @@ class Quiet:
     def look(self) -> bool:
         """Whether it goes now - once still after «Продолжить» said since it began (48.9д)."""
         now = time.monotonic()
-        if not self._card.still():
+        if not self._card.fresh_load() or not self._card.still():
             self._since = now
             return False
         return self._card.pushed_at >= self._began or now - self._since >= QUIET_S

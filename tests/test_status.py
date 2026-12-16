@@ -14,7 +14,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from common.paths import data_paths
-from hub import autostart
+from hub import autostart, gpu_card
 from hub.server import create_app
 from hub.settings import HubSettings
 from hub.system_status import GIB, MIB, GpuProbe, StatusMonitor, llama_swap_sample, memory_sample, power_sample
@@ -78,6 +78,22 @@ class FixedGpu:
 
     def sample(self):
         return {"name": "GPU", "vram_used_mib": self.used, "vram_total_mib": 16000, "util_pct": 0, "temp_c": 30}
+
+
+def test_background_wait_needs_a_fresh_gpu_reading(monkeypatch):
+    monitor = StatusMonitor(FakeBus(), "http://127.0.0.1:9", gpu=FixedGpu())
+    card = gpu_card.GpuCard()
+    card.fresh_load = monitor.fresh_load
+    monkeypatch.setattr(gpu_card, "QUIET_S", 0)
+    quiet = gpu_card.Quiet(card)
+    assert not quiet.look()
+    asyncio.run(monitor.sample())
+    assert quiet.look()
+    monitor._load_at -= 30
+    assert not quiet.look()
+    monkeypatch.setattr(monitor._gpu, "sample", lambda: None)
+    asyncio.run(monitor.sample())
+    assert not quiet.look()
 
 
 def test_monitor_publishes_only_changes_and_does_not_store_them(monkeypatch):

@@ -345,7 +345,8 @@ async def trial_video(base_url: str, model_id: str, *, frames: int = 9, clip: di
             pending = ""
             said = await http.post(f"{upstream}/vid_gen", json=body)
             if said.status_code >= 300:
-                pending = None
+                if said.status_code < 500:  # a gateway failure can hide acceptance by the engine
+                    pending = None
                 return {"ok": False, "error": _refused(said)}
             pending = _job_id(said)
             while time.monotonic() - start < TRIAL_TIMEOUT_S:
@@ -486,10 +487,12 @@ async def _loaded(http: httpx.AsyncClient, base_url: str, model_id: str) -> bool
         reply = await http.get(f"{base_url}/running")
         reply.raise_for_status()
         data = reply.json()
-    except (httpx.HTTPError, ValueError):
+    except httpx.HTTPError, ValueError:
         return None
     rows = data.get("running") if isinstance(data, dict) else None
-    if not isinstance(rows, list) or not all(isinstance(r, dict) and r.get("model") for r in rows):
+    if not isinstance(rows, list):
+        return None
+    if any(not isinstance(r, dict) or not isinstance(r.get("model"), str) or not r["model"] for r in rows):
         return None
     return any(r["model"] == model_id for r in rows)
 
@@ -2053,7 +2056,8 @@ class Visual:
                     pending = ""
                     said = await http.post(f"{upstream}/vid_gen", json=body, timeout=600.0)
                 if said is not None and said.status_code >= 300:
-                    pending = None
+                    if said.status_code < 500:
+                        pending = None
                     error = _refused(said)
                 elif said is not None:
                     pending = _job_id(said)
