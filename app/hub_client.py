@@ -1192,6 +1192,11 @@ class HubClient:
     def restore_canvas(self, canvas_id: str, number: int, base: int) -> dict:
         return self._call("POST", f"/v1/canvases/{canvas_id}/restore", {"number": number, "base": base})
 
+    def canvas_snapshot(self, canvas_id: str, width: int = 1280, height: int = 900) -> bytes:
+        """(72.10) A page canvas's picture (PNG), drawn by the hub's Edge without the internet."""
+        return self._raw("GET", f"/v1/canvases/{canvas_id}/snapshot?width={int(width)}&height={int(height)}",
+                         timeout=60)  # fmt: skip
+
     def rewrite_canvas(self, canvas_id: str, start: int, end: int, selected: str, instruction: str, base: int,
                        model_id: str = "") -> dict:  # fmt: skip
         """(72.5) {replacement, model, start, end, base}: nothing changes until the window saves it (by rewrite)."""

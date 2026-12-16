@@ -23,6 +23,7 @@ from common.paths import DataPaths
 
 from . import mac_window, snap, video_surface
 from .areas import WINDOWS_OWN, Areas, place_names
+from .canvas_view import CanvasSvgProvider
 from .computer_view import install_stop_key, keep_frame_shown
 from .controller import Controller
 from .dictation import Dictation
@@ -199,6 +200,7 @@ class QuickApp:
         self.engine.addImageProvider("icons", IconProvider())
         self.engine.addImageProvider("scenes", SceneProvider())  # «уютные сценки» (Д5)
         self.engine.addImageProvider("live", LiveProvider())  # «живые элементы» (Д10)
+        self.engine.addImageProvider("canvassvg", CanvasSvgProvider())  # (72.9) a canvas's drawing, cleaned
         self.live = Live()  # their clock
         self.ground = GroundProvider()  # the window's ground with its spots (Д1.2)
         self.engine.addImageProvider("ground", self.ground)

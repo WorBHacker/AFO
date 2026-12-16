@@ -326,3 +326,82 @@ def test_the_canvas_beside_a_wide_chat_a_tab_of_a_narrow_one_and_its_own_in_each
         assert own.canvas_view.canvasId != canvas.canvasId
         assert item_named(quick.areas.area_of(own), "canvasPanel") is not None
         assert quick.warnings == []
+
+
+def test_a_drawing_is_drawn_without_what_would_run_or_fetch(qapp):  # noqa: F811
+    """72.9: an SVG with a script, a handler, a link out and a style that fetches is drawn without them - its own
+    shapes stay, a link inside it stays; QtSvg draws what is left."""
+    from PySide6.QtCore import QSize
+
+    from app.ui.canvas_view import SVGS, CanvasSvgProvider, clean_svg
+
+    drawing = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" '
+               'height="40" onload="alert(1)"><script>fetch("https://example.com/steal")</script>'
+               '<style>@import url("https://example.com/a.css"); rect { fill: url(https://example.com/x.svg) }</style>'
+               '<defs><linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient></defs>'
+               '<rect width="40" height="40" fill="url(#g)" onclick="go()"/>'
+               '<image xlink:href="https://example.com/track.png" width="10" height="10"/>'
+               '<use href="#g"/><foreignObject><div>html</div></foreignObject></svg>')  # fmt: skip
+    clean = clean_svg(drawing)
+    for gone in ("<script", "onload", "onclick", "example.com", "@import", "foreignObject"):
+        assert gone not in clean, gone
+    assert 'fill="url(#g)"' in clean and 'href="#g"' in clean and "<rect" in clean
+    SVGS["t"] = clean.encode()
+    image = CanvasSvgProvider().requestImage("t", QSize(), QSize(40, 40))
+    assert image.width() == 40 and image.pixelColor(20, 20).alpha() > 0  # drawn
+
+
+def test_a_table_cell_changed_is_a_version_and_a_thousand_rows_scroll(hub, qapp):  # noqa: F811
+    """72.8: a table canvas (CSV) is drawn as cells; a cell changed is a new version at once, the rest of the table as
+    it was (its delimiter too); a thousand rows are a list that makes only the rows in sight."""
+    from tests.test_together import window_on
+    from tests.test_ui import item_named, wait_until
+
+    cid = hub.post("/v1/conversations", json={}).json()["id"]
+    lines = ["Город;Дни"] + [f"Город {n};{n % 7}" for n in range(1, 1001)]
+    made = hub.post("/v1/canvases", json={"conversation_id": cid, "content": "\n".join(lines) + "\n",
+                                          "kind": "table", "title": "Поездки"}).json()  # fmt: skip
+    with window_on(hub, qapp) as quick:
+        app = quick.controller
+        app.setMode("chats")
+        quick.window.resize(1400, 860)
+        app.openChat(cid)
+        pane = app.pane
+        canvas = pane.canvas_view
+        wait_until(lambda: canvas.hasCanvas and canvas.kind == "table")
+        canvas.open()
+        assert canvas.tableColumns == 2 and len(canvas.tableRows) == 1001
+        rows = item_named(quick.areas.area_of(pane), "canvasTableRows")
+        wait_until(lambda: rows is not None and rows.property("visible"))
+        assert rows.property("count") == 1001
+        assert 0 < len([c for c in rows.property("contentItem").childItems() if c.property("visible")]) < 100
+
+        canvas.setCell(2, 1, "5")
+        wait_until(lambda: hub.get(f"/v1/canvases/{made['id']}").json()["version"] == 2)
+        saved = hub.get(f"/v1/canvases/{made['id']}").json()["content"].splitlines()
+        assert saved[2] == "Город 2;5" and saved[:2] == lines[:2] and saved[3:] == lines[3:]
+        assert quick.warnings == []
+
+
+def test_a_page_canvas_is_drawn_by_edge_without_the_internet(hub):  # noqa: F811
+    """72.10: a page canvas's picture - Edge without a window, the internet cut off: a PNG of the page; another kind
+    has none; without a browser the hub says so in words (the window keeps «Открыть в браузере»)."""
+    from hub import snapshot
+
+    cid = hub.post("/v1/conversations", json={}).json()["id"]
+    page = ('<!doctype html><html><body style="margin:0;background:#2050a0"><h1 style="color:white">Отчёт</h1>'
+            '<img src="https://example.com/x.png"></body></html>')  # fmt: skip
+    made = hub.post("/v1/canvases", json={"conversation_id": cid, "content": page, "kind": "html"}).json()
+    text = hub.post("/v1/canvases", json={"conversation_id": cid, "content": "просто текст"}).json()
+    assert hub.get(f"/v1/canvases/{text['id']}/snapshot").status_code == 422
+    if snapshot.edge() is None:
+        refused = hub.get(f"/v1/canvases/{made['id']}/snapshot")
+        assert refused.status_code == 422 and refused.json()["detail"]
+        pytest.skip("no Edge here: only the words were checked")
+    shot = hub.get(f"/v1/canvases/{made['id']}/snapshot", params={"width": 640, "height": 400})
+    assert shot.status_code == 200, shot.text
+    assert shot.headers["content-type"] == "image/png" and shot.content.startswith(b"\x89PNG\r\n\x1a\n")
+    from PySide6.QtGui import QImage
+
+    picture = QImage.fromData(shot.content, "PNG")
+    assert picture.width() == 640 and picture.pixelColor(320, 390).blue() > 120  # the page's own blue ground

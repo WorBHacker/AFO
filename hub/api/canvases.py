@@ -8,9 +8,10 @@ A client other than the window reaches only the canvases of a chat it began, as 
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from common.i18n import tr
@@ -186,3 +187,21 @@ async def rewrite_selection(canvas_id: str, body: Rewrite, request: Request,
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail=tr("модель не ответила за 2 минуты")) from exc
     return {**made, "start": body.start, "end": body.end, "base": found["version"]}
+
+
+@router.get("/{canvas_id}/snapshot")
+async def canvas_snapshot(canvas_id: str, request: Request, client: Annotated[Client, Depends(require_client)],
+                          width: int = 1280, height: int = 900) -> Response:  # fmt: skip
+    """(72.10) A page canvas's picture (PNG), as Edge draws it without a window and without the internet."""
+    from .. import snapshot
+
+    found = await _canvas(request, client, canvas_id)
+    if found["kind"] != "html":
+        raise HTTPException(status_code=422, detail=tr("снимок есть только у холста-страницы"))
+    try:
+        width, height = snapshot.size({"width": width, "height": height})
+        own = set(getattr(request.app.state.chat, "own_ports", set()) or set())
+        data = await asyncio.to_thread(cv.snapshot_of, found["content"], width, height, own)
+    except snapshot.SnapshotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return Response(content=data, media_type="image/png")

@@ -15,10 +15,17 @@ QML gets lists and words only (66.7в: a QObject handed out by a slot crashed th
 
 from __future__ import annotations
 
+import csv
 import difflib
+import hashlib
+import io
+import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QByteArray, QObject, QRectF, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtQuick import QQuickImageProvider
+from PySide6.QtSvg import QSvgRenderer
 
 from common.i18n import N_, tr
 
@@ -29,6 +36,7 @@ if TYPE_CHECKING:
     from .controller import Controller
 
 SAVE_PAUSE_MS = 1500  # a hand's pause: what was typed is a version
+TABLE_ROWS = 20_000  # (72.8) rows of a table drawn at most: a longer one is edited as text
 WHO = {"person": N_("вы"), "model": N_("модель"), "rewrite": N_("правка модели"), "restore": N_("возврат")}
 DIFF_LINES = 4000  # lines of a comparison shown at most
 
@@ -39,6 +47,67 @@ def utf16_index(text: str, position: int) -> int:
         return 0
     encoded = text.encode("utf-16-le")
     return len(encoded[: position * 2].decode("utf-16-le", errors="ignore"))
+
+
+# (72.9) a drawing: what is drawn of it, never what it would run or fetch
+SVG_DROPPED = re.compile(r"<(script|foreignObject|iframe|object|embed)\b.*?(</\1\s*>|/>)", re.I | re.S)
+SVG_HANDLERS = re.compile(r"\s+on[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*')", re.I)
+SVG_LINKS = re.compile(r"\s+(?:xlink:)?href\s*=\s*(\"(?!#|data:image/)[^\"]*\"|'(?!#|data:image/)[^']*')", re.I)
+SVG_STYLE_URLS = re.compile(r"url\(\s*['\"]?(?!#)[^)'\"]*['\"]?\s*\)|@import[^;]*;", re.I)
+SVGS: dict[str, bytes] = {}  # the drawings shown, cleaned, by their key - and (72.10) pages' pictures (PNG)
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def clean_svg(text: str) -> str:
+    """(72.9) A drawing with nothing that runs or fetches: no scripts, no foreign content, no handlers, no link out of
+    it (a link inside it - «#id» - and an image written into it stay), no style that fetches."""
+    for pattern in (SVG_DROPPED, SVG_HANDLERS, SVG_LINKS, SVG_STYLE_URLS):
+        text = pattern.sub("", text)
+    return text
+
+
+class CanvasSvgProvider(QQuickImageProvider):
+    """`image://canvassvg/<key>` - a drawing of a canvas, cleaned (`clean_svg`), drawn by QtSvg at the size asked."""
+
+    def __init__(self):
+        super().__init__(QQuickImageProvider.ImageType.Image)
+
+    def requestImage(self, key: str, size: QSize, requested: QSize) -> QImage:
+        data = SVGS.get(key.partition("?")[0], b"")
+        if data.startswith(PNG):  # (72.10) a page's picture, as Edge drew it
+            return QImage.fromData(data, "PNG")
+        renderer = QSvgRenderer(QByteArray(data))
+        natural = renderer.defaultSize() if renderer.isValid() else QSize(16, 16)
+        width = requested.width() if requested.width() > 0 else max(16, natural.width())
+        height = requested.height() if requested.height() > 0 else max(16, natural.height())
+        image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        if renderer.isValid():
+            renderer.setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
+            painter = QPainter(image)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            renderer.render(painter, QRectF(0, 0, width, height))
+            painter.end()
+        return image
+
+
+def table_of(text: str) -> tuple[list[list[str]], str]:
+    """(72.8) A CSV table's rows - all of the same length - and its delimiter (a comma, a semicolon, a tab: as its
+    first lines show)."""
+    sample = text[:4096]
+    try:
+        delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t").delimiter if sample.strip() else ","
+    except csv.Error:
+        delimiter = ","
+    found = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    width = max((len(r) for r in found), default=0)
+    return [r + [""] * (width - len(r)) for r in found], delimiter
+
+
+def table_text(table: list[list[str]], delimiter: str) -> str:
+    out = io.StringIO()
+    csv.writer(out, delimiter=delimiter, lineterminator="\n").writerows(table)
+    return out.getvalue()
 
 
 def diff_lines(before: str, after: str) -> list[dict[str, str]]:
@@ -59,6 +128,7 @@ def diff_lines(before: str, after: str) -> list[dict[str, str]]:
 class CanvasView(QObject):
     changed = Signal()  # the panel, the canvas shown, its state
     textReplaced = Signal()  # the text came anew (read again, another window, the model): the field takes it
+    tableChanged = Signal()  # (72.8) a table's cells: not with every word of the panel - a thousand rows go over
 
     def __init__(self, app: Controller, pane: ChatPane):
         super().__init__(pane)
@@ -79,10 +149,13 @@ class CanvasView(QObject):
         self._versions_open = False
         self._compare: dict[str, Any] = {}  # {a, b, lines}
         self._asked = 0
+        self._picture = ""  # (72.10) a page's picture: its key in SVGS; "" - none yet
+        self._picture_of = (0, "")  # the version and the canvas it is of
         self._saver = QTimer(self)
         self._saver.setSingleShot(True)
         self._saver.setInterval(SAVE_PAUSE_MS)
         self._saver.timeout.connect(self.saveNow)
+        self.textReplaced.connect(self.tableChanged)  # a text come anew: its table too
 
     # ---------- what QML reads ----------
 
@@ -122,6 +195,95 @@ class CanvasView(QObject):
     def text(self) -> str:
         """The text to put in the field when it comes anew - not bound while typing (the field keeps its cursor)."""
         return self._text
+
+    @Property(str, notify=tableChanged)
+    def svgUrl(self) -> str:
+        """(72.9) A drawing as the panel shows it - cleaned; "" - not a drawing."""
+        if self.kind != "svg" or not self._text.strip():
+            return ""
+        data = clean_svg(self._text).encode("utf-8")
+        key = hashlib.sha1(data).hexdigest()[:16]
+        SVGS[key] = data
+        return f"image://canvassvg/{key}"
+
+    @Property(str, notify=changed)
+    def pictureUrl(self) -> str:
+        """(72.10) A page's picture, as Edge drew it; "" - not taken yet."""
+        return f"image://canvassvg/{self._picture}" if self._picture else ""
+
+    @Slot()
+    def snap(self) -> None:
+        """(72.10) A page's picture asked of the hub: Edge without a window and without the internet."""
+        if self.kind != "html" or not self._canvas:
+            return
+        self.saveNow()
+        canvas_id, version = self._canvas["id"], self.version
+
+        def shown(data: bytes) -> None:
+            if canvas_id == self.canvasId:
+                key = "page-" + hashlib.sha1(data).hexdigest()[:16]
+                SVGS[key] = data
+                self._picture, self._picture_of = key, (version, canvas_id)
+
+        self._run(lambda: self.app.client.canvas_snapshot(canvas_id), shown)
+
+    @Slot()
+    def openInBrowser(self) -> None:
+        """(72.10) The page in the person's browser - with the internet: asked first."""
+        if not self._canvas:
+            return
+        text, title = self._text, self.title
+
+        def decide(yes: bool) -> None:
+            if not yes:
+                return
+            import tempfile
+            from pathlib import Path
+
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            folder = Path(tempfile.gettempdir()) / "AFO-canvas"
+            folder.mkdir(parents=True, exist_ok=True)
+            page = folder / f"{self.canvasId or 'page'}.html"
+            page.write_bytes(text.encode("utf-8"))
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(page)))
+
+        warning = tr("Страница откроется в браузере с интернетом: её скрипты будут работать, и она сможет обращаться в "
+                     "сеть. Снимок в холсте сделан без интернета.")  # fmt: skip
+        self.app._ask(tr("Открыть «{title}» в браузере?", title=title), warning, tr("Открыть"), decide)
+
+    @Property(list, notify=tableChanged)
+    def tableRows(self) -> list:
+        """(72.8) A table's rows of cells, the first its head; [] - not a table, or too long to draw."""
+        if self.kind != "table":
+            return []
+        rows_, _delimiter = table_of(self._text)
+        return rows_ if len(rows_) <= TABLE_ROWS else []
+
+    @Property(int, notify=tableChanged)
+    def tableColumns(self) -> int:
+        rows_ = self.tableRows
+        return len(rows_[0]) if rows_ else 0
+
+    @Slot(int, int, str)
+    def setCell(self, row: int, column: int, value: str) -> None:
+        """(72.8) A cell changed: the table is a new version at once - a cell is a step, not typing."""
+        table, delimiter = table_of(self._text)
+        if not (0 <= row < len(table) and 0 <= column < (len(table[0]) if table else 0)) or table[row][column] == value:
+            return
+        table[row][column] = value
+        self._text = table_text(table, delimiter)
+        self.tableChanged.emit()
+        self.saveNow()
+
+    @Slot()
+    def addRow(self) -> None:
+        table, delimiter = table_of(self._text)
+        table.append([""] * (len(table[0]) if table else 1))
+        self._text = table_text(table, delimiter)
+        self.tableChanged.emit()
+        self.saveNow()
 
     @Property(list, notify=changed)
     def segments(self) -> list:
@@ -230,6 +392,8 @@ class CanvasView(QObject):
         self.saveNow()
         self._preview = bool(on)
         self.changed.emit()
+        if self._preview and self.kind == "html" and self._picture_of != (self.version, self.canvasId):
+            self.snap()  # (72.10) a page: its picture as it is now
 
     # ---------- the chat's canvases ----------
 
@@ -244,6 +408,7 @@ class CanvasView(QObject):
         self._error, self._stale, self._tab = "", False, "chat"
         self.changed.emit()
         self.textReplaced.emit()
+        self.tableChanged.emit()
         if not cid or self.app.client is None:
             return
 

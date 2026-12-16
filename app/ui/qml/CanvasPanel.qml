@@ -71,7 +71,7 @@ Rectangle {
                 }
                 IconButton {
                     objectName: "canvasPreview"
-                    visible: ChatCanvas.hasCanvas && ChatCanvas.kind === "text" && !ChatCanvas.versionsOpen
+                    visible: ChatCanvas.hasCanvas && ChatCanvas.kind !== "table" && !ChatCanvas.versionsOpen
                     iconName: ChatCanvas.preview ? "edit" : "outline"
                     tip: ChatCanvas.preview ? qsTr("Править текст") : qsTr("Просмотр")
                     onClicked: ChatCanvas.setPreview(!ChatCanvas.preview)
@@ -158,7 +158,7 @@ Rectangle {
         border.color: editor.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         ScrollView {
             id: writing
-            visible: !ChatCanvas.preview
+            visible: !ChatCanvas.preview && !panel.tabled
             anchors.fill: parent
             anchors.margins: 2
             ScrollBar.vertical: ThinScrollBar {}
@@ -179,9 +179,49 @@ Rectangle {
                 onTextChanged: if (!panel.filling) ChatCanvas.edited(text)
             }
         }
+        CanvasTable {  // (72.8) a table: its cells
+            visible: panel.tabled
+            anchors.fill: parent
+            anchors.margins: 2
+        }
+        Image {  // (72.9) a drawing: «Просмотр» shows it as drawn, cleaned of what would run or fetch
+            objectName: "canvasDrawing"
+            visible: ChatCanvas.preview && ChatCanvas.kind === "svg"
+            anchors.fill: parent
+            anchors.margins: 12
+            source: visible ? ChatCanvas.svgUrl : ""
+            sourceSize: Qt.size(Math.max(16, width), Math.max(16, height))
+            fillMode: Image.PreserveAspectFit
+            cache: false
+            asynchronous: true
+        }
+        Column {  // (72.10) a page: its picture without the internet, and the person's browser with it
+            objectName: "canvasPageView"
+            visible: ChatCanvas.preview && ChatCanvas.kind === "html"
+            anchors.fill: parent
+            anchors.margins: 12
+            spacing: Theme.gap.sm
+            PlainButton {
+                objectName: "canvasBrowser"
+                iconName: "external"
+                text: qsTr("Открыть в браузере")
+                onClicked: ChatCanvas.openInBrowser()
+            }
+            Image {
+                objectName: "canvasPicture"
+                visible: ChatCanvas.pictureUrl !== ""
+                width: parent.width
+                height: Math.max(0, parent.height - y)
+                source: ChatCanvas.pictureUrl
+                fillMode: Image.PreserveAspectFit
+                horizontalAlignment: Image.AlignLeft
+                verticalAlignment: Image.AlignTop
+                cache: false
+            }
+        }
         Flickable {
             objectName: "canvasPreviewView"
-            visible: ChatCanvas.preview
+            visible: ChatCanvas.preview && ChatCanvas.kind === "text"
             anchors.fill: parent
             anchors.margins: 12
             contentHeight: shown.height
@@ -206,6 +246,7 @@ Rectangle {
     Component { id: prosePiece; Prose { width: parent ? parent.width : 0 } }
     Component { id: codePiece; CodeBlock { width: parent ? parent.width : 0 } }
     property bool filling: false  // the field takes a text that came anew: not a hand's edit
+    readonly property bool tabled: ChatCanvas.kind === "table" && ChatCanvas.tableColumns > 0  // (72.8)
     Connections {
         target: ChatCanvas
         function onTextReplaced() {

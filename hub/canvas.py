@@ -266,3 +266,20 @@ def tool_answer(conn: sqlite3.Connection, conversation_id: str, call: dict[str, 
         return f"not done: the canvas changed meanwhile (now version {exc.live}) - read it again", True, None
     except CanvasError as exc:
         return f"not done: {exc}", True, None
+
+
+# --- (72.10) a page: its picture, as Edge draws it without a window, the internet cut off ---
+
+
+def snapshot_of(content: str, width: int, height: int, own_ports: set[int]) -> bytes:
+    """The PNG of a page canvas (blocking): its HTML written into a folder of its own, served there and drawn by
+    hub/snapshot.py - no internet, the page's scripts given their few seconds, AFO's own ports closed to it; the folder
+    gone after. SnapshotError when Edge is not there or draws nothing."""
+    import tempfile
+    from pathlib import Path
+
+    from . import snapshot
+
+    with tempfile.TemporaryDirectory(prefix="afo-canvas-") as folder:
+        (Path(folder) / "index.html").write_text(content, encoding="utf-8")
+        return snapshot.take(snapshot.FilePage(Path(folder), "index.html"), width, height, own_ports=own_ports)
