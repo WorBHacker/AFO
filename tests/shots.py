@@ -137,8 +137,19 @@ class Shots:
         self.app.openBeside("c1")
         self.settle()
         self.shot("12-project-beside-chat")
-        beside = [pane for pane in self.app.main.places if pane is not self.app.main.places[0]]
-        for pane in beside:
+        self.app.openBeside("c2")  # (Д16.7) a third: the second column holds two, one under the other
+        self.settle()
+        self.shot("13-three-areas")
+        self.close_beside()
+        self.app.setMode("chats")
+        self.app.openChat("c1")
+        self.app.openBeside("c2")  # two chats side by side: each its own rounded sheet, the ground between them
+        self.settle()
+        self.shot("14-two-chats")
+        self.close_beside()
+
+    def close_beside(self) -> None:
+        for pane in [pane for pane in self.app.main.places if pane is not self.app.main.places[0]]:
             self.app.closePane(pane)
         self.settle()
 

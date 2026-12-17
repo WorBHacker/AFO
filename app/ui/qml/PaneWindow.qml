@@ -66,7 +66,8 @@ Window {
                 width: parent.width
                 height: parent.height - bar.height
                 radius: Theme.radius.xl
-                color: Theme.p.window
+                // several areas: each its own sheet, the ground between them (PaneArea.qml, Д16.7)
+                color: paneArea.split ? "transparent" : Theme.p.window
             }
 
             // its title bar: the chat's title, what AFO says now, «поверх всех», the window's buttons
@@ -166,11 +167,16 @@ Window {
                 onFillRequested: App.openUi("model-context:" + Chat.modelId)
                 onBoardRequested: tasksSheet.open()
                 onReviewRequested: sandboxSheet.open()
+                // where it lies on the ground's picture: its sheets' corners are cut round of it (Д16.7)
+                groundAt: Qt.point(main.x, bar.height)
+                groundSize: ground.madeFor
+                windowSize: Qt.size(root.width, root.height)
             }
             Rectangle {
                 objectName: "workFrame"
                 y: bar.height
                 z: 2
+                visible: !paneArea.split  // several areas: each sheet has its own hairline (Д16.7)
                 width: parent.width
                 height: parent.height - bar.height
                 radius: Theme.radius.xl

@@ -161,7 +161,8 @@ Window {
                 width: parent.width
                 height: parent.height - titleBar.height
                 radius: Theme.radius.xl
-                color: Theme.p.window
+                // several areas: each its own sheet, the ground between them (PaneArea.qml, Д16.7)
+                color: paneArea.split ? "transparent" : Theme.p.window
             }
             TitleBar {
                 id: titleBar
@@ -181,6 +182,10 @@ Window {
                 // a Studio alone in the window has its form in the navigator's empty room (Д4.1), in this one's points
                 navigatorRoom: Qt.rect(sidebar.x - main.x, sidebar.y + sidebar.roomTop - paneArea.y, sidebar.width,
                                        sidebar.roomBottom - sidebar.roomTop)
+                // where it lies on the ground's picture: its sheets' corners are cut round of it (Д16.7)
+                groundAt: Qt.point(main.x, titleBar.height)
+                groundSize: ground.madeFor
+                windowSize: Qt.size(root.width, root.height)
                 onModelMenuRequested: (anchor) => modelMenu.openAt(anchor)
                 onEffortMenuRequested: (anchor) => effortMenu.openAt(anchor)
                 onProjectMenuRequested: (anchor) => chatProjectMenu.openAt(anchor)
@@ -231,6 +236,9 @@ Window {
                     required property string modelData
                     readonly property int rounding: Theme.radius.xl
                     objectName: "workCorner-" + modelData
+                    // several areas: each sheet cuts its own corners and draws its hairline over them (Д16.7) -
+                    // these, over the areas, hid the outer ones' hairline at the window's corners
+                    visible: !paneArea.split
                     x: modelData[1] === "r" ? main.width - width : 0
                     y: modelData[0] === "b" ? main.height - height : titleBar.height
                     z: 2
@@ -247,6 +255,7 @@ Window {
                 objectName: "workFrame"
                 y: titleBar.height
                 z: 2
+                visible: !paneArea.split  // several areas: each sheet has its own hairline (Д16.7)
                 width: parent.width
                 height: parent.height - titleBar.height
                 radius: Theme.radius.xl

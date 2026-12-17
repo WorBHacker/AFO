@@ -33,6 +33,23 @@ Item {
 
     readonly property int least: 480
     readonly property int count: Panes.count
+    // (Д16.7) several areas: each a sheet of its own, rounded as the work area is, the window's ground in a lane between
+    // them - the user, 2026-12-17: «нужно все угловатые части нужно округлить»: on the one sheet beside the framed
+    // active area the other met the line between them with square corners. The window says where this lies on its
+    // ground's picture (Main.qml, PaneWindow.qml): the sheets' corners are cut round of it, as the work area's are
+    readonly property bool split: count > 1
+    readonly property real gap: split ? Theme.gap.md : 0
+    property point groundAt: Qt.point(0, 0)  // this area's top-left in the window's points
+    property size groundSize: Qt.size(0, 0)  // the ground's picture (ground.madeFor)
+    property size windowSize: Qt.size(1, 1)  // the window's points the picture is painted for
+    function cornerSource(x, y, which) {  // a corner of the window's ground at (x, y) of this area, cut round
+        if (groundSize.width <= 0)
+            return ""
+        return "image://ground/corner/" + (Theme.dark ? "dark" : "light") + "/" + groundSize.width + "/"
+               + groundSize.height + "/" + Math.round((groundAt.x + x) * groundSize.width / Math.max(windowSize.width, 1))
+               + "/" + Math.round((groundAt.y + y) * groundSize.height / Math.max(windowSize.height, 1)) + "/"
+               + Theme.radius.xl + "/" + which
+    }
     readonly property int columns: count <= 1 ? 1
                                    : Math.max(Math.ceil(count / 2), Math.min(count, Math.floor(width / least)))
     // each column's share of the width, and each column's share of its height for its top area - while there are
@@ -155,10 +172,22 @@ Item {
             readonly property var cell: panes.cellOf(index)
             readonly property real upper: Math.round(panes.splitOf(cell.column) * panes.height)  // the top area's height
             objectName: "paneSlot"
-            x: panes.leftOf(cell.column)
-            width: panes.leftOf(cell.column + 1) - x
-            y: cell.row === 0 ? 0 : upper
-            height: cell.rows === 1 ? panes.height : cell.row === 0 ? upper : panes.height - upper
+            // half the lane between two areas on each side that has a neighbour (Д16.7)
+            readonly property real before: cell.column > 0 ? panes.gap / 2 : 0
+            readonly property real after: cell.column < panes.columns - 1 ? panes.gap / 2 : 0
+            x: panes.leftOf(cell.column) + before
+            width: panes.leftOf(cell.column + 1) - panes.leftOf(cell.column) - before - after
+            y: cell.row === 0 ? 0 : upper + panes.gap / 2
+            height: cell.rows === 1 ? panes.height : cell.row === 0 ? upper - panes.gap / 2
+                                                                    : panes.height - upper - panes.gap / 2
+            Rectangle {  // (Д16.7) its own sheet under all it shows, while it is one of several
+                objectName: "paneSheet"
+                z: -1
+                visible: panes.split
+                anchors.fill: parent
+                radius: Theme.radius.xl
+                color: Theme.p.window
+            }
             property Item area: null
             property Item agent: null  // (66.6) its place's agent: its task or its new task's form
             property Item project: null  // (66.7) its place's project: the overview, a file, its terminals
@@ -251,13 +280,37 @@ Item {
                     color: Theme.p.hairline
                 }
             }
+            // over its corners the window's ground, cut round: what paints to its edges - a file, the terminal - ends
+            // with the sheet's rounding, as at the work area's outer corners (Main.qml, Д15.8); its hairline over them
+            Repeater {
+                model: panes.split && panes.groundSize.width > 0 ? ["tl", "tr", "bl", "br"] : []
+                delegate: Image {
+                    required property string modelData
+                    objectName: "paneCorner-" + modelData
+                    z: 6
+                    x: modelData[1] === "r" ? slot.width - width : 0
+                    y: modelData[0] === "b" ? slot.height - height : 0
+                    width: Theme.radius.xl
+                    height: Theme.radius.xl
+                    source: panes.cornerSource(slot.x + x, slot.y + y, modelData)
+                }
+            }
+            Rectangle {
+                objectName: "paneSheetFrame"
+                z: 6
+                visible: panes.split
+                anchors.fill: parent
+                radius: Theme.radius.xl
+                color: "transparent"
+                border.color: Theme.p.hairline
+            }
             Rectangle {  // the active one of several: framed, as a chat's area is
                 objectName: "hostFrame"
                 z: 3
                 visible: slot.shows !== "chat" && Panes.count > 1 && slot.active
                 anchors.fill: parent
                 anchors.margins: 3
-                radius: Theme.radius.lg
+                radius: Theme.radius.xl - 3  // along its sheet's rounding, 3 points in (Д16.7)
                 color: "transparent"
                 border.width: 1.5
                 border.color: Theme.p.accent
@@ -320,11 +373,11 @@ Item {
                 Panes.shares = next
             }
             onDoubleClicked: Panes.shares = []
-            Rectangle {
+            Rectangle {  // the lane between the sheets says where they part; the line shows when it is taken (Д16.7)
                 x: 4
                 width: 1
                 height: parent.height
-                color: line.containsMouse || line.pressed ? Theme.p.accent : Theme.p.hairline
+                color: line.containsMouse || line.pressed ? Theme.p.accent : "transparent"
             }
             ToolTip.visible: containsMouse && !pressed
             ToolTip.delay: 800
@@ -358,11 +411,11 @@ Item {
                 Panes.splits = next
             }
             onDoubleClicked: Panes.splits = []
-            Rectangle {
+            Rectangle {  // as the line between columns: shown when it is taken (Д16.7)
                 y: 4
                 width: parent.width
                 height: 1
-                color: across.containsMouse || across.pressed ? Theme.p.accent : Theme.p.hairline
+                color: across.containsMouse || across.pressed ? Theme.p.accent : "transparent"
             }
             ToolTip.visible: containsMouse && !pressed
             ToolTip.delay: 800

@@ -230,7 +230,7 @@ FocusScope {
         visible: area.split && area.active
         anchors.fill: parent
         anchors.margins: 3
-        radius: Theme.radius.lg
+        radius: Theme.radius.xl - 3  // along its sheet's rounding, 3 points in (PaneArea.qml, Д16.7)
         color: "transparent"
         border.width: 1.5
         border.color: Theme.p.accent

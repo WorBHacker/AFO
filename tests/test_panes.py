@@ -13,6 +13,7 @@ and card. Stage 66.8: two Studios side by side - each its own form and canvas; �
 canvas shown in one area at a time."""
 
 import base64
+import contextlib
 
 import pytest
 from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QPoint, QPointF, QRectF, QSettings, Qt
@@ -261,6 +262,68 @@ def test_two_chats_stand_side_by_side_each_in_an_area_of_its_own(quick):
     assert quick.warnings == []
 
 
+def test_each_of_several_areas_is_a_rounded_sheet_of_its_own(quick):
+    """Д16.7, the user 2026-12-17: «нужно все угловатые части нужно округлить» - the areas side by side lay on one
+    sheet, rounded at its outer corners only: where they met, a line and square corners. Each is a sheet of its own
+    now, rounded as the work area is, the window's ground in a lane between them: a red sheet put into each area is
+    red inside each of its corners' rounding, not outside it, and not in the lane. On the old code the corners where
+    the areas meet are red to their tips, and so is the place between them."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent
+
+    from app.palette import RADII
+
+    window = quick.window
+    root = window.contentItem()
+    beside(quick)
+    question = window.findChild(QObject, "newProgramPopup")  # the question about a new program: over the left one
+
+    def unasked():  # it stands up again as the places change: closed before each look
+        if question.property("opened"):
+            QMetaObject.invokeMethod(question, "close")
+        wait_until(lambda: not question.property("visible"))
+
+    slots = sorted(items_named(root, "paneSlot"), key=lambda s: s.x())
+    assert len(slots) == 2
+    component = QQmlComponent(quick.engine)
+    component.setData(b'import QtQuick\nRectangle { color: "#ff0000"; z: 5; anchors.fill: parent }', QUrl())
+    reds = []
+    for slot in slots:
+        red = component.create(quick.engine.rootContext())
+        red.setParentItem(slot)
+        reds.append(red)
+    rects = [box(slot) for slot in slots]
+    radius = RADII["xl"]
+    wait_until(lambda: window.grabWindow().pixelColor(rects[0].center().toPoint()).red() == 255)
+
+    def corners():
+        unasked()
+        shot = window.grabWindow()
+        near, far = 2, radius * 0.55  # outside the rounding; inside it, on the corner's diagonal
+        found = {}
+        for number, rect in enumerate(rects):
+            for name, (sx, sy) in {"tl": (1, 1), "tr": (-1, 1), "bl": (1, -1), "br": (-1, -1)}.items():
+                cx = rect.left() if sx > 0 else rect.right() - 1
+                cy = rect.top() if sy > 0 else rect.bottom() - 1
+                outside = shot.pixelColor(round(cx + sx * near), round(cy + sy * near))
+                inside = shot.pixelColor(round(cx + sx * far), round(cy + sy * far))
+                found[f"{number}-{name}"] = (outside.red() - outside.green(), inside.red() - inside.green())
+        return found
+
+    with contextlib.suppress(AssertionError):  # the corners' pictures come a moment later; what is wrong is said below
+        wait_until(lambda: all(outside < 40 for outside, _ in corners().values()))
+    for name, (outside, inside) in corners().items():
+        assert outside < 40 and inside > 200, (name, outside, inside)
+    left, right = rects
+    assert right.left() - left.right() >= 6  # a lane of the window's ground between the sheets
+    lane = window.grabWindow().pixelColor(round((left.right() + right.left()) / 2), round(left.center().y()))
+    assert lane.red() - lane.green() < 40, lane.name()
+    for red in reds:
+        red.setParentItem(None)
+        red.deleteLater()
+    assert quick.warnings == []
+
+
 def test_a_chat_opens_beside_by_alt_click_by_its_menu_and_ctrl_backslash(quick):
     control, window = quick.controller, quick.window
     root = window.contentItem()
@@ -312,7 +375,8 @@ def test_the_line_between_two_areas_is_dragged_and_a_double_click_evens_them(qui
     )
     settle(quick)
     assert box(left).width() > box(right).width() + 200
-    assert abs(box(left).right() - (start.x() + 120)) <= 2
+    # (Д16.7) the line stands in the middle of the lane of ground between the two sheets
+    assert abs((box(left).right() + box(right).left()) / 2 - (start.x() + 120)) <= 2
     QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)  # far right: no further
     for step in range(1, 21):
         QTest.mouseMove(window, QPoint(start.x() + step * 40, start.y()))
