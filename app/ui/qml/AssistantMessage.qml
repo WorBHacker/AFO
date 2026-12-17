@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 
 // An answer: who answered, the reasoning accordion, a status line (model loading), what it looked at with the
 // hub's tools, the text and code, a footer.
@@ -178,6 +179,53 @@ Column {
             tip: qsTr("В холст")
             anchors.verticalCenter: parent.verticalCenter
             onClicked: ChatCanvas.fromAnswer(answer.row?.markdown || "")
+        }
+        IconButton {  // (73.5) the answer as a file: Word, PDF, Markdown - Excel too when it holds a table
+            id: exportButton
+            objectName: "exportAnswer"
+            visible: answer.copyable
+            iconName: "download"
+            tint: Theme.p.faint
+            implicitWidth: 22
+            implicitHeight: 22
+            tip: qsTr("Скачать как…")
+            anchors.verticalCenter: parent.verticalCenter
+            onClicked: {
+                exportParts.active = true  // made at the first press: not for every answer of the chat
+                exportParts.item.menu.anchor = exportButton
+                exportParts.item.menu.open()
+            }
+            Loader {
+                id: exportParts
+                active: false
+                sourceComponent: Item {
+                    id: exportPart
+                    property alias menu: exportMenu
+                    property string kind: ""
+                    readonly property string words: answer.row?.markdown || ""
+                    MenuPopup {
+                        id: exportMenu
+                        objectName: "exportMenu"
+                        menuWidth: 220
+                        items: [{ id: "docx", icon: "file", name: qsTr("Документ Word") },
+                                { id: "pdf", icon: "file", name: qsTr("PDF") },
+                                { id: "md", icon: "file", name: qsTr("Markdown") }]
+                               .concat(/(^|\n)\s*\|.*\|/.test(exportPart.words)
+                                       ? [{ id: "xlsx", icon: "file", name: qsTr("Таблица Excel") }] : [])
+                        onChosen: (id) => {
+                            exportPart.kind = id
+                            exportDialog.selectedFile = Chat.exportTarget(exportPart.words, id)
+                            exportDialog.open()
+                        }
+                    }
+                    FileDialog {
+                        id: exportDialog
+                        title: qsTr("Скачать как…")
+                        fileMode: FileDialog.SaveFile
+                        onAccepted: Chat.exportAnswer(answer.row?.key || "", exportPart.kind, selectedFile.toString())
+                    }
+                }
+            }
         }
         // the server broke the answer off (Э2): its model writes it on, here in the same answer
         PlainButton {

@@ -25,7 +25,7 @@ from common.i18n import N_, tr
 
 from .. import palette, presenter
 from ..hub_client import HubError
-from . import mentions, pictures, rows
+from . import made_files, mentions, pictures, rows
 from .attach_reader import DONE, FileReader
 from .link_files import LinkFiles, site_of
 from .mic import WORDS
@@ -1347,6 +1347,45 @@ class ChatPane(QObject):
             return True
         self.attachFiles([str(path)])
         return True
+
+    # ---------- (73.4) a file a model made in this chat ----------
+
+    @Slot(str)
+    def openMadeFile(self, name: str) -> None:
+        made_files.open_file(self.app, self.current or "", name)
+
+    @Slot(str)
+    def showMadeFile(self, name: str) -> None:
+        made_files.show_file(self.app, self.current or "", name)
+
+    @Slot(str, result=str)
+    def saveTarget(self, name: str) -> str:
+        return made_files.save_target(name)
+
+    @Slot(str, str)
+    def saveMadeFileAs(self, name: str, url: str) -> None:
+        made_files.save_copy(self.app, self.current or "", name, url)
+
+    @Slot(str, str, result=str)
+    def exportTarget(self, markdown: str, kind: str) -> str:
+        return made_files.save_target(rows.export_name(markdown, kind))
+
+    @Slot(str, str, str)
+    def exportAnswer(self, key: str, kind: str, url: str) -> None:
+        """(73.5) «Скачать как…»: the hub writes the answer as a file (kept in the chat's folder, as a model's are),
+        then a copy goes where the person chose."""
+        message = key.removeprefix("m")
+        if not url or not message.isdigit() or not self.current:
+            return
+        chat = self.current
+
+        def written(found: dict[str, Any]) -> None:
+            name = (found.get("file") or {}).get("name", "")
+            if name:
+                made_files.save_copy(self.app, chat, name, url)
+
+        self.app._call(lambda: self.app.client.export_answer(chat, int(message), kind), written,
+                       lambda e: self.app.show_error(tr("Файл не сделан: {error}", error=e)))  # fmt: skip
 
     @Slot(str)
     def sendWhenReady(self, text: str) -> None:

@@ -146,6 +146,28 @@ def title_of(markdown: str) -> str:
     return ""
 
 
+def name_of(text: str) -> str:
+    """(73.5) A file's name for a text: its heading, else its first line's first words, else «Документ»."""
+    title = title_of(text)
+    if title:
+        return title[:80]
+    for line in (text or "").splitlines():
+        words = re.sub(r"[#*_`>|\[\]]", "", line).strip()
+        if words:
+            return words[:60].rstrip(" .,:;-")
+    return tr("Документ")
+
+
+def markdown_table(rows: list[list[str]]) -> str:
+    """(73.6) A table's rows as a Markdown table - for Word, PDF and Markdown of a table canvas."""
+    width = max(len(row) for row in rows)
+
+    def line(cells: list[str]) -> str:
+        return "| " + " | ".join(c.replace("|", "\\|") for c in cells + [""] * (width - len(cells))) + " |"
+
+    return "\n".join([line(rows[0]), "|" + "---|" * width, *(line(row) for row in rows[1:])]) + "\n"
+
+
 # ---------- Word ----------
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"

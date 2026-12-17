@@ -313,6 +313,7 @@ class TelegramBot:
         files = {"send_file": self._send_file, "fetch": self._fetch, "hear": self._hear}  # (69.6, 69.7)
         self._asking_chat = None if chat is None else TelegramChat(db, bus, chat, self._plain, self._typing, **files)
         self.sound: Any = None  # (69.7) set by the server: the recogniser that hears a voice message
+        self.files: Path | None = None  # (73.7) set by the server: data/files, where a task's made files are
         self._db = db
         self._bus = bus
         self._approvals = approvals
@@ -944,7 +945,7 @@ class TelegramBot:
             if report:  # (69.5) a task begun from the phone: its report, not «готово» alone
                 full = f"<b>{text}</b>\n{html.escape(fitted(report, LIMIT - units(text) - SPARE - 7))}"
                 await self._say(chat, full, f"<b>{text}</b>\n{details}")
-                files, left = media.of_report(run.get("report"))  # (69.6) the files it names, sent
+                files, left = media.of_report(run.get("report"), self.files, str(run.get("id") or ""))  # 69.6, 73.7
                 for item in files:
                     if why_not := await self._send_file(item):
                         await self._call("sendMessage", chat_id=chat, text=why_not)

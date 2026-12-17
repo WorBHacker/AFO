@@ -25,6 +25,7 @@ from common.i18n import N_, tr
 from common.plain_errors import explain
 
 from .. import presenter
+from . import made_files, rows
 from .mac_window import keys
 from .project_rows import local_time
 from .rows import model_name, model_vector, refusal_items, refusal_name
@@ -161,6 +162,7 @@ def report_rows(report: dict[str, Any] | None) -> dict[str, Any]:
             "verdict": tr("Цель достигнута") if report.get("goal_met") else tr("Цель не достигнута"),
             "done": report.get("done") or [], "notDone": report.get("not_done") or [],
             "files": report.get("files") or [],
+            "made": [rows.made_card(m) for m in report.get("made") or [] if isinstance(m, dict) and m.get("name")],
             # the agent's words against the run's diff (25.1)
             "changed": report.get("changed") or [], "unlisted": report.get("unlisted") or [],
             "unchanged": report.get("unchanged") or [], "broken": report.get("broken") or []}  # fmt: skip
@@ -870,6 +872,24 @@ class AutonomyView(QObject):
         if project_id in self._draft["project_ids"]:
             self._draft = {**self._draft, "project_ids": [p for p in self._draft["project_ids"] if p != project_id]}
             self.changed.emit()
+
+    # ---------- (73.7) a file the task made: its card in the report ----------
+
+    @Slot(str)
+    def openMadeFile(self, name: str) -> None:
+        made_files.open_file(self.app, self._selected, name)
+
+    @Slot(str)
+    def showMadeFile(self, name: str) -> None:
+        made_files.show_file(self.app, self._selected, name)
+
+    @Slot(str, result=str)
+    def saveTarget(self, name: str) -> str:
+        return made_files.save_target(name)
+
+    @Slot(str, str)
+    def saveMadeFileAs(self, name: str, url: str) -> None:
+        made_files.save_copy(self.app, self._selected, name, url)
 
     @Slot(str)
     def applyTemplate(self, template: str) -> None:

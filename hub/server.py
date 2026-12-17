@@ -407,6 +407,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
                                 tools=app.state.visual.tools, models=models_home(),
                                 build=app.state.setup.audio_build)  # fmt: skip
         app.state.telegram.sound = app.state.sound  # (69.7) a voice message from the phone heard here
+        app.state.telegram.files = paths.made_files  # (73.7) a task's made files sent with its report
         app.state.pieces = Pieces(db, bus, app.state.sound, paths.media)  # the Studio's «Аудио» (portion 5)
         # «Улучшить ролик» (54): its programs beside ffmpeg, RelayVSR's weights beside the models
         app.state.enhance = Enhance(bus, tools=app.state.visual.tools, models=models_home(),
@@ -578,7 +579,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(memory.router)
     app.include_router(schedules.router)
     app.include_router(scenarios.router)  # (70.1) the empty chat's cards
-    app.include_router(made_files.router)  # (73.3) the files a model made in a chat
+    app.include_router(made_files.router)  # (73.3-73.6) the files a model made, an answer or a canvas as a file
     app.include_router(mcp_servers.router)
     app.include_router(mail.router)
     app.include_router(sandbox.router)

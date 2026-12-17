@@ -29,7 +29,7 @@ from PySide6.QtSvg import QSvgRenderer
 
 from common.i18n import N_, tr
 
-from . import rows
+from . import made_files, rows
 
 if TYPE_CHECKING:
     from .chat_pane import ChatPane
@@ -182,6 +182,54 @@ class CanvasView(QObject):
     @Property(str, notify=changed)
     def title(self) -> str:
         return str(self._canvas.get("title") or "")
+
+    # ---------- (73.6) the canvas as a file ----------
+
+    @Property(list, notify=changed)
+    def exportKinds(self) -> list:
+        """What «Скачать как…» offers: a document - Word, PDF, Markdown; a table - Excel first; a drawing and a page
+        none (their text is there to copy)."""
+        kinds = {"docx": tr("Документ Word"), "pdf": tr("PDF"), "md": tr("Markdown"), "xlsx": tr("Таблица Excel")}
+        order = {"text": ("docx", "pdf", "md"), "table": ("xlsx", "docx", "pdf", "md")}.get(self.kind, ())
+        return [{"id": k, "icon": "file", "name": kinds[k]} for k in order]
+
+    @Slot(str, result=str)
+    def exportTarget(self, kind: str) -> str:
+        name = re.sub(r'[<>:"/\\|?*]', "_", self.title or tr("Холст")).strip(" .") or tr("Холст")
+        return made_files.save_target(f"{name}.{kind}")
+
+    @Slot(str, str)
+    def exportAs(self, kind: str, url: str) -> None:
+        """«Скачать как…»: the hub writes the canvas's live text as a file (kept in the chat's folder), then a copy
+        goes where the person chose. Text typed and not yet saved goes first."""
+        canvas_id, chat = self.canvasId, self._conversation
+        if not canvas_id or not url:
+            return
+
+        def written(found: dict[str, Any]) -> None:
+            name = (found.get("file") or {}).get("name", "")
+            if name:
+                made_files.save_copy(self.app, chat, name, url)
+
+        def ask() -> None:
+            self.app._call(lambda: self.app.client.export_canvas(canvas_id, kind), written,
+                           lambda e: self.app.show_error(tr("Файл не сделан: {error}", error=e)))  # fmt: skip
+
+        self._when_saved(ask)
+
+    def _when_saved(self, then, tries: int = 80) -> None:
+        """(73.6) `then` once what was typed is in the hub - the hub writes the file from what it has: after a save
+        under way (a cell's is at once), else after one made now. A save refused - words, no file."""
+        if self._busy and tries > 0:
+            QTimer.singleShot(125, lambda: self._when_saved(then, tries - 1))
+            return
+        if self._stale:
+            self._say(tr("Файл не сделан: текст холста не сохранён — перечитайте его"))
+            return
+        if self._canvas and self._text != self._canvas.get("content", ""):
+            self._after_save(then)
+            return
+        then()
 
     @Property(str, notify=changed)
     def kind(self) -> str:

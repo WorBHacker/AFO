@@ -888,3 +888,31 @@ def test_the_runs_table_takes_full_and_keeps_its_rows(tmp_path, monkeypatch):
     db.call(lambda c: c.execute(full, (cid,)))
     assert db.call(lambda c: c.execute("SELECT autonomy FROM agent_runs").fetchone()[0]) == "full"
     db.close()
+
+
+def test_a_task_makes_a_word_file_and_its_report_shows_it(hub):  # noqa: F811
+    """73.7: a task gets make_file as a chat does; the file it made is in data/files/<task>, its record in the report
+    («made») - the window shows a card, the phone gets the file with the report."""
+    from hub import telegram_media
+
+    report_md = "# Итоги\n\n| Город | Дней |\n|---|---|\n| Самарканд | 2 |\n"
+    use(hub, Scripted("agent", [
+        [PLAN],
+        [step(1, "running")],
+        [("make_file", {"name": "Итоги", "kind": "docx", "content": report_md})],
+        [step(1, "done", result="файл сделан", check="make_file вернул имя")],
+        [step(2, "done", result="готово", check="таблица в файле")],
+        [("finish", {"summary": "Итоги в Word.", "goal_met": True, "done": ["сделал файл"], "files": []})],
+        "Итоги — в файле.",
+    ]))  # fmt: skip
+    run_id = start(hub, goal="Сделать итоги в Word", done_when="файл есть")
+    run = ended(hub, run_id)
+    sent = [t["name"] for t in hub.app.state.db.call(lambda c: json.loads(
+        c.execute("SELECT tools FROM conversations WHERE id = ?", (run_id,)).fetchone()[0]))]  # fmt: skip
+    assert "make_file" in sent
+    [made] = run["report"]["made"]
+    assert made["name"] == "Итоги.docx" and made["kind"] == "docx" and made["lines"][:2] == ["Итоги", "Город | Дней"]
+    path = hub.app.state.chat.files / run_id / "Итоги.docx"
+    assert path.is_file()
+    files, left = telegram_media.of_report(run["report"], hub.app.state.chat.files, run_id)
+    assert [f["path"] for f in files] == [path] and left == []

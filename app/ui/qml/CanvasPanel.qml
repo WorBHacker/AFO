@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 
 // (72.3) The chat's canvas (app/ui/canvas_view.py, `ChatCanvas` - its place's; `Canvas` is QtQuick's own type): a document beside the conversation, or
 // the area's tab «Холст» where the area is narrow (ChatArea.qml). The text is changed by hand - a pause saves it as a
@@ -423,10 +424,34 @@ Rectangle {
         id: moreMenu
         menuWidth: 260
         items: ChatCanvas.hasCanvas
-               ? [{ id: "new", icon: "plus", name: qsTr("Новый документ") },
-                  { id: "remove", icon: "trash", name: qsTr("Удалить холст") }]
+               ? [{ id: "new", icon: "plus", name: qsTr("Новый документ") }]
+                 .concat(ChatCanvas.exportKinds.length > 0
+                         ? [{ id: "export", icon: "download", name: qsTr("Скачать как…") }] : [])
+                 .concat([{ id: "remove", icon: "trash", name: qsTr("Удалить холст") }])
                : [{ id: "new", icon: "plus", name: qsTr("Новый документ") }]
-        onChosen: (id) => id === "remove" ? ChatCanvas.remove() : ChatCanvas.create()
+        onChosen: (id) => {
+            if (id === "remove") ChatCanvas.remove()
+            else if (id === "export") { exportMenu.anchor = moreButton; exportMenu.open() }
+            else ChatCanvas.create()
+        }
+    }
+    MenuPopup {  // (73.6) the canvas as a file: a document - Word, PDF, Markdown; a table - Excel first
+        id: exportMenu
+        objectName: "canvasExportMenu"
+        menuWidth: 220
+        items: ChatCanvas.exportKinds
+        onChosen: (id) => {
+            exportDialog.kind = id
+            exportDialog.selectedFile = ChatCanvas.exportTarget(id)
+            exportDialog.open()
+        }
+    }
+    FileDialog {
+        id: exportDialog
+        property string kind: ""
+        title: qsTr("Скачать как…")
+        fileMode: FileDialog.SaveFile
+        onAccepted: ChatCanvas.exportAs(kind, selectedFile.toString())
     }
 
     // lines compared: «+» new, «−» gone, «…» the same lines between

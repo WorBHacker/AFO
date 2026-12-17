@@ -467,6 +467,48 @@ def tools_of(message: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+FILE_KINDS = {"docx": N_("Документ Word"), "pdf": N_("PDF"), "xlsx": N_("Таблица Excel"), "md": N_("Markdown")}
+
+
+def export_name(markdown: str, kind: str) -> str:
+    """(73.5) The name «Скачать как…» proposes: the answer's first line's words, without marks or what Windows
+    refuses in a name, with the kind's ending."""
+    for line in (markdown or "").splitlines():
+        words = re.sub(r"[#*_`>|\[\]]", "", line).strip()
+        words = re.sub(r'[<>:"/\\?*]', "_", words[:60]).rstrip(" .,:;-")
+        if words:
+            return f"{words}.{kind}"
+    return f"{tr('Документ')}.{kind}"
+
+
+def size_words(size: int) -> str:
+    """«840 Б», «12 КБ», «1,4 МБ»."""
+    if size < 1024:
+        return tr("{size} Б", size=size)
+    if size < 1024 * 1024:
+        return tr("{size:.0f} КБ", size=size / 1024)
+    return tr("{size} МБ", size=decimal(f"{size / (1024 * 1024):.1f}"))
+
+
+def file_fields(result: dict[str, Any]) -> dict[str, str]:
+    """(73.4) A file a call made (hub/made_files.py), as its card shows it: name, kind in words, size, first lines,
+    a PDF's first page."""
+    made = result.get("file") if isinstance(result.get("file"), dict) else {}
+    if not made.get("name"):
+        return {"fileName": "", "fileKind": "", "fileSize": "", "fileLines": "", "filePicture": ""}
+    card = made_card(made)
+    return {"fileName": card["name"], "fileKind": card["kind"], "fileSize": card["size"], "fileLines": card["lines"],
+            "filePicture": card["picture"]}  # fmt: skip
+
+
+def made_card(made: dict[str, Any]) -> dict[str, str]:
+    """(73.4, 73.7) A made file's record as its card shows it: name, kind in words, size, first lines, a PDF's page."""
+    kind = str(made.get("kind") or "")
+    return {"name": str(made.get("name") or ""), "kind": tr(FILE_KINDS[kind]) if kind in FILE_KINDS else kind,
+            "size": size_words(int(made.get("size") or 0)), "lines": "\n".join(made.get("lines") or []),
+            "picture": f"image://pictures/blob/{made['blob']}" if made.get("blob") else ""}  # fmt: skip
+
+
 def with_results(tools: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The calls with their results (a message of role "tool" answers them by id)."""
     by_id = {r["id"]: r for r in results if r.get("type") == "tool_result"}
@@ -497,6 +539,7 @@ def with_results(tools: list[dict[str, Any]], results: list[dict[str, Any]]) -> 
                 else f"{output[:TOOL_OUTPUT_SHOWN]}\n… " + tr("и ещё {count} знаков", count=more),
                 "picture": picture,
                 "video": video,
+                **file_fields(result),
             }
         )
     return out

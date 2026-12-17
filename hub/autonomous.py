@@ -47,7 +47,7 @@ from typing import Any
 
 from common.i18n import N_, tr
 
-from . import cancelling, gpu_card, guard, judge, memory, store
+from . import cancelling, gpu_card, guard, judge, made_files, memory, store
 from .db import Database, utc_now
 from .events import EventBus
 from .gateway.base import STOP_LEFT_S
@@ -655,6 +655,9 @@ class Autonomy:
                                 "met; if it cannot be done, finish with goal_met false and say why")  # fmt: skip
         report = {"summary": summary, "goal_met": bool(args.get("goal_met")), "done": _list(args.get("done")),
                   "not_done": _list(args.get("not_done")), "files": _list(args.get("files"))}  # fmt: skip
+        made = await self._db.acall(lambda conn: made_files.made_in(conn, run_id))
+        if made:  # (73.7) the files it made with make_file: cards in the report, sent to the phone with it
+            report["made"] = made
         broken = await self._run_changes(run, report)
         if report["goal_met"] and broken:  # the hub's own check comes before the judge's
             count = self._disputes[run_id] = self._disputes.get(run_id, 0) + 1

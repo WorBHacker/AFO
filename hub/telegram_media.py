@@ -51,10 +51,17 @@ def of_answer(conn: sqlite3.Connection, blobs: Path | None, conversation_id: str
     return out
 
 
-def of_report(report: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[str]]:
+def of_report(report: dict[str, Any] | None, made_root: Path | None = None,
+              run_id: str = "") -> tuple[list[dict[str, Any]], list[str]]:  # fmt: skip
     """The files a task's report names: those there to send as files, and the names of those not found (the window
-    shows them)."""
+    shows them). (73.7) The files it made (`made`, kept in data/files/<task>) go first."""
     sent, left = [], []
+    for made in (report or {}).get("made") or []:
+        path = made_root / run_id / str(made.get("name") or "") if made_root is not None and run_id else None
+        if path is not None and made.get("name") and path.is_file():
+            sent.append({"kind": "document", "path": path, "name": path.name})
+        elif made.get("name"):
+            left.append(str(made["name"]))
     for item in (report or {}).get("files") or []:
         path = Path(str(item))
         if path.is_absolute() and path.is_file():

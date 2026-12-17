@@ -458,6 +458,19 @@ Item {
                             font.pixelSize: Theme.font.sm
                         }
                     }
+                    Repeater {  // (73.7) the files the task made: a card each - open, show in the folder, save
+                        model: (view.task.report || {}).made || []
+                        delegate: FileCard {
+                            required property var modelData
+                            width: Math.min(420, parent ? parent.width : 0)
+                            name: modelData.name
+                            kind: modelData.kind
+                            size: modelData.size
+                            lines: modelData.lines
+                            picture: modelData.picture
+                            actions: Autonomy
+                        }
+                    }
                     Repeater {  // the report's words against the run's diff (25.1)
                         objectName: "agentReportMismatch"
                         model: [{ name: qsTr("Нарушено условие"), items: (view.task.report || {}).broken || [] },

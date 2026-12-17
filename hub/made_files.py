@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +28,7 @@ MAKE_FILE: dict[str, Any] = {
         "or CSV. The hub writes the file: nothing runs. The person sees it under your answer with buttons to open and "
         "save it - do not paste its text into the answer again."
     ),
-    "input_schema": {
+    "parameters": {
         "type": "object",
         "properties": {
             "name": {"type": "string", "description": "the file's name, without its ending, in the person's language"},
@@ -45,6 +47,18 @@ MEDIA = {
 }
 CHAT_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
 LINES, LINE_CHARS = 4, 90  # the card's first lines
+
+
+def made_in(conn: sqlite3.Connection, conversation_id: str) -> list[dict[str, Any]]:
+    """(73.7) The files the model made in a chat or a task, in order: their records."""
+    rows = conn.execute("SELECT content FROM messages WHERE conversation_id = ? AND role = 'tool'"
+                        " AND content LIKE '%\"file\"%' ORDER BY seq", (conversation_id,)).fetchall()  # fmt: skip
+    made = []
+    for (content,) in rows:
+        with contextlib.suppress(ValueError, TypeError):
+            results = [b for b in json.loads(content) if isinstance(b, dict) and b.get("type") == "tool_result"]
+            made += [b["file"] for b in results if isinstance(b.get("file"), dict)]
+    return made
 
 
 def folder_of(root: Path, conversation_id: str) -> Path:

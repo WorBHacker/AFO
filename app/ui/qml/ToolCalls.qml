@@ -17,7 +17,8 @@ Column {
     Component.onCompleted: syncCalls()
     function syncCalls() {
         const list = calls.tools
-        const roles = ["id", "icon", "label", "project", "status", "summary", "output", "open", "picture", "video", "waits"]
+        const roles = ["id", "icon", "label", "project", "status", "summary", "output", "open", "picture", "video", "waits",
+                       "fileName", "fileKind", "fileSize", "fileLines", "filePicture"]  // (73.4) a file the call made
         for (let i = 0; i < list.length; ++i) {
             const entry = {}
             for (const role of roles) {
@@ -64,6 +65,11 @@ Column {
             required property string picture
             required property string video
             required property bool waits
+            required property string fileName
+            required property string fileKind
+            required property string fileSize
+            required property string fileLines
+            required property string filePicture
             readonly property bool going: status === "running"
             width: calls.width
             spacing: Theme.gap.xs
@@ -160,6 +166,19 @@ Column {
                 ToolTip.visible: pictureMouse.containsMouse
                 ToolTip.delay: 600
                 ToolTip.text: qsTr("Щелчок — открыть крупно")
+            }
+
+            FileCard {  // (73.4) a file the call made: open it, show it in its folder, save it elsewhere
+                visible: call.fileName !== ""
+                x: 28
+                width: Math.min(420, parent.width - 28)
+                height: visible ? implicitHeight : 0
+                name: call.fileName
+                kind: call.fileKind
+                size: call.fileSize
+                lines: call.fileLines
+                picture: call.filePicture
+                actions: Chat
             }
 
             Item {  // a video a call filmed (29.8б, 48.12): the chat's copy on the Studio's player - no frame kept

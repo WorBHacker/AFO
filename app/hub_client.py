@@ -1159,6 +1159,19 @@ class HubClient:
     def telegram_unlink(self, ticket: str) -> dict:
         return self._call("DELETE", "/v1/connections/telegram/link", headers=_unlock(ticket))
 
+    def export_answer(self, conversation_id: str, message_id: int, kind: str) -> dict:
+        """(73.5) An answer written as a file by the hub, kept in the chat's folder: its record (`file`)."""
+        return self._call("POST", f"/v1/conversations/{conversation_id}/messages/{message_id}/export",
+                          {"kind": kind}, timeout=120)  # fmt: skip
+
+    def export_canvas(self, canvas_id: str, kind: str) -> dict:
+        """(73.6) A canvas written as a file by the hub, kept in its chat's folder: its record (`file`)."""
+        return self._call("POST", f"/v1/canvases/{canvas_id}/export", {"kind": kind}, timeout=120)
+
+    def made_file(self, conversation_id: str, name: str) -> bytes:
+        """(73.4) A file a model made in a chat, its bytes - for a window not on the hub's computer."""
+        return self._raw("GET", f"/v1/files/{quote(conversation_id, safe='')}/{quote(name, safe='')}")
+
     def scenarios(self) -> dict:
         """(70.1) What can be done here right now: the empty chat's cards."""
         return self._call("GET", "/v1/scenarios")

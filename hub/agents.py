@@ -56,6 +56,7 @@ from . import (
     goals,
     guard,
     judge,
+    made_files,
     mail,
     memory,
     sandbox,
@@ -358,6 +359,7 @@ def create_run(
     wanted = profile["tools"] or DEFAULT_TOOLS
     screen = computer.TOOLS if goal and goal.get("computer", True) else []  # a schedule's run: only if allowed (Q23)
     extra = autonomous.TOOLS + memory.TOOLS + agent_tools.TOOLS + mail.TOOLS + screen + (outside or []) if goal else []
+    extra += [made_files.MAKE_FILE] if goal else []  # (73.7) a report in Word, a table in Excel: the hub writes them
     chosen = [t for t in AGENT_TOOLS if t["name"] in wanted]
     if DELEGATE_MANY["name"] in wanted:  # who gives batches reads what their tasks changed, whole (61.1)
         chosen.append(TASK_DIFF)
