@@ -120,5 +120,24 @@ class ConnectorsView(QObject):
         said = tr("Запись разрешена: каждое действие — с вашего подтверждения") if allowed else tr("Только чтение")
         self._run(connector, lambda: self.app.client.set_connector_writing(connector, allowed, ticket), said)
 
+    @Slot()
+    def loginBrowser(self) -> None:
+        """(78.3) «Войти самому»: the agent's browser's profile in a window - the person signs in there."""
+        ticket = self.app.connections.ticket
+        said = tr("Войдите в нужные сайты в открывшемся окне и закройте его — агент продолжит с этими входами")
+        self._run("browser", lambda: self.app.client.browser_login(ticket), said)
+
+    @Slot()
+    def clearBrowser(self) -> None:
+        ticket = self.app.connections.ticket
+
+        def decide(yes: bool) -> None:
+            if yes:
+                self._run("browser", lambda: self.app.client.browser_clear(ticket), tr("Профиль очищен"))
+
+        self.app._ask(tr("Очистить профиль браузера агента?"),
+                      tr("Все входы на сайты в нём забудутся; ваш обычный браузер это не затронет."), tr("Очистить"),
+                      decide)  # fmt: skip
+
     def on_event(self, _kind: str, _payload: dict[str, Any]) -> None:
         self.load()

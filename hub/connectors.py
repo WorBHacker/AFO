@@ -53,10 +53,12 @@ CATALOG: tuple[dict[str, Any], ...] = (
      "tools": {"git_status": "read", "git_diff_unstaged": "read", "git_diff_staged": "read", "git_diff": "read",
                "git_log": "read", "git_show": "read", "git_branch": "read", "git_add": "write",
                "git_commit": "write", "git_reset": "write", "git_create_branch": "write", "git_checkout": "write"}},
-    {"id": "browser", "kind": "mcp", "name": N_("Браузер"),
-     "about": N_("Отдельный браузер без окна: открыть страницу и прочитать её. Нажатия и ввод выключены."),
-     "package": "@playwright/mcp", "version": "0.0.87", "licence": "Apache-2.0", "personal": False, "needs": "node",
-     "runner": "npx", "args": ["-y", "@playwright/mcp@0.0.87", "--headless", "--isolated"],
+    {"id": "browser", "kind": "mcp", "name": N_("Браузер для агента"),
+     "about": N_("Отдельный браузер без окна, со своим профилем: агент открывает сайты, читает и заполняет формы. "
+                 "Отправка формы — каждый раз с вашего «да»; оплату и пароли вводите сами."),
+     "package": "@playwright/mcp", "version": "0.0.87", "licence": "Apache-2.0", "personal": True, "needs": "node",
+     "runner": "npx", "args": ["-y", "@playwright/mcp@0.0.87", "--headless", "--browser", "{browser}",
+                               "--user-data-dir", "{profile}"],
      "tools": {"browser_navigate": "network", "browser_snapshot": "read", "browser_take_screenshot": "read",
                "browser_tabs": "read", "browser_click": "write", "browser_type": "write",
                "browser_fill_form": "write", "browser_press_key": "write", "browser_select_option": "write"}},
@@ -68,6 +70,7 @@ NEEDS = {
     "telegram": N_("Нужен бот Telegram"),
     "uv": N_("Нужен uv: AFO скачивает его вместе с движками картинок, или поставьте uv сами"),
     "node": N_("Нужен Node.js 20 или новее — nodejs.org"),
+    "edge": N_("Нужен браузер Microsoft Edge (на Mac — Edge или Chrome)"),
 }
 
 
@@ -103,6 +106,8 @@ def own_uv() -> tuple[str, dict[str, str]]:
 def missing_runner(entry: dict[str, Any]) -> list[str]:
     """What a catalog server needs to start that this computer has not: [] - nothing."""
     runner = entry.get("runner")
+    if entry.get("id") == "browser" and browser_program() is None:
+        return ["edge"]
     if runner == "uv":
         return [] if own_uv()[0] else ["uv"]
     if runner == "npx":
@@ -110,10 +115,29 @@ def missing_runner(entry: dict[str, Any]) -> list[str]:
     return []
 
 
-def command_of(entry: dict[str, Any], folder: str = "") -> list[str]:
+def browser_program() -> Path | None:
+    """(78.1) The browser the agent's one drives and «Войти самому» opens: the system's Edge (a Mac's Edge or
+    Chrome) - as the page check finds it."""
+    from . import snapshot
+
+    return snapshot.edge()
+
+
+def browser_channel(program: Path | None) -> str:
+    """Playwright's name of that browser."""
+    return "chrome" if program is not None and "chrome" in program.name.lower() else "msedge"
+
+
+def command_of(entry: dict[str, Any], folder: str = "", profile: str = "") -> list[str]:
     """The server's command, its version pinned: AFO's own uv runs a Python one (`uv tool run pkg@version`), Node.js's
-    npx a JavaScript one, AFO's own Python one of its own (the tests' stand-in)."""
-    args = [a.replace("{folder}", folder) for a in entry["args"]]
+    npx a JavaScript one, AFO's own Python one of its own (the tests' stand-in). (78.1) The browser's own profile -
+    a folder in AFO's data, never the person's everyday one."""
+    values = {"{folder}": folder, "{profile}": profile, "{browser}": browser_channel(browser_program())}
+    args = []
+    for arg in entry["args"]:
+        for key, value in values.items():
+            arg = arg.replace(key, value)
+        args.append(arg)
     if entry["runner"] == "uv":
         return [own_uv()[0], "tool", "run", *args]
     if entry["runner"] == "npx":
@@ -128,6 +152,14 @@ def env_of(server: dict[str, Any]) -> dict[str, str]:
         return {}
     uv, env = own_uv() if entry.get("runner") == "uv" else ("", {})
     return {**(env if uv and server.get("command") == uv else {}), **entry.get("env", {})}
+
+
+def open_profile(program: Path, profile: Path) -> Any:
+    """(78.3) «Войти самому»: the browser's own profile in a window of its own, for the person to sign in to their
+    sites; the agent's browser goes on with what it holds once the window is closed."""
+    profile.mkdir(parents=True, exist_ok=True)
+    argv = [str(program), f"--user-data-dir={profile}", "--no-first-run", "--new-window", "about:blank"]
+    return subprocess.Popen(argv, creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
 
 
 def repository(folder: Path) -> bool:

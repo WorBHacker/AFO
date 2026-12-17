@@ -331,6 +331,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         # approvals from the phone (D21): talks to Telegram only once the user has set the bot's token
         app.state.mail = app.state.chat.mail = MailTools(db, secrets_store)  # the user's mailbox (9.4b, Q21)
         app.state.calendar = app.state.chat.calendar = Calendar(secrets_store)  # (76.2) by its private link
+        app.state.browser_profile = paths.root / "browser" / "profile"  # (78.1) the agent's browser's own profile
         app.state.scheduler = Scheduler(db, bus, app.state.agents,  # goals on a schedule and on events (9.7)
                                         tick_s=settings.schedule_tick_s or 20.0, mail=app.state.mail)  # fmt: skip
         state = app.state  # (69.3, 69.5) the bot's commands: agents, chats, schedules, the agents' questions

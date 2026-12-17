@@ -307,6 +307,7 @@ class McpServers:
         self._tools: dict[str, list[dict[str, Any]]] = {}  # server -> its tools as listed
         self._classes: dict[str, dict[str, str]] = {}  # server -> the user's classes
         self.status: dict[str, dict[str, Any]] = {}  # server -> {state, detail, tools}
+        self._catalogs: dict[str, str] = {}  # server -> its catalog entry (76.4)
 
     async def start(self) -> None:
         """Every enabled server, at once: a slow one does not hold the others up."""
@@ -347,6 +348,7 @@ class McpServers:
         closing = asyncio.Event()
         look = asyncio.Event()
         name = server["name"]
+        self._catalogs[name] = server.get("catalog") or ""  # (78.2) the browser's steps are judged by its rules
         async with self._turn(name):
             if after is not None and (name not in self._held or self._held[name][0] is not after):
                 return self.status.get(name, {})
@@ -550,6 +552,10 @@ class McpServers:
 
     def ready(self) -> list[str]:
         return sorted(n for n in self._tools if n in self._clients)
+
+    def catalog_of(self, server: str) -> str:
+        """The catalog entry the server was added from; '' - the person's own."""
+        return self._catalogs.get(server, "")
 
     def listed(self, server: str) -> list[dict[str, Any]]:
         return [{"tool": t["tool"], "name": t["name"], "description": t["description"],

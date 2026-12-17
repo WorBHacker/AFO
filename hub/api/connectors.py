@@ -6,6 +6,7 @@ turned on (76.6); a chat's own connections (76.7)."""
 from __future__ import annotations
 
 import asyncio
+import shutil
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -124,7 +125,7 @@ async def connect(connector_id: str, body: Connect, request: Request,
         folder = body.folder.strip()
         if not folder or not cx.repository(Path(folder)):
             raise HTTPException(status_code=422, detail=tr("нужна папка репозитория Git"))
-    argv = cx.command_of(entry, folder)
+    argv = cx.command_of(entry, folder, str(state.browser_profile))
 
     def add(conn):
         if any(s.get("catalog") == connector_id for s in mc.servers(conn)):
@@ -158,6 +159,62 @@ async def disconnect(connector_id: str, request: Request, client: Annotated[Clie
         for name in found:
             await state.mcp.disconnect(name)
             await state.db.acall(lambda conn, name=name: mc.remove_server(conn, name))
+    return await _said(state)
+
+
+def _browser_server(conn) -> dict[str, Any] | None:
+    return next((s for s in mc.servers(conn) if s.get("catalog") == "browser"), None)
+
+
+@router.post("/v1/connectors/browser/login")
+async def browser_login(request: Request, client: Annotated[Client, Depends(require_client)],
+                        ticket: Ticket = None) -> dict:  # fmt: skip
+    """(78.3) «Войти самому»: the agent's browser's own profile in a window of its own - the person signs in to their
+    sites there; the agent's browser waits while the window is open (one profile, one browser) and goes on after."""
+    await _open(request, client, ticket)
+    state = request.app.state
+    program = await asyncio.to_thread(cx.browser_program)
+    if program is None:
+        raise HTTPException(status_code=422, detail=tr(cx.NEEDS["edge"]))
+    going = getattr(state, "browser_login", None)
+    if going is not None and going.poll() is None:
+        raise HTTPException(status_code=409, detail=tr("окно для входа уже открыто"))
+    server = await state.db.acall(_browser_server)
+    if server is not None:
+        await state.mcp.disconnect(server["name"])
+    window = await asyncio.to_thread(cx.open_profile, program, state.browser_profile)
+    state.browser_login = window
+
+    async def back() -> None:  # the window closed: the agent's browser takes its profile again
+        await asyncio.to_thread(window.wait)
+        if server is not None and server["enabled"]:
+            await state.mcp.connect(server)
+        await _said(state)
+
+    state.browser_back = asyncio.create_task(back())
+    return {**await _said(state), "opened": True}
+
+
+@router.post("/v1/connectors/browser/clear")
+async def browser_clear(request: Request, client: Annotated[Client, Depends(require_client)],
+                        ticket: Ticket = None) -> dict:  # fmt: skip
+    """(78.3) «Очистить профиль»: every sign-in of the agent's browser gone - its profile's folder deleted."""
+    await _open(request, client, ticket)
+    state = request.app.state
+    going = getattr(state, "browser_login", None)
+    if going is not None and going.poll() is None:
+        raise HTTPException(status_code=409, detail=tr("закройте окно браузера, где вы входили, и повторите"))
+    server = await state.db.acall(_browser_server)
+    if server is not None:
+        await state.mcp.disconnect(server["name"])
+    try:
+        if state.browser_profile.exists():
+            await asyncio.to_thread(shutil.rmtree, state.browser_profile)
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail=tr("профиль занят: закройте окна браузера и повторите")) from exc
+    finally:
+        if server is not None and server["enabled"]:
+            await state.mcp.connect(server)
     return await _said(state)
 
 

@@ -110,6 +110,29 @@ Column {
                         onClicked: Connectors.disconnect(entry.modelData.id)
                     }
                 }
+                Row {  // (78.3) the agent's browser's own profile: the person signs in, or it is cleared
+                    visible: entry.modelData.id === "browser" && entry.modelData.connected
+                    spacing: Theme.gap.md
+                    PlainButton {
+                        objectName: "browserLogin"
+                        text: qsTr("Войти самому")
+                        onClicked: Connectors.loginBrowser()
+                    }
+                    PlainButton {
+                        objectName: "browserClear"
+                        text: qsTr("Очистить профиль")
+                        onClicked: Connectors.clearBrowser()
+                    }
+                }
+                Text {
+                    visible: entry.modelData.id === "browser"
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: qsTr("Оплату и пароли вводите сами: агент такие поля не заполняет")
+                    color: Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.xs
+                }
                 OnOff {
                     objectName: "connectorCloud_" + entry.modelData.id
                     visible: entry.modelData.personal && entry.modelData.connected

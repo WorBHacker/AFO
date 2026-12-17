@@ -52,6 +52,7 @@ from common.i18n import tr
 from . import model_settings, programs, store
 from .db import Database, utc_now
 from .events import EventBus
+from .person_only import FORBIDDEN, SENDS
 from .secret_filter import clean
 from .tools import number
 
@@ -156,18 +157,7 @@ TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
 READING = frozenset({"screen_windows", "screen_look"})
 ALLOW_PROGRAM = "allow_program"  # what open_program asks of a program not allowed yet: the user's, in the window
 
-# what the agent never does itself (D41): the person does
-FORBIDDEN = re.compile(
-    r"парол|password|passcode|pin-?код|cvv|cvc|card\s*number|номер\s*карт|срок\s*действ|expir|iban|swift|бик\b"
-    r"|оплат|оплатить|pay\b|payment|checkout|купить|buy\b|purchase|заказать|place\s*order|перевест|перевод\s*сред"
-    r"|transfer|принимаю|принять\s*услов|accept\s*(the\s*)?terms|i\s*agree|согласен\s*с\s*услов",  # i18n: keep
-    re.IGNORECASE,
-)
-# what sends from the person's name: asked every time (D41)
-SENDS = re.compile(
-    r"отправ|send\b|submit|опублик|publish|\bpost\b|ответить|reply|переслать|forward",  # i18n: keep
-    re.IGNORECASE,
-)
+# what the agent never does itself, what sends in the person's name (D41): one place with the browser's (78.2)
 # a name as the agent looks for it (2026-10-28: «behruz bro» became a made-up @behruz_bro): any case, Cyrillic as
 # Latin (х and x as h, as Uzbek and Russian names are spelt both ways), no apostrophes, @ or _
 CYRILLIC = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюяўқғҳ",  # i18n: keep

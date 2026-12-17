@@ -786,6 +786,12 @@ class HubClient:
     def set_connector_cloud(self, connector: str, allowed: bool, ticket: str) -> dict:
         return self._call("PUT", f"/v1/connectors/{connector}/cloud", {"allowed": allowed}, headers=_unlock(ticket))
 
+    def browser_login(self, ticket: str) -> dict:  # (78.3) «Войти самому»
+        return self._call("POST", "/v1/connectors/browser/login", headers=_unlock(ticket), timeout=60)
+
+    def browser_clear(self, ticket: str) -> dict:  # (78.3) «Очистить профиль»
+        return self._call("POST", "/v1/connectors/browser/clear", headers=_unlock(ticket), timeout=60)
+
     def set_connector_writing(self, connector: str, allowed: bool, ticket: str) -> dict:
         return self._call("PUT", f"/v1/connectors/{connector}/writing", {"allowed": allowed}, headers=_unlock(ticket))
 

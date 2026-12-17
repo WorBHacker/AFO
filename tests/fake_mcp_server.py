@@ -13,6 +13,12 @@ from mcp.types import ToolAnnotations
 
 server = MCPServer("fake-notes")
 NOTES: list[str] = []
+if os.environ.get("NOTES_ARGV_FILE"):  # (78.1) what it was started with: the test reads it
+    import json
+    import sys
+
+    with open(os.environ["NOTES_ARGV_FILE"], "w", encoding="utf-8") as out:
+        json.dump(sys.argv[1:], out)
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))

@@ -68,6 +68,7 @@ from . import (
     agent_tools,
     attachments,
     autonomous,
+    browser_rules,
     budgets,
     calendar,
     cancelling,
@@ -335,6 +336,8 @@ class ChatService:
         self.computer: computer.Computer | None = None  # the autonomous agent's hands on the desktop (9.6, D41)
         self.mail: mail.MailTools | None = None  # the user's mailbox (9.4b, Q21)
         self.calendar: calendar.Calendar | None = None  # (76.2) the calendar by its private link
+        # (78.2) the agent's browser: each chat's last page - its address, its description with the elements' refs
+        self._pages: dict[str, tuple[str, str]] = {}
         self.sandboxes: Path | None = None  # data/worktrees: «Песочница» chats write there (D17, 9.4b)
         self.goals = None  # set by the server: a chat's goal hears how each of its turns ended (D44, 11.1)
         self.blobs: Path | None = None  # data/blobs: the files and pictures sent with messages (2026-10-29)
@@ -2012,10 +2015,16 @@ class ChatService:
         the chat covers it); a command is asked, the same input covered; network, send and destructive are asked
         every time. A trusted chat asks only a destructive one, after reading the web too (2026-11-18); a read-only
         chat reads only. (76.7) A server the chat turned off - not run."""
-        server = (mcp_client.split_name(call["name"]) or ("", ""))[0]
+        server, tool = mcp_client.split_name(call["name"]) or ("", "")
         if said := await self._personal(conversation_id, server, False):
             return said, True
         args = call["input"] if isinstance(call["input"], dict) else {}
+        if self.mcp.catalog_of(server) == "browser":  # (78.2) the agent's browser: its own rules first
+            return await self._browser_step(conversation_id, call, tool, args, ctx, cancel)
+        return await self._mcp_by_class(conversation_id, call, args, ctx, cancel)
+
+    async def _mcp_by_class(self, conversation_id: str, call: dict, args: dict, ctx: ToolContext,
+                            cancel) -> tuple[str, bool]:  # fmt: skip
         cls = self.mcp.tool_class(call["name"])
         if cls != "read":
             settings = await self._db.acall(lambda conn: store.context_settings(conn, conversation_id))
@@ -2034,6 +2043,49 @@ class ChatService:
                 if not allowed:
                     return why, True
         return await self.mcp.call(call["name"], args, cancel)
+
+    async def _browser_step(self, conversation_id: str, call: dict, tool: str, args: dict, ctx: ToolContext,
+                            cancel) -> tuple[str, bool]:  # fmt: skip
+        """(78.2) A step of the agent's browser: a password, a payment, a purchase, accepting terms - never; a form
+        sent - asked every time, in a trusted chat too; a site - by the site's rule (web_fetch's: the short list,
+        else asked, an answer for the chat or the project covering the site; this computer and its network - never);
+        the rest as the tool's class says. What the page said last is remembered: a click is judged by the words of
+        the element it hits."""
+        verdict, what = browser_rules.judge(tool, args, self._pages.get(conversation_id, ("", ""))[1])
+        project = ctx.projects[0] if ctx.projects else None
+        settings = await self._db.acall(lambda conn: store.context_settings(conn, conversation_id))
+        if verdict != "ok" and settings["mode"] == "read_only":
+            return READ_ONLY, True
+        if verdict == "refuse":
+            return what, True
+        if verdict == "site":
+            try:
+                url = web.check_url(what)
+                if web.local_by_name(web.site(url)):
+                    raise web.Refused(f"{web.site(url)} is this computer or its local network: the agent's browser"
+                                      " does not go there", "local")  # fmt: skip
+            except ToolError as exc:
+                return str(exc), True
+            if web.site(url) not in web.ALLOWED_SITES and not await self.web_trusted(conversation_id):
+                allowed, why = await self._ask_user(conversation_id, call["name"], {"url": url}, project, cancel)
+                if not allowed:
+                    return why, True
+            output, error = await self.mcp.call(call["name"], args, cancel)
+        elif verdict == "submit":
+            site = web.site(self._pages.get(conversation_id, ("", ""))[0] or "") if self._pages.get(
+                conversation_id, ("", ""))[0] else ""  # fmt: skip
+            shown = {"site": site, "element": what, "text": str(args.get("text") or "")[:300]}
+            allowed, why = await self._ask_user(conversation_id, browser_rules.SUBMIT_TOOL, shown, project, cancel)
+            if not allowed:
+                return why, True
+            output, error = await self.mcp.call(call["name"], args, cancel)
+        else:
+            output, error = await self._mcp_by_class(conversation_id, call, args, ctx, cancel)
+        if not error:
+            address, described = browser_rules.page_of(output)
+            last = self._pages.get(conversation_id, ("", ""))
+            self._pages[conversation_id] = (address or last[0], described or last[1])
+        return output, error
 
     async def mode_changed(self, conversation_id: str) -> int:
         """The chat's rights were switched (the user's word 2026-11-17: «смена режима действует сразу, в том числе

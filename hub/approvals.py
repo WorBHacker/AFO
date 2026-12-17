@@ -52,6 +52,7 @@ HUB_WRITES = {"write_file": "Write", "edit_file": "Edit"}  # the hub's own write
 # tools whose class of action the hub learns at run time - an outside MCP server's (9.5, D42): read, write, command,
 # network, send or destructive; the last three are asked every time
 CLASSED: dict[str, str] = {}
+CLASSED["browser_submit"] = "send"  # (78.2) a form sent on a site: no answer «for the chat» covers it
 CLASS_KINDS = {"read": "other", "write": "write", "command": "command", "network": "network", "send": "network",
                "destructive": "command"}  # fmt: skip
 CLASS_WORDS = {"read": N_("только читает"), "write": N_("меняет данные"), "command": N_("запускает команды"),
@@ -574,6 +575,8 @@ def grant_key(tool: str, data: dict[str, Any], root: Path | None = None, *, wipe
     """What an answer "for this chat" covers; None when nothing may be covered so (a destructive command, one that
     reaches the network or the hub's own data). `wipes` - is it destructive, when the caller has read that already."""
     wipes = destructive(tool, data) if wipes is None else wipes
+    if tool.endswith("__browser_navigate"):  # (78.2) the agent's browser goes to a site by the site's rule, as
+        return f"web_fetch:{(urlsplit(str(data.get('url', ''))).hostname or '').lower()}"  # web_fetch reads one
     if wipes or network(tool, data) or sends(tool) or hub_data(tool, data, root):
         return None
     if tool == "screen_act":  # "for this task" covers this program, not the desktop
@@ -631,6 +634,12 @@ def _preview(tool: str, data: dict[str, Any], root: Path | None) -> dict[str, An
         return {"kind": "diff", "text": _diff(tool, data, root), "note": str(data.get("file_path", ""))}
     if tool in ("WebFetch", "web_fetch"):
         return {"kind": "text", "text": str(data.get("url", "")), "note": str(data.get("prompt", ""))}
+    if tool.endswith("__browser_navigate"):  # (78.2) the agent's browser goes to a site: its address, as web_fetch's
+        return {"kind": "text", "text": str(data.get("url", "")), "note": tr("браузер агента откроет этот сайт")}
+    if tool == "browser_submit":  # (78.2) a form sent by the agent's browser: asked every time
+        typed = f"\n{data['text']}" if data.get("text") else ""
+        return {"kind": "text", "text": _cut(f"{data.get('element', '')}{typed}"),
+                "note": tr("Отправить форму на {site}?", site=data.get("site") or tr("этом сайте"))}  # fmt: skip
     if tool in ("WebSearch", "web_search"):
         return {"kind": "text", "text": str(data.get("query", "")), "note": str(data.get("engine", ""))}
     if tool == "set_plan":  # an autonomous agent's plan (D40): the goal, the numbered steps, why it changed
