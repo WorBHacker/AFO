@@ -1,0 +1,17 @@
+{
+ "text": "Hi, this is John Carter. Please send the invoice to john.carter@example.com and call me at +1-202-555-0143. Ship the parcel to 742 Evergreen Terrace, Springfield.",
+ "marked": {
+  "NAME": [
+   "John Carter"
+  ],
+  "EMAIL": [
+   "john.carter@example.com"
+  ],
+  "PHONE": [
+   "+1-202-555-0143"
+  ],
+  "ADDRESS": [
+   "742 Evergreen Terrace, Springfield"
+  ]
+ }
+}

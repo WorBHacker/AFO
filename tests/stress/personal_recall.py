@@ -1,5 +1,5 @@
 """How much of the marked personal data stays out of a request to the cloud (stage 83.7): the made-up letters of
-tests/data/personal, each masked as the hub masks a request - the rules alone, or the rules and the names and
+tests/personal_letters, each masked as the hub masks a request - the rules alone, or the rules and the names and
 addresses a local model finds (`--hub` a running hub's address and its token file: its role «Фильтр личного», else
 its first local model, is asked through the judge's way, as the chat asks it). Prints, by kind, how many of the marked
 values left the text.
@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 
 from hub import personal  # noqa: E402
 
-LETTERS = HERE / "tests" / "data" / "personal"
+LETTERS = HERE / "tests" / "personal_letters"
 
 
 def model_finds(hub: str, token: str, text: str) -> dict[str, list[str]]:

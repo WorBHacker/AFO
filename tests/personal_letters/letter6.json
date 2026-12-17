@@ -1,0 +1,14 @@
+{
+ "text": "Bank transfer details: IBAN DE89 3704 0044 0532 0130 00, beneficiary Laura Schmidt. Questions: +49 30 1234567.",
+ "marked": {
+  "NUMBER": [
+   "DE89 3704 0044 0532 0130 00"
+  ],
+  "NAME": [
+   "Laura Schmidt"
+  ],
+  "PHONE": [
+   "+49 30 1234567"
+  ]
+ }
+}
