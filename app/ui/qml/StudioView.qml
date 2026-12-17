@@ -327,6 +327,12 @@ Item {
                     visible: studio.audio
                     width: parent.width
                     spacing: Theme.gap.xl
+                    PlainButton {  // (86.4) a long recording made text with times - and subtitles
+                        objectName: "audioTranscribe"
+                        iconName: "sound"
+                        text: qsTr("Расшифровать запись…")
+                        onClicked: App.openUi("transcripts")
+                    }
                     Segmented {
                         objectName: "audioKind"
                         options: Audio.kinds

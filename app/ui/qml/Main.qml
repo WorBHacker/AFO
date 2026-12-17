@@ -397,6 +397,7 @@ Window {
     MemorySheet { id: memorySheet }
     BatchSheet { id: batchSheet }  // (79.6) «Пачка»
     KnowledgeSheet { id: knowledgeSheet }  // (84.5) «База знаний»
+    TranscriptSheet { id: transcriptSheet }  // (86.4) «Расшифровка»
     PagePreview { id: pagePreview }  // (84.6) a page of the knowledge base, opened from «(file, p. N)»
     Connections {
         target: Knowledge
@@ -463,6 +464,7 @@ Window {
             else if (what === "memory") memorySheet.open()
             else if (what === "batches") batchSheet.open()
             else if (what === "knowledge") knowledgeSheet.open()
+            else if (what === "transcripts") transcriptSheet.open()
             else if (what === "agent-access") accessSheet.open()
             else if (what === "connections") connectionsSheet.open()
             else if (what === "rename") renameDialog.openFor(Chat.currentId)

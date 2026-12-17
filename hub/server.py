@@ -105,6 +105,9 @@ from .api import (
 from .api import (
     research as research_api,
 )
+from .api import (
+    transcripts as transcripts_api,
+)
 from .api.model_settings import run_check
 from .approvals import ApprovalQueue
 from .audio_server import TalkServer
@@ -165,6 +168,7 @@ from .system_status import StatusMonitor, StillCard
 from .telegram import TelegramBot
 from .telegram_commands import Commands
 from .terminals import TerminalManager
+from .transcripts import Transcripts
 from .tuning import Tuner
 from .utf8 import whole as _whole
 from .visual import Visual
@@ -446,6 +450,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
                                 tools=app.state.visual.tools, models=models_home(),
                                 build=app.state.setup.audio_build)  # fmt: skip
         app.state.telegram.sound = app.state.sound  # (69.7) a voice message from the phone heard here
+        # (86) «Расшифровка»: a long recording heard piece by piece by the dictation's recogniser
+        app.state.transcripts = Transcripts(db, bus, app.state.visual.tools, app.state.judge)
+        app.state.transcripts.recognize = app.state.sound.hear_piece
         app.state.telegram.files = paths.made_files  # (73.7) a task's made files sent with its report
         # (68.7, 74.2) reading aloud: the engine's own server keeps the voice loaded; the chat's model stays
         app.state.talk = TalkServer(app.state.sound, app.state.card, paths.root / "speech" / "server")
@@ -532,6 +539,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         if batching := await app.state.batches.start():  # (79.1) from the first item not done
             log.info("batches going on after a restart: %s", batching)
         await app.state.knowledge.start()  # (84.4) its folders watched, a pass over each
+        if hearing := await app.state.transcripts.start():  # (86.2) from the first piece not heard
+            log.info("transcripts going on after a restart: %s", hearing)
         if await app.state.proving.start():  # before the goals go on: the proving ground's do not
             log.info("runs of the proving ground left going by the last hub are stopped")
         # the goals the last hub left at work, read before anybody is served (ВО68); they go on once the catalog is
@@ -577,6 +586,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("batches", app.state.batches.close())  # (79.1) it goes on at the next start
             await _stopped("council", app.state.council.close())  # (81) a council's answers end with the hub
             await _stopped("knowledge", app.state.knowledge.close())  # (84) its readers and its watcher
+            await _stopped("transcripts", app.state.transcripts.close())  # (86) it goes on at the next start
             await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
             await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
             await _stopped("speech", app.state.speech.close())  # (74.2) a reading, and the talk's server, end
@@ -666,6 +676,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(council_api.router)  # (81) «Совет моделей»
     app.include_router(personal_api.router)  # (83) «Фильтр личного»
     app.include_router(knowledge_api.router)  # (84) «База знаний»
+    app.include_router(transcripts_api.router)  # (86) «Расшифровка»
     app.include_router(openai.router)
     # MCP for Cline, Claude Code and the like (D32): /mcp, with a client token
     mcp, mcp_app = mcp_server.build(app)

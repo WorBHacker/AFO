@@ -455,6 +455,13 @@ Glass {
             text: qsTr("База знаний")
             onClicked: App.openUi("knowledge")
         }
+        PlainRow {  // (86.4) a recording made text with times, its summary and tasks
+            objectName: "transcripts"
+            width: parent.width
+            iconName: "sound"
+            text: qsTr("Расшифровка")
+            onClicked: App.openUi("transcripts")
+        }
         PlainRow {  // (79.6) one request for each of many files or rows
             objectName: "agentBatches"
             width: parent.width

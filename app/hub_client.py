@@ -766,6 +766,34 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (86) «Расшифровка»
+    def transcripts(self) -> dict:
+        return self._call("GET", "/v1/transcripts")
+
+    def make_transcript(self, path: str, language: str = "") -> dict:
+        return self._call("POST", "/v1/transcripts", {"path": path, "language": language})
+
+    def transcript(self, transcript_id: str) -> dict:
+        return self._call("GET", f"/v1/transcripts/{transcript_id}")
+
+    def stop_transcript(self, transcript_id: str) -> dict:
+        return self._call("POST", f"/v1/transcripts/{transcript_id}/stop")
+
+    def resume_transcript(self, transcript_id: str) -> dict:
+        return self._call("POST", f"/v1/transcripts/{transcript_id}/resume")
+
+    def remove_transcript(self, transcript_id: str) -> dict:
+        return self._call("DELETE", f"/v1/transcripts/{transcript_id}")
+
+    def transcript_file(self, transcript_id: str, kind: str) -> str:
+        return self._raw("GET", f"/v1/transcripts/{transcript_id}/file?kind={kind}").decode("utf-8")
+
+    def transcript_summary(self, transcript_id: str, model_id: str) -> dict:
+        return self._call("POST", f"/v1/transcripts/{transcript_id}/summary", {"model_id": model_id}, timeout=600)
+
+    def transcript_subtitles(self, transcript_id: str, video: str) -> dict:
+        return self._call("POST", f"/v1/transcripts/{transcript_id}/subtitles", {"video": video}, timeout=600)
+
     # (84) «База знаний»
     def knowledge(self) -> dict:
         return self._call("GET", "/v1/knowledge")

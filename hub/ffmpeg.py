@@ -932,3 +932,47 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
     _written(program, [*args, "-filter_complex", ";".join(graph), "-map", "0:v", "-map", "[a]", "-c:v", "copy",
                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"], target,
              N_("ffmpeg не свёл звук фильма: {said}"), timeout=JOIN_TIMEOUT_S, cancel=cancel)  # fmt: skip
+
+
+# ---------------------------------------------------------------- (86) a long recording heard in pieces
+
+PAUSE_NOISE = "-35dB"  # quieter than this is a pause between phrases
+PAUSE_S = 0.4  # at least this long
+
+
+def pauses(program: Path, source: Path, *, cancel: threading.Event | None = None) -> list[tuple[float, float]]:
+    """(86.2, blocking) The pauses of a recording's sound - [(start, end)] in seconds, as ffmpeg's silencedetect hears
+    them: where a long recording is cut into pieces the recogniser takes, between phrases, not in a word."""
+    command = [str(program), "-hide_banner", "-nostats", "-i", str(source), "-vn", "-af",
+               f"silencedetect=noise={PAUSE_NOISE}:d={PAUSE_S}", "-f", "null", "-"]  # fmt: skip
+    try:
+        done = _did(command, timeout=CONVERT_TIMEOUT_S, cancel=cancel)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EngineError(tr("ffmpeg не запустился: {error}", error=exc)) from exc
+    said = (done.stderr or b"").decode("utf-8", "replace")
+    found, start = [], None
+    for line in said.splitlines():
+        if (began := re.search(r"silence_start: (-?\d+(?:\.\d+)?)", line)) is not None:
+            start = max(0.0, float(began[1]))
+        elif (ended := re.search(r"silence_end: (\d+(?:\.\d+)?)", line)) is not None and start is not None:
+            found.append((start, float(ended[1])))
+            start = None
+    return found
+
+
+def piece(program: Path, source: Path, target: Path, *, start: float, seconds: float,
+          cancel: threading.Event | None = None) -> None:  # fmt: skip
+    """(86.2, blocking) A piece of a recording's sound as the recogniser takes it: a WAV of 16 kHz, one channel."""
+    _written(program, ["-ss", f"{start:.3f}", "-t", f"{seconds:.3f}", "-i", str(source), "-vn", "-ac", "1", "-ar",
+                       "16000", "-c:a", "pcm_s16le", "-f", "wav"], target,
+             N_("ffmpeg не вырезал кусок записи: {said}"), cancel=cancel)  # fmt: skip
+
+
+def with_subtitles(program: Path, video: Path, subtitles: Path, target: Path, *,
+                   cancel: threading.Event | None = None) -> None:  # fmt: skip
+    """(86.7, blocking) The video with a track of subtitles in it, its picture and sound as they are (no recoding):
+    mov_text in an MP4 or MOV, as SRT in the rest (MKV)."""
+    codec = "mov_text" if target.suffix.lower() in (".mp4", ".m4v", ".mov") else "srt"
+    _written(program, ["-i", str(video), "-i", str(subtitles), "-map", "0", "-map", "1", "-c", "copy", "-c:s", codec,
+                       "-f", "mov" if target.suffix.lower() == ".mov" else "matroska" if codec == "srt" else "mp4"],
+             target, N_("ffmpeg не вложил субтитры: {said}"), cancel=cancel)  # fmt: skip

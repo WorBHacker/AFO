@@ -2131,6 +2131,9 @@ class FakeClient:
             {"id": "remind", "title": "Напомнить", "goal": "Напомни мне: {что}", "params": ["что"], "added": False,
              "missing": [], "ready": True, "trigger": {"kind": "button"}}]}  # fmt: skip
 
+    def transcripts(self):  # (86.4) no transcript in the stand-in's hub
+        return {"transcripts": []}
+
     def knowledge(self):  # (84.5) no knowledge folder in the stand-in's hub
         return {"folders": []}
 
@@ -17507,7 +17510,7 @@ def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
         assert {kind(o): o.property("width") for o in windows} == {
             "BudgetsSheet": normal, "FeedSheet": normal, "AgentsSheet": wide, "MemorySheet": wide,
             "ProvingSheet": wide, "SandboxSheet": wide, "TasksSheet": wide, "BatchSheet": wide,
-            "KnowledgeSheet": normal, "PagePreview": normal}  # fmt: skip
+            "KnowledgeSheet": normal, "PagePreview": normal, "TranscriptSheet": wide}  # fmt: skip
         # the inspector floats a margin in from the window's edge (Д15.10): the panel itself is the usual width
         assert {o.property("width") for o in drawers} == {normal + palette.GAPS["md"]}
         assert {o.property("background").width() for o in drawers} == {normal}

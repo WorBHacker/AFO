@@ -500,6 +500,24 @@ class Sound:
                 await asyncio.to_thread(place.unlink, True)
         return {"text": own_words.fix(" ".join(text.split()), words), "language": tongue, "model": model}
 
+    async def hear_piece(self, path: Path, cancel: asyncio.Event, tongue: str = "") -> str:
+        """(86.2) The words of a piece of a long recording (a WAV of 16 kHz, one channel) - '' when none is heard; on
+        the processor, as the dictation. SoundError - no recogniser of this language here."""
+        tongue = tongue or i18n.language()
+        if not (part := audio_cpp.hears(tongue)):
+            raise SoundError(tr("язык «{language}» расшифровка не распознаёт", language=tongues.name(tongue)), 422)
+        model = await self.makes(part)
+        if not model:
+            raise SoundError(tr("Для расшифровки нужна часть «{part}»: скачайте её в «Настройки» → «Голос»",
+                                part=tr(audio_cpp.PARTS[part])), 422)  # fmt: skip
+        args = audio_cpp.words_args(self.models, audio=path, tongue=tongue)
+        self._listens += 1  # its model is not removed meanwhile (`remove`)
+        try:
+            work = lambda program, _backend, halt: audio_cpp.read_back(program, args, halt)  # noqa: E731
+            return " ".join((await self._run(model, cancel, work)).split())
+        finally:
+            self._listens -= 1
+
     async def listen(self, path: Path, cancel: asyncio.Event) -> list[tuple[str, float]]:
         """What is heard in a sound file (a WAV): the listener's labels, the surest first - [(AudioSet's name, how
         sure: 0..1)]. On the processor: the card is not taken, and `working` is not needed."""

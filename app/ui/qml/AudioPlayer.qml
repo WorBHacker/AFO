@@ -22,6 +22,12 @@ Row {
     function play() {
         if (player.source.toString() !== "") player.play()
     }
+    // (86.4) a transcript's line clicked: the recording from there
+    function playAt(ms) {
+        if (player.source.toString() === "") return
+        player.position = ms
+        player.play()
+    }
 
     MediaPlayer {
         id: player
