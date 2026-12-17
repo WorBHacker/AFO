@@ -766,6 +766,13 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (82.4) «Авто»'s day budget
+    def auto_budget(self) -> dict:
+        return self._call("GET", "/v1/advice/auto")
+
+    def set_auto_budget(self, day_usd: float | None) -> dict:
+        return self._call("PUT", "/v1/advice/auto", {"day_usd": day_usd})
+
     # (81) «Совет моделей»
     def council_of_chat(self, conversation_id: str) -> dict:
         return self._call("GET", f"/v1/conversations/{conversation_id}/council")

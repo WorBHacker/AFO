@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from .. import advisor, agents
 from ..agents import AgentError
@@ -39,11 +40,67 @@ async def advice(
 ) -> dict:
     loaded, unified = _loaded(request), _unified(request)
     ids = [p for p in project_ids.split(",") if p]
-    return await request.app.state.db.acall(
-        lambda conn: advisor.advise(
-            conn, conversation_id=conversation_id, project_ids=ids, priority=priority, loaded=loaded, unified=unified
-        )
-    )
+    local_only = request.app.state.gateway.local_only
+
+    def read(conn):
+        found = advisor.advise(conn, conversation_id=conversation_id, project_ids=ids, priority=priority,
+                               loaded=loaded, unified=unified)  # fmt: skip
+        try:  # (82.3) what «Авто» would take now - the picker says it at its row
+            found["auto"] = advisor.pick(conn, conversation_id=conversation_id, project_ids=ids, loaded=loaded,
+                                         unified=unified, local_only=local_only)  # fmt: skip
+        except advisor.AutoError as exc:
+            found["auto"] = {"error": str(exc)}
+        return found
+
+    return await request.app.state.db.acall(read)
+
+
+class Pick(BaseModel):
+    conversation_id: str | None = None
+    project_ids: list[str] = Field(default_factory=list, max_length=50)
+    pictures: bool = False
+    text: str = Field("", max_length=400_000)
+
+
+@router.post("/advice/pick")
+async def pick(body: Pick, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
+    """(82) What «Авто» would take for this message - before it is sent."""
+    from .. import fit
+
+    loaded, unified = _loaded(request), _unified(request)
+    local_only = request.app.state.gateway.local_only
+
+    tokens = fit.estimate([{"role": "user", "content": body.text}]) if body.text else 0
+
+    def choose(conn):
+        return advisor.pick(conn, conversation_id=body.conversation_id, project_ids=body.project_ids, loaded=loaded,
+                            unified=unified, pictures=body.pictures, local_only=local_only,
+                            prompt_tokens=tokens)  # fmt: skip
+
+    try:
+        return await request.app.state.db.acall(choose)
+    except advisor.AutoError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class AutoDay(BaseModel):
+    day_usd: float | None = Field(default=None, ge=0, le=10_000)
+
+
+@router.get("/advice/auto")
+async def auto_budget(request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
+    """(82.4) What «Авто» may spend a day on paid cloud models, and what it spent today."""
+
+    def read(conn):
+        return {"day_usd": advisor.auto_day(conn), "spent_usd": round(advisor.auto_spent(conn), 6)}
+
+    return await request.app.state.db.acall(read)
+
+
+@router.put("/advice/auto")
+async def set_auto_budget(body: AutoDay, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
+    await request.app.state.db.acall(lambda conn: advisor.set_auto_day(conn, body.day_usd))
+    return await auto_budget(request, client)
 
 
 @router.get("/agents/{agent_id}/estimate")

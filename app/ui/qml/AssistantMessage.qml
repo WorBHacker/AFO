@@ -79,12 +79,20 @@ Column {
         }
         Text {
             width: parent.width - (kettle.visible ? kettle.width + parent.spacing : 0)
+                   - (askOther.visible ? askOther.width + parent.spacing : 0)
             wrapMode: Text.Wrap
             text: answer.row?.notice || ""
             textFormat: Text.PlainText
             color: Theme.p.faint
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
+        }
+        PlainButton {  // (82.3) «Авто» chose: the same question to another model, beside this answer (81.1)
+            id: askOther
+            objectName: "askOther"
+            visible: !!answer.row?.auto && !answer.row?.streaming
+            text: qsTr("Переспросить у другой")
+            onClicked: councilButton.clicked()
         }
     }
 

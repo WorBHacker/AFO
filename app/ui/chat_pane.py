@@ -373,6 +373,8 @@ class ChatPane(QObject):
 
     @Property(str, notify=modelChanged)
     def modelName(self) -> str:
+        if self._model_id == rows.AUTO:  # (82.3) «Авто»: the hub picks for each message
+            return tr("Авто")
         if self._model_id in self.app.models:
             return rows.model_name(self.app.models, self._model_id)
         return tr("Выберите модель") if self.app.models else tr("Нет моделей")
@@ -386,7 +388,7 @@ class ChatPane(QObject):
         return rows.picker_items(self.app.model_list, set(self.app._status["loaded"]), self._model_id, self._advice,
                                  subscription=presenter.subscription(self.app._limits)[0],
                                  chatgpt=self.app.subscriptions.line, unified=self.app._status["unified"],
-                                 local_only=self.app.local_only)  # fmt: skip
+                                 local_only=self.app.local_only, auto=True)  # fmt: skip
 
     def _depth(self) -> str:
         """The depth a message goes with (0.1.13): the one chosen, or the nearest the chat's model takes at or below
@@ -645,7 +647,7 @@ class ChatPane(QObject):
         one gone, that could be a paid one): what new chats begin with, else a local one, never a cloud one nobody
         chose - then they are asked to choose."""
         lost = ""
-        if wanted not in self.app.models:
+        if wanted not in self.app.models and wanted != rows.AUTO:  # (82.3) «Авто» is always there
             lost, ordered = wanted, presenter.sorted_models(self.app.model_list)
             chosen = [m for m in (self.app._new_chats_model(), str(self.app.settings.value("chat/model") or ""))
                       if m in self.app.models]  # fmt: skip
@@ -672,7 +674,7 @@ class ChatPane(QObject):
     def chooseModel(self, model_id: str) -> None:
         """The person's choice: the open chat's model, and the one new chats begin with."""
         self._chosen += 1
-        if model_id not in self.app.models:
+        if model_id not in self.app.models and model_id != rows.AUTO:
             return
         self.app.settings.setValue("chat/model", model_id)
         self._lost_model = self._told_lost = ""
@@ -680,7 +682,7 @@ class ChatPane(QObject):
             self._model_id = model_id
             self.modelChanged.emit()
             self.effortChanged.emit()  # its own depths (0.1.13)
-            if self.app.models[model_id].get("effort"):  # the model's own reasoning depth (D39)
+            if (self.app.models.get(model_id) or {}).get("effort"):  # the model's own reasoning depth (D39)
                 self.chooseEffort(self.app.models[model_id]["effort"])
 
     @Slot(str)
@@ -1077,6 +1079,8 @@ class ChatPane(QObject):
         if conversation_id in self.app.live or answering or writing:
             self._ensure_live_row()
             self._render_live()
+        if data.get("model_choice") == rows.AUTO:  # (82.2) a chat of «Авто» stays «Авто», whoever answered last
+            last_model = rows.AUTO
         if last_model and first and not late and chosen in (None, self._chosen):
             # the chat goes on with its model - once, as it is opened: read anew, it keeps the model chosen in it since
             # (Ч10: a reconnect put the last answer's model back, and the next message went to it); one chosen while
@@ -1519,7 +1523,7 @@ class ChatPane(QObject):
             self.app.show_error(tr("Файл по ссылке ещё скачивается — дождитесь его или уберите из сообщения"))
             self.app.restore_draft(here, text)
             return
-        if self._model_id not in self.app.models:
+        if self._model_id not in self.app.models and not (self._model_id == rows.AUTO and self.app.models):
             self.app.show_error(tr("Выберите модель рядом с полем ввода") if self.app.models
                                 else tr("Нет доступной модели"))  # fmt: skip
             self.app.restore_draft(here, text)

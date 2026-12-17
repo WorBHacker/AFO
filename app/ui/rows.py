@@ -210,7 +210,8 @@ def assistant_row(message: dict[str, Any], models: dict[str, dict]) -> dict[str,
         "thinking": thinking(reasoning, think) if reasoning else None,
         "footer": presenter.answer_meta(usage, said=said),
         "streaming": False,
-        "notice": fallback_note(usage.get("fallback")),
+        "notice": fallback_note(usage.get("fallback")) or auto_note(usage.get("auto")),
+        "auto": bool(usage.get("auto")),  # (82.3) «Переспросить у другой» beside its line
         "tools": tools_of(message),
         "broken": presenter.broken_off(usage),
     }
@@ -230,6 +231,17 @@ def joined(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     text = before["markdown"] + after["markdown"]
     return {**after, "markdown": text, "segments": segments(text), "thinking": after["thinking"] or before["thinking"],
             "notice": before["notice"] or after["notice"], "tools": [*before["tools"], *after["tools"]]}  # fmt: skip
+
+
+AUTO = "auto"  # the chat's model «Авто» (hub/advisor.py AUTO)
+
+
+def auto_note(auto: dict[str, Any] | None) -> str:
+    """(82.3) The line over an answer «Авто» chose the model of: which, and why."""
+    if not auto or not auto.get("name"):
+        return ""
+    reason = " ".join(str(auto.get("reason") or "").split())
+    return tr("Авто: «{name}»", name=auto["name"]) + (f" — {reason[:200]}" if reason else "")
 
 
 def fallback_note(fallback: dict[str, Any] | None, answering: str | None = None) -> str:
@@ -807,11 +819,13 @@ def picker_items(
     chatgpt: str = "",
     unified: bool = False,
     local_only: bool = False,
+    auto: bool = False,
 ) -> list[dict[str, Any]]:
     """Sections and models for the picker: the hub's advice for this chat first (D11), local ones (which is in VRAM
     now), then cloud ones with prices; a model the chat may not use says why and cannot be picked. `subscription`:
     Claude Code's limits in a line (20.3), `chatgpt` - ChatGPT's, said at their models. `unified` - a Mac's chip
-    (M2.2): no video card. `local_only` (67.0б) - «Только локальные модели»: the cloud ones are seen, and off."""
+    (M2.2): no video card. `local_only` (67.0б) - «Только локальные модели»: the cloud ones are seen, and off.
+    `auto` (82.3) - «Авто» after the advice: the hub picks for each message."""
     items: list[dict[str, Any]] = []
     options = {o["model_id"]: o for o in (advice or {}).get("options") or []}
     best = options.get((advice or {}).get("recommended") or "")
@@ -824,6 +838,13 @@ def picker_items(
         items.append({"section": "", "id": model["id"], "name": model["name"], "icon": "sparkle",
                       "note": " · ".join(best["reasons"][:3]), "selected": model["id"] == chosen,
                       "cloud": model["locality"] != "local"})  # fmt: skip
+    if auto and models:  # (82.3) «Авто»: the hub picks for each message, and the answer says which and why
+        pick = (advice or {}).get("auto") or {}
+        note = pick.get("error") or tr("хаб выберет модель для каждого сообщения")
+        if pick.get("name"):
+            note = tr("сейчас: «{name}» — {reason}", name=pick["name"], reason=pick.get("reason") or "")
+        items.append({"section": "", "id": AUTO, "name": tr("Авто"), "icon": "bolt", "note": note,
+                      "enabled": True, "cloud": False, "selected": chosen == AUTO})  # fmt: skip
     for local in (True, False):
         # a model the user hid stays out of the picker (D39) - unless it is the chosen one
         group = [m for m in presenter.sorted_models(models)

@@ -276,6 +276,28 @@ WindowSheet {  // a window in the middle (Д3.4)
 
     // what the hub saw of each model in 30 days (D11): money, errors and agent tasks under its name; the speed under
     // «Подробнее» - numbers for whoever looks for them
+    SettingCard {  // (82.4) «Авто»'s day: paid cloud models only within it
+        objectName: "autoDayCard"
+        SettingRow {
+            title: qsTr("«Авто» может тратить в день, $")
+            hint: App.autoDayText
+            Row {
+                spacing: Theme.gap.sm
+                Field {
+                    id: autoDayField
+                    objectName: "autoDayField"
+                    width: 90
+                    text: App.autoDay
+                    placeholderText: qsTr("0")
+                    onAccepted: App.setAutoDay(text)
+                }
+                PlainButton {
+                    text: qsTr("Сохранить")
+                    onClicked: App.setAutoDay(autoDayField.text)
+                }
+            }
+        }
+    }
     SettingCard {
         objectName: "modelStats"
         visible: App.statsRows.length > 0

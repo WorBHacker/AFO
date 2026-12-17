@@ -353,6 +353,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.status = StatusMonitor(bus, settings.llama_swap_url, settings.status_interval_s,
                                          gpu=None if settings.real_gpu else StillCard(),
                                          freed=lambda: _initial_sync(app))  # fmt: skip
+        app.state.chat.status = app.state.status  # (82.1) «Авто» sees the local models in memory
         app.state.card = GpuCard()  # who holds the graphics card: the Studio, an install's trial (48's review)
         # (79) «Пачка»: one request for each of many files or rows, while the computer is free
         app.state.batches = Batches(db, bus, app.state.judge, app.state.card, paths.root / "batches")

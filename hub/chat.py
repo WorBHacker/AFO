@@ -65,6 +65,7 @@ from common.i18n import N_, tr
 from common.logging_setup import log_task_exception
 
 from . import (
+    advisor,
     agent_tools,
     attachments,
     autonomous,
@@ -318,6 +319,8 @@ class ChatService:
         self._asking: dict[str, str] = {}  # (66.4) the chats whose local request goes on now -> its model
         self._tasks: set[asyncio.Task] = set()  # the answers going on: the hub waits for them when it stops
         self._answers: dict[str, asyncio.Task] = {}  # conversation_id -> its answer's task: deleting waits for it
+        self._auto: dict[str, dict[str, Any]] = {}  # (82.1) a run «Авто» picked the model of -> what and why
+        self.status: Any = None  # hub.status.StatusMonitor: the local models in memory, for «Авто» (82.1)
         self.end_wait_s = STOP_WAIT_S  # how long (`ended`)
         self.stopping = False  # the hub stops: nothing new starts, and what is stopped is not the user's «Стоп»
         self.terminals = None  # set by the server: the tools read terminals and processes through them
@@ -402,6 +405,10 @@ class ChatService:
                     "SELECT 1 FROM goals WHERE conversation_id = ? AND status = 'active'",
                     (conversation_id,)).fetchone()):  # fmt: skip
                 raise GatewayError(tr(GOAL_AT_WORK))
+            auto = None
+            if model_id == advisor.AUTO:  # (82.1) «Авто»: the hub picks by its rules - and the answer says why
+                auto = await self._auto_pick(conversation_id, text, files or [])
+                model_id = auto["model_id"]
             model = await self._db.acall(lambda conn: store.get_model(conn, model_id))
             if model is None:
                 raise GatewayError(tr("Хаб не знает модель «{model}» — выберите другую рядом с полем ввода",
@@ -423,6 +430,9 @@ class ChatService:
                 if not store.get_title(conn, conversation_id):  # an untitled chat is named after its first message
                     title = _title_from(text if text.strip() else ", ".join(b["name"] for b in sent))
                     store.set_title(conn, conversation_id, title)
+                # (82.2) the chat's choice kept: «Авто» stays «Авто» whichever model gave the last answer
+                conn.execute("UPDATE conversations SET model_choice = ? WHERE id = ?",
+                             (advisor.AUTO if auto else None, conversation_id))  # fmt: skip
                 return store.add_message(conn, conversation_id, "user", user_blocks), title
 
             user_msg, title = await self._db.acall(write)
@@ -452,13 +462,39 @@ class ChatService:
         except BaseException:  # nothing began: the chat is free again
             self._runs.pop(conversation_id, None)
             raise
+        if auto is not None:  # the run's answers carry what «Авто» took and why, till the run ends
+            self._auto[conversation_id] = auto
         if agent:
             self._launch(conversation_id, self._run_agent(conversation_id, model, text, cancel, client_id,
                                                           effort=effort))  # fmt: skip
         else:
             self._launch(conversation_id, self._run(conversation_id, model, effort, cancel, client_id, asker=CHAT,
                                                     allowed=allowed))  # fmt: skip
+        if auto is not None:
+            self._answers[conversation_id].add_done_callback(lambda _t: self._auto.pop(conversation_id, None))
         return user_msg.to_json()
+
+    async def _auto_pick(self, conversation_id: str, text: str, files: list[dict[str, Any]]) -> dict[str, Any]:
+        """(82.1) What «Авто» takes for this message: by the pictures sent, the question's size, the models in memory,
+        the projects closed to the cloud, the switch «Только локальные модели», «Авто»'s day budget."""
+        latest = getattr(self.status, "latest", None) or {}
+        loaded = {
+            i["model"] for i in (latest.get("local") or {}).get("running") or [] if i.get("state") in ("ready", "")
+        }
+        unified = bool((latest.get("gpu") or {}).get("unified"))
+        pictures, local_only = any(_is_picture(f) for f in files), self._gateway.local_only
+
+        def choose(conn):
+            history = [{"role": m.role, "content": json.dumps(m.content, ensure_ascii=False)}
+                       for m in store.get_messages(conn, conversation_id)]  # fmt: skip
+            tokens = fit.estimate([*history, {"role": "user", "content": text}])
+            return advisor.pick(conn, conversation_id=conversation_id, loaded=loaded, unified=unified,
+                                pictures=pictures, prompt_tokens=tokens, local_only=local_only)  # fmt: skip
+
+        try:
+            return await self._db.acall(choose)
+        except advisor.AutoError as exc:
+            raise GatewayError(str(exc)) from exc
 
     async def resume(self, conversation_id: str, *, effort: str = DEFAULT_EFFORT, client_id: str | None = None,
                      confirm_over_budget: bool = False) -> dict:  # fmt: skip
@@ -2479,6 +2515,8 @@ class ChatService:
                     **({"params": completion.params} if completion.params else {}),
                     **({"settings_version": completion.settings_version} if completion.settings_version else {}),
                     **({"fallback": completion.fallback} if completion.fallback else {}),
+                    # (82.1) «Авто» took this model: which and why - said over the answer, counted in its day budget
+                    **({"auto": self._auto[conversation_id]} if conversation_id in self._auto else {}),
                     **({"shortened": completion.shortened} if completion.shortened else {}),  # how full (stage 40)
                     **({"provider_error": completion.provider_error} if completion.provider_error else {}),  # C1
                 },
@@ -2550,6 +2588,21 @@ class ChatService:
             )
         await self._publish_crossings(model["id"], crossings)
         return cost
+
+
+PICTURE_ENDINGS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".heic", ".heif", ".avif")
+
+
+def _is_picture(file: dict[str, Any]) -> bool:
+    """(82.1) A picture among a message's files: by its first bytes, else by its name's ending (a file by its path)."""
+    data = file.get("data")
+    if isinstance(data, str) and data:
+        try:
+            head = base64.b64decode(data[:64] + "=" * (-len(data[:64]) % 4), validate=False)
+        except ValueError:
+            return False
+        return attachments.picture_type(head) is not None or attachments.is_photo(head)
+    return str(file.get("path") or file.get("name") or "").lower().endswith(PICTURE_ENDINGS)
 
 
 def _gone(model: dict) -> str:

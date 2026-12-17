@@ -2131,6 +2131,9 @@ class FakeClient:
             {"id": "remind", "title": "Напомнить", "goal": "Напомни мне: {что}", "params": ["что"], "added": False,
              "missing": [], "ready": True, "trigger": {"kind": "button"}}]}  # fmt: skip
 
+    def auto_budget(self):  # (82.4) «Авто» has no day of its own in the stand-in's hub
+        return {"day_usd": None, "spent_usd": 0}
+
     def canvases(self, conversation_id):  # (72) no canvas in the stand-in's chats: a chat opened asks for them
         return {"canvases": []}
 

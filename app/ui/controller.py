@@ -1221,6 +1221,40 @@ class Controller(QObject):
             self.statsChanged.emit()
 
         self._call(lambda: self.client.stats(), show, lambda _e: None)
+        if hasattr(self.client, "auto_budget"):
+            self._call(lambda: self.client.auto_budget(), self._show_auto_day, lambda _e: None)
+
+    def _show_auto_day(self, found: dict[str, Any]) -> None:
+        self._auto_day = found
+        self.statsChanged.emit()
+
+    @Property(str, notify=statsChanged)
+    def autoDay(self) -> str:
+        """(82.4) What «Авто» may spend a day on paid cloud models: "" - nothing paid."""
+        day = (getattr(self, "_auto_day", None) or {}).get("day_usd")
+        return "" if day is None else f"{day:g}"
+
+    @Property(str, notify=statsChanged)
+    def autoDayText(self) -> str:
+        found = getattr(self, "_auto_day", None) or {}
+        if found.get("day_usd") is None:
+            return tr("«Авто» берёт только локальные модели и подписки")
+        return tr("Сегодня «Авто» потратило ${spent:.4f} из ${day:g}", spent=found.get("spent_usd") or 0,
+                  day=found["day_usd"])  # fmt: skip
+
+    @Slot(str)
+    def setAutoDay(self, text: str) -> None:
+        text = text.strip().replace(",", ".").lstrip("$")
+        try:
+            value = None if not text else float(text)
+        except ValueError:
+            self.show_error(tr("Предел — число долларов, например 0.5"))
+            return
+        if value is not None and value < 0:
+            self.show_error(tr("Предел — число долларов, например 0.5"))
+            return
+        self.call_or_fail(lambda: self.client.set_auto_budget(value), self._show_auto_day,
+                          lambda e: self.show_error(tr("Не сохранено: {error}", error=e)))  # fmt: skip
 
     @Property(bool, notify=claudeCodeChanged)
     def claudeCodeInstalled(self) -> bool:

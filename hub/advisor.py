@@ -11,6 +11,7 @@ other may answer.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -151,3 +152,109 @@ def run_estimate(conn: sqlite3.Connection, profile: dict[str, Any]) -> dict[str,
     steps = (seen or {}).get("run_steps") or DEFAULT_STEPS
     cost = answer_cost(model, seen) * steps
     return {"estimate_usd": round(cost, 6), "basis": tr("≈ {steps:g} шагов по цене ответа модели", steps=steps)}
+
+
+# ---------------------------------------------------------------- (82) «Авто»: the hub picks, and says why
+
+AUTO = "auto"  # the chat's model «Авто»: the hub picks one by its rules for each message
+AUTO_DAY = "auto.day_usd"  # what «Авто» may spend a day on paid cloud models; unset - no paid cloud (decision В3)
+MARGIN = 1024  # tokens of an answer's room past the question
+
+
+class AutoError(ValueError):
+    pass
+
+
+def auto_day(conn: sqlite3.Connection) -> float | None:
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (AUTO_DAY,)).fetchone()
+    try:
+        value = float(json.loads(row["value"])) if row is not None else None
+    except TypeError, ValueError:
+        return None
+    return value if value is not None and value >= 0 else None
+
+
+def set_auto_day(conn: sqlite3.Connection, usd: float | None) -> None:
+    if usd is None:
+        conn.execute("DELETE FROM settings WHERE key = ?", (AUTO_DAY,))
+        return
+    conn.execute("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+                 " ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                 (AUTO_DAY, json.dumps(round(float(usd), 4))))  # fmt: skip
+
+
+def auto_spent(conn: sqlite3.Connection) -> float:
+    """What «Авто»'s answers cost today: their usage carries its mark."""
+    since = budgets.period_start("day")
+    row = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE ts >= ? AND json_extract(meta, '$.auto')"
+                       " IS NOT NULL", (since,)).fetchone()  # fmt: skip
+    return float(row[0])
+
+
+def pick(
+    conn: sqlite3.Connection,
+    *,
+    conversation_id: str | None = None,
+    project_ids: list[str] | None = None,
+    loaded: set[str] | None = None,
+    unified: bool = False,
+    pictures: bool = False,
+    prompt_tokens: int = 0,
+    local_only: bool = False,
+) -> dict[str, Any]:
+    """(82.1) The model «Авто» takes, by its rules in order: 1) privacy - a project closed to the cloud and the switch
+    «Только локальные модели» take the cloud away; 2) fit - it sees pictures when one goes, the question fits its
+    window; 3) a model already in memory; 4) «Авто»'s day budget - a paid cloud model only once the person set it,
+    and while it lasts; 5) the advisor's score. A weaker model is never taken silently: the reason says why. AutoError
+    when none may answer."""
+    advice = advise(conn, conversation_id=conversation_id, project_ids=project_ids, loaded=loaded, unified=unified)
+    day, notes, said, fits = auto_day(conn), [], [], []  # notes - why each was set aside; said - what the reason names
+    left = None if day is None else max(day - auto_spent(conn), 0.0)
+    loaded, cut = loaded or set(), False
+    for option in advice["options"]:
+        model = store.get_model(conn, option["model_id"])
+        if model is None or not model["enabled"]:
+            continue
+        caps = model.get("capabilities") or {}
+        cloud = model["locality"] == "cloud"
+        if option["blocked"]:
+            if cloud and "D10" in option["blocked"]:
+                said.append(tr("проект закрыт от облака"))
+            notes.append(option["blocked"])
+            continue
+        if cloud and local_only:
+            said.append(tr("включено «Только локальные модели»"))
+            continue
+        sees = caps.get("vision")
+        if pictures and (sees is False or (sees is None and not cloud)):  # a local one not known to see: it does not
+            notes.append(tr("не все модели видят картинки"))
+            continue
+        window = caps.get("context")
+        if prompt_tokens and isinstance(window, int) and 0 < window < prompt_tokens + MARGIN:
+            notes.append(tr("вопрос не помещается в окно модели"))
+            cut = True
+            continue
+        paid = cloud and bool(model["prices"]) and not caps.get("subscription")
+        if paid and (left is None or left < option["estimate_usd"]):
+            if left is not None:
+                said.append(tr("бюджет «Авто» на сегодня исчерпан"))
+            notes.append(tr("платное облако — только в пределах дня «Авто»"))
+            continue
+        in_memory = not cloud and model["model_ref"] in loaded
+        fits.append((not in_memory, bool(pictures and sees is not True), option, model))
+    if not fits:
+        why = "; ".join(dict.fromkeys(said + notes)) or tr("нет доступной модели")
+        raise AutoError(tr("«Авто» не нашло модели для этого вопроса: {why}", why=why))
+    fits.sort(key=lambda f: (f[0], f[1]))  # stable: the advisor's order (weak last, by score) stays within
+    option, model = fits[0][2], fits[0][3]
+    local = model["locality"] != "cloud"
+    reasons = option["reasons"][:1] if local else []  # in memory, or how long its loading may take (risk 3)
+    if pictures:
+        reasons.append(tr("видит картинки"))
+    if cut:
+        reasons.append(tr("вопрос помещается"))
+    reasons += list(dict.fromkeys(said))
+    reasons += [r for r in option["reasons"][1 if local else 0 :] if r not in reasons][:2]
+    if option["weak"] and tr("пишет по-русски с ошибками") not in reasons:
+        reasons.append(tr("пишет по-русски с ошибками"))
+    return {"model_id": model["id"], "name": model["name"], "reasons": reasons, "reason": " · ".join(reasons)}
