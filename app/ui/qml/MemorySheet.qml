@@ -70,7 +70,7 @@ WindowSheet {  // a window in the middle (Д3.4)
         objectName: "memoryFacts"
         title: qsTr("Факты")
         SettingRow {
-            title: qsTr("Запомнить самим")
+            title: qsTr("Записать самому")  // «самим» read oddly; the goal sheet says «Заполнить самому» (Д16.3)
             hint: Qt.platform.os === "osx" ? qsTr("Например, «отчёты — в папку ~/Отчёты»") : qsTr("Например, «отчёты — в папку D:\\Отчёты»")
             below: true
             Item {

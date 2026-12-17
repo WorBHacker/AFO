@@ -4003,7 +4003,8 @@ def test_afos_own_update_from_the_settings(app):
     """Settings → «О программе» (10.4d): a newer AFO said once in the status line, downloaded on a click, installed
     after a question - the window closes and opens again on the new version; a checkout is updated with git."""
     view = app.release_view
-    assert view.text == "AFO 0.1.0" and not view.canDownload and not view.canInstall and view.auto
+    assert view.text == "Установлена AFO 0.1.0, обновления ещё не проверялись"  # not a bare version (Д16.3)
+    assert not view.canDownload and not view.canInstall and view.auto
     newer = {
         "latest": "0.2.0",
         "newer": True,
@@ -6565,7 +6566,8 @@ def test_feed_rows():
     plain = feed_rows.feed_rows(FEED, projects={}, chats={}, sections=False, now=now)
     assert plain[0]["time"] == rows_[1]["time"] and plain[-1]["time"] == f"20 октября, {rows_[5]['time']}"
     day_before = {"id": 99, "ts": "2026-10-26T12:00:00Z", "type": "terminal.started", "payload": {"terminal": {}}}
-    assert feed_rows.feed_rows([day_before], projects={}, chats={}, sections=False, now=now)[0]["time"].startswith("вчера, ")
+    (before,) = feed_rows.feed_rows([day_before], projects={}, chats={}, sections=False, now=now)
+    assert before["time"].startswith("вчера, ")
     assert feed_rows.describe({"type": "budget.changed", "payload": {}}, projects={}, chats={})["group"] == "budgets"
     stopped = {"type": "terminal.exited", "payload": {"title": "dev", "stopped": True, "exit_code": 1}}
     assert feed_rows.describe(stopped, projects={}, chats={})["title"] == "Терминал «dev» остановлен"
@@ -8333,7 +8335,7 @@ def test_model_stats_and_the_forecast(app):
     app.loadStats()
     wait_until(lambda: app.statsRows)
     assert app.statsRows[0]["name"] == "Coder"
-    assert app.forecastText.startswith("В этом месяце $1.00; последние 7 дней") and "≈ $1.23" in app.forecastText
+    assert app.forecastText.startswith("К концу месяца ≈ $1.23: уже $1.00, последние 7 дней")  # its end first (Д16.2)
     assert "Claude Code по подписке — оценка $0.40" in app.forecastText
 
 
@@ -11963,7 +11965,7 @@ def test_the_agent_input_as_a_chat(qapp):
         # its keys as the system says them (Д8.2, М8): a Mac's ⇧↩
         assert view.placeholder.endswith("Enter — начать, ⇧↩ — новая строка" if MAC else "Shift+Enter — новая строка")
         assert quick.window.findChild(QObject, "agentMode").property("text") == "Авто"
-        assert quick.window.findChild(QObject, "agentModeHint").property("text").startswith("«Авто» — Работает сам")
+        assert quick.window.findChild(QObject, "agentModeHint").property("text").startswith("«Авто» — работает сам")
         view.chooseMode("each_step")  # no task running: the next task's mode, remembered
         assert view.draft["autonomy"] == "each_step" and app.settings.value(LEVEL_KEY) == "each_step"
         view.setField("model_id", "")
@@ -14573,7 +14575,8 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
 
         click(window, item_saying(named("audioKind"), "Музыка"))  # music: its own words, a length, its own part
         assert named("audioWords").property("text") == "" and named("audioLength").property("visible")
-        assert "«ACE-Step 1.5 turbo» — 5,8\xa0ГБ" in note.property("text") and not named("audioVoice").property("visible")
+        assert "«ACE-Step 1.5 turbo» — 5,8\xa0ГБ" in note.property("text")
+        assert not named("audioVoice").property("visible")
         click(window, item_saying(named("audioKind"), "Голос"))
         assert named("audioWords").property("text") == "Привет, это проверка звука."
 
@@ -17775,7 +17778,7 @@ def test_the_agents_input_says_its_mode_its_model_and_more_and_its_links_are_in_
                  if (c := item_named(root, n)) is not None and c.isVisible()]  # fmt: skip
         assert shown == ["agentMode", "agentModel", "agentMore"]  # the old code: no «Ещё», six chips
         hint = item_named(composer, "agentModeHint")
-        assert hint.property("lineCount") == 1 and hint.property("text").startswith("«Авто» — Работает сам")
+        assert hint.property("lineCount") == 1 and hint.property("text").startswith("«Авто» — работает сам")
 
         more = window.findChild(QObject, "agentMorePanel")
         click(window, item_named(root, "agentMore"))

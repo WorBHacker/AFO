@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
-from common.i18n import tr
+from common.i18n import plural, tr
 
 from .project_rows import local_time
 
@@ -43,10 +43,12 @@ def skill_rows(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
         folder = s.get("kind") == "folder"
         about = s.get("description", "") if folder else "\n".join(
             f"{n}. {st['title']}" for n, st in enumerate(s["steps"], 1))  # fmt: skip
-        meta = (tr("чужой навык · прочитан {uses} раз · {when}", uses=s.get("uses", 0), when=local_time(
-                    s.get("created_at", ""))) if s.get("origin") == "outside" else
-                tr("шагов {steps} · прочитан {uses} раз · {when}", steps=len(s["steps"]), uses=s.get("uses", 0),
-                   when=local_time(s.get("created_at", ""))))  # fmt: skip
+        # «2 шага · прочитан 2 раза», not «шагов 2 · прочитан 2 раз» (Д16.3)
+        steps, uses, when = len(s["steps"]), s.get("uses", 0), local_time(s.get("created_at", ""))
+        read = tr("прочитан {uses} {times}", uses=uses, times=plural(uses, "раз", "раза", "раз"))
+        meta = (tr("чужой навык · {read} · {when}", read=read, when=when) if s.get("origin") == "outside" else
+                tr("{steps} {word} · {read} · {when}", steps=steps, word=plural(steps, "шаг", "шага", "шагов"),
+                   read=read, when=when))  # fmt: skip
         rows.append({"id": s["id"], "name": s["name"], "goal": s["goal"], "steps": about, "meta": meta,
                      "enabled": bool(s.get("enabled", True)), "outside": s.get("origin") == "outside"})  # fmt: skip
     return rows

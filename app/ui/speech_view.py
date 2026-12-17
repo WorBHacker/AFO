@@ -55,8 +55,8 @@ class SpeechView(QObject):
 
     @Property(list, notify=changed)
     def voiceChoices(self) -> list:
-        return [{"id": v["id"], "name": v["name"], "icon": "check" if v["id"] == self._voice else ""}
-                for v in self._voices]  # fmt: skip
+        # the current one marked as the window's other menus mark it - its row lit, the check on the right (Д16.5)
+        return [{"id": v["id"], "name": v["name"], "selected": v["id"] == self._voice} for v in self._voices]
 
     def load(self) -> None:
         if self.app.client is not None:

@@ -30,15 +30,19 @@ WindowSheet {
                     width: parent.width
                     spacing: Theme.gap.sm
                     Text {
+                        height: dubLanguage.height  // at the middle of its switch, not above it (Д16.5)
+                        verticalAlignment: Text.AlignVCenter
                         text: qsTr("Язык перевода")
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.sm
                     }
                     Segmented {
+                        id: dubLanguage
                         objectName: "dubLanguage"
-                        options: [{ id: "ru", name: qsTr("Русский") }, { id: "en", name: qsTr("English") },
-                                  { id: "de", name: "Deutsch" }, { id: "es", name: "Español" }]
+                        // in the window's words, as the document translation's menu names them (Д16.3)
+                        options: [{ id: "ru", name: qsTr("Русский") }, { id: "en", name: qsTr("Английский") },
+                                  { id: "de", name: qsTr("Немецкий") }, { id: "es", name: qsTr("Испанский") }]
                         value: sheet.language
                         onPicked: (id) => sheet.language = id
                     }

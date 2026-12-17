@@ -114,7 +114,8 @@ Sheet {
     Segmented {
         objectName: "personalSwitch"
         width: parent.width
-        options: [{ id: "all", name: Chat.personal.all ? qsTr("Как у всех: да") : qsTr("Как у всех: нет") },
+        // the default named as the other defaults of these settings are - «Как в настройках» (Д16.3)
+        options: [{ id: "all", name: Chat.personal.all ? qsTr("Как в настройках: да") : qsTr("Как в настройках: нет") },
                   { id: "on", name: qsTr("Да") }, { id: "off", name: qsTr("Нет") }]
         value: Chat.personal.own === true ? "on" : Chat.personal.own === false ? "off" : "all"
         onPicked: (id) => Chat.setChatPersonal(id)
@@ -123,7 +124,7 @@ Sheet {
         width: parent.width
         wrapMode: Text.Wrap
         text: qsTr("Имена, адреса, телефоны, почта и номера уходят облачной модели метками, таблица замен остаётся здесь. Фильтр находит не всё: проверьте, что ушло. Картинки не проверяются; Claude Code и Codex читают файлы сами.")
-              + (Chat.personal.finder ? "" : " " + qsTr("Имена не скрываются: нет локальной модели"))
+              + (Chat.personal.finder ? "" : "\n" + qsTr("Имена не скрываются: нет локальной модели."))  // its own line (Д16.3)
         textFormat: Text.PlainText
         color: Theme.p.muted
         font.family: Theme.uiFont
@@ -190,7 +191,7 @@ Sheet {
         wrapMode: Text.Wrap
         text: Chat.contextSettings.mode === "read_only" ? qsTr("Модель только читает: правки файлов она предложит словами.")
               : Chat.contextSettings.mode === "trusted" ? qsTr("Модель правит файлы и запускает команды в прикреплённых проектах без вопроса. Удаление и необратимое не делает, пока вы не разрешите. Каждую правку можно откатить в обзоре проекта.")
-              : Chat.contextSettings.mode === "sandbox" ? qsTr("Модель правит без вопроса, но не сам проект, а его копию (git worktree от последнего коммита, своя ветка). Потом вы смотрите изменения и применяете их к проекту или отбрасываете. Нужен git-проект.")
+              : Chat.contextSettings.mode === "sandbox" ? qsTr("Модель правит без вопроса, но не сам проект, а его копию — от последнего коммита, на своей ветке. Потом вы смотрите изменения и применяете их к проекту или отбрасываете. Нужен git-проект.")
               : qsTr("Каждую правку файла модель показывает карточкой над чатом с diff и ждёт ответа.")
         textFormat: Text.PlainText
         color: Theme.p.muted
@@ -198,7 +199,7 @@ Sheet {
         font.pixelSize: Theme.font.sm
     }
 
-    SectionTitle { text: qsTr("Инструкции этого чата") }
+    SectionTitle { text: qsTr("Указания этого чата") }  // as the sheet is named, «Указания чата» (Д16.3)
     Rectangle {
         width: parent.width
         height: 96
@@ -258,7 +259,7 @@ Sheet {
     Segmented {
         objectName: "chatPreset"
         width: parent.width
-        options: [{ id: "", name: qsTr("как у модели") }, { id: "precise", name: qsTr("Точно") }, { id: "balanced", name: qsTr("Баланс") },
+        options: [{ id: "", name: qsTr("Как у модели") }, { id: "precise", name: qsTr("Точно") }, { id: "balanced", name: qsTr("Баланс") },
                   { id: "creative", name: qsTr("Творчески") }]
         value: Chat.contextSettings.preset || ""
         onPicked: (id) => Chat.setChatPreset(id)

@@ -80,7 +80,7 @@ Item {
                                 wrapMode: Text.Wrap
                                 maximumLineCount: 3
                                 elide: Text.ElideRight
-                                text: card.modelData.goal
+                                text: card.modelData.goalShown  // the blanks by their names (Д16.3)
                                 color: Theme.p.text_soft
                                 font.family: Theme.uiFont
                                 font.pixelSize: Theme.font.sm
@@ -89,7 +89,7 @@ Item {
                                 visible: card.modelData.missing.length > 0
                                 width: parent.width
                                 wrapMode: Text.Wrap
-                                text: qsTr("Нужно: %1").arg(card.modelData.missing.join(", "))
+                                text: card.modelData.needText  // «Нужна почта» - «Нужно: нужна почта» said it twice
                                 color: Theme.p.warn
                                 font.family: Theme.uiFont
                                 font.pixelSize: Theme.font.xs

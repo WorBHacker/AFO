@@ -341,8 +341,8 @@ class CanvasView(QObject):
     @Property(list, notify=changed)
     def canvases(self) -> list:
         current = self.canvasId
-        return [{"id": c["id"], "name": c["title"], "icon": "check" if c["id"] == current else "file"}
-                for c in self._list]  # fmt: skip
+        # the open one marked as the window's other menus mark it: its row lit, the check on the right (Д16.5)
+        return [{"id": c["id"], "name": c["title"], "icon": "file", "selected": c["id"] == current} for c in self._list]
 
     @Property(str, notify=changed)
     def status(self) -> str:

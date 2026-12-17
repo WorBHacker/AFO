@@ -456,7 +456,7 @@ SettingsPage {
             // a Strata model whose abliteration is a vector applied while it runs: switched per answer (2026-10-28)
             SettingRow {
                 visible: ModelSetup.accepts.indexOf("refusal_vector") >= 0
-                title: qsTr("Снятие отказов (abliterated)")
+                title: qsTr("Снятие отказов")
                 hint: qsTr("Strata убирает у модели отказы отвечать")
                 more: qsTr("Strata накладывает на модель вектор, который убирает отказы отвечать. Выключено — обычная модель, как её выпустили: на некоторые темы может отказаться. «Как у модели» — включено. Модель не перезагружается; у новой задачи агента можно выбрать своё.")
                 Segmented {

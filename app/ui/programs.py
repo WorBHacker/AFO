@@ -27,7 +27,7 @@ FILTERS = [
     ("all", N_("Все")),
     ("allowed", N_("Разрешены")),
     ("denied", N_("Запрещены")),
-    ("undecided", N_("Не решено")),
+    ("undecided", N_("Не решены")),  # as «Разрешены», «Запрещены» beside it (Д16.3)
     ("new", N_("Новые")),
 ]
 ROLES = ["key", "id", "name", "detail", "path", "decision", "fresh", "removed", "manual"]

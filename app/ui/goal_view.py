@@ -128,7 +128,8 @@ def strong_items(models: dict[str, dict], worker_id: str, chosen: str) -> list[d
     """The strong model's menu (11.7): none - the worker does every turn -, or another offered model (not Claude
     Code: it works alone)."""
     worker = (models.get(worker_id) or {}).get("name") or worker_id
-    items = [{"id": "", "name": tr("Нет — все ходы ведёт «{name}»", name=worker), "icon": "check",
+    # its own icon is no check: a check of its own stood beside the chosen one's (Д16.3)
+    items = [{"id": "", "name": tr("Нет — все ходы ведёт «{name}»", name=worker), "icon": "close",
               "selected": not chosen}]  # fmt: skip
     for model_id, model in models.items():
         if model_id == worker_id or model.get("provider") == "claude-code" or not model.get("enabled", True):
@@ -501,7 +502,7 @@ class GoalView(QObject):
         role = self.app.role_model("judge")
         named = (self.app.models.get(role) or {}).get("name", "")
         chosen = self._editor.get("judge", "")
-        items = [{"id": "", "name": tr("Как в «Ролях»: {name}", name=named or tr("не выбрана")), "icon": "check",
+        items = [{"id": "", "name": tr("Как в «Ролях»: {name}", name=named or tr("не выбрана")), "icon": "layers",
                   "note": tr("модель роли «Проверка цели»") if named else tr("без судьи цель из команд закрывают "
                   "команды, а критерии словами ждут вас"), "selected": not chosen}]  # fmt: skip
         for model_id, model in self.app.models.items():

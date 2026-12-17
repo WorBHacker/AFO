@@ -25,6 +25,14 @@ WindowSheet {
                 Flow {
                     width: parent.width
                     spacing: Theme.gap.sm
+                    Text {  // which language the chip is: the document's or the one it goes into (Д16.3)
+                        height: language.height
+                        verticalAlignment: Text.AlignVCenter
+                        text: qsTr("На язык")
+                        color: Theme.p.text_soft
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.sm
+                    }
                     Chip {  // the language: the thirty in a menu, the usual ones first
                         id: language
                         objectName: "translateLanguage"

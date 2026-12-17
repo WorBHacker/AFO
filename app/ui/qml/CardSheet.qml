@@ -23,7 +23,8 @@ Sheet {
         lineHeight: 1.3
         text: sheet.fromDraft
               ? qsTr("Черновик от модели «%1». Проверьте факты, поправьте и подтвердите — карточка станет тем, что модели узнают о проекте первым делом.").arg(sheet.card.draftModel)
-              : qsTr("Сейчас — версия %1. Подтверждённая правка станет новой версией; старые остаются.").arg(sheet.card.version)
+              : sheet.card.version > 0 ? qsTr("Сейчас — версия %1. Подтверждённая правка станет новой версией; старые остаются.").arg(sheet.card.version)
+              : qsTr("Карточки ещё нет: подтверждённый текст станет её первой версией.")  // not «версия 0» (Д16.3)
         color: Theme.p.muted
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm

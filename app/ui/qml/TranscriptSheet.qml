@@ -26,8 +26,8 @@ WindowSheet {
                 spacing: Theme.gap.sm
                 Segmented {
                     objectName: "transcriptLanguage"
-                    options: [{ id: "ru", name: qsTr("Русский") }, { id: "en", name: qsTr("English") },
-                              { id: "", name: qsTr("Другой") }]
+                    options: [{ id: "ru", name: qsTr("Русский") }, { id: "en", name: qsTr("Английский") },
+                              { id: "", name: qsTr("Другой") }]  // in the window's words (Д16.3)
                     value: sheet.language === "ru" || sheet.language === "en" ? sheet.language : ""
                     onPicked: (id) => sheet.language = id
                 }

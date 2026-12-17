@@ -69,12 +69,12 @@ CHAT_MODES = [
     ("read_only", N_("Только чтение"), N_("Модель только читает. Правки файлов предложит словами, команды не "
                                           "запускает.")),
     ("ask", N_("Спрашивать"), N_("Каждую правку файла и команду модель показывает карточкой и ждёт вашего ответа.")),
-    ("sandbox", N_("Песочница"), N_("Правит без вопроса копию проекта (git worktree), потом вы смотрите изменения и "
-                                    "применяете или отбрасываете. Нужен git-проект; Claude Code здесь спрашивает.")),
+    ("sandbox", N_("Песочница"), N_("Правит без вопроса копию проекта, потом вы смотрите изменения и применяете или "
+                                    "отбрасываете. Нужен git-проект; Claude Code здесь спрашивает.")),
     ("trusted", N_("Доверенный"), N_("Правит файлы, запускает команды, ходит в сеть без вопроса — правки можно "
-                                     "откатить. Удаление и необратимое (git push) не делает: ищет другой путь, а "
-                                     "если его нет — спросит вас. Данные самой AFO не трогает. Сеть спрашивает, "
-                                     "если в чате проект «только локально».")),
+                                     "откатить. Удаление и необратимое (например, отправку на GitHub) не делает: ищет "
+                                     "другой путь, а если его нет — спросит вас. Данные самой AFO не трогает. Сеть "
+                                     "спрашивает, если в чате проект «Только локальные».")),
 ]  # fmt: skip
 
 
@@ -101,7 +101,7 @@ def chat_mode_items(mode: str) -> list[dict[str, Any]]:
 
 
 # Strata's refusal vector (abliteration at runtime, 2026-10-28) for one chat or task: "" - as the model is set
-REFUSAL = [("on", N_("Включено"), N_("Strata убирает у модели отказы отвечать (abliterated).")),
+REFUSAL = [("on", N_("Включено"), N_("Strata убирает у модели отказы отвечать.")),
            ("off", N_("Выключено"), N_("Обычная модель, как её выпустили: на некоторые темы может "
                                        "отказаться."))]  # fmt: skip
 
@@ -121,7 +121,7 @@ def refusal_name(models: dict[str, dict], model_id: str | None, chosen: str) -> 
 def refusal_items(models: dict[str, dict], model_id: str | None, chosen: str, whose: str) -> list[dict[str, Any]]:
     """The chip's menu: as the model is set (and how that is now), on, off - each explained."""
     model = tr("включено") if model_vector(models, model_id) else tr("выключено")
-    return [{"section": tr("Снятие отказов (abliterated) — для {whose}", whose=whose), "id": ""},
+    return [{"section": tr("Снятие отказов — для {whose}", whose=whose), "id": ""},
             {"id": "model", "name": tr("Как в настройках модели"), "note": tr("Сейчас там: {state}.", state=model),
              "icon": "sliders", "selected": not chosen}] + [
         {"id": a, "name": tr(n), "note": tr(h), "icon": "key", "selected": a == chosen}
@@ -339,14 +339,17 @@ def stats_rows(found: list[dict[str, Any]], names: dict[str, str]) -> list[dict[
 
 
 def forecast_text(spending: dict[str, Any] | None) -> str:
-    """The month's money in one line (D12): so far, the pace, where it ends."""
+    """The month's money in one line (D12): where it ends first - the sheet folds the line to one, and at its end the
+    month's figure was cut away (Д16.2) -, then so far and the pace."""
     if not spending:
         return ""
-    text = tr("В этом месяце {spent}", spent=presenter.money(spending["month_to_date_usd"]))
+    spent = presenter.money(spending["month_to_date_usd"])
     if spending.get("daily_avg_7d_usd"):
-        text += tr("; последние 7 дней — {daily} в день, к концу месяца ≈ {forecast}",
-                   daily=presenter.money(spending["daily_avg_7d_usd"]),
-                   forecast=presenter.money(spending["forecast_month_usd"]))  # fmt: skip
+        text = tr("К концу месяца ≈ {forecast}: уже {spent}, последние 7 дней — {daily} в день",
+                  forecast=presenter.money(spending["forecast_month_usd"]), spent=spent,
+                  daily=presenter.money(spending["daily_avg_7d_usd"]))  # fmt: skip
+    else:
+        text = tr("В этом месяце {spent}", spent=spent)
     if spending.get("subscription_estimate_usd"):
         text += tr(". Claude Code по подписке — оценка {estimate}",
                    estimate=presenter.money(spending["subscription_estimate_usd"]))  # fmt: skip
@@ -857,7 +860,8 @@ def picker_items(
             ref = m.get("model_ref") or m["id"].partition("/")[2]
             caps = m.get("capabilities") or {}
             if local:
-                there = tr("загружена в память") if unified else tr("загружена в видеопамять")
+                # worded as the advice above says it of the same model (Д16.3)
+                there = tr("уже в памяти") if unified else tr("уже в видеопамяти")
                 note = there if ref in loaded else tr("загрузится при отправке")
                 if caps.get("tools_tried") == "text":  # (portion 9, step 5) the probe found it writes its calls
                     note += tr(" · вызовы текстом")

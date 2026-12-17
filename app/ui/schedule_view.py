@@ -6,6 +6,7 @@ form's «Когда» is each place's (`ScheduleForm`), as its task's form is; t
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -116,6 +117,21 @@ def trigger_body(draft: dict[str, Any]) -> dict[str, Any]:
     return {"kind": "telegram", "contains": str(draft["contains"]).strip()}
 
 
+_BLANK = re.compile(r"\{[^{}]*\}")
+
+
+def errand_card(errand: dict[str, Any]) -> dict[str, Any]:
+    """(Д16.3) A built-in errand as its card says it: its goal's blanks by their names - «папки [папка]», not the
+    «{folder}» the hub keeps to fill -, and what it needs as a sentence of its own: «Нужна почта», not «Нужно: нужна
+    почта» (the hub's words begin with «нужна»)."""
+    goal = str(errand.get("goal") or "")
+    for blank in errand.get("params") or []:  # {id, name} from the hub; a bare key names itself
+        key, name = (blank, blank) if isinstance(blank, str) else (blank.get("id", ""), blank.get("name", ""))
+        goal = goal.replace("{" + str(key) + "}", f"[{name}]")
+    needs = ", ".join(errand.get("missing") or [])
+    return {**errand, "goalShown": _BLANK.sub("[…]", goal), "needText": needs[:1].upper() + needs[1:]}
+
+
 class SchedulesView(QObject):
     changed = Signal()  # the list
     # the quiet hours - only when they change, or a refusal puts the saved ones back (the settings' audit, Н36: every
@@ -193,7 +209,7 @@ class SchedulesView(QObject):
 
     def load_builtin(self) -> None:
         def show(found: dict[str, Any]) -> None:
-            self._builtin = found.get("errands") or []
+            self._builtin = [errand_card(e) for e in found.get("errands") or []]
             self.changed.emit()
 
         self.app._call(self.app.client.builtin_errands, show, lambda _e: None)

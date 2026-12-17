@@ -582,8 +582,9 @@ class FilmView(QObject):
         role = self.app.role_model("director")
         named = (self.app.models.get(role) or {}).get("name", "")
         chosen = self.director if self.director in self.app.models else ""
-        items = [{"id": "", "name": tr("Как в «Ролях»: {name}", name=named or tr("не выбрана")), "icon": "check",
-                  "note": tr("модель роли «Режиссёр»") if named else tr("роль «Режиссёр» в «Моделях» не выбрана"),
+        # (Д16.3) no check of its own beside the chosen one's, and «не выбрана» said once: the name says it
+        items = [{"id": "", "name": tr("Как в «Ролях»: {name}", name=named or tr("не выбрана")), "icon": "layers",
+                  "note": tr("модель роли «Режиссёр»") if named else tr("выбирается в «Модели» → «Роли»"),
                   "selected": not chosen}]  # fmt: skip
         for model_id, model in self.app.models.items():
             if model.get("provider") == "claude-code" or not model.get("enabled", True):

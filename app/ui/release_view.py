@@ -39,7 +39,8 @@ def status_text(state: dict[str, Any], size: str) -> str:
         return tr("Не удалось проверить обновления: {error}", error=state["error"])
     if state.get("checked"):
         return tr("AFO {version} — самая новая версия", version=current)
-    return f"AFO {current}" if current else ""
+    # before a check: says what it is - a bare «AFO 0.1.0» under «Обновления» read as an update offered (Д16.3)
+    return tr("Установлена AFO {version}, обновления ещё не проверялись", version=current) if current else ""
 
 
 class ReleaseView(QObject):
