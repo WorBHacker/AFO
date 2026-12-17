@@ -416,6 +416,30 @@ Item {
                                          : qsTr("Режим «Цель»: модель работает ход за ходом, пока хаб не убедится, что цель достигнута. То же — «/цель …» в поле")
             }
         }
+        PanelRow {  // (81.6) «Совет»: after each answer up to two more models answer the same, beside it
+            label: qsTr("Совет")
+            Chip {
+                id: councilChip
+                focusPolicy: composer.keys
+                objectName: "councilChip"
+                iconName: "agent"
+                menu: true
+                active: Chat.councilModels.length > 0
+                text: Chat.councilModels.length > 0 ? qsTr("Совет: ещё %1").arg(Chat.councilModels.length) : qsTr("Совет")
+                onClicked: councilModelsMenu.open()
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Режим «Совет»: на каждый вопрос ответят ещё одна-две модели — вкладками под ответом, со сводкой расхождений. Локальные модели ответят по очереди — смена занимает время")
+                MenuPopup {
+                    id: councilModelsMenu
+                    objectName: "councilModelsMenu"
+                    anchor: councilChip
+                    menuWidth: 260
+                    items: Council.models.filter(m => m.id !== Chat.modelId).map(m => ({ id: m.id, icon: Chat.councilModels.indexOf(m.id) >= 0 ? "check" : (m.cloud ? "cloud" : "cpu"), name: m.name }))
+                    onChosen: (id) => Chat.toggleCouncilModel(id)
+                }
+            }
+        }
         PanelRow {  // (77.6) «Исследование»: the input's words are the topic; the chat's model drafts the plan
             label: qsTr("Исследование")
             Chip {

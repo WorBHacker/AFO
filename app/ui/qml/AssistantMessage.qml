@@ -238,6 +238,36 @@ Column {
                 }
             }
         }
+        IconButton {  // (81.4) «Спросить ещё у…»: another model answers the same question, beside this answer
+            id: councilButton
+            objectName: "askCouncil"
+            visible: answer.copyable && (answer.row?.key || "").startsWith("m")
+            iconName: "agent"
+            tint: Theme.p.faint
+            implicitWidth: 22
+            implicitHeight: 22
+            tip: qsTr("Спросить ещё у…")
+            anchors.verticalCenter: parent.verticalCenter
+            onClicked: {
+                councilParts.active = true
+                councilParts.item.menu.anchor = councilButton
+                councilParts.item.menu.open()
+            }
+            Loader {
+                id: councilParts
+                active: false
+                sourceComponent: Item {
+                    property alias menu: councilMenu
+                    MenuPopup {
+                        id: councilMenu
+                        objectName: "councilMenu"
+                        menuWidth: 260
+                        items: Council.models.map(m => ({ id: m.id, icon: m.cloud ? "cloud" : "cpu", name: m.name }))
+                        onChosen: (id) => Council.ask(answer.row?.key || "", id)
+                    }
+                }
+            }
+        }
         // the server broke the answer off (Э2): its model writes it on, here in the same answer
         PlainButton {
             id: goOn
@@ -247,6 +277,90 @@ Column {
             text: qsTr("Продолжить")
             anchors.verticalCenter: parent.verticalCenter
             onClicked: Chat.continueAnswer()
+        }
+    }
+    // (81.4) the answer's council: the other models' answers as tabs, how each goes, «Стоп», «Сводка»
+    Column {
+        id: council
+        objectName: "councilBlock"
+        readonly property var entry: Council.all[(answer.row?.key || "").replace(/^m/, "")] || ({})
+        readonly property var answers: entry.answers || []
+        property int tab: 0
+        visible: answers.length > 0
+        width: parent.width
+        spacing: Theme.gap.sm
+        Component.onCompleted: Council.follow(Chat.currentId)
+        Row {
+            spacing: Theme.gap.xs
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Совет")
+                color: Theme.p.faint
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.xs
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: council.answers
+                delegate: Chip {
+                    required property var modelData
+                    required property int index
+                    objectName: "councilTab_" + index
+                    menu: false
+                    active: council.tab === index
+                    text: modelData.name + (modelData.statusText ? " · " + modelData.statusText : "")
+                    onClicked: council.tab = index
+                }
+            }
+        }
+        Text {
+            objectName: "councilText"
+            readonly property var shown: council.answers[Math.min(council.tab, council.answers.length - 1)] || ({})
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.MarkdownText
+            text: shown.status === "error" ? qsTr("Не ответила: %1").arg(shown.error || "") : (shown.text || "…")
+            color: shown.status === "error" ? Theme.p.error : Theme.p.text
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.md
+        }
+        Row {
+            spacing: Theme.gap.md
+            PlainButton {
+                readonly property var shown: council.answers[Math.min(council.tab, council.answers.length - 1)] || ({})
+                visible: shown.status === "running"
+                text: qsTr("Стоп")
+                onClicked: Council.cancel(shown.id)
+            }
+            PlainButton {
+                objectName: "councilSummary"
+                visible: council.answers.some(a => a.status === "done")
+                text: qsTr("Сводка")
+                onClicked: Council.summarize(answer.row?.key || "")
+            }
+        }
+        Column {  // (81.5) what they agree on, where they differ - by the models' names
+            objectName: "councilSummaryText"
+            visible: !!council.entry.summary
+            width: parent.width
+            spacing: Theme.gap.xxs
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: qsTr("Согласны: %1").arg(((council.entry.summary || {}).agree || []).join("; "))
+                color: Theme.p.ok
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: ((council.entry.summary || {}).differ || []).length === 0 ? qsTr("Расхождений нет")
+                      : qsTr("Расходятся: %1").arg(((council.entry.summary || {}).differ || []).map(d => d.point + " (" + Object.keys(d.positions || {}).map(k => k + ": " + d.positions[k]).join(", ") + ")").join("; "))
+                color: Theme.p.warn
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+            }
         }
     }
 }

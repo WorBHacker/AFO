@@ -2131,6 +2131,12 @@ class FakeClient:
             {"id": "remind", "title": "Напомнить", "goal": "Напомни мне: {что}", "params": ["что"], "added": False,
              "missing": [], "ready": True, "trigger": {"kind": "button"}}]}  # fmt: skip
 
+    def canvases(self, conversation_id):  # (72) no canvas in the stand-in's chats: a chat opened asks for them
+        return {"canvases": []}
+
+    def council_of_chat(self, conversation_id):  # (81.4) no council in the stand-in's chats
+        return {"messages": {}}
+
     def instruction_presets(self):  # (80.1) no preset in the stand-in's hub
         return {"presets": []}
 

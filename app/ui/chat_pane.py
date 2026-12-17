@@ -254,6 +254,7 @@ class ChatPane(QObject):
         self._context_settings: dict[str, Any] = {"map": True, "live": True, "pinned": []}
         self._chat_connectors: list[dict[str, Any]] = []  # (76.7) the connections this chat may use
         self._presets: list[dict[str, str]] = []  # (80.1) the named instruction presets
+        self._council: list[str] = []  # (81.6) «Совет»: the models asked after each answer of this place's chat
         self._context_sent = 0  # changes of a chat's settings sent so far, and the last one to send each setting
         self._context_latest: dict[str, int] = {}
         self._context_rows: list[dict[str, Any]] = []
@@ -758,6 +759,31 @@ class ChatPane(QObject):
             )
             self.loadChatConnectors()
         self._load_presets()
+
+    # ---------- (81.6) «Совет» at the input ----------
+
+    @Property(list, notify=contextChanged)
+    def councilModels(self) -> list:
+        return self._council
+
+    @Slot(str)
+    def toggleCouncilModel(self, model_id: str) -> None:
+        """A model into the council (two besides the chat's own at most) or out of it."""
+        if model_id in self._council:
+            self._council = [m for m in self._council if m != model_id]
+        elif len(self._council) < 2 and model_id != self._model_id:
+            self._council = [*self._council, model_id]
+        self.contextChanged.emit()
+
+    def on_answered(self, payload: dict[str, Any]) -> None:
+        """The chat's answer done: each model of «Совет» asked the same - beside it, not in the history. A stopped
+        answer asks none."""
+        message_id = payload.get("message_id")
+        if not self._council or payload.get("conversation_id") != self.current or payload.get("cancelled"):
+            return
+        if isinstance(message_id, int) and message_id > 0:
+            for model_id in list(self._council):
+                self.app.council_view.ask(f"m{message_id}", model_id)
 
     @Property(list, notify=contextChanged)
     def instructionPresets(self) -> list:

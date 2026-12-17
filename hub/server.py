@@ -85,6 +85,9 @@ from .api import (
     connectors as connectors_api,
 )
 from .api import (
+    council as council_api,
+)
+from .api import (
     language as language_api,
 )
 from .api import (
@@ -110,6 +113,7 @@ from .completion import Completions
 from .computer import Computer, vision_eyes
 from .connections import ConnectionLock
 from .connections import kept as kept_secrets
+from .council import Council
 from .db import Database, SchemaMismatch
 from .director import Director
 from .editor import Editor
@@ -327,6 +331,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.chat.agents = app.state.agents  # a coordinator gives tasks to other agents (D20)
         app.state.judge = Judge(db, bus, gateway, paths.snapshots)  # checks goals and agents' reports (D44, 11.2)
         app.state.research = Researcher(db, bus, app.state.judge, secrets_store)  # (77) «Исследование»
+        app.state.council = Council(db, bus, gateway, app.state.judge, app.state.chat)  # (81) «Совет моделей»
         app.state.goals = app.state.chat.goals = Goals(db, bus, app.state.chat, app.state.judge)  # D44, 11.1
         app.state.agents.goals = app.state.goals  # a coordinator's tasks are checked as goals are (16.3, D50)
         app.state.proving = ProvingGround(db, bus, app.state.chat, app.state.goals, paths.root / "proving")  # D45
@@ -558,6 +563,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("fetched", app.state.fetched.close())  # a file coming by its link: no half of it left
             await _stopped("research", app.state.research.close())  # (77.7) it goes on at the next start
             await _stopped("batches", app.state.batches.close())  # (79.1) it goes on at the next start
+            await _stopped("council", app.state.council.close())  # (81) a council's answers end with the hub
             await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
             await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
             await _stopped("speech", app.state.speech.close())  # (74.2) a reading, and the talk's server, end
@@ -644,6 +650,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(connectors_api.router)  # (76.1) the catalog of connections
     app.include_router(research_api.router)  # (77) «Исследование»
     app.include_router(batches_api.router)  # (79) «Пачка»
+    app.include_router(council_api.router)  # (81) «Совет моделей»
     app.include_router(openai.router)
     # MCP for Cline, Claude Code and the like (D32): /mcp, with a client token
     mcp, mcp_app = mcp_server.build(app)

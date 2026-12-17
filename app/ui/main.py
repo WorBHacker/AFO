@@ -258,6 +258,7 @@ class QuickApp:
         context.setContextProperty("Speech", self.controller.speech)  # (74.4) reading an answer aloud
         context.setContextProperty("Research", self.controller.research_view)  # (77.6) «Исследование»
         context.setContextProperty("Batches", self.controller.batches_view)  # (79.6) «Пачка»
+        context.setContextProperty("Council", self.controller.council_view)  # (81.4) «Совет моделей»
         context.setContextProperty("Release", self.controller.release_view)
         context.setContextProperty("Check", self.controller.check_view)
         context.setContextProperty("Transfer", self.controller.transfer_view)

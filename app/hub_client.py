@@ -766,6 +766,23 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (81) «Совет моделей»
+    def council_of_chat(self, conversation_id: str) -> dict:
+        return self._call("GET", f"/v1/conversations/{conversation_id}/council")
+
+    def council_ask(self, message_id: int, model_id: str, force: bool = False) -> dict:
+        return self._call("POST", f"/v1/messages/{message_id}/council", {"model_id": model_id, "force": force})
+
+    def council_cancel(self, answer_id: str) -> dict:
+        return self._call("POST", f"/v1/council/{answer_id}/cancel", timeout=30)
+
+    def council_summary(self, message_id: int) -> dict:
+        return self._call("POST", f"/v1/messages/{message_id}/council/summary", timeout=300)
+
+    def council_estimate(self, conversation_id: str, model_ids: list[str], text: str = "") -> dict:
+        return self._call("POST", f"/v1/conversations/{conversation_id}/estimate", {"model_ids": model_ids,
+                                                                                   "text": text})  # fmt: skip
+
     # (79.6) «Пачка»
     def batches(self) -> dict:
         return self._call("GET", "/v1/batches")

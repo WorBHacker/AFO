@@ -45,6 +45,7 @@ from .composer import Mentions
 from .computer_view import ComputerView
 from .connections import Connections
 from .connectors_view import ConnectorsView
+from .council_view import CouncilView
 from .editor import EditorView
 from .enhance_view import EnhanceView
 from .feed import Feed
@@ -319,6 +320,7 @@ class Controller(QObject):
         self.speech = SpeechView(self)  # (74.4) reading an answer aloud
         self.research_view = ResearchView(self)  # (77.6) «Исследование»: each chat's research
         self.batches_view = BatchesView(self)  # (79.6) «Пачка»
+        self.council_view = CouncilView(self)  # (81.4) «Совет моделей»
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -2226,6 +2228,11 @@ class Controller(QObject):
             self.research_view.on_event(kind, payload)
         if kind.startswith("batch."):  # (79.6) a batch: how far it went
             self.batches_view.on_event(kind, payload)
+        if kind.startswith("council."):  # (81.4) a council's answers as they come
+            self.council_view.on_event(kind, payload)
+        if kind == "chat.done":  # (81.6) «Совет» at the input: the chat's answer asked of its models too
+            for each in self.panes:
+                each.on_answered(payload)
         pane = self.pane_of(cid)  # (66.1) the place the chat is open in: what it shows of the chat changes
         if kind in CHAT_TURNS and pane is not None:
             pane._chat_seen += 1
