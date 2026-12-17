@@ -28,7 +28,7 @@ from typing import Any
 from common import i18n, tongues
 from common.i18n import N_, tr
 
-from . import budgets, fit, model_settings, store
+from . import budgets, fit, model_settings, personal, store
 from .db import Database
 from .events import EventBus
 from .gateway.base import CloudOff, GatewayError, ModelNotFound, cost_usd
@@ -160,6 +160,9 @@ class Quick:
         # model filtered, in the chat's next turns too
         question = {"action": action, "text": clean(text) if cloud else text, "words": clean(words) if cloud else words}
         asked = messages(action, question["text"], question["words"])
+        table = None
+        if cloud:  # (83.6) «Фильтр личного» for all chats: labels go, the values stay here
+            asked, table = await self._db.acall(lambda conn: personal.prepare(conn, None, asked))
         own = (await self._db.acall(lambda conn: model_settings.current(conn, model_id)))[1]
         params = model_settings.clean_params(own.get("params") or {}, self._gateway.accepts(model_id))
         if model["prices"]:  # a used-up budget, or less left than the question may cost (stage 20.2)
@@ -171,7 +174,8 @@ class Quick:
             stop.set()
         quick_id, cancel = os.urandom(8).hex(), asyncio.Event()
         self._going[quick_id] = cancel
-        task = asyncio.create_task(self._answer(quick_id, model, provider, ref, asked, params, cancel, question))
+        task = asyncio.create_task(self._answer(quick_id, model, provider, ref, asked, params, cancel, question,
+                                                table=table))  # fmt: skip
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return {"id": quick_id, "model_id": model_id, "name": model["name"]}
@@ -211,8 +215,9 @@ class Quick:
 
     async def _answer(self, quick_id: str, model: dict[str, Any], provider: Any, ref: str,
                       asked: list[dict[str, str]], params: dict[str, Any], cancel: asyncio.Event,
-                      question: dict[str, str]) -> None:  # fmt: skip
+                      question: dict[str, str], table: personal.Table | None = None) -> None:  # fmt: skip
         pieces: list[str] = []
+        unmask = personal.Unmasker(table) if table is not None else None
         end, error, began = None, "", time.monotonic()
         extra = {"params": params} if params else {}
         if model["locality"] == "local" and self.card is not None and (held := self.card.words()):
@@ -227,10 +232,15 @@ class Quick:
                     if event.kind == "loading":
                         await self._bus.publish("quick.loading", {"id": quick_id}, persist=False)
                     elif event.kind == "content" and event.text:
-                        pieces.append(event.text)
-                        await self._bus.publish("quick.delta", {"id": quick_id, "text": event.text}, persist=False)
+                        piece = unmask.feed(event.text) if unmask else event.text
+                        pieces.append(piece)
+                        if piece:
+                            await self._bus.publish("quick.delta", {"id": quick_id, "text": piece}, persist=False)
                     elif event.kind == "end":
                         end = event
+                        if unmask is not None and (held := unmask.flush()):
+                            pieces.append(held)
+                            await self._bus.publish("quick.delta", {"id": quick_id, "text": held}, persist=False)
         except GatewayError as exc:
             error = str(exc)
         except TimeoutError:

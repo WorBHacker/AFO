@@ -91,6 +91,9 @@ from .api import (
     language as language_api,
 )
 from .api import (
+    personal as personal_api,
+)
+from .api import (
     privacy as privacy_api,
 )
 from .api import (
@@ -652,6 +655,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(research_api.router)  # (77) «Исследование»
     app.include_router(batches_api.router)  # (79) «Пачка»
     app.include_router(council_api.router)  # (81) «Совет моделей»
+    app.include_router(personal_api.router)  # (83) «Фильтр личного»
     app.include_router(openai.router)
     # MCP for Cline, Claude Code and the like (D32): /mcp, with a client token
     mcp, mcp_app = mcp_server.build(app)

@@ -33,7 +33,7 @@ from typing import Any
 
 from common.i18n import tr
 
-from . import budgets, changes, fit, model_settings, projects, store, syntax
+from . import budgets, changes, fit, model_settings, personal, projects, store, syntax
 from .claude_code import PROVIDER as CLAUDE_CODE
 from .db import Database
 from .events import EventBus
@@ -619,6 +619,9 @@ class Judge:
             {"role": "system", "content": system},
             {"role": "user", "content": prompt, **({"images": images} if images else {})},
         ]
+        table = None
+        if model["locality"] == "cloud":  # (83.6) «Фильтр личного»: the chat's labels go, the values stay here
+            messages, table = await self._db.acall(lambda conn: personal.prepare(conn, conversation_id, messages))
         if model["prices"]:  # a used-up budget, or less left than the question may cost (stage 20.2)
             estimate = budgets.upper_cost(model, fit.estimate(messages), params)
             over = await self._db.acall(lambda conn: budgets.too_dear(conn, model_id, estimate))
@@ -669,8 +672,8 @@ class Judge:
                 await self._bus.publish(f"budget.{kind}", {"model_id": model_id, "budget": budget})
             if end is not None and end.refusal:
                 raise failed(f"the model declined: {end.refusal}")
-            answer = "".join(text)
-            found = read(answer)
+            answer = "".join(text)  # as it came: asked again with its labels as they were
+            found = read(table.unmask(answer) if table is not None else answer)
             if found is not None:
                 return {**found, "model_id": model_id, "tokens": tokens, "cost_usd": cost}
             messages += [{"role": "assistant", "content": answer},

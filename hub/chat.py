@@ -93,6 +93,7 @@ from . import (
     model_settings,
     notes,
     pagecheck,
+    personal,
     privacy,
     sandbox,
     skills,
@@ -320,6 +321,7 @@ class ChatService:
         self._tasks: set[asyncio.Task] = set()  # the answers going on: the hub waits for them when it stops
         self._answers: dict[str, asyncio.Task] = {}  # conversation_id -> its answer's task: deleting waits for it
         self._auto: dict[str, dict[str, Any]] = {}  # (82.1) a run «Авто» picked the model of -> what and why
+        self.personal_wait_s = 20.0  # (83.3) the local model's look for names: longer - the rules alone, and said
         self.status: Any = None  # hub.status.StatusMonitor: the local models in memory, for «Авто» (82.1)
         self.end_wait_s = STOP_WAIT_S  # how long (`ended`)
         self.stopping = False  # the hub stops: nothing new starts, and what is stopped is not the user's «Стоп»
@@ -473,6 +475,58 @@ class ChatService:
         if auto is not None:
             self._answers[conversation_id].add_done_callback(lambda _t: self._auto.pop(conversation_id, None))
         return user_msg.to_json()
+
+    async def _mask_personal(self, conversation_id: str, model: dict, prompt: list[dict[str, Any]],
+                        history: list[store.MessageRow]) -> tuple[list[dict[str, Any]], personal.Table]:  # fmt: skip
+        """(83.2) The request to a cloud model with the chat's personal values as labels: the rules, the person's own
+        words, and the names and addresses the local model found - in the person's last messages, each text asked
+        once (83.3); no local model, or none in time - the rules alone, and the window is told. The copy of what went
+        is kept for the turn's message (83.4)."""
+
+        def read(conn):
+            roles = model_settings.current(conn, model_settings.ALL)[1].get("roles") or {}
+            return (personal.words(conn), personal.load(conn, conversation_id),
+                    personal.finder(conn, roles, store.list_models(conn)))  # fmt: skip
+
+        hidden, table, finder = await self._db.acall(read)
+        asked = [e["content"] for e in prompt if e.get("role") == "user" and isinstance(e.get("content"), str)
+                 and 0 < len(e["content"]) <= personal.MODEL_CHARS][-5:]  # fmt: skip
+        found: list[dict] = []
+        for text in asked:
+            seen = await self._db.acall(lambda conn, text=text: personal.known(conn, text))
+            if seen is not None:
+                found.append(seen)
+                continue
+            if finder is None or self.judge is None:
+                await self._bus.publish("personal.warning", {"conversation_id": conversation_id, "text": tr(
+                    "Имена не скрываются: нет локальной модели")}, persist=False)  # fmt: skip
+                break
+            try:
+                got = await self.judge.complete(finder, personal.FIND_SYSTEM, text, personal.read_found(text),
+                                                conversation_id=None, meta={"kind": "personal"},
+                                                form='{"names": [...], "addresses": [...]}',
+                                                timeout_s=self.personal_wait_s, max_tokens=600)  # fmt: skip
+            except Exception as exc:  # the card held, the model failed: the rules go on alone (risk 4)
+                log.info("conversation %s: the names were not looked for: %s", conversation_id, exc)
+                await self._bus.publish("personal.warning", {"conversation_id": conversation_id, "text": tr(
+                    "Имена не скрыты: локальная модель не ответила вовремя")}, persist=False)  # fmt: skip
+                break
+            kept = {"names": got.get("names") or [], "addresses": got.get("addresses") or []}
+            await self._db.acall(lambda conn, text=text, kept=kept: personal.remember(conn, text, kept))
+            found.append(kept)
+        personal.found_in(table, personal.texts_of(prompt), hidden, found)
+        masked = personal.mask_prompt(prompt, table)
+        last = next((m.id for m in reversed(history) if m.role == "user"), None)
+        start = max((i for i, e in enumerate(masked) if e.get("role") == "user"), default=len(masked))
+        went = "\n\n".join(e["content"] for e in masked[start:] if isinstance(e.get("content"), str) and e["content"])
+
+        def write(conn):
+            personal.save(conn, table)
+            if last is not None:
+                personal.keep_sent(conn, conversation_id, last, model["id"], went, table.used_in(went))
+
+        await self._db.acall(write)
+        return masked, table
 
     async def _auto_pick(self, conversation_id: str, text: str, files: list[dict[str, Any]]) -> dict[str, Any]:
         """(82.1) What «Авто» takes for this message: by the pictures sent, the question's size, the models in memory,
@@ -1201,10 +1255,13 @@ class ChatService:
                 if over:
                     log.info("conversation %s: %s", conversation_id, budgets.held_back(over, "the next request"))
                     raise GatewayError(budgets.said(over))
+            table = None
+            if cloud and await self._db.acall(lambda conn: personal.on_for(conn, conversation_id)):
+                prompt, table = await self._mask_personal(conversation_id, model, prompt, history)  # (83.2) labels out
             try:
                 draft = (model["id"], going_on.id if going_on is not None else None)  # (П4) kept as it comes
                 completion = await self._consume(conversation_id, provider, model_ref, prompt, effort, cancel, tools,
-                                                 params, draft=draft)  # fmt: skip
+                                                 params, draft=draft, table=table)  # fmt: skip
             except ProviderError as exc:  # the model failed: the spare answers instead, once (D39)
                 counted = fit.overflow(exc.detail)
                 if counted is not None and squeezed < 2 and not cancel.is_set():  # too long after all: shorter again
@@ -2339,10 +2396,12 @@ class ChatService:
 
     async def _consume(
         self, conversation_id, provider, model_ref, prompt, effort, cancel, tools=None, params=None, *,
-        draft: tuple[str, int | None] | None = None,
+        draft: tuple[str, int | None] | None = None, table: personal.Table | None = None,
     ) -> Completion:  # fmt: skip
         """One request's answer, as it comes. (П4) `draft` - the model's id and the broken-off answer it writes on:
-        what it has written is kept as it comes (DRAFT_S), for a hub that stopped all at once to find."""
+        what it has written is kept as it comes (DRAFT_S), for a hub that stopped all at once to find. (83.2)
+        `table` - the request went with labels: the answer gets the real values as it streams, the calls too."""
+        unmask = {"reasoning": personal.Unmasker(table), "content": personal.Unmasker(table)} if table else None
         completion = Completion(params=dict(params or {}))
         model_id = f"{provider.name}/{model_ref}"
         reasoning: list[str] = []
@@ -2377,19 +2436,32 @@ class ChatService:
                             persist=False,
                         )
                     elif event.kind == "reasoning":
-                        reasoning.append(event.text)
-                        await self.writing.delta(conversation_id, model_id, "reasoning", event.text)
+                        piece = unmask["reasoning"].feed(event.text) if unmask else event.text
+                        reasoning.append(piece)
+                        if piece:
+                            await self.writing.delta(conversation_id, model_id, "reasoning", piece)
                     elif event.kind == "content":
                         answer_at = answer_at or time.monotonic()
-                        content.append(event.text)
-                        await self.writing.delta(conversation_id, model_id, "content", event.text)
+                        piece = unmask["content"].feed(event.text) if unmask else event.text
+                        content.append(piece)
+                        if piece:
+                            await self.writing.delta(conversation_id, model_id, "content", piece)
                     elif event.kind == "end":
+                        if unmask:  # a label held at the end: its value now, before the answer is whole
+                            for kind, held in (("reasoning", unmask["reasoning"].flush()),
+                                               ("content", unmask["content"].flush())):  # fmt: skip
+                                if held:
+                                    (reasoning if kind == "reasoning" else content).append(held)
+                                    await self.writing.delta(conversation_id, model_id, kind, held)
                         completion.usage = event.usage or {}
                         completion.stats = dict(event.stats or {})
                         completion.stop_reason = event.stop_reason
                         completion.raw = event.raw
                         completion.refusal = event.refusal
                         completion.tool_calls = list(event.tool_calls or [])
+                        if table is not None:  # (risk 5) a call with a label: the tool gets the real value
+                            completion.tool_calls = [{**c, "input": table.unmask_value(c.get("input", {}))}
+                                                     for c in completion.tool_calls]  # fmt: skip
                     if draft is not None and event.kind in ("reasoning", "content") and (
                             kept_at is None or time.monotonic() - kept_at >= DRAFT_S):  # fmt: skip
                         kept_at = time.monotonic()

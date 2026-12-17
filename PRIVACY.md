@@ -24,7 +24,10 @@ Each of these services works under its own privacy policy.
   [OpenRouter](https://openrouter.ai/privacy). When you choose one, the conversation, the files you attach and what its
   tools read go to that provider. A project's files go to a cloud model only if you allowed it for that project (off
   by default); mail is read by local models only. With a key set, the hub also asks the provider for its list of
-  models.
+  models. With «Hide personal data from the cloud» on (off by default), names, addresses, phones, e-mail addresses
+  and documents' and accounts' numbers go to a cloud model as labels and the table of what they stand for stays on
+  your computer; names and addresses are found by a local model. It does not find everything, and pictures are not
+  checked: the chat's inspector shows what went.
 - **Claude Code** — AFO runs your own `claude` program, which talks to Anthropic under your subscription or key.
 - **ChatGPT subscription** — when OpenAI's Codex is installed and you are signed in to it, AFO runs it and offers the
   models of your ChatGPT plan; what goes to a cloud model goes to OpenAI under that account. AFO does not read the

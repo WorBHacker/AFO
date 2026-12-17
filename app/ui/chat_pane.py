@@ -255,6 +255,7 @@ class ChatPane(QObject):
         self._chat_connectors: list[dict[str, Any]] = []  # (76.7) the connections this chat may use
         self._presets: list[dict[str, str]] = []  # (80.1) the named instruction presets
         self._council: list[str] = []  # (81.6) «Совет»: the models asked after each answer of this place's chat
+        self._personal: dict[str, Any] = {}  # (83.5) «Фильтр личного»: this chat's switch, words, what went last
         self._context_sent = 0  # changes of a chat's settings sent so far, and the last one to send each setting
         self._context_latest: dict[str, int] = {}
         self._context_rows: list[dict[str, Any]] = []
@@ -760,7 +761,71 @@ class ChatPane(QObject):
                 lambda data: self._set_context(data["messages"], data.get("context")) if cid == self.current else None,
             )
             self.loadChatConnectors()
+            self.loadPersonal()
         self._load_presets()
+
+    # ---------- (83.5) «Фильтр личного» ----------
+
+    @Property("QVariantMap", notify=contextChanged)
+    def personal(self) -> dict:
+        """{on, own, all, words, keep, finder, sent: {text, labels}} of the open chat."""
+        return self._personal
+
+    @Slot()
+    def loadPersonal(self) -> None:
+        cid = self.current
+        if not cid or self.app.client is None or not hasattr(self.app.client, "chat_personal"):
+            return
+
+        def read() -> dict[str, Any]:
+            state = {**self.app.client.personal(), **self.app.client.chat_personal(cid)}
+            kept = self.app.client.sent_messages(cid).get("messages") or []
+            state["sent"] = self.app.client.sent_message(cid, kept[-1]) if kept else None
+            return state
+
+        def show(state: dict[str, Any]) -> None:
+            if cid == self.current:
+                self._personal = state
+                self.contextChanged.emit()
+
+        self.app._call(read, show, lambda _e: None)
+
+    @Slot(str)
+    def setChatPersonal(self, value: str) -> None:
+        """«on», «off» or «all» (as for all chats)."""
+        cid = self.current
+        if not cid:
+            return
+        own = {"on": True, "off": False}.get(value)
+        self.app.call_or_fail(lambda: self.app.client.set_chat_personal(cid, own), lambda _r: self.loadPersonal(),
+                              lambda e: self.app.show_error(str(e)))  # fmt: skip
+
+    @Slot(bool)
+    def setPersonalForAll(self, on: bool) -> None:
+        self.app.call_or_fail(lambda: self.app.client.set_personal(on), lambda _r: self.loadPersonal(),
+                              lambda e: self.app.show_error(str(e)))  # fmt: skip
+
+    @Slot(str)
+    def hideAlso(self, text: str) -> None:
+        """«Скрыть ещё это»: a word or a name hidden from the cloud in every chat from now on."""
+        word = " ".join(text.split())
+        if not word:
+            return
+        kept = [*(self._personal.get("words") or []), word]
+        self.app.call_or_fail(lambda: self.app.client.set_personal_words(words=kept), lambda _r: self.loadPersonal(),
+                              lambda e: self.app.show_error(str(e)))  # fmt: skip
+        self.app.flash(tr("«{word}» скрывается перед облаком", word=word))
+
+    @Slot(str)
+    def letGo(self, text: str) -> None:
+        """A word the filter took that is no personal one: never hidden again; out of the hidden ones."""
+        word = " ".join(text.split())
+        if not word:
+            return
+        words = [w for w in self._personal.get("words") or [] if w.casefold() != word.casefold()]
+        keep = [*(self._personal.get("keep") or []), word]
+        self.app.call_or_fail(lambda: self.app.client.set_personal_words(words=words, keep=keep),
+                              lambda _r: self.loadPersonal(), lambda e: self.app.show_error(str(e)))  # fmt: skip
 
     # ---------- (81.6) «Совет» at the input ----------
 

@@ -2131,6 +2131,18 @@ class FakeClient:
             {"id": "remind", "title": "Напомнить", "goal": "Напомни мне: {что}", "params": ["что"], "added": False,
              "missing": [], "ready": True, "trigger": {"kind": "button"}}]}  # fmt: skip
 
+    def builtin_packs(self):  # (80.4) «Перенос» lists AFO's own packs as it opens
+        return {"packs": []}
+
+    def chat_personal(self, conversation_id):  # (83.5) the filter off in the stand-in's chats
+        return {"own": None, "all": False, "on": False}
+
+    def personal(self):
+        return {"all": False, "words": [], "keep": [], "finder": None}
+
+    def sent_messages(self, conversation_id):
+        return {"messages": []}
+
     def auto_budget(self):  # (82.4) «Авто» has no day of its own in the stand-in's hub
         return {"day_usd": None, "spent_usd": 0}
 
@@ -17491,7 +17503,7 @@ def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
         assert sorted(kind(o) for o in drawers) == ["CardSheet", "ContextSheet", "GoalSheet", "ProjectSheet"]
         assert {kind(o): o.property("width") for o in windows} == {
             "BudgetsSheet": normal, "FeedSheet": normal, "AgentsSheet": wide, "MemorySheet": wide,
-            "ProvingSheet": wide, "SandboxSheet": wide, "TasksSheet": wide}  # fmt: skip
+            "ProvingSheet": wide, "SandboxSheet": wide, "TasksSheet": wide, "BatchSheet": wide}  # fmt: skip
         # the inspector floats a margin in from the window's edge (Д15.10): the panel itself is the usual width
         assert {o.property("width") for o in drawers} == {normal + palette.GAPS["md"]}
         assert {o.property("background").width() for o in drawers} == {normal}

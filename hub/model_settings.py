@@ -50,8 +50,23 @@ CAPABILITIES = {"context": int, "tools": bool, "vision": bool}
 # model fails, refuses or its budget is spent, the editor's code completion (D47, 14.6) and its edits (14.7), the
 # director of the Studio's films (50.6), (67.3) the overlay's quick answer when no local model is loaded, (77.2)
 # «Исследование»: the quick model that reads a research's pages
-ROLES = ("chat", "cards", "agents", "coordinator", "planner", "executor", "vision", "judge", "fallback", "complete",
-         "edit", "director", "quick", "research")  # fmt: skip
+ROLES = (
+    "chat",
+    "cards",
+    "agents",
+    "coordinator",
+    "planner",
+    "executor",
+    "vision",
+    "judge",
+    "fallback",
+    "complete",
+    "edit",
+    "director",
+    "quick",
+    "research",
+    "personal",
+)  # fmt: skip - (83.3) «Фильтр личного»
 PRICES = ("input", "output", "cache_read", "cache_write")  # USD per 1M tokens
 DATED = ("prices_ahead", "promo_until", "promo_ended")  # what a catalog row says of its dated prices (20.1)
 SYSTEM_PROMPT_MAX = 20_000

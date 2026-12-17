@@ -21,7 +21,7 @@ from typing import Any
 
 from common.i18n import tr
 
-from . import budgets, fit, model_settings, store
+from . import budgets, fit, model_settings, personal, store
 from .db import Database, utc_now
 from .events import EventBus
 from .gateway.base import GatewayError, cost_usd
@@ -178,6 +178,10 @@ class Council:
             "SELECT conversation_id FROM council_answers WHERE id = ?", (answer_id,)).fetchone()[0])  # fmt: skip
         text: list[str] = []
         status, error, spent = "done", "", 0.0
+        table = None
+        if not local:  # (83.6) «Фильтр личного»: the chat's labels go to a cloud model, the values stay here
+            messages, table = await self._db.acall(lambda conn: personal.prepare(conn, conversation_id, messages))
+        unmask = personal.Unmasker(table) if table is not None else None
         try:
             async with self._local if local else contextlib.nullcontext():
                 if local:  # after the chat's own answer: one model on the card at a time
@@ -198,11 +202,16 @@ class Council:
                         if cancel.is_set():
                             break
                         if event.kind == "content":
-                            text.append(event.text)
-                            await self._bus.publish("council.delta", {"answer_id": answer_id, "text": event.text},
-                                                    persist=False)  # fmt: skip
+                            piece = unmask.feed(event.text) if unmask else event.text
+                            text.append(piece)
+                            if piece:
+                                await self._bus.publish("council.delta", {"answer_id": answer_id, "text": piece},
+                                                        persist=False)  # fmt: skip
                         elif event.kind == "end":
                             end = event
+                if unmask is not None and (held := unmask.flush()):
+                    text.append(held)
+                    await self._bus.publish("council.delta", {"answer_id": answer_id, "text": held}, persist=False)
                 usage = (end.usage if end else None) or {}
                 spent = cost_usd(usage, model["prices"])
 

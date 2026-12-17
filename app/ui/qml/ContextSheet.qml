@@ -109,6 +109,70 @@ Sheet {
         }
     }
 
+    // (83.5) «Фильтр личного»: names, addresses, phones, numbers out of what goes to a cloud model
+    SectionTitle { text: qsTr("Скрывать личное перед облаком") }
+    Segmented {
+        objectName: "personalSwitch"
+        width: parent.width
+        options: [{ id: "all", name: Chat.personal.all ? qsTr("Как у всех: да") : qsTr("Как у всех: нет") },
+                  { id: "on", name: qsTr("Да") }, { id: "off", name: qsTr("Нет") }]
+        value: Chat.personal.own === true ? "on" : Chat.personal.own === false ? "off" : "all"
+        onPicked: (id) => Chat.setChatPersonal(id)
+    }
+    Text {
+        width: parent.width
+        wrapMode: Text.Wrap
+        text: qsTr("Имена, адреса, телефоны, почта и номера уходят облачной модели метками, таблица замен остаётся здесь. Фильтр находит не всё: проверьте, что ушло. Картинки не проверяются; Claude Code и Codex читают файлы сами.")
+              + (Chat.personal.finder ? "" : " " + qsTr("Имена не скрываются: нет локальной модели"))
+        textFormat: Text.PlainText
+        color: Theme.p.muted
+        font.family: Theme.uiFont
+        font.pixelSize: Theme.font.sm
+    }
+    Row {
+        spacing: Theme.gap.sm
+        Field { id: hideField; objectName: "hideAlso"; width: 220; placeholderText: qsTr("Скрыть ещё это") }
+        PlainButton { text: qsTr("Скрыть"); onClicked: { Chat.hideAlso(hideField.text); hideField.text = "" } }
+    }
+    Column {  // (83.4) «Что ушло в облако»: the last message's request as it went, and what each label stands for
+        objectName: "personalSent"
+        visible: !!Chat.personal.sent
+        width: parent.width
+        spacing: Theme.gap.xxs
+        Text {
+            text: qsTr("Что ушло в облако")
+            color: Theme.p.text
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.md
+            font.weight: Font.DemiBold
+        }
+        Text {
+            width: parent.width
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 8
+            elide: Text.ElideRight
+            text: (Chat.personal.sent || {}).text || ""
+            textFormat: Text.PlainText
+            color: Theme.p.text_soft
+            font.family: Theme.monoFont
+            font.pixelSize: Theme.font.sm
+        }
+        Repeater {
+            model: (Chat.personal.sent || {}).labels || []
+            delegate: Row {
+                required property var modelData
+                spacing: Theme.gap.sm
+                Text {
+                    text: modelData.label + " — " + modelData.value
+                    color: Theme.p.muted
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+                PlainButton { text: qsTr("Не скрывать"); onClicked: Chat.letGo(modelData.value) }
+            }
+        }
+    }
+
     SectionTitle { visible: sheet.projects; text: qsTr("Права модели в этом чате") }
     Segmented {
         visible: sheet.projects

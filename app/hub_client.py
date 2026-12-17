@@ -766,6 +766,28 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (83) «Фильтр личного»
+    def personal(self) -> dict:
+        return self._call("GET", "/v1/personal")
+
+    def set_personal(self, on: bool) -> dict:
+        return self._call("PUT", "/v1/personal", {"all": on})
+
+    def set_personal_words(self, words: list[str] | None = None, keep: list[str] | None = None) -> dict:
+        return self._call("PUT", "/v1/personal/words", {"words": words, "keep": keep})
+
+    def chat_personal(self, conversation_id: str) -> dict:
+        return self._call("GET", f"/v1/conversations/{conversation_id}/personal")
+
+    def set_chat_personal(self, conversation_id: str, own: bool | None) -> dict:
+        return self._call("PUT", f"/v1/conversations/{conversation_id}/personal", {"own": own})
+
+    def sent_messages(self, conversation_id: str) -> dict:
+        return self._call("GET", f"/v1/conversations/{conversation_id}/sent")
+
+    def sent_message(self, conversation_id: str, message_id: int) -> dict:
+        return self._call("GET", f"/v1/conversations/{conversation_id}/sent/{message_id}")
+
     # (82.4) «Авто»'s day budget
     def auto_budget(self) -> dict:
         return self._call("GET", "/v1/advice/auto")

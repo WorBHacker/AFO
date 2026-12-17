@@ -2264,6 +2264,8 @@ class Controller(QObject):
             self.batches_view.on_event(kind, payload)
         if kind.startswith("council."):  # (81.4) a council's answers as they come
             self.council_view.on_event(kind, payload)
+        if kind == "personal.warning" and payload.get("text"):  # (83.3) names not looked for: said
+            self.flash(payload["text"], ms=8000)
         if kind == "chat.done":  # (81.6) «Совет» at the input: the chat's answer asked of its models too
             for each in self.panes:
                 each.on_answered(payload)
