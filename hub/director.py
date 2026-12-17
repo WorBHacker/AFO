@@ -1390,7 +1390,7 @@ class Director:
         its description, the models that make them (64.1)."""
         fields: dict[str, Any] = {}
         if (voice := spec.get("voice")) is not None:
-            if voice and voice not in audio_cpp.VOICES:
+            if voice and not audio_cpp.known(voice):  # (88.1) the person's own voices too
                 raise DirectorError(tr("нет такого голоса диктора"), 422)
             fields["voice"] = str(voice)
         if (music := spec.get("music")) is not None:

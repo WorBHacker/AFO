@@ -136,7 +136,7 @@ class Pieces:
         voice, seconds = "", None
         if kind == "voice":
             voice = str(spec.get("voice") or next(iter(audio_cpp.VOICES)))
-            if voice not in audio_cpp.VOICES:
+            if not audio_cpp.known(voice):  # (88.1) the person's own voices too
                 raise PieceError(tr("нет такого голоса: {voice}", voice=voice), 422)
         else:
             low, high = LENGTHS[kind]

@@ -555,8 +555,25 @@ def language_of(text: str, tongue: str = "") -> str:
     return tongues.one(text, tongue)
 
 
+# (88.1) the person's own voices - id ("own:…") -> (its name, its clip in AFO's data): put here by hub/voices.py when
+# the hub starts and whenever one is added or deleted; the program's folder holds only the built-in ones
+OWN: dict[str, tuple[str, Path]] = {}
+
+
+def known(voice: str) -> bool:
+    """A voice one may read in: built in, or the person's own."""
+    return voice in VOICES or voice in OWN
+
+
+def voices() -> dict[str, str]:
+    """Every voice to choose, built in first: id -> its name (a built-in one's to translate, an own one's as it is)."""
+    return {**VOICES, **{key: name for key, (name, _clip) in OWN.items()}}
+
+
 def voice_clip(voice: str) -> Path:
     """The clip a voice reads by; a voice not known - the first one's."""
+    if voice in OWN:
+        return OWN[voice][1]
     return VOICE_CLIPS / f"{voice if voice in VOICES else next(iter(VOICES))}.wav"
 
 
@@ -668,10 +685,23 @@ def pitch_of(path: Path, most_s: float = 8.0) -> float | None:
     return statistics.median(found) if len(found) >= 3 else None
 
 
-@functools.lru_cache(maxsize=32)
 def voice_pitch(voice: str) -> float | None:
-    """The pitch of a voice's clip (blocking the first time)."""
-    return pitch_of(voice_clip(voice))
+    """The pitch of a voice's clip (blocking the first time). (88.1) Kept by the clip's file and its time: a clip put
+    in anew under the same name is measured anew."""
+    clip = voice_clip(voice)
+    try:
+        stamp = clip.stat().st_mtime_ns
+    except OSError:
+        return None
+    return _clip_pitch(str(clip), stamp)
+
+
+@functools.lru_cache(maxsize=64)
+def _clip_pitch(clip: str, _stamp: int) -> float | None:
+    return pitch_of(Path(clip))
+
+
+voice_pitch.cache_clear = _clip_pitch.cache_clear  # type: ignore[attr-defined] - as when it was cached itself
 
 
 def amiss(path: Path, *, text: str, voice: str) -> float:

@@ -766,6 +766,16 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (88) «Свой голос»
+    def own_voices(self) -> dict:
+        return self._call("GET", "/v1/voices")
+
+    def add_voice(self, path: str, name: str, consent: bool) -> dict:
+        return self._call("POST", "/v1/voices", {"path": path, "name": name, "consent": consent}, timeout=120)
+
+    def remove_voice(self, voice_id: str) -> dict:
+        return self._call("DELETE", f"/v1/voices/{voice_id}")
+
     # (87) «Перевести ролик»
     def dubs(self) -> dict:
         return self._call("GET", "/v1/dubs")

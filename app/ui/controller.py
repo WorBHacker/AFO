@@ -64,6 +64,7 @@ from .mic import Mic
 from .model_setup import ModelSetup
 from .models import CHAT_ROLES, RowModel
 from .overlay import Overlay
+from .own_voices_view import OwnVoicesView
 from .pane_group import MAX_PANES, NO_MORE_PANES, PaneGroup
 from .programs import Programs
 from .projects import ProjectList, Projects
@@ -327,6 +328,7 @@ class Controller(QObject):
         self.knowledge_view = KnowledgeView(self)  # (84.5) «База знаний»
         self.transcripts_view = TranscriptsView(self)  # (86.4) «Расшифровка»
         self.dub_view = DubView(self)  # (87.6) «Перевести ролик»
+        self.own_voices_view = OwnVoicesView(self)  # (88.3) «Свой голос»
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -2276,6 +2278,10 @@ class Controller(QObject):
             self.transcripts_view.on_event(kind, payload)
         if kind.startswith("dub."):  # (87.6) a video being translated
             self.dub_view.on_event(kind, payload)
+        if kind == "film.notice" and payload.get("text"):  # (88.4) a film's voice deleted: which one it reads by now
+            self.flash(payload["text"], ms=10000)
+        if kind == "voices.changed":  # (88.3) a voice added or deleted (the lists of voices come by sound.changed)
+            self.own_voices_view.load()
         if kind == "personal.warning" and payload.get("text"):  # (83.3) names not looked for: said
             self.flash(payload["text"], ms=8000)
         if kind == "chat.done":  # (81.6) «Совет» at the input: the chat's answer asked of its models too

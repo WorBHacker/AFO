@@ -48,11 +48,11 @@ def saved(conn: sqlite3.Connection) -> dict[str, str]:
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (KEY,)).fetchone()
     found = json.loads(row[0]) if row else {}
     voice = str((found if isinstance(found, dict) else {}).get("voice") or "")
-    return {"voice": voice if voice in audio_cpp.VOICES else ""}
+    return {"voice": voice if audio_cpp.known(voice) else ""}
 
 
 def save(conn: sqlite3.Connection, *, voice: str) -> dict[str, str]:
-    if voice and voice not in audio_cpp.VOICES:
+    if voice and not audio_cpp.known(voice):
         raise ValueError(tr("нет такого голоса: {voice}", voice=voice))
     conn.execute("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET"
                  " value = excluded.value, updated_at = excluded.updated_at",
@@ -63,7 +63,8 @@ def save(conn: sqlite3.Connection, *, voice: str) -> dict[str, str]:
 def shown(conn: sqlite3.Connection) -> dict[str, Any]:
     """What the voice's page shows: the reader's voice and the voices to choose («Авто» first)."""
     voices = [{"id": "", "name": tr("Авто")}]
-    voices += [{"id": key, "name": tr(name)} for key, name in audio_cpp.VOICES.items()]
+    voices += [{"id": key, "name": tr(name) if key in audio_cpp.VOICES else name}
+               for key, name in audio_cpp.voices().items()]  # fmt: skip
     return {**saved(conn), "voices": voices}
 
 
@@ -91,7 +92,7 @@ class Speech:
         if not pieces:
             raise SpeechError(tr("В тексте нечего читать"), 422)
         await self.stop()
-        voice = voice if voice in audio_cpp.VOICES else (await self._db.acall(saved))["voice"]
+        voice = voice if audio_cpp.known(voice) else (await self._db.acall(saved))["voice"]
         voice = voice or next(iter(audio_cpp.VOICES))
         reading, cancel = uuid.uuid4().hex, asyncio.Event()
         task = asyncio.create_task(self._read(reading, pieces, model, voice, cancel, conversation_id))

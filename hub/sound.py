@@ -137,7 +137,8 @@ class Sound:
         engine = await asyncio.to_thread(audio_cpp.find, self.tools, build) is not None
         parts = await asyncio.to_thread(lambda: [self._part(p, engine) for p in audio_cpp.PARTS])
         return {"engine": {"tag": audio_cpp.TAG, "build": build, "ready": engine}, "parts": parts,
-                "voices": [{"id": k, "name": tr(v)} for k, v in audio_cpp.VOICES.items()],
+                "voices": [{"id": k, "name": tr(v) if k in audio_cpp.VOICES else v, "own": k in audio_cpp.OWN}
+                           for k, v in audio_cpp.voices().items()],  # fmt: skip - (88.1) the person's own too
                 "tones": [{"id": k, "name": tr(name), "longer": longer}
                           for k, (name, longer) in audio_cpp.TONES.items()],
                 # (64.12) `hears` - the part that checks a line's words by ear in this language; '' - none does

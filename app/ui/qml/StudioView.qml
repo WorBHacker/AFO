@@ -333,6 +333,12 @@ Item {
                         text: qsTr("Расшифровать запись…")
                         onClicked: App.openUi("transcripts")
                     }
+                    PlainButton {  // (88.3) a voice of one's own, beside the built-in ones
+                        objectName: "audioOwnVoice"
+                        iconName: "sound"
+                        text: qsTr("Свой голос…")
+                        onClicked: App.openUi("own-voice")
+                    }
                     PlainButton {  // (87.6) a video of one's own given subtitles and a voice in another language
                         objectName: "audioDub"
                         iconName: "play"

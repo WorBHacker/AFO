@@ -262,6 +262,7 @@ class QuickApp:
         context.setContextProperty("Knowledge", self.controller.knowledge_view)  # (84.5) «База знаний»
         context.setContextProperty("Transcripts", self.controller.transcripts_view)  # (86.4) «Расшифровка»
         context.setContextProperty("Dubs", self.controller.dub_view)  # (87.6) «Перевести ролик»
+        context.setContextProperty("OwnVoices", self.controller.own_voices_view)  # (88.3) «Свой голос»
         context.setContextProperty("Release", self.controller.release_view)
         context.setContextProperty("Check", self.controller.check_view)
         context.setContextProperty("Transfer", self.controller.transfer_view)

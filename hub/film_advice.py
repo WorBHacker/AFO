@@ -109,7 +109,7 @@ def question(found: dict[str, Any], *, tongue: str, cps: float, pace: float | No
     """What the director is asked: (system, prompt, form). `tongue` - the language the narrator reads in, `cps` - its
     characters a second, `pace` - how many seconds of work a second of film takes on this computer; None - not known."""
     asked = aspects(found)
-    voices = "; ".join(f'"{k}" - {VOICES.get(k, "a voice")}' for k in audio_cpp.VOICES)
+    voices = "; ".join(f'"{k}" - {VOICES.get(k, "the user's own voice")}' for k in audio_cpp.voices())
     words = ", no shorter than its line of the narrator is read" if found["voice"] else ""
     window = hearing.TONGUES.get(language(), "English")
     rules = "\n".join(RULES[a].format(low=FILM_SECONDS[0], high=FILM_SECONDS[1], words=words, voices=voices,
@@ -162,7 +162,7 @@ def reader(found: dict[str, Any], *, shortest: int) -> Callable[[str], dict[str,
         if aspect == "shape":
             return said if said in SHAPES else None
         if aspect == "voice":
-            return said if said in audio_cpp.VOICES else None
+            return said if audio_cpp.known(said) else None
         if aspect == "music":
             return said[:MUSIC_CHARS]
         same = _digits(said) == _digits(found["idea"]) and tongues.may_be(said, tongues.one(found["idea"]))

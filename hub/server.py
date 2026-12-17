@@ -111,6 +111,9 @@ from .api import (
 from .api import (
     transcripts as transcripts_api,
 )
+from .api import (
+    voices as voices_api,
+)
 from .api.model_settings import run_check
 from .approvals import ApprovalQueue
 from .audio_server import TalkServer
@@ -176,6 +179,7 @@ from .transcripts import Transcripts
 from .tuning import Tuner
 from .utf8 import whole as _whole
 from .visual import Visual
+from .voices import Voices
 from .watch import ProjectWatcher
 
 log = logging.getLogger("hub")
@@ -464,6 +468,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             return await app.state.sound.speak(target, cancel, text=text, voice=voice, tongue=language)
 
         app.state.dubs.speak = dub_voice
+        # (88) the person's own voices: their clips in AFO's data, read by every model of voice
+        app.state.voices = Voices(db, bus, paths.root / "voices", app.state.visual.tools)
+        app.state.voices.on_change = app.state.sound._changed
         app.state.telegram.files = paths.made_files  # (73.7) a task's made files sent with its report
         # (68.7, 74.2) reading aloud: the engine's own server keeps the voice loaded; the chat's model stays
         app.state.talk = TalkServer(app.state.sound, app.state.card, paths.root / "speech" / "server")
@@ -550,6 +557,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         if batching := await app.state.batches.start():  # (79.1) from the first item not done
             log.info("batches going on after a restart: %s", batching)
         await app.state.knowledge.start()  # (84.4) its folders watched, a pass over each
+        await app.state.voices.load()  # (88.1) the person's own voices beside the built-in ones
         if hearing := await app.state.transcripts.start():  # (86.2) from the first piece not heard
             log.info("transcripts going on after a restart: %s", hearing)
         if await app.state.proving.start():  # before the goals go on: the proving ground's do not
@@ -690,6 +698,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(knowledge_api.router)  # (84) «База знаний»
     app.include_router(transcripts_api.router)  # (86) «Расшифровка»
     app.include_router(dubs_api.router)  # (87) «Перевести ролик»
+    app.include_router(voices_api.router)  # (88) «Свой голос»
     app.include_router(openai.router)
     # MCP for Cline, Claude Code and the like (D32): /mcp, with a client token
     mcp, mcp_app = mcp_server.build(app)

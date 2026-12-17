@@ -812,7 +812,8 @@ class FilmView(QObject):
             return ""
         from hub.audio_cpp import VOICE_CLIPS  # the program's own files; not at the window's start
 
-        clip = VOICE_CLIPS / f"{self.voice}.wav"
+        own = self.voice.removeprefix("own:") if self.voice.startswith("own:") else ""
+        clip = Path(self.app.paths.root) / "voices" / f"{own}.wav" if own else VOICE_CLIPS / f"{self.voice}.wav"
         return QUrl.fromLocalFile(str(clip)).toString() if clip.is_file() else ""
 
     def _tune(self) -> Path | None:
