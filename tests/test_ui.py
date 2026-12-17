@@ -6561,6 +6561,11 @@ def test_feed_rows():
     git_only = feed_rows.feed_rows(FEED, projects={}, chats={}, group="git", now=now)
     assert [r.get("section") or r["title"] for r in git_only] == ["Сегодня", "Коммит в main: fix"]
     assert feed_rows.day_label("2025-01-03T10:00:00Z", now) == "3 января 2025"
+    # Д16.1: without the day headings (the overview's «Недавно») an old event says its day by its time
+    plain = feed_rows.feed_rows(FEED, projects={}, chats={}, sections=False, now=now)
+    assert plain[0]["time"] == rows_[1]["time"] and plain[-1]["time"] == f"20 октября, {rows_[5]['time']}"
+    day_before = {"id": 99, "ts": "2026-10-26T12:00:00Z", "type": "terminal.started", "payload": {"terminal": {}}}
+    assert feed_rows.feed_rows([day_before], projects={}, chats={}, sections=False, now=now)[0]["time"].startswith("вчера, ")
     assert feed_rows.describe({"type": "budget.changed", "payload": {}}, projects={}, chats={})["group"] == "budgets"
     stopped = {"type": "terminal.exited", "payload": {"title": "dev", "stopped": True, "exit_code": 1}}
     assert feed_rows.describe(stopped, projects={}, chats={})["title"] == "Терминал «dev» остановлен"
@@ -6593,7 +6598,7 @@ def test_the_feed(app):
     app.on_event({"id": 11, "ts": "2026-10-27T01:07:00.000Z", "type": "terminal.started", "project_id": "p1",
                   "payload": {"terminal": {"title": "PowerShell", "cwd": "D:/x"}}})  # fmt: skip
     assert [r["id"] for r in feed.recent][:2] == [11, 9]
-    assert feed.items[1]["title"] == "Запущен терминал: PowerShell"
+    assert feed.items[1]["title"] == "Терминал «PowerShell» запущен"  # as its stop is worded (Д16.1)
     # a window open for days does not keep every event: the oldest wait for "show more"
     from app.ui.feed import KEPT
 
@@ -11043,7 +11048,8 @@ def test_the_search_s_filters_licences_and_pictures_in_the_window(qapp, monkeypa
         assert "лицензия llama3.1 — свои условия" in rows_["bartowski/Llama-8B-GGUF"]["note"]
         flux, other = rows_["leejet/FLUX.2-klein-4B-GGUF"], rows_["someone/Other-Image-GGUF"]
         assert (flux["fit"], flux["fitTone"]) == ("AFO ставит её сам — щелчок покажет её варианты", "ok")
-        assert other["fit"] == "AFO пока не умеет ставить её сам — щелчок откроет страницу на Hugging Face"
+        assert other["fit"] == "Ставится вручную — щелчок откроет её страницу на Hugging Face"  # one line (Д16.1)
+        assert all("обновлена 20" not in r["note"] for r in view.found)  # a date in words, not «2025-06-11» (Д16.4)
         for _ in range(10):
             QApplication.processEvents()
         assert quick.window.findChild(QObject, "installMoreFilters").property("visible")

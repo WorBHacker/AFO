@@ -24,7 +24,7 @@ from pygments.util import ClassNotFound
 
 from common.i18n import tr
 
-from . import palette
+from . import formulas, palette
 
 _MARK = "\x00"  # CommonMark turns NUL in the input into U+FFFD, so this never comes from the model
 _FORMATTERS: dict[str, Formatter] = {}
@@ -204,12 +204,70 @@ def _page_links(state) -> None:
         block.children = out
 
 
+_FORMULA_MAX = 4000  # longer is no formula: a «$» of a price far from another
+
+
+def _formula(state, silent: bool) -> bool:
+    """(Д16.1) A formula: \\( … \\) and $ … $ in a line, \\[ … \\] and $$ … $$ on their own. Before Markdown's own
+    escapes, which ate «\\(» to «(». A single «$» opens one only before a non-space and closes after one, not before a
+    digit (pandoc's rule): «$5 и $10» stay prices. A code span is never one - it is taken whole before this."""
+    s, at, end = state.src, state.pos, state.posMax
+    if s.startswith(("\\(", "\\["), at):
+        close = "\\)" if s[at + 1] == "(" else "\\]"
+        stop = s.find(close, at + 2, min(end, at + 2 + _FORMULA_MAX))
+        if stop < 0 or not s[at + 2 : stop].strip():
+            return False
+        kind, inner, after = ("formula_block" if close == "\\]" else "formula"), s[at + 2 : stop], stop + 2
+    elif s.startswith("$$", at):
+        stop = s.find("$$", at + 2, min(end, at + 2 + _FORMULA_MAX))
+        if stop < 0 or not s[at + 2 : stop].strip():
+            return False
+        kind, inner, after = "formula_block", s[at + 2 : stop], stop + 2
+    elif s[at] == "$" and at + 1 < end and not s[at + 1].isspace():
+        stop = at + 1
+        while True:
+            stop = s.find("$", stop, min(end, at + 1 + _FORMULA_MAX))
+            if stop < 0:
+                return False
+            if s[stop - 1] != "\\":
+                break
+            stop += 1  # an escaped «\$» inside
+        if s[stop - 1].isspace() or (stop + 1 < end and s[stop + 1].isdigit()):
+            return False
+        kind, inner, after = "formula", s[at + 1 : stop], stop + 1
+    else:
+        return False
+    if not silent:
+        state.push(kind, "", 0).content = inner
+    state.pos = after
+    return True
+
+
+def _formula_alone(state) -> None:
+    """A paragraph that is one formula only stands in the middle, as a formula on its own line does in a book."""
+    tokens = state.tokens
+    for i, token in enumerate(tokens[:-1]):
+        if token.type != "paragraph_open" or tokens[i + 1].type != "inline":
+            continue
+        kinds = [c.type for c in tokens[i + 1].children or [] if c.type != "softbreak" and c.content.strip() != ""]
+        if kinds == ["formula_block"]:
+            token.attrSet("align", "center")
+
+
+def _formula_html(self, tokens, idx, options, env):
+    return formulas.to_html(tokens[idx].content)
+
+
 _md = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable(["table", "strikethrough"])
+_md.inline.ruler.before("escape", "formula", _formula)
+_md.core.ruler.push("formula_alone", _formula_alone)
 _md.core.ruler.push("bare_links", _bare_links)
 _md.core.ruler.push("page_links", _page_links)
 _md.add_render_rule("fence", _fence)
 _md.add_render_rule("code_block", _fence)
 _md.add_render_rule("image", _image)
+_md.add_render_rule("formula", _formula_html)
+_md.add_render_rule("formula_block", _formula_html)
 
 
 _HEAD = re.compile(r'<th(?: style="([^"]*)")?>')

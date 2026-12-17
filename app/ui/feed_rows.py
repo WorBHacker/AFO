@@ -71,6 +71,17 @@ def day_label(ts: str, now: datetime | None = None) -> str:
     return label if when.year == now.year else f"{label} {when.year}"
 
 
+def date_words(ts: str, now: datetime | None = None) -> str:
+    """'11 июня 2025' (the year when it is not this one) - a date among words, not the '2025-06-11' it came as (Д16.4);
+    the text as is if it is not a date."""
+    when = _local(ts)
+    if when is None:
+        return ts
+    now = (now or datetime.now()).astimezone()
+    label = f"{when.day} {tr(MONTHS[when.month - 1])}"
+    return label if when.year == now.year else f"{label} {when.year}"
+
+
 def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str, str]) -> dict[str, Any] | None:
     """{group, icon, level (""/"warn"/"error"), title, detail} for an event worth showing; None otherwise."""
     kind, p = event.get("type", ""), event.get("payload") or {}
@@ -101,9 +112,9 @@ def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str
         case "project.found":
             return item("projects", "folder", tr("Папка проекта «{name}» снова на месте", name=p.get("name", "")),
                         p.get("path", ""))  # fmt: skip
-        case "terminal.started":
+        case "terminal.started":  # worded as its stop is, beside which it stands (Д16.1)
             info = p.get("terminal") or {}
-            return item("terminals", "terminal", tr("Запущен терминал: {title}", title=info.get("title", "")),
+            return item("terminals", "terminal", tr("Терминал «{title}» запущен", title=info.get("title", "")),
                         info.get("cwd", ""))  # fmt: skip
         case "terminal.exited":
             title, code = p.get("title", ""), p.get("exit_code")
@@ -264,7 +275,9 @@ def feed_rows(
     sections: bool = True,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Events (newest first) as rows: a day heading when the day changes, then one row per event."""
+    """Events (newest first) as rows: a day heading when the day changes, then one row per event. Without the
+    headings (the overview's «Недавно») an event of another day says its day by its time: «15:47» of the day before
+    stood under today's «14:39» as if out of order (Д16.1)."""
     rows: list[dict[str, Any]] = []
     day = None
     for event in events:
@@ -276,12 +289,15 @@ def feed_rows(
         if sections and label != day:
             rows.append({"section": label, "id": f"d:{label}"})
             day = label
+        time = when.strftime("%H:%M") if when else ""
+        if when and not sections and label != tr("Сегодня"):
+            time = tr("вчера, {time}", time=time) if label == tr("Вчера") else tr("{day}, {time}", day=label, time=time)
         rows.append(
             {
                 **shown,
                 "id": event["id"],
                 "section": "",
-                "time": when.strftime("%H:%M") if when else "",
+                "time": time,
                 "project": projects.get(event.get("project_id") or "", ""),
             }
         )

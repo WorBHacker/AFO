@@ -911,7 +911,9 @@ Item {
                 placeholderText: Goal.steering ? qsTr("Цель в работе: напишите уточнение — модель прочтёт его в начале следующего хода, не прерывая этот")
                                  : Chat.busyNow ? qsTr("Пока модель отвечает, можно набирать следующий вопрос…")
                                  : Chat.sendingNow ? qsTr("Сообщение отправляется…")
-                                 : qsTr("Спросите что-нибудь…  @ — проект или файл, /цель — работать до результата, Enter — отправить, Shift+Enter — новая строка")
+                                 // (Д16.1) «/» opens the requests and «/цель» (stage 94); a narrow input says it in one line
+                                 : area.width >= 760 ? qsTr("Спросите что-нибудь…  @ — проект или файл, / — запрос или цель, Enter — отправить, Shift+Enter — новая строка")
+                                 : qsTr("Спросите что-нибудь…  @ — файл, / — запрос")
                 placeholderTextColor: Theme.p.faint
                 color: Theme.p.text
                 selectionColor: Theme.p.selection

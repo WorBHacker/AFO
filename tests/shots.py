@@ -128,6 +128,19 @@ class Shots:
         self.settle()
         self.shot("06-project-terminal")
         self.app.terminals.setPanelOpen(False)
+        self.step("project beside a chat", self.beside)
+
+    def beside(self) -> None:
+        """Д16.1: the overview in an area of two, a chat beside it - the user's own look (2026-12-17) found its title's
+        badge out of its line and its git line cut there."""
+        self.app.showProjectOverview()
+        self.app.openBeside("c1")
+        self.settle()
+        self.shot("12-project-beside-chat")
+        beside = [pane for pane in self.app.main.places if pane is not self.app.main.places[0]]
+        for pane in beside:
+            self.app.closePane(pane)
+        self.settle()
 
     def agent(self) -> None:
         self.app.setMode("agent")

@@ -23,6 +23,7 @@ from common.i18n import N_, decimal, language, tr
 from common.llama_memory import RESERVE_BOUNDS
 from common.plain_errors import explain, plain
 
+from . import feed_rows
 from .models import ITEM_ROLES, RowModel
 from .visual_view import VIDEO_MODES
 
@@ -103,7 +104,7 @@ LICENCE_WORDS = {"free": N_("свободная: можно и для работ
                  "": N_("условия не разобрать — прочитайте их на странице модели")}  # fmt: skip
 LICENCE_TONES = {"free": "ok", "terms": "warn", "closed": "error"}
 # a found model that draws or films (41.2): one of AFO's picture sets, or one AFO cannot put together itself
-PICTURE_OTHER = N_("AFO пока не умеет ставить её сам — щелчок откроет страницу на Hugging Face")
+PICTURE_OTHER = N_("Ставится вручную — щелчок откроет её страницу на Hugging Face")  # one line, not two (Д16.1)
 PICTURE_FAMILY = N_("AFO ставит её сам — щелчок покажет её варианты")  # one of a family AFO knows (47.7б)
 
 
@@ -362,7 +363,7 @@ def search_rows(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
             note.append(tr("лицензия {license} — {kind}", license=m["license"], kind=tr(kind)) if kind
                         else tr("лицензия {license}", license=m["license"]))  # fmt: skip
         if m.get("updated"):
-            note.append(tr("обновлена {date}", date=m["updated"]))
+            note.append(tr("обновлена {date}", date=feed_rows.date_words(m["updated"])))
         badges = ([tr("снятые ограничения")] if m.get("unrestricted") else []) + (
             [tr("лицензия на сайте")] if m.get("gated") else [])  # fmt: skip
         fit = fit_of(m.get("fit"))

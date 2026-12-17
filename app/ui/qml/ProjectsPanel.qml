@@ -74,7 +74,9 @@ Item {
             width: parent.width - toggles.width - 4
             height: parent.height
             rightPadding: clearSearch.visible ? 30 : 10
-            placeholderText: symbolToggle.checked ? qsTr("Поиск определений") : qsTr("Поиск по файлам")
+            // short: beside the three switches in a narrow panel «Поиск по файлам» was cut to «Поиск по фай…» (Д16.1);
+            // the tree's own «Файлы» stands under it
+            placeholderText: symbolToggle.checked ? qsTr("Определения") : qsTr("Поиск")
             onTextEdited: Projects.search(text, regexToggle.checked, caseToggle.checked)
             Keys.onEscapePressed: { text = ""; Projects.clearSearch() }
             IconButton {

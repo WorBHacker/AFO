@@ -183,3 +183,36 @@ def test_an_address_in_plain_words_is_a_link():
     assert links("`https://a.b` и [слово](https://c.d) и <https://e.f>") == ["https://c.d", "https://e.f"]
     assert links("https:// и file://a/b и javascript:alert(1)") == []
     assert "<script" not in render_segments("https://a.b/<script>alert(1)</script>")[0].html
+
+
+def test_a_formula_reads_as_on_paper(qapp):  # noqa: F811
+    """Д16.1 (the user's look at the test copy, 2026-12-17): «\\( 12537 \\div 3 = 4179 \\)» stood as
+    «( 12537 ÷ 3 = 4179 )» - Markdown ate the backslashes, and «3^4» stayed as typed."""
+    from app.formulas import to_html
+
+    def shown(text):
+        prose = "".join(s.html for s in render_segments(text) if isinstance(s, Prose))
+        return [line for _mark, line, _depth in drawn(prose)], prose
+
+    lines, prose = shown("Делим: \\( 12537 \\div 3 = 4179 \\), итог \\( 564165 = 5 \\times 3^4 \\times 7 \\times 199 \\)")
+    assert lines == ["Делим: 12537 ÷ 3 = 4179, итог 564165 = 5 × 34 × 7 × 199"]
+    assert "3<sup>4</sup>" in prose and "\\" not in prose and "( 12537" not in prose
+    assert shown("$x^{2} + y_1 = \\frac{a+b}{2}$")[1].count("<i>") == 4  # x, y, a, b in italics
+    assert to_html("x^{2} + y_1 = \\frac{a+b}{2}") == "<i>x</i><sup>2</sup> + <i>y</i><sub>1</sub> = (<i>a</i>+<i>b</i>)/2"
+    assert to_html("\\sqrt[3]{27} = 3, \\sqrt{a^2+b^2}") == "<sup>3</sup>√27 = 3, √(<i>a</i><sup>2</sup>+<i>b</i><sup>2</sup>)"
+    assert to_html("\\alpha \\leq \\pi \\cdot r \\to \\infty") == "α ≤ π · <i>r</i> → ∞"
+    assert to_html("\\text{if} x \\in \\mathbb{R}, \\sin x \\ne 0") == "if <i>x</i> ∈ ℝ, sin <i>x</i> ≠ 0"
+    assert to_html("\\left( \\frac{1}{2} \\right)^{-1} = 2") == "( 1/2 )<sup>−1</sup> = 2"
+    assert to_html("\\hat{x} + \\overline{AB} + \\unknown") == "<i>x\u0302</i> + A\u0305B\u0305 + unknown"
+    assert to_html("<script> a \\& b") == "&lt;<i>script</i>&gt; <i>a</i> &amp; <i>b</i>"  # never taken as HTML
+
+    # prices stay prices; a code span and an escaped «\$» are never a formula; an unclosed one stays as written
+    for text in ("С $5 до $10 в день", "`$x$` и `\\(y\\)`", "\\$5 и \\$6", "Начало \\( x + 1"):
+        assert "<i>" not in shown(text)[1], text
+    assert shown("С $5 до $10 в день")[0] == ["С $5 до $10 в день"]
+    assert shown("Начало \\( x + 1")[0] == ["Начало ( x + 1"]
+
+    # a formula on its own lines stands in the middle; one among words stays in the line
+    for text in ("$$\nE = mc^2\n$$", "\\[\nE = mc^2\n\\]"):
+        assert shown(text)[1].startswith('<p align="center">') and shown(text)[0] == ["E = mc2"]
+    assert 'align="center"' not in shown("Известно: $$E = mc^2$$, где c — скорость света")[1]

@@ -128,14 +128,22 @@ Item {
             spacing: Theme.gap.xl4
 
             Item {
+                id: head
+                objectName: "projectHead"
                 width: parent.width
-                height: titleColumn.height
+                // (Д16.1) a narrow area - one of two side by side: the three buttons under the title, not beside it.
+                // Beside it they left the title 136 px; the path's room went below zero and the badge out to the left
+                readonly property bool stacked: width - actions.implicitWidth - 16 < 300
+                height: titleColumn.height + (stacked ? actions.height + Theme.gap.md : 0)
                 Column {
                     id: titleColumn
-                    width: parent.width - actions.width - 16
+                    width: head.stacked ? parent.width : parent.width - actions.width - 16
                     spacing: Theme.gap.xs
                     Text {
+                        objectName: "projectTitle"
                         width: parent.width
+                        // (Д16.1) several areas: the area's own head names the project - here it stood a third time
+                        visible: Panes.count < 2
                         text: Projects.currentName
                         elide: Text.ElideRight
                         color: Theme.p.text
@@ -152,12 +160,16 @@ Item {
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.md
                     }
-                    Row {
+                    Flow {
+                        objectName: "projectPathRow"
+                        width: parent.width
                         spacing: Theme.gap.md
                         Text {
-                            // a long path gives way (in the middle), the badge always shows
-                            width: Math.min(implicitWidth, titleColumn.width - cloudBadge.width - 8)
-                            anchors.verticalCenter: parent.verticalCenter
+                            // the path whole if it fits; the badge goes under it when both do not fit in one line,
+                            // and only a path longer than the line gives way (in the middle) - Д16.1
+                            width: Math.min(implicitWidth, parent.width)
+                            height: cloudBadge.height
+                            verticalAlignment: Text.AlignVCenter
                             text: Projects.currentPath
                             elide: Text.ElideMiddle
                             color: Theme.p.faint
@@ -167,7 +179,6 @@ Item {
                         Rectangle {
                             id: cloudBadge
                             objectName: "cloudBadge"
-                            anchors.verticalCenter: parent.verticalCenter
                             width: badge.implicitWidth + 14
                             height: 20
                             radius: height / 2
@@ -187,7 +198,9 @@ Item {
                 // the three used most - with their words; the rest in «Ещё» (Д4.3)
                 Row {
                     id: actions
-                    anchors.right: parent.right
+                    objectName: "projectActions"
+                    x: head.stacked ? -8 : parent.width - width  // under the title: its first word under the title's
+                    y: head.stacked ? titleColumn.height + Theme.gap.md : 0
                     spacing: Theme.gap.sm
                     PlainButton {
                         objectName: "projectNewChat"
@@ -248,8 +261,9 @@ Item {
 
             // git at a glance
             Rectangle {
+                objectName: "projectGit"
                 width: parent.width
-                height: 52
+                height: Math.max(52, gitLines.height + 24)  // the hint under it in two lines in a narrow area (Д16.1)
                 radius: Theme.radius.lg
                 color: Theme.p.card
                 border.color: Theme.p.hairline
@@ -261,6 +275,7 @@ Item {
                     tint: view.git.repo ? Theme.p.accent : Theme.p.faint
                 }
                 Column {
+                    id: gitLines
                     x: 46
                     width: parent.width - 62
                     anchors.verticalCenter: parent.verticalCenter
@@ -279,7 +294,7 @@ Item {
                         width: parent.width
                         visible: view.git.repo === false
                         text: qsTr("Дерево без служебных папок (node_modules, .venv, кэши); с git — по .gitignore.")
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                         color: Theme.p.faint
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.sm
@@ -360,7 +375,8 @@ Item {
                                 visible: cardBox.card.state === "none"
                                 maxWidth: parent.width
                                 iconName: "sparkle"
-                                text: cardBox.card.writer ? qsTr("Составить черновик (%1)").arg(cardBox.card.writer) : qsTr("Составить черновик")
+                                // the model by a dash: its own name may have brackets - «(Kimi-VL A3B (stand))», Д16.1
+                                text: cardBox.card.writer ? qsTr("Составить черновик — %1").arg(cardBox.card.writer) : qsTr("Составить черновик")
                                 onClicked: Projects.draftCard()
                             }
                             Row {  // the model writes the card: the lamp and the quill (Д5.2; the line breathed)
