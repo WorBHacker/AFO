@@ -396,6 +396,12 @@ Window {
     CardSheet { id: cardSheet }
     MemorySheet { id: memorySheet }
     BatchSheet { id: batchSheet }  // (79.6) «Пачка»
+    KnowledgeSheet { id: knowledgeSheet }  // (84.5) «База знаний»
+    PagePreview { id: pagePreview }  // (84.6) a page of the knowledge base, opened from «(file, p. N)»
+    Connections {
+        target: Knowledge
+        function onPageShown() { pagePreview.open() }
+    }
     SandboxSheet { id: sandboxSheet }
     TasksSheet { id: tasksSheet }
     GoalSheet { id: goalSheet }
@@ -456,6 +462,7 @@ Window {
             else if (what === "transfer") transferSheet.open()
             else if (what === "memory") memorySheet.open()
             else if (what === "batches") batchSheet.open()
+            else if (what === "knowledge") knowledgeSheet.open()
             else if (what === "agent-access") accessSheet.open()
             else if (what === "connections") connectionsSheet.open()
             else if (what === "rename") renameDialog.openFor(Chat.currentId)

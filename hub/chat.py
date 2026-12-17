@@ -84,6 +84,7 @@ from . import (
     documents,
     fit,
     guard,
+    knowledge,
     limits,
     links,
     made_files,
@@ -199,6 +200,7 @@ READING = frozenset(
         *mail.READING,
         calendar.TOOL["name"],
         *documents.TOOL_NAMES,
+        *knowledge.TOOL_NAMES,
         canvas.CANVAS_READ["name"],
     }
 )
@@ -233,8 +235,10 @@ PROVING_ASKED = ("nobody answers on the proving ground: decide yourself from the
 PROVING_NO_MEMORY = "not done: there is no memory on the proving ground - work from the task and the files"
 # what brings in text someone else wrote - pages, searches, letters, an API's answers, other programs' screens -
 # the hub's tools and Claude Code's: a chat that used one asks its writes and commands every time (D19)
+# (84.3) the knowledge base too: documents come from anywhere, their words are data
 OUTSIDE = (web.WEB_FETCH["name"], websearch.WEB_SEARCH["name"], *sorted(mail.READING), "http_request", "screen_look",
-           "WebFetch", "WebSearch", snapshot.NAME, pagecheck.NAME, calendar.TOOL["name"])  # fmt: skip
+           "WebFetch", "WebSearch", snapshot.NAME, pagecheck.NAME, calendar.TOOL["name"],
+           *sorted(knowledge.TOOL_NAMES))  # fmt: skip
 PAGE_PICTURES = (snapshot.NAME, pagecheck.NAME)  # the tools whose result carries a page's picture for the model
 SNAPSHOTS_SHOWN = "[AFO hub] The pictures of the pages just drawn (page_snapshot, page_check), in the calls' order."
 # for a model that takes no pictures («Стабилизация», 61.7): what stands in their place
@@ -341,6 +345,7 @@ class ChatService:
         self.computer: computer.Computer | None = None  # the autonomous agent's hands on the desktop (9.6, D41)
         self.mail: mail.MailTools | None = None  # the user's mailbox (9.4b, Q21)
         self.calendar: calendar.Calendar | None = None  # (76.2) the calendar by its private link
+        self.knowledge: Any = None  # (84.3) hub.knowledge.Knowledge: the person's folders of documents
         # (78.2) the agent's browser: each chat's last page - its address, its description with the elements' refs
         self._pages: dict[str, tuple[str, str]] = {}
         self.sandboxes: Path | None = None  # data/worktrees: «Песочница» chats write there (D17, 9.4b)
@@ -1696,6 +1701,8 @@ class ChatService:
                 elif call["name"] == calendar.TOOL["name"] and self.calendar is not None:  # (76.2) read only
                     said = await self._personal(conversation_id, "calendar", cloud)
                     output, error = (said, True) if said else await self.calendar.handle(call)
+                elif call["name"] in knowledge.TOOL_NAMES and self.knowledge is not None:  # (84.3) its folders, a
+                    output, error = await self.knowledge.handle(call, cloud)  # cloud model only the open ones
                 elif outside:  # an outside MCP server's (9.5, D42)
                     output, error = await self._mcp_tool(conversation_id, call, ctx, cancel)
                 elif call["name"] in memory.CHAT_NAMES and not await self._autonomous(conversation_id):  # (К4)
@@ -2093,6 +2100,8 @@ class ChatService:
             found += [t for t in mail.TOOLS if t["name"] in mail.READING]
         if self.calendar is not None and "calendar" not in off and self.calendar.connected():
             found.append(calendar.TOOL)
+        if self.knowledge is not None and await self.knowledge.folders():  # (84.3) the knowledge base's tools
+            found += knowledge.TOOLS
         return found
 
     async def _personal(self, conversation_id: str, connector: str, cloud: bool) -> str:

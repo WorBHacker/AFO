@@ -54,6 +54,7 @@ from .goal_view import GoalView
 from .gpu_view import GpuView
 from .history_view import HistoryView
 from .install_view import InstallView
+from .knowledge_view import KnowledgeView
 from .link_files import LinkFiles
 from .mail_view import MailView
 from .mcp_view import McpView
@@ -321,6 +322,7 @@ class Controller(QObject):
         self.research_view = ResearchView(self)  # (77.6) «Исследование»: each chat's research
         self.batches_view = BatchesView(self)  # (79.6) «Пачка»
         self.council_view = CouncilView(self)  # (81.4) «Совет моделей»
+        self.knowledge_view = KnowledgeView(self)  # (84.5) «База знаний»
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -2264,6 +2266,8 @@ class Controller(QObject):
             self.batches_view.on_event(kind, payload)
         if kind.startswith("council."):  # (81.4) a council's answers as they come
             self.council_view.on_event(kind, payload)
+        if kind.startswith("knowledge."):  # (84.5) a folder's reading as it goes
+            self.knowledge_view.on_event(kind, payload)
         if kind == "personal.warning" and payload.get("text"):  # (83.3) names not looked for: said
             self.flash(payload["text"], ms=8000)
         if kind == "chat.done":  # (81.6) «Совет» at the input: the chat's answer asked of its models too
@@ -2542,6 +2546,8 @@ class Controller(QObject):
     def openLink(self, url: str) -> None:
         if url.startswith(("http://", "https://")):
             QDesktopServices.openUrl(QUrl(url))
+        elif url.startswith("afo-page:"):  # (84.6) «(file, p. N)» of the knowledge base: the page shown
+            self.knowledge_view.openCited(url)
 
     @Slot(str)
     def setMode(self, mode: str) -> None:

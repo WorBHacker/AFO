@@ -448,6 +448,13 @@ Glass {
             text: qsTr("Память агента")
             onClicked: App.openUi("memory")
         }
+        PlainRow {  // (84.5) the person's folders of documents, read and watched
+            objectName: "knowledgeBase"
+            width: parent.width
+            iconName: "folder"
+            text: qsTr("База знаний")
+            onClicked: App.openUi("knowledge")
+        }
         PlainRow {  // (79.6) one request for each of many files or rows
             objectName: "agentBatches"
             width: parent.width

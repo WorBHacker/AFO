@@ -766,6 +766,26 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (84) «База знаний»
+    def knowledge(self) -> dict:
+        return self._call("GET", "/v1/knowledge")
+
+    def add_knowledge(self, path: str, cloud_ok: bool = False) -> dict:
+        return self._call("POST", "/v1/knowledge", {"path": path, "cloud_ok": cloud_ok})
+
+    def change_knowledge(self, folder_id: str, **changes) -> dict:
+        return self._call("PUT", f"/v1/knowledge/{folder_id}", changes)
+
+    def remove_knowledge(self, folder_id: str) -> dict:
+        return self._call("DELETE", f"/v1/knowledge/{folder_id}")
+
+    def rescan_knowledge(self, folder_id: str) -> dict:
+        return self._call("POST", f"/v1/knowledge/{folder_id}/rescan")
+
+    def knowledge_page(self, file: str, number: int, picture: bool = True) -> dict:
+        params = {"file": file, "number": number, "picture": str(picture).lower()}
+        return self._call("GET", "/v1/knowledge/page", params=params, timeout=60)
+
     # (83) «Фильтр личного»
     def personal(self) -> dict:
         return self._call("GET", "/v1/personal")

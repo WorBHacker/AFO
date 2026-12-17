@@ -11,6 +11,7 @@ import html
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token as Piece
@@ -172,8 +173,40 @@ def _bare_links(state) -> None:
         block.children = out
 
 
+# (84.6) a model's «(file, p. N)» of the knowledge base (hub/knowledge.py CITE): a link that opens the page
+_CITE = re.compile(r"\(([^()\n]{1,200}?\.(?:pdf|docx|pptx|xlsx|xlsm|txt|md|csv)),\s*"
+                   r"(?:стр\.|с\.|p\.|page|pp\.)\s*(\d{1,5})\)", re.IGNORECASE)  # fmt: skip
+PAGE_LINK = "afo-page:"
+
+
+def _page_links(state) -> None:
+    for block in state.tokens:
+        if block.type != "inline" or "(" not in block.content:
+            continue
+        out, inside = [], 0
+        for token in block.children or []:
+            inside += (token.type == "link_open") - (token.type == "link_close")
+            if token.type != "text" or inside or not _CITE.search(token.content):
+                out.append(token)
+                continue
+            text, at = token.content, 0
+            for found in _CITE.finditer(text):
+                opened, words, closed = Piece("link_open", "a", 1), Piece("text", "", 0), Piece("link_close", "a", -1)
+                opened.attrSet("href", f"{PAGE_LINK}{quote(found.group(1).strip())}#{found.group(2)}")
+                words.content = found.group()
+                before = Piece("text", "", 0)
+                before.content = text[at : found.start()]
+                out += [before, opened, words, closed]
+                at = found.end()
+            rest = Piece("text", "", 0)
+            rest.content = text[at:]
+            out.append(rest)
+        block.children = out
+
+
 _md = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable(["table", "strikethrough"])
 _md.core.ruler.push("bare_links", _bare_links)
+_md.core.ruler.push("page_links", _page_links)
 _md.add_render_rule("fence", _fence)
 _md.add_render_rule("code_block", _fence)
 _md.add_render_rule("image", _image)
