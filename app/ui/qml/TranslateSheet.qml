@@ -129,6 +129,12 @@ WindowSheet {
         }
     }
 
+    EmptyNote {  // nothing chosen yet: said, not a blank half of the sheet (Д16.6)
+        objectName: "translateEmpty"
+        visible: !sheet.has
+        iconName: "file"
+        text: qsTr("Выберите документ — перевод встанет новым файлом рядом с ним.")
+    }
     SettingCard {
         objectName: "translateRun"
         title: qsTr("Перевод")

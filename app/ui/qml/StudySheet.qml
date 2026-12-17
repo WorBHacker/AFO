@@ -66,6 +66,12 @@ WindowSheet {
         }
     }
 
+    EmptyNote {  // none yet: said, not a blank half of the sheet (Д16.6)
+        objectName: "studyEmpty"
+        visible: Study.sets.length === 0 && !sheet.now.id
+        iconName: "history"
+        text: qsTr("Наборов пока нет. «Учить…» сделает из документа конспект, карточки и тест.")
+    }
     SettingCard {
         objectName: "studySet"
         visible: !!sheet.now.id

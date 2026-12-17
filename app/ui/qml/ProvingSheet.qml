@@ -49,6 +49,16 @@ WindowSheet {  // a window in the middle (Д3.4)
         width: parent.width
         spacing: Theme.gap.sm
         Heading { text: qsTr("Задания — пробует «%1» (модель чата)").arg(Proving.workerName) }
+        Text {  // none: the heading stood over nothing (Д16.6)
+            objectName: "provingNoTasks"
+            visible: Proving.tasks.length === 0
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("Заданий пока нет — хаб ещё не прислал их.")
+            color: Theme.p.muted
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
+        }
         SettingCard {
             visible: Proving.tasks.length > 0
             Repeater {

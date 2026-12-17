@@ -95,6 +95,12 @@ WindowSheet {
         }
     }
 
+    EmptyNote {  // none yet: said, not a blank half of the sheet (Д16.6)
+        objectName: "batchEmpty"
+        visible: Batches.items.length === 0
+        iconName: "outline"
+        text: qsTr("Пачек пока нет. Выберите папку и напишите просьбу — она уйдёт к каждому файлу.")
+    }
     SettingCard {
         objectName: "batchList"
         title: qsTr("Пачки")

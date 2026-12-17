@@ -81,6 +81,12 @@ WindowSheet {
         }
     }
 
+    EmptyNote {  // none yet: said, not a blank half of the sheet (Д16.6)
+        objectName: "dubEmpty"
+        visible: Dubs.items.length === 0
+        iconName: "video"
+        text: qsTr("Переведённых роликов пока нет.")
+    }
     SettingCard {
         objectName: "dubList"
         title: qsTr("Переводы")

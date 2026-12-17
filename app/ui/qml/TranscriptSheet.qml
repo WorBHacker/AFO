@@ -42,6 +42,12 @@ WindowSheet {
         }
     }
 
+    EmptyNote {  // none yet: said, not a blank half of the sheet (Д16.6)
+        objectName: "transcriptEmpty"
+        visible: Transcripts.items.length === 0
+        iconName: "mic"
+        text: qsTr("Расшифровок пока нет.")
+    }
     SettingCard {
         objectName: "transcriptList"
         title: qsTr("Записи")

@@ -250,6 +250,16 @@ WindowSheet {  // a window in the middle (Д3.4)
                 font.pixelSize: Theme.font.md
                 anchors.horizontalCenter: parent.horizontalCenter
             }
+            Text {  // what comes here, and from where: alone, the sheet said nothing of what it is for (Д16.6)
+                width: Math.min(420, sheet.width - 64)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: qsTr("Здесь появятся правки, которые модель сделала в копии проекта в режиме «Песочница». Вы посмотрите их и примените к проекту или отбросите.")
+                color: Theme.p.faint
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+                anchors.horizontalCenter: parent.horizontalCenter
+            }
         }
     }
     Row {
