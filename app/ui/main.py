@@ -257,6 +257,7 @@ class QuickApp:
         context.setContextProperty("Scenarios", self.controller.scenarios_view)  # (70.2) the empty chat's cards
         context.setContextProperty("Speech", self.controller.speech)  # (74.4) reading an answer aloud
         context.setContextProperty("Research", self.controller.research_view)  # (77.6) «Исследование»
+        context.setContextProperty("Batches", self.controller.batches_view)  # (79.6) «Пачка»
         context.setContextProperty("Release", self.controller.release_view)
         context.setContextProperty("Check", self.controller.check_view)
         context.setContextProperty("Transfer", self.controller.transfer_view)

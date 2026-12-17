@@ -753,6 +753,22 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (79.6) «Пачка»
+    def batches(self) -> dict:
+        return self._call("GET", "/v1/batches")
+
+    def make_batch(self, body: dict) -> dict:
+        return self._call("POST", "/v1/batches", body, timeout=120)
+
+    def pause_batch(self, batch_id: str) -> dict:
+        return self._call("POST", f"/v1/batches/{batch_id}/pause")
+
+    def resume_batch(self, batch_id: str) -> dict:
+        return self._call("POST", f"/v1/batches/{batch_id}/resume")
+
+    def stop_batch(self, batch_id: str) -> dict:
+        return self._call("POST", f"/v1/batches/{batch_id}/stop", timeout=60)
+
     # (77.6) «Исследование»
     def research_of(self, conversation_id: str) -> dict:
         return self._call("GET", "/v1/research", params={"conversation_id": conversation_id})

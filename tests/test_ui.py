@@ -2131,6 +2131,9 @@ class FakeClient:
             {"id": "remind", "title": "Напомнить", "goal": "Напомни мне: {что}", "params": ["что"], "added": False,
              "missing": [], "ready": True, "trigger": {"kind": "button"}}]}  # fmt: skip
 
+    def batches(self):  # (79.6) no batch in the stand-in's hub
+        return {"batches": []}
+
     def research_of(self, conversation_id):  # (77.6) no research in the stand-in's chats
         return {"research": None}
 

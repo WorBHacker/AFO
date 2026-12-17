@@ -448,6 +448,13 @@ Glass {
             text: qsTr("Память агента")
             onClicked: App.openUi("memory")
         }
+        PlainRow {  // (79.6) one request for each of many files or rows
+            objectName: "agentBatches"
+            width: parent.width
+            iconName: "outline"
+            text: qsTr("Пачка")
+            onClicked: App.openUi("batches")
+        }
         PlainRow {
             objectName: "agentAccess"
             width: parent.width

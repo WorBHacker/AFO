@@ -79,8 +79,17 @@ STALE_S = 300  # a message older than this when it is taken was not sent to an A
 STALE_MOST = 50  # of such messages, the last ones kept
 STALE_ASK = N_("Пока AFO был выключен, пришло сообщений: {count}. Выполнить?")
 WAKE_S = 60.0  # the follower looks at the night's list and at its subscription this often, with no event
-FOLLOWED = ("approval.requested", "approval.decided", "run.finished", "run.question", "run.answered", "run.notice",
-            "goal.status", "telegram.unlinked")  # fmt: skip
+FOLLOWED = (
+    "approval.requested",
+    "approval.decided",
+    "run.finished",
+    "run.question",
+    "run.answered",
+    "run.notice",
+    "goal.status",
+    "telegram.unlinked",
+    "batch.finished",
+)  # fmt: skip - (79.7) a batch's end
 LINK_TTL_S = 600
 POLL_S = 25  # getUpdates long poll
 FILE_S = 300  # (69.6) a file of 50 MB on a slow line
@@ -929,6 +938,15 @@ class TelegramBot:
                 text = (f"<b>{head}</b>\n{html.escape(fitted(str(goal.get('objective') or ''), room))}\n"
                         f"<i>{html.escape(fitted(str(payload.get('detail') or ''), room))}</i>")  # fmt: skip
                 await self._say(chat, text, f"<b>{head}</b>\n{details}")
+            return
+        if kind == "batch.finished":  # (79.7) a batch's end - in the morning when it ended at night: held as any
+            found = payload.get("batch") or {}
+            text = tr("Пачка «{name}»: сделано {done} из {total}, не вышло {failed}.", name=html.escape(fitted(
+                str(found.get("name") or ""), 200)), done=found.get("done", 0), total=found.get("total", 0),
+                failed=found.get("failed", 0))  # fmt: skip
+            where = tr("Таблица: {path}", path=html.escape(str(payload.get("table") or ""))) if payload.get("table") \
+                else ""  # fmt: skip
+            await self._call("sendMessage", chat_id=chat, text=f"<b>{text}</b>\n{where}".strip(), parse_mode="HTML")
             return
         if kind == "run.finished":
             run = payload.get("run") or {}

@@ -395,6 +395,7 @@ Window {
     ContextSheet { id: contextSheet }
     CardSheet { id: cardSheet }
     MemorySheet { id: memorySheet }
+    BatchSheet { id: batchSheet }  // (79.6) «Пачка»
     SandboxSheet { id: sandboxSheet }
     TasksSheet { id: tasksSheet }
     GoalSheet { id: goalSheet }
@@ -454,6 +455,7 @@ Window {
             else if (what === "check-system") checkSheet.open()
             else if (what === "transfer") transferSheet.open()
             else if (what === "memory") memorySheet.open()
+            else if (what === "batches") batchSheet.open()
             else if (what === "agent-access") accessSheet.open()
             else if (what === "connections") connectionsSheet.open()
             else if (what === "rename") renameDialog.openFor(Chat.currentId)

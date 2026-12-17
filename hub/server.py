@@ -79,6 +79,9 @@ from .api import (
     autostart as autostart_api,
 )
 from .api import (
+    batches as batches_api,
+)
+from .api import (
     connectors as connectors_api,
 )
 from .api import (
@@ -99,6 +102,7 @@ from .audio_server import TalkServer
 from .auth import ensure_app_token, load_token_files
 from .autonomous import Autonomy
 from .backup import DailyBackup, migrate_keeping_a_copy
+from .batch import Batches
 from .calendar import Calendar
 from .chat import ChatService
 from .claude_code import ClaudeCodeRunner
@@ -345,6 +349,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
                                          gpu=None if settings.real_gpu else StillCard(),
                                          freed=lambda: _initial_sync(app))  # fmt: skip
         app.state.card = GpuCard()  # who holds the graphics card: the Studio, an install's trial (48's review)
+        # (79) «Пачка»: one request for each of many files or rows, while the computer is free
+        app.state.batches = Batches(db, bus, app.state.judge, app.state.card, paths.root / "batches")
+        app.state.batches.chat = app.state.chat
         # who asks its local models (48.9а): a local model's turn and the editor's completion count as a whole
         app.state.chat.card = app.state.completions.card = app.state.quick.card = app.state.card
         app.state.installer = Installer(
@@ -506,6 +513,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             log.info("agent runs going on after a restart: %s", resumed)
         if researching := await app.state.research.resume():  # (77.7) from the same question, pages not fetched again
             log.info("researches going on after a restart: %s", researching)
+        if batching := await app.state.batches.start():  # (79.1) from the first item not done
+            log.info("batches going on after a restart: %s", batching)
         if await app.state.proving.start():  # before the goals go on: the proving ground's do not
             log.info("runs of the proving ground left going by the last hub are stopped")
         # the goals the last hub left at work, read before anybody is served (ВО68); they go on once the catalog is
@@ -548,6 +557,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("gpu", app.state.gpu.stop())
             await _stopped("fetched", app.state.fetched.close())  # a file coming by its link: no half of it left
             await _stopped("research", app.state.research.close())  # (77.7) it goes on at the next start
+            await _stopped("batches", app.state.batches.close())  # (79.1) it goes on at the next start
             await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
             await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
             await _stopped("speech", app.state.speech.close())  # (74.2) a reading, and the talk's server, end
@@ -633,6 +643,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(advice.router)
     app.include_router(connectors_api.router)  # (76.1) the catalog of connections
     app.include_router(research_api.router)  # (77) «Исследование»
+    app.include_router(batches_api.router)  # (79) «Пачка»
     app.include_router(openai.router)
     # MCP for Cline, Claude Code and the like (D32): /mcp, with a client token
     mcp, mcp_app = mcp_server.build(app)

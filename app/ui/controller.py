@@ -36,6 +36,7 @@ from .agents import Agents
 from .approvals import Approvals, PaneCard
 from .audio_view import AudioView
 from .autonomy import AgentRuns, AutonomyView
+from .batch_view import BatchesView
 from .canvas_view import CanvasView
 from .chat_folder import ChatFolder
 from .chat_pane import CHAT_TURNS, NEW_CHAT, PICTURE_SUFFIXES, ChatPane, LiveRun
@@ -317,6 +318,7 @@ class Controller(QObject):
         self.scenarios_view = ScenariosView(self)  # (70.2) the empty chat's cards: what can be done right now
         self.speech = SpeechView(self)  # (74.4) reading an answer aloud
         self.research_view = ResearchView(self)  # (77.6) «Исследование»: each chat's research
+        self.batches_view = BatchesView(self)  # (79.6) «Пачка»
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -2222,6 +2224,8 @@ class Controller(QObject):
             self.speech.on_event(kind, payload)
         if kind.startswith("research."):  # (77.6) a chat's research: its plan, its pages, its report
             self.research_view.on_event(kind, payload)
+        if kind.startswith("batch."):  # (79.6) a batch: how far it went
+            self.batches_view.on_event(kind, payload)
         pane = self.pane_of(cid)  # (66.1) the place the chat is open in: what it shows of the chat changes
         if kind in CHAT_TURNS and pane is not None:
             pane._chat_seen += 1

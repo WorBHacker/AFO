@@ -77,6 +77,7 @@ TOPICS = [
     "privacy.*",  # (67.0б) «Только локальные модели» turned in this window or another
     "document.*",  # (71.7) a long document read as its message goes: how far it is
     "canvas.*",  # (72.2) a chat's canvas changed or deleted, here or in another window
+    "batch.*",  # (79.6) a batch: how far it went, its end
     "research.*",  # (77.6) a chat's research: its plan, how far it went, its report
     "speech.*",  # (74.2) a reading aloud: its pieces as they are ready, its end, its error, its stop
 ]
