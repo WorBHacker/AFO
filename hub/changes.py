@@ -598,10 +598,11 @@ def record(
     approval_id: str | None,
 ) -> dict[str, Any]:
     change_id = conn.execute(
-        "INSERT INTO file_changes (project_id, path, before_hash, after_hash, tool, conversation_id, approval_id)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (project_id, planned.path, hashes[0], hashes[1], tool, conversation_id, approval_id),
-    ).lastrowid
+        "INSERT INTO file_changes (project_id, path, before_hash, after_hash, tool, conversation_id, approval_id,"
+        " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (project_id, planned.path, hashes[0], hashes[1], tool, conversation_id, approval_id,
+         utc_now()),  # the runs' clock, not the column's default: the judge reads the writes since a run began
+    ).lastrowid  # fmt: skip
     # the file's history (stage 26): the version before, unless the watcher has the write already, and the write
     if planned.before is not None and last_version(conn, project_id, planned.path) != hashes[1]:
         note_version(conn, project_id, planned.path, hashes[0], len(planned.before))

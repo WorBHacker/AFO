@@ -70,7 +70,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from common import figures as numerals
 from common import spoken, tongues
@@ -105,9 +105,24 @@ WRITE_TIMEOUT_S = 180.0  # one answer of the director's: the storyboard of a min
 ADVICE_TIMEOUT_S = 120.0  # (64.12) its advice: a model on this computer is loaded first
 PICK_TIMEOUT_S = 120.0  # (64.2) its word on which models make the film: a model on this computer is loaded first
 TEXT_CHARS = {"prompt": 2000, "words": 400, "say": 400, "appearance": 800}
-# a film on a Mac's chip (M3.1): many scenes, each tens of minutes (visual.MAC_VIDEO_S) - refused in words
-MAC_FILM_WORDS = N_("фильм на Mac — нет: графика чипа снимает каждую сцену десятки минут; короткий ролик снимите во "
-                    "вкладке «Видео»")  # fmt: skip
+
+
+class Limits(NamedTuple):
+    """How long a film may be here: its scenes, a scene's seconds, its own."""
+
+    scenes: tuple[int, int]
+    scene_s: tuple[float, float]
+    film_s: tuple[int, int]
+
+
+USUAL = Limits(SCENES, SCENE_S, FILM_S)
+# a Mac's chip (64.8; measured 2026-12-13, Apple M1 Pro): a scene of 2 s takes 3 minutes with the small decoder - and
+# 35 with a VAE on the processor, a film of those is refused in words (M3.1). A longer scene was not measured there
+CHIP = Limits((1, 4), (SCENE_S[0], visual.MAC_VIDEO_S), (FILM_S[0], int(4 * visual.MAC_VIDEO_S)))
+MAC_FILM_WORDS = N_("фильм на Mac снимает модель видео с быстрым декодером, а у этой его нет — по полчаса на сцену. "
+                    "Добавьте его: «Установка моделей» → «Установки» → «Снимать быстрее»")  # fmt: skip
+MAC_LONG_WORDS = N_("на Mac — ролик до {film} с: до {scenes} сцен по {scene} с. Выберите длину короче и соберите "
+                    "сценарий заново")  # fmt: skip
 # what a chat waits for while the card is the film's, scene after scene (50.7); a Mac's chip in its own words (M3.1)
 FILM_WORDS = (N_("графика чипа снимает фильм — ответ начнётся после него; «Стоп» в Студии её освободит") if MAC else
               N_("видеокарта снимает фильм — ответ начнётся после него; «Стоп» в Студии её освободит"))  # fmt: skip
@@ -119,7 +134,7 @@ How a scene may begin (its "mode"):
 {modes}
 
 Rules:
-- Each scene is {low:g} to {high:g} seconds long; together they are the length asked for.
+- Each scene is {low:g} to {high:g} seconds long; together they are the length asked for.{most}
 - "prompt": English, one paragraph. Begin with the motion: who or what moves and how, concretely, in the present \
 tense. Then the camera (slow push in, orbit, pull back, tracking beside the subject...), the light, the style - \
 briefly. Describe the product as the photo shows it; invent no text, logos or labels on it.
@@ -462,11 +477,12 @@ def told_s(lines: list[str], tongue: str, pace: float) -> float:
     return sum(map(len, read)) / cps + SAY_GAP_S[1] * len(read)
 
 
-def stretched(frames: list[int], seconds: float, fps: int, step: int) -> list[int]:
+def stretched(frames: list[int], seconds: float, fps: int, step: int,
+              bounds: tuple[float, float] = SCENE_S) -> list[int]:  # fmt: skip
     """(64.12) Scenes of so many `frames` made to come to `seconds` together, as near as their frames go: each as many
-    times longer or shorter as the others, none past a scene's own length. Scenes too few or too many for it come as
-    near as they can."""
-    least, most = ((frames_for(s, fps, step) - 1) // step for s in SCENE_S)
+    times longer or shorter as the others, none past a scene's own length - (64.8) `bounds`, this computer's: a Mac's
+    chip films a scene of 2 s at most. Scenes too few or too many for it come as near as they can."""
+    least, most = ((frames_for(s, fps, step) - 1) // step for s in bounds)
     have = [(n - 1) // step for n in frames]
     whole = min(most * len(have), max(least * len(have), round(seconds * fps / step)))
     want = [steps * whole / sum(have) for steps in have]
@@ -682,12 +698,13 @@ def role_model(conn: sqlite3.Connection) -> str | None:
 
 def question(idea: str, seconds: int, shape: str, modes: list[str], photo: bool, *, sound: bool = False,
              say: bool = False, music: bool = False, appearance: bool = False, pace: float = 1.0,
-             figures: bool = False, tongue: str = "") -> tuple[str, str, str]:  # fmt: skip
+             figures: bool = False, tongue: str = "", limits: Limits = USUAL) -> tuple[str, str, str]:  # fmt: skip
     """What the director is asked: (system, prompt, form) - the form is said again when the answer is not it.
     `sound` (52.6) - the film is filmed with sound: what is heard in each scene is asked too; `say` (53.3) - the
     film has a narrator: each scene's line, (64.7) as long as fits at the narrator's `pace`, its numbers in `figures`
     for a voice that reads them, (64.11) in the language `tongue` - '' the idea's; `music` (53.4) - its music is made:
-    what music; `appearance` (64.0) - its scenes are described one by one later: how the whole film looks."""
+    what music; `appearance` (64.0) - its scenes are described one by one later: how the whole film looks; `limits`
+    (64.8) - how many scenes and how long this computer films."""
     can = scene_modes(modes, photo)
     form = FORM.format(modes=" | ".join(f'"{m}"' for m in can), seconds=seconds,
                        sound=', "sound": "..."' if sound else "", say=', "say": "..."' if say else "",
@@ -698,7 +715,9 @@ def question(idea: str, seconds: int, shape: str, modes: list[str], photo: bool,
     chain = ""  # (63.1е) only of a film that can come back to the photo: by a scene that ends on it, or begins with it
     if "continue" in can and ("frames" in can or "picture" in can):
         chain = (CHAIN_RULE if "frames" in can else CHAIN_PHOTO).format(count=CHAIN)
-    system = SYSTEM.format(modes="\n".join(MODE_WORDS[m] for m in can), low=SCENE_S[0], high=SCENE_S[1], form=form,
+    most = "" if limits == USUAL else f" At most {limits.scenes[1]} scenes."
+    low, high = limits.scene_s
+    system = SYSTEM.format(modes="\n".join(MODE_WORDS[m] for m in can), low=low, high=high, most=most, form=form,
                            chain=chain, writing=film_prompts.NO_WRITING,
                            told=" Prices, hours and names are the narrator's to say." if say else "",
                            sound=SOUND_RULE if sound else "",
@@ -746,7 +765,8 @@ def unsaid(idea: str, lines: list[str], tongue: str) -> list[str]:
 def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int, sound: bool = False,
            say: bool = False, music: bool = False, appearance: bool = False, idea: str = "", tongue: str = "",
            lost: Callable[[list[str]], list[str]] | None = None,
-           told: Callable[[list[str]], float] | None = None) -> Callable[[str], dict | None]:  # fmt: skip
+           told: Callable[[list[str]], float] | None = None,
+           limits: Limits = USUAL) -> Callable[[str], dict | None]:  # fmt: skip
     """What reads the director's answer: {scenes: [{mode, words, prompt, frames, sound_words - what is heard, of a
     film with sound (52.6), else '', say - the narrator's line, of a film with one (53.3), else ''}], music_words -
     of a film whose music is made (53.4), appearance - of one whose scenes are described one by one (64.0), else '',
@@ -759,7 +779,8 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
     code of the one the person wrote in, its cards are in it, `tongue` - the one chosen for the narrator, '' - none. In
     others, the first answer is asked again, and of the second `foreign` says that its lines are not in that one yet.
     `lost` (`unsaid`) - the idea's numbers its lines leave out: asked again once, then said. What an answer asked again
-    was wrong in is `read.why`, for the director (judge.complete)."""
+    was wrong in is `read.why`, for the director (judge.complete). `limits` (64.8) - as `question` has them: a scene
+    is stretched within this computer's scene lengths too."""
     can, fps, step, tries = scene_modes(modes, photo), int(clip["fps"]), int(clip["step"]), [0]
 
     def read(answer: str) -> dict[str, Any] | None:
@@ -770,7 +791,7 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
         except json.JSONDecodeError:
             data = None
         listed = data.get("scenes") if isinstance(data, dict) else None
-        if not isinstance(listed, list) or not SCENES[0] <= len(listed) <= SCENES[1]:
+        if not isinstance(listed, list) or not limits.scenes[0] <= len(listed) <= limits.scenes[1]:
             return None
         scenes = []
         for item in listed:
@@ -781,7 +802,7 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
                 length = float(item.get("seconds") or 0) or float(item.get("frames") or 0) / fps
             except TypeError, ValueError:
                 return None
-            length = min(SCENE_S[1], max(SCENE_S[0], length or SCENE_S[1]))
+            length = min(limits.scene_s[1], max(limits.scene_s[0], length or limits.scene_s[1]))
             words = " ".join(str(item.get("words") or "").split()) or prompt
             heard = " ".join(str(item.get("sound") or "").split())[: visual.SOUND_WORDS] if sound else ""
             line = " ".join(str(item.get("say") or "").split())[: TEXT_CHARS["say"]] if say else ""
@@ -806,7 +827,9 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
             return None
         lines = told([s["say"] for s in scenes]) if told is not None and say else 0.0
         asked = max(seconds, min(got, lines))  # never longer than the director wrote it
-        for scene, frames in zip(scenes, stretched([s["frames"] for s in scenes], asked, fps, step), strict=True):
+        for scene, frames in zip(
+            scenes, stretched([s["frames"] for s in scenes], asked, fps, step, limits.scene_s), strict=True
+        ):
             scene["frames"] = frames
         got = sum(s["frames"] - 1 for s in scenes) / fps
         if round(got) != seconds:
@@ -1345,8 +1368,15 @@ class Director:
         idea = str(spec.get("idea") or "").strip()
         if not idea:
             raise DirectorError(tr("нужна идея ролика: о чём он"), 422)
-        if await self._studio.on_chip():  # before its storyboard is written (M3.1)
-            raise DirectorError(tr(MAC_FILM_WORDS))
+        # (64.12) 0 - the director says how long; (64.8) a Mac checks the length the film is kept with
+        seconds = int(spec["seconds"] if spec.get("seconds") is not None else film_advice.USUAL_S)
+        limits = await self._limits(seconds)
+        if limits == CHIP:  # before its storyboard is written (M3.1): none here films it soon enough
+            named = str(spec.get("model") or "")
+            models = await self._db.acall(lambda conn: visual.installed(conn, "video"))
+            models = [m for m in models if not named or m["model_id"] == named]
+            if models and all(m["vae_cpu"] for m in models):
+                raise DirectorError(tr(MAC_FILM_WORDS))
         added = self._added(spec)
         if added.get("music") == "file":
             raise DirectorError(tr("свой файл музыки добавляется к начатому фильму"), 422)
@@ -1356,7 +1386,7 @@ class Director:
         try:
             made = await self._db.acall(lambda conn: new_film(
                 conn, idea=idea, shape=str(spec.get("shape") or "wide"),
-                seconds=int(spec["seconds"] if spec.get("seconds") is not None else film_advice.USUAL_S),
+                seconds=seconds,
                 photo=kept, director=str(spec.get("director") or ""), model_id=str(spec.get("model") or ""),
                 checks=spec.get("checks") is not False, sound=spec.get("sound") is not False, film_id=film_id,
                 **added))  # fmt: skip
@@ -1368,6 +1398,18 @@ class Director:
         if spec.get("retakes") is False:  # (63.1г) its look only marks the scenes
             await self._db.acall(lambda conn: update_film(conn, film_id, retakes=0))
         return await self._changed(made["id"])
+
+    async def _limits(self, seconds: float = 0.0, scenes: list[dict[str, Any]] | None = None,
+                      fps: float = 0.0) -> Limits:  # fmt: skip
+        """(64.8) How long a film may be on this computer. One of so many `seconds` - or of these `scenes`, filmed at
+        `fps`: written on a Windows computer, or before - that is longer than a Mac's chip films is refused in words."""
+        limits = CHIP if await self._studio.on_chip() else USUAL
+        longest = max(((s["frames"] - 1) / fps for s in scenes or ()), default=0.0)
+        if limits == CHIP and (seconds > limits.film_s[1] or len(scenes or ()) > limits.scenes[1]
+                               or longest > limits.scene_s[1] + 0.05):  # fmt: skip
+            raise DirectorError(tr(MAC_LONG_WORDS, film=limits.film_s[1], scenes=limits.scenes[1],
+                                   scene=decimal(f"{limits.scene_s[1]:g}")), 422)  # fmt: skip
+        return limits
 
     async def _after(self, asked: Any) -> str:
         """(63.1к) What a film's joined video is improved by, by itself, as its row keeps it - JSON {size, motion},
@@ -1469,6 +1511,8 @@ class Director:
         the film; another of them - the joined file is of the film as it sounded: forgotten, the scenes stay."""
         found = await self._film(film_id)
         fields = {k: spec[k] for k in ("idea", "seconds", "shape", "director", "fade") if spec.get(k) is not None}
+        if fields.get("seconds", found["seconds"]) != found["seconds"]:
+            await self._limits(fields["seconds"])
         fields |= self._added(spec) | self._mixed(spec)
         # (64.11) the narrator is to read in another language: lines not written in it yet are put into it first, by the
         # director - the film has the language together with its lines, once they are there
@@ -1907,6 +1951,7 @@ class Director:
         # is asked: another change in that time is refused at once, «фильм занят», not kept waiting for the answer
         async with self._locks.setdefault(film_id, asyncio.Lock()):
             found = await self._film(film_id)
+            limits = await self._limits(found["seconds"])
             has = bool(found["scenes"])
             found = found | {"chosen": {}, "scenes": []}  # (64.1) written anew: «Авто» takes its models anew
             offers = await self._offers(found, needs(found))
@@ -1948,11 +1993,11 @@ class Director:
             system, prompt, form = question(
                 found["idea"], found["seconds"], found["shape"], model["modes"], bool(images), **asks,
                 pace=pace * spoken.rate(tongue), tongue=found["voice_language"],
-                figures=in_figures(voice, tongue))  # fmt: skip
+                figures=in_figures(voice, tongue), limits=limits)  # fmt: skip
             read = reader(clip=model["clip"], modes=model["modes"], photo=bool(images), seconds=found["seconds"],
                           told=lambda lines: told_s(lines, tongue, pace), idea=tongues.one(found["idea"]),
                           tongue=found["voice_language"],
-                          lost=lambda lines: unsaid(found["idea"], lines, tongue), **asks)  # fmt: skip
+                          lost=lambda lines: unsaid(found["idea"], lines, tongue), **asks, limits=limits)  # fmt: skip
             if stop.is_set():
                 raise JudgeError("stopped")
             got = await self._judge.complete(chosen, system, prompt, read, conversation_id=None,
@@ -2074,7 +2119,8 @@ class Director:
                                            "так не снимает"), 422)  # fmt: skip
                 fields["mode"] = mode
             if spec.get("seconds") is not None:
-                length = min(SCENE_S[1], max(SCENE_S[0], float(spec["seconds"])))
+                least, most = (await self._limits()).scene_s
+                length = min(most, max(least, float(spec["seconds"])))
                 fields["frames"] = frames_for(length, int(model["clip"]["fps"]), int(model["clip"]["step"]))
         if "seed" in spec:
             fields["seed"] = None if spec["seed"] is None or int(spec["seed"]) < 0 else int(spec["seed"])
@@ -2245,9 +2291,10 @@ class Director:
         (63.1б) `proposed`, with `only` - «Переснять по описанию режиссёра»: the scene is filmed by the description
         the look proposed for it, which is the scene's own from now on - and the look's to change again."""
         found = await self._film(film_id)
-        if await self._studio.on_chip():  # a film made before (M3.1)
-            raise DirectorError(tr(MAC_FILM_WORDS))
         model = await self.video_model(found)
+        limits = await self._limits(scenes=found["scenes"], fps=float(found["fps"] or model["clip"]["fps"]))
+        if limits == CHIP and model["vae_cpu"]:  # (M3.1) half an hour a scene
+            raise DirectorError(tr(MAC_FILM_WORDS))
         scenes = [s for s in found["scenes"] if (s["n"] == only if only else s["status"] != "done")]
         if not scenes:
             words = (tr("нет такой сцены") if only else tr("снимать нечего: все сцены сняты") if found["scenes"]

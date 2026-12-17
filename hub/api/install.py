@@ -275,7 +275,7 @@ async def add_local(request: Request, body: Local, client: Annotated[Client, Dep
 async def jobs(request: Request, client: Annotated[Client, Depends(require_app)]) -> dict:
     installer = _installer(request)
     found = await installer.mark_lost(await request.app.state.db.acall(mi.jobs))  # gone from the config (34.4)
-    installer.mark_sound(found)  # a video model whose sound can be added (52.4)
+    installer.mark_sound(found)  # a video model whose sound can be added (52.4), a Mac's small decoder (64.8)
     for job in found:
         job["speed"] = round(installer.speed.get(job["id"], 0.0))
         job["forcible"] = job["id"] in installer.forcible  # «Запустить сейчас» (portion 11)
@@ -296,11 +296,13 @@ async def act(request: Request, job_id: str, action: str, client: Annotated[Clie
             return {"job": (await installer.try_added(client, job_id))[0]}
         if action == "sound":  # «Добавить звук» (52.4): a video model's audio VAE, fetched and written into its block
             return {"job": await installer.add_sound(job_id, client)}
+        if action == "decoder":  # «Снимать быстрее» (64.8): the small decoder of a Mac's video model, the same way
+            return {"job": await installer.add_decoder(job_id, client)}
         if action == "now":  # «Запустить сейчас» («Стабилизация», portion 11): a trial waiting for a game goes at once
             return {"job": await installer.now(job_id)}
     except (hf.HubError, mi.InstallError, llama_config.ConfigError) as exc:  # ВО33: «sound» asks Hugging Face
         raise _refusal(exc) from exc
-    raise HTTPException(status_code=404, detail="pause, resume, cancel, trial, sound or now")
+    raise HTTPException(status_code=404, detail="pause, resume, cancel, trial, sound, decoder or now")
 
 
 @router.post("/trial")

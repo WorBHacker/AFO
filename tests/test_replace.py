@@ -512,7 +512,7 @@ def sharp_here(hub, monkeypatch):  # noqa: F811
     """«Быстрое увеличение» on the disk - the stand-in of tests/fake_enhance.py, as `drawn` puts RIFE."""
     sharp = enhance.folder(hub.app.state.enhance.tools, "sharp")
     (sharp / "models").mkdir(parents=True)
-    (sharp / "realesrgan-ncnn-vulkan.exe").write_bytes(b"MZ realesrgan")
+    (sharp / enhance.PARTS["sharp"]["program"]).write_bytes(b"MZ realesrgan")  # a Mac's has no .exe
     (sharp / "models" / f"{enhance.SHARP_MODEL}.param").write_bytes(b"param")
 
 
@@ -539,7 +539,8 @@ def test_a_video_filmed_anew_by_a_camera_comes_back_twice_as_large_in_the_same_j
     (plan,) = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("camera-*.json")]
     assert plan["move"] == 6 and Path(plan["frames"][0]).parent.name == "given"  # RIFE's 81 of its 30 first
     programs = [json.loads(line)["program"] for line in (tmp_path / "programs.jsonl").read_text("utf-8").splitlines()]
-    assert programs == ["rife-ncnn-vulkan.exe", "realesrgan-ncnn-vulkan.exe"]  # enlarged after the camera, at once
+    # enlarged after the camera, at once
+    assert programs == [enhance.PARTS[part]["program"] for part in ("smooth", "sharp")]
     shown = described(hub.app.state.visual.media / done["file"])
     assert shown["size"] == (1664, 960) and shown["sound"] and abs(shown["seconds"] - 30 / 24) < 0.1
     assert not [p for p in hub.app.state.visual.media.rglob("*") if p.name.startswith(".")]
@@ -568,12 +569,12 @@ def test_edges_drawn_smaller_than_the_new_frame_are_enlarged_and_not_stretched(d
         return done, hub.plans()[-1]
 
     done, composed = drawn_edges(wide_id)  # the part not here: stretched, as before
-    assert composed["canvas"] == [512, 888, 0, 300] and asked_of("realesrgan-ncnn-vulkan.exe") == []
+    assert composed["canvas"] == [512, 888, 0, 300] and asked_of(enhance.PARTS["sharp"]["program"]) == []
     assert {Path(f["drawn"]).parent.name for f in composed["frames"]} == {"drawn"}
 
     sharp_here(hub, monkeypatch)
     done, composed = drawn_edges(wide_id)
-    enlarged = asked_of("realesrgan-ncnn-vulkan.exe")
+    enlarged = asked_of(enhance.PARTS["sharp"]["program"])
     assert [a[a.index("-s") + 1] for a in enlarged] == ["4", "4", "4"]  # 24 frames, ten a piece
     assert {Path(f["drawn"]).parent.name for f in composed["frames"]} == {"edges"}  # pasted at the frame's size
     assert [Path(f["drawn"]).name for f in composed["frames"]] == [f"{n:06d}.png" for n in range(1, 25)]
@@ -582,7 +583,7 @@ def test_edges_drawn_smaller_than_the_new_frame_are_enlarged_and_not_stretched(d
     assert not [p for p in hub.app.state.visual.media.rglob("*") if p.name.startswith(".")]
 
     done, composed = drawn_edges(small_id)  # 64 × 110: smaller than VACE's own frame - nothing to enlarge
-    assert len(asked_of("realesrgan-ncnn-vulkan.exe")) == 3
+    assert len(asked_of(enhance.PARTS["sharp"]["program"])) == 3
     assert {Path(f["drawn"]).parent.name for f in composed["frames"]} == {"drawn"}
 
     # the pieces themselves: each picture at the new frame's size, numbered as the frames are

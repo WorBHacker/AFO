@@ -7,6 +7,7 @@ import shutil
 import sys
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -1477,6 +1478,68 @@ def test_a_task_whose_answer_the_hub_did_not_store_is_not_given_again(hub, repo)
     assert hub.post(f"/v1/runs/{run_id}/cancel").status_code == 202
     assert ended(hub, child["id"])["status"] == "cancelled" and ended(hub, run_id)["status"] == "cancelled"
     assert hub.app.state.agents._resumed == {} and hub.app.state.agents._ended == {}
+
+
+def sqlites_clock_behind(hub) -> None:  # noqa: F811
+    """SQLite's own clock a second behind Python's. On Windows it steps by up to 15.6 ms and stands behind by as much;
+    a second - for the tests not to hang on how fast the computer is."""
+
+    def behind(form, _when):
+        assert form == "%Y-%m-%dT%H:%M:%fZ"  # the schema's column defaults
+        late = datetime.now(UTC) - timedelta(seconds=1)
+        return late.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    hub.app.state.db.call(lambda conn: conn.create_function("strftime", 2, behind))
+
+
+def test_a_sub_run_is_found_after_a_restart_though_sqlites_clock_is_behind(hub, repo):  # noqa: F811
+    """The CI of the Mac branch, 2026-12-13, on Windows: after the restart the coordinator's call had no answer. Its
+    sub-run is looked for among the runs made after the call's message, and the two times came from two clocks: the
+    message's from Python's, the run's from SQLite's own (the column's default) - a sub-run begun at once was «made
+    before» the call. Not found, its task could be given again."""
+    sqlites_clock_behind(hub)
+    provider = register(hub, ToolProvider([[delegate("Писатель", "Напиши одно слово")]]))
+    profile(hub, name="Писатель", tools=[])
+    boss = profile(hub, name="Координатор", tools=["delegate_task"])
+    run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    assert ended(hub, run_id)["status"] == "done"
+
+    def killed_before_the_answer(conn):
+        last = conn.execute("SELECT MAX(seq) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                            (run_id,)).fetchone()[0]  # fmt: skip
+        conn.execute("DELETE FROM messages WHERE conversation_id = ? AND seq >= ?", (run_id, last))
+        conn.execute("UPDATE agent_runs SET status = 'running', ended_at = NULL WHERE conversation_id = ?", (run_id,))
+
+    hub.app.state.db.call(killed_before_the_answer)
+    asked = len(provider.calls)
+    assert hub.portal.call(hub.app.state.agents.start) == [run_id]
+    assert ended(hub, run_id)["status"] == "done"
+    assert [(b["id"], b["error"], b["output"]) for b in outputs(hub, run_id)] == [
+        ("d1", False, "agent «Писатель» finished. Its answer:\nГотово")]  # fmt: skip
+    assert len(provider.calls) == asked + 1  # the coordinator alone went on; nothing was given again
+
+
+def test_a_runs_first_write_is_the_judges_to_see_though_sqlites_clock_is_behind(hub, tmp_path):  # noqa: F811
+    """The judge reads the hub's own writes since the run began: the run's time and the write's are one clock's."""
+    from hub import changes, judge
+
+    sqlites_clock_behind(hub)
+    register(hub, ToolProvider([[]]))
+    made = profile(hub, name="Писатель", tools=[])
+    folder = tmp_path / "plain"
+    folder.mkdir()
+
+    def write(conn):
+        project = projects_module.add_project(conn, str(folder))
+        run_id = agents.create_run(conn, agents.get_profile(conn, made["id"]), "Напиши", [project.id])
+        planned = changes.Planned("a.txt", folder / "a.txt", None, b"one\n")
+        kept = changes.keep(tmp_path / "kept", planned.after)
+        changes.record(conn, project.id, planned, (None, kept), "write_file", run_id, None)
+        began = agents.get_run(conn, run_id)["created_at"]
+        return project.id, judge.recorded(conn, tmp_path / "kept", run_id, began, [project.id])
+
+    project_id, seen = hub.app.state.db.call(write)
+    assert [(c["path"], c["status"]) for c in seen.get(project_id, [])] == [("a.txt", "added")]
 
 
 def test_a_batch_goes_on_after_the_hub_restarts(hub):  # noqa: F811

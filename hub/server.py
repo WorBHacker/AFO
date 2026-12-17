@@ -151,7 +151,7 @@ from .fetched import Fetched
 from .gateway.chatgpt_provider import NAME as CHATGPT
 from .gateway.registry import build_default_gateway
 from .goals import Goals
-from .gpu_card import GpuCard
+from .gpu_card import MAC, GpuCard
 from .gpu_prefs import Prefs as GpuPrefs
 from .gpu_prefs import Watcher as GpuWatcher
 from .gpu_prefs import on_card as gpu_on_card
@@ -393,6 +393,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
                                          freed=lambda: _initial_sync(app))  # fmt: skip
         app.state.chat.status = app.state.status  # (82.1) «Авто» sees the local models in memory
         app.state.card = GpuCard()  # who holds the graphics card: the Studio, an install's trial (48's review)
+        app.state.status.on_local = app.state.card.observed
         # (79) «Пачка»: one request for each of many files or rows, while the computer is free
         app.state.batches = Batches(db, bus, app.state.judge, app.state.card, paths.root / "batches")
         app.state.batches.chat = app.state.chat
@@ -434,6 +435,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         # the card is still (48.9б2): its load low - the status monitor's look - and no game on it, even at low load,
         # nor another program's model (after 45.5): what the card holds, by the same look, says it is real
         app.state.card.load = lambda: ((app.state.status.latest or {}).get("gpu") or {}).get("util_pct")
+        if MAC and settings.real_gpu:
+            app.state.card.fresh_load = app.state.status.fresh_load
         app.state.card.other = lambda: gpu_on_card(
             app.state.gpu.state, ((app.state.status.latest or {}).get("gpu") or {}).get("vram_used_mib"),
             app.state.installer.reserve.get("vram_gib", 1.0))  # fmt: skip

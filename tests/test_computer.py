@@ -584,6 +584,7 @@ class Field:
 
     def __init__(self, keeps):
         self.keeps, self.CurrentValue, self.CurrentIsReadOnly = keeps, "", False
+        self.CurrentControlType, self.CurrentNativeWindowHandle = 50004, 0  # Qt's: an edit field, no window of its own
         self.focused = False
 
     def QueryInterface(self, iface):
@@ -611,6 +612,9 @@ class Hands:
 
     def act(self, item, action, text, direction, amount):
         return ""
+
+    def keeps(self, item):
+        return False
 
     def focus_into(self, item):
         return self.focus_goes

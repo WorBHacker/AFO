@@ -303,6 +303,13 @@
           "path": "split_files/vae/wan2.2_vae.safetensors"
         }
       ],
+      "mac_files": {
+        "vae": {
+          "role": "tae",
+          "repo": "lightx2v/Autoencoders",
+          "path": "taew2_2.safetensors"
+        }
+      },
       "flags": [
         "--cfg-scale",
         "1",
@@ -1270,6 +1277,13 @@
           "path": "split_files/vae/wan2.2_vae.safetensors"
         }
       ],
+      "mac_files": {
+        "vae": {
+          "role": "tae",
+          "repo": "lightx2v/Autoencoders",
+          "path": "taew2_2.safetensors"
+        }
+      },
       "flags": [
         "--cfg-scale",
         "5",

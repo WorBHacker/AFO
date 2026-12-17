@@ -2,7 +2,10 @@
 a note, "Сохранить" and "Отправить", a long history (most of it scrolled out of sight) and a message field Enter
 sends, as in a chat - that writes what happened into a file, so a test sees what the agent did.
 
-Usage: python fake_app_window.py <log file> [title]
+Usage: python fake_app_window.py <log file> [title] [keys]
+
+On a Mac the window takes neither the front nor the keys - and, brought in front by the agent, gives its fields no focus
+until it is clicked. With `keys` it is a program's usual window: it comes in front and takes them.
 """
 
 import ctypes
@@ -25,7 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 log = Path(sys.argv[1])
-if sys.platform == "darwin":  # a Mac: not made a program of the Dock that takes the front - Qt would do it on start
+QUIET = sys.platform == "darwin" and "keys" not in sys.argv[3:]
+if QUIET:  # a Mac: not made a program of the Dock that takes the front - Qt would do it on start
     os.environ["QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"] = "1"
 app = QApplication([])
 
@@ -41,7 +45,7 @@ def accessory() -> None:
     put(shared, objc.sel_registerName(b"setActivationPolicy:"), 1)
 
 
-if sys.platform == "darwin":
+if QUIET:
     accessory()
 window = QWidget()
 window.setWindowTitle(sys.argv[2] if len(sys.argv) > 2 else "Тестовое окно агента")
@@ -108,10 +112,12 @@ def sent() -> None:
 message.returnPressed.connect(sent)
 layout.addWidget(message)
 window.resize(360, 560)
-if sys.platform == "darwin":  # a Mac keeps a window on a screen: in a corner of it, not given the keys
-    corner = app.primaryScreen().availableGeometry()
+if sys.platform == "darwin":  # a Mac keeps a window on a screen: in a corner of it, not given the keys - of the
+    # second screen, where there is one: the person works on the main one (the user, 2026-12-11)
+    others = [screen for screen in app.screens() if screen != app.primaryScreen()]
+    corner = (others or [app.primaryScreen()])[0].availableGeometry()
     window.move(corner.right() - 400, corner.bottom() - 640)
-    window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, QUIET)
     window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)  # above the person's windows: what a click there hits
 else:
     window.move(-4000, -4000)  # out of the person's sight: it used to pop up over their work while the tests ran

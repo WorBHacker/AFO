@@ -24,6 +24,7 @@ import ctypes
 import logging
 import os
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -241,28 +242,40 @@ class StatusMonitor:
         self._task: asyncio.Task | None = None
         self._again: asyncio.Task | None = None
         self.latest: dict[str, Any] | None = None
+        self._load_at: float | None = None
         self.machine: dict[str, Any] | None = None  # the card and the memory: at once, llama-swap may be slow (35.2)
         self.on_machine: Callable[[dict[str, Any]], Any] | None = None  # who keeps them (computer.json)
+        self.on_local: Callable[[float, dict], None] | None = None
         # the graphics card's owner (48.9д): given to the person by «Выгрузить», the Studio's queue held - the server's
         self.card: Callable[[], dict[str, Any]] | None = None
+
+    def fresh_load(self) -> bool:
+        """Do not count a missing GPU reading or several missed samples as idle time."""
+        return self._load_at is not None and time.monotonic() - self._load_at <= max(10.0, 3 * self._interval)
 
     async def sample(self) -> dict[str, Any]:
         if self._gpu is None:
             self._gpu = await asyncio.to_thread(GpuProbe)
         gpu = await asyncio.to_thread(self._gpu.sample)
+        sampled = time.monotonic() if gpu and gpu.get("util_pct") is not None else None
         memory = await asyncio.to_thread(memory_sample)
         power = await asyncio.to_thread(power_sample)  # (63.4е) a laptop on its battery; a desktop: no such word
         self.machine = {"gpu": gpu, "memory": memory}
         if self.on_machine is not None:
             self.on_machine(self.machine)
+        began = time.monotonic()
+        local = await llama_swap_sample(self._llama_swap_url)
+        if self.on_local is not None:
+            self.on_local(began, local)
         status = {
             "gpu": gpu,
             "memory": memory,
-            "local": await llama_swap_sample(self._llama_swap_url),
+            "local": local,
             **({"card": self.card()} if self.card is not None else {}),
             **({"power": power} if power is not None else {}),
         }
         held = ((self.latest or {}).get("local") or {}).get("taken_by")
+        self._load_at = sampled
         if held and "taken_by" not in status["local"] and not status["local"]["reachable"] and self._freed:
             log.info("port %s is free again (%s let it go): llama-swap may start", held["port"], held["name"])
             self._again = asyncio.create_task(self._freed())
@@ -296,6 +309,7 @@ class StatusMonitor:
                 failed = None
             except Exception as exc:
                 # every 2 seconds, with its traceback, the same line pushed everything else out of hub.log in hours
+                self._load_at = None
                 what = (type(exc), str(exc))
                 if what != failed:
                     failed = what

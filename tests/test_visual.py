@@ -1121,6 +1121,70 @@ def test_a_videos_steps_shown_as_it_films(hub, monkeypatch):
     assert [p["seconds"] for p in clock] == sorted(p["seconds"] for p in clock) and clock[-1]["seconds"] > 0
 
 
+def test_a_video_poll_error_stops_the_job_in_the_engine(hub, monkeypatch):
+    get = FakeDrawSwap.do_GET
+
+    def broken_poll(self):
+        if "/sdcpp/v1/jobs/" in self.path and not FakeDrawSwap.cancelling:
+            self._send(502, {"error": "interrupted"})
+        else:
+            get(self)
+
+    monkeypatch.setattr(FakeDrawSwap, "do_GET", broken_poll)
+    _install(hub, "clip", CLIP_PLAN)
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip"}).json()["job"]
+    _wait(hub, job["id"], "failed")
+    assert FakeDrawSwap.cancels == ["/upstream/clip/sdcpp/v1/jobs/job_v/cancel"]
+    assert not hub.app.state.card.holder
+
+
+def test_video_start_gateway_error_with_loaded_model_blocks_the_queue(hub, monkeypatch):
+    send = FakeDrawSwap._send
+
+    def lost_reply(self, code, data):
+        if self.path.endswith("/vid_gen") and code == 202:
+            return send(self, 502, {"error": "lost reply"})
+        return send(self, code, data)
+
+    monkeypatch.setattr(FakeDrawSwap, "_send", lost_reply)
+    _install(hub, "clip", CLIP_PLAN)
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip"}).json()["job"]
+    assert "не подтверждена" in _wait(hub, job["id"], "failed")["error"]
+    assert not hub.app.state.card.free.is_set() and not FakeDrawSwap.cancels
+
+
+def test_unconfirmed_video_stop_holds_local_work_until_fresh_unload(hub, monkeypatch):
+    get = FakeDrawSwap.do_GET
+
+    def disconnected(self):
+        if "/sdcpp/v1/jobs/" in self.path or self.path == "/running":
+            self._send(200, {})
+        else:
+            get(self)
+
+    monkeypatch.setattr(FakeDrawSwap, "do_GET", disconnected)
+    _install(hub, "clip", CLIP_PLAN)
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip"}).json()["job"]
+    assert "не подтверждена" in _wait(hub, job["id"], "failed")["error"]
+    card = hub.app.state.card
+    empty = {"reachable": True, "running": []}
+    hub.portal.call(card.observed, 0, empty)
+    hub.portal.call(card.observed, time.monotonic(), {"reachable": False, "running": []})
+    hub.portal.call(card.observed, time.monotonic(), {"reachable": True, "running": [{"model": "clip"}]})
+    assert not card.free.is_set() and not hub.portal.call(card.try_take, "studio")
+    hub.portal.call(card.observed, time.monotonic(), empty)
+    assert card.free.is_set() and hub.portal.call(card.try_take, "studio")
+    hub.portal.call(card.give, "studio")
+
+
+def test_mac_studio_refuses_cpu_video_before_queueing(hub):
+    hub.app.state.installer.machine = lambda: CHIP
+    _install(hub, "slow", {**CLIP_PLAN, "build": "metal", "flags": [*WAN_FLAGS, "--backend", "vae=cpu"]})
+    refused = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "slow"})
+    assert refused.status_code == 409 and "Снимать быстрее" in refused.json()["detail"]
+    assert not hub.get("/v1/visual/jobs").json()["jobs"] and not FakeDrawSwap.video
+
+
 def test_a_video_that_stops_moving_is_stopped_in_the_engine(hub, monkeypatch):
     """Stage 48's review, finding 6: past its hour a video was «не вышло», the card let go to a chat - and sd-server
     filmed on: nobody told it to stop (POST /sdcpp/v1/jobs/<id>/cancel, routes_sdcpp.cpp 822); the next video stood in

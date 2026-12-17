@@ -12,6 +12,14 @@ The map of the files and the working rules are in [TechDoc.md](TechDoc.md) (in R
 
 ## Install
 
+> **macOS.** [Version 0.1.19 for Mac was withdrawn](https://github.com/WorBHacker/AFO/releases/tag/v0.1.19).
+> One MacBook display flickered and went dark during sustained video generation. The cause is unknown.
+> We recommend avoiding this version on Mac while the investigation continues.
+
+In this branch, automatic tuning on Mac defaults to off. Your saved choice takes precedence.
+For older video models using a CPU decoder, open “Installs” → “Film faster”.
+If the video engine cannot confirm a stop, local work waits for the model to unload. Check the engine status.
+
 Download `AFO-Setup-<version>.exe` from [Releases](https://github.com/WorBHacker/AFO/releases) and run it. The usual
 Windows wizard (Russian or English) installs AFO for the current user in `%LOCALAPPDATA%\Programs\AFO`, no
 administrator rights needed. The installer is not signed yet (see [Code signing policy](#code-signing-policy)), so
@@ -77,7 +85,8 @@ offers a first model for chat, code and images. Open it again with Settings → 
   subtitles; a sound that came out wrong is heard and made again. Video, voice, music and effects have a model each:
   choose them, or leave “Auto” - it takes one of those installed and says why. A finished film can be enlarged, made
   smoother, given another format, have an object or the background replaced, the lips moved to a voice. A film of 15
-  seconds takes from a few minutes to half an hour on a 16 GB card. On a Mac - single short videos only.
+  seconds takes from a few minutes to half an hour on a 16 GB card. On a Mac (16 GB of memory or more) a film is up to
+  eight seconds: four scenes of two, each filmed for a few minutes.
 - **Mail for the agent** (any IMAP/SMTP mailbox; it sends only after your “yes”) and **API keys for the agent** (a key
   goes only to its own site; the model never sees it).
 - **Transfer settings**: all settings in one file to load on another computer — no keys, passwords or chats in it.

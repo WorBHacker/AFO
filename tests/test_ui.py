@@ -13905,7 +13905,10 @@ def test_a_macs_studio_films_a_short_small_clip(qapp):
         view.setQuality("quality")
         view.setLength("3")
         assert view.length == "2"
-        assert view.modelText == "Wan2.2 TI2V 5B Turbo · 832 × 480 · 2 с — графика чипа снимает его десятки минут"
+        said = "Wan2.2 TI2V 5B Turbo · 832 × 480 · 2 с — графика чипа снимает его "
+        assert view.modelText == said + "минуты"  # (64.8) with the small decoder; without it - the processor's time
+        view._videos[0]["vae_cpu"] = True
+        assert view.modelText == said + "около получаса"
         view.draw()
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         asked = client.visual_calls[-1][1]
@@ -13916,6 +13919,50 @@ def test_a_macs_studio_films_a_short_small_clip(qapp):
         wait_until(lambda: view.queue and view.queue[0]["words"] == tr(GIVEN_WORDS))
         for _ in range(10):
             QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_macs_film_is_eight_seconds_at_most(qapp):
+    """64.8: on a Mac's chip a film of «Режиссёр» is four scenes of 2 s at most - (64.12) its length typed, 8 s the
+    longest: more is wrong, «+» stops at 8, the note under it says why, a scene no longer than 2 s; a film written
+    elsewhere and longer opens at 8 s. On a graphics card - as it was: up to two minutes."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+    from common.picture_sizes import FILM_SECONDS
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        wan = {"model_id": "wan", "name": "Wan", "tier": "video", "size": 832, "steps": 4, "cfg": 1.0,
+               "modes": ["text", "picture"]}  # fmt: skip
+        client.visual_models = lambda: {"models": [], "default": "", "videos": [wan]}
+        films = app.film_view
+        assert films.longest == FILM_SECONDS[1] and films.length == "" and not films.lengthWrong
+        assert "любое число" in films.lengthNote and [x["id"] for x in films.sceneLengths] == ["2", "3", "4", "5"]
+        client.status = lambda: {**STATUS, "gpu": {**STATUS["gpu"], "name": "Apple M1 Pro", "unified": True}}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("unified"))
+        assert films.longest == 8 and [x["id"] for x in films.sceneLengths] == ["2"]
+        assert "четырёх сцен по 2 секунды" in films.lengthNote  # nothing typed: why a Mac's film is short
+        films.setLength("60")
+        assert films.lengthWrong and "четырёх сцен по 2 секунды" in films.lengthNote
+        films.setLength("6")
+        assert films.length == "6" and not films.lengthWrong
+        films.stepLength(5)
+        assert films.length == "8"
+        films._open({"id": "f1", "idea": "Лиса", "seconds": 30, "scenes": [], "status": "draft"})
+        assert films.length == "8" and not films.lengthWrong
+        app.visual_view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and app.visual_view.loaded and films.available)
+        films.setKind("director")
+        quick.window.grabWindow()
+        note = item_named(quick.window.findChild(QObject, "studioView"), "filmLengthNote")
+        assert note.property("visible") and "четырёх сцен по 2 секунды" in note.property("text")
         assert quick.warnings == []
     finally:
         quick.close()
@@ -18829,6 +18876,12 @@ def test_a_models_file_shown_in_explorer(app, tmp_path, monkeypatch):
     assert [(a["id"], a["label"]) for a in silent[0]["actions"]] == [
         ("sound", "Добавить звук"), ("show", show), ("remove", "Удалить")]  # fmt: skip
     assert [a["id"] for a in silent[1]["actions"]] == ["show", "remove"]
+    # (64.8) a Mac's video model without the small decoder: the button, and what it gives - in its row
+    slow = job_rows([{**picture, "decoder": "add"}, {**picture, "id": "p2", "decoder": "on"}])
+    assert [(a["id"], a["label"]) for a in slow[0]["actions"]] == [
+        ("decoder", "Снимать быстрее"), ("show", show), ("remove", "Удалить")]  # fmt: skip
+    assert "около получаса" in slow[0]["advice"] and slow[1]["advice"] == ""
+    assert [a["id"] for a in slow[1]["actions"]] == ["show", "remove"]
     app.install_view._jobs = [{**base, "status": "done"}]
     app.install_view.act("j1", "show")
     assert started[-1] == shown
@@ -26274,11 +26327,20 @@ def test_a_jobs_step_changes_its_one_row_of_the_capsules_list_in_place(qapp):
 def director_read(run) -> tuple[Counter, Counter]:
     """What of «Режиссёр» runs while `run` runs, by name - the getters of its properties («Film.statusText») and the
     building of its scenes' cards («FilmView._sync_cards») -, split by who asks: (QML's bindings and the views' own
-    Python, the capsule). The capsule (app/ui/activity.py) hears every change of the Studio's view and reads the film's
-    state itself, a ring of its own (Design.md, Д9.5). Counted as `views_read` does (Д9.6)."""
+    Python, the capsule). The capsule (app/ui/activity.py) reads the film's state itself at any of its sixteen rings
+    (Design.md, Д9.5): counted are the reads the Studio's or the film's view woke it for - its code stands over the
+    capsule's in the stack, the one that rang. Another's ring that falls in meanwhile - the hub's status - is not
+    theirs: on GitHub's slow Windows one did (2026-12-12 and 12-13). Counted as `views_read` does (Д9.6)."""
     from PySide6.QtCore import Property
 
     from app.ui.film_view import FilmView
+
+    def ring_of_theirs(frame) -> bool:
+        while frame is not None and frame.f_code is not run.__code__:
+            if os.path.basename(frame.f_code.co_filename) in ("film_view.py", "visual_view.py"):
+                return True
+            frame = frame.f_back
+        return False
 
     names = {value.fget.__code__: f"Film.{name}" for name, value in vars(FilmView).items()
              if isinstance(value, Property) and value.fget is not None}  # fmt: skip
@@ -26288,8 +26350,10 @@ def director_read(run) -> tuple[Counter, Counter]:
     def hook(frame, event, _arg):
         if event == "call" and frame.f_code in names:
             caller = frame.f_back
-            asks = caller is not None and os.path.basename(caller.f_code.co_filename) == "activity.py"
-            (capsule if asks else seen)[names[frame.f_code]] += 1
+            if caller is None or os.path.basename(caller.f_code.co_filename) != "activity.py":
+                seen[names[frame.f_code]] += 1
+            elif ring_of_theirs(caller):
+                capsule[names[frame.f_code]] += 1
 
     sys.setprofile(hook)
     try:
@@ -26473,11 +26537,7 @@ def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
         assert "FilmView._sync_cards" not in read and set(read) <= form, read
         assert sum(read.values()) <= 8 * len(letters), read
         assert all(read[name] <= 2 for name in ("Film.needText", "Film.soundAnswer", "Film.voice")), read
-        # nor the capsule: it hears the film's changes, not its form's - on the old code it read the film's state at
-        # each letter. It reads `busy` at any of its sixteen rings, though: one of the others sounding while the
-        # letters go is not the form's (GitHub's Windows, 2026-12-12: one read in the twenty letters, the film's own
-        # `changed` silent - `read` above holds the form's names alone)
-        assert sum(capsule.values()) < len(letters) / 2, capsule
+        assert not capsule, capsule  # nor the capsule: on the old code it read the film's state at each letter
 
         click(window, item_named(director, "filmAdded"))  # «Звук фильма…»: the music by its description
         sheet = window.findChild(QObject, "soundSheet")
@@ -26516,13 +26576,17 @@ def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
         click(window, words)
         read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys[:5]])
         assert words.property("text") == letters[:5] and not read and not capsule, (read, capsule)
-        read, capsule = director_read(lambda: click(window, done))
+        # the hub's status comes in meanwhile: the capsule hears it and reads the film's state, not for the form's sake
+        # (GitHub's Windows, 2026-12-13: a ring of another's fell into this very click)
+        read, capsule = director_read(lambda: (click(window, done), app.statusChanged.emit()))
         assert not sheet.property("opened") and films.musicWords == letters[:5]
         assert "FilmView._sync_cards" not in read and set(read) <= form and not capsule, (read, capsule)
         assert len(client.film_calls) == calls  # kept here until the film is begun
         click(window, item_named(director, "filmAdded"))  # opened again: the words kept
         wait_until(lambda: sheet.property("opened"))
         assert words.property("text") == letters[:5]
+        _read, capsule = director_read(lambda: films.pick(""))  # the film's own `changed`: the capsule's read is seen
+        assert capsule == {"Film.busy": 1}
         assert quick.warnings == []
     finally:
         quick.close()

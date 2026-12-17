@@ -978,6 +978,9 @@ READ_OR_NOT = (
     "certutil -urlcache -f x", "certutil x; -urlcache", "git -C x fetch", "git -C git -C git fetch",
     "f() { x; }", "a-b() { x; }", "-x() {", "--() {", "a- () {", "x--y(){", "a.b() {", "_() {",
     "git config alias.x y", "git x; alias.y", "git -c alias.x=!rm x", "gitx alias.y", "git\nalias.y",
+    # letters that are i, s and k to a pattern that does not look at the case (Т12): ı, İ, ſ and the Kelvin sign
+    "c\u0131pher /w:C:", "v\u017f\u017fadmin delete shadows", "g\u0131t reset --hard", "G\u0130T push",
+    "cert\u0130til -urlcache", "g\u0131t con\ufb01g alias.x", "r\u0131 x -recurse", "d\u0131r",
 )  # fmt: skip
 
 
@@ -1009,16 +1012,71 @@ REPEATED = ("a-" * 8000, "git " * 8000, "Remove-Item a " * 2300, "git reset " * 
             "certutil " * 3000)  # fmt: skip
 
 
+def forgotten() -> None:
+    """What the hub keeps of the last commands it read, forgotten: the next one is read as for the first time."""
+    from hub import approvals
+
+    for kept in vars(approvals).values():
+        if callable(clear := getattr(kept, "cache_clear", None)):
+            clear()
+
+
+def test_a_command_is_read_once_for_all_that_is_asked_of_it(queue, monkeypatch):
+    """Т12 (the CI's slow machines, 2026-12-09 and 12-13): whether a command wipes, hides, goes to the network, reaches
+    the hub's data was read anew by each step of one request, and in three spellings though they were the same text -
+    a command with a file of 100 KB in it held the hub for half a second on the author's Mac. A trusted chat's rules
+    and the request after them read each text by each pattern once now - and another command is read anew."""
+    from hub import approvals as rules
+
+    approvals, seen, _db = queue
+    read, search = [], rules.Reading.search
+    monkeypatch.setattr(rules.Reading, "search", lambda self, text: read.append((id(self), text)) or search(self, text))
+    forgotten()
+
+    async def request(command):
+        data = {"command": command}
+        refused = rules.trusted_refuses("Bash", data)
+        asking = asyncio.create_task(approvals.ask("Bash", data, conversation_id="c1"))
+        while seen.queue.empty():
+            await asyncio.sleep(0.005)
+        seen.queue.get_nowait()
+        (waiting,) = await approvals.pending()
+        await approvals.decide(waiting["id"], allow=False, by="app")
+        await asking
+        while not seen.queue.empty():
+            seen.queue.get_nowait()
+        return refused, waiting["destructive"]
+
+    async def scenario():
+        return [await request(command) for command in ("pytest -q tests", "echo 'a b' (c)", "git push")]
+
+    assert asyncio.run(scenario()) == [(None, False), (None, False), (rules.TRUSTED_NOT_YET, True)]
+    assert read and len(read) == len(set(read)), [text for at, text in enumerate(read) if text in read[:at]]
+    assert len({text for _pattern, text in read if text.startswith("echo")}) == 2  # as written, and without quotes
+
+
+def test_a_word_is_looked_for_as_the_patterns_read_it():
+    """A pattern is not tried on a text that has none of its words (Т12). The patterns do not look at the case, and to
+    them ı, İ, ſ and the Kelvin sign are letters too: whatever a pattern takes for a letter is that letter here."""
+    from hub.approvals import folded
+
+    every = "".join(chr(n) for n in range(sys.maxunicode + 1) if not 0xD800 <= n <= 0xDFFF)
+    for letter in "abcdefghijklmnopqrstuvwxyz0123456789-_":
+        taken = re.findall(re.escape(letter), every, re.IGNORECASE)
+        assert taken and {folded(c) for c in taken} == {letter}
+
+
 @pytest.mark.parametrize("command", REPEATED, ids=lambda c: c[:12].strip())
 def test_a_command_repeated_in_one_line_holds_the_hub_no_more(queue, command):
     """ВО81: in the event loop - asking reads the request's flags, its key for the chat, the trusted chat's rules -
     each of these took up to 1.7 s on such a line, and `git -C git -C …` more than 20 s. The loop now goes on beating
-    while the request is asked: no beat waits more than a fifth of a second."""
+    while the request is asked: no beat waits more than a fifth of a second. Each time the line is read as a new one."""
     from hub.approvals import grant_key, trusted_refuses
 
     approvals, seen, _db = queue
     data = {"command": command}
     for read in (opaque, destructive, network, grant_key, trusted_refuses):
+        forgotten()
         began = time.perf_counter()
         read("Bash", data)
         assert time.perf_counter() - began < 0.2, read.__name__
@@ -1036,6 +1094,7 @@ def test_a_command_repeated_in_one_line_holds_the_hub_no_more(queue, command):
 
         beating = asyncio.create_task(heart())
         await asyncio.sleep(0.05)
+        forgotten()
         asking = asyncio.create_task(approvals.ask("Bash", data, conversation_id="c1"))
         while seen.queue.empty():
             await asyncio.sleep(0.005)

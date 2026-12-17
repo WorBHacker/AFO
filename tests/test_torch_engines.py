@@ -539,7 +539,8 @@ def test_a_video_keeps_only_the_object_clicked_and_the_engine_runs_in_its_folder
     monkeypatch.setenv("FAKE_ENGINE_FAIL", "oom")
     small = hub.post("/v1/visual/improve", json={"from_job": source_id, "select": clicked}).json()["job"]["id"]
     failed = wait_job(hub, small, "failed", "done", "cancelled")
-    assert failed["status"] == "failed" and "не хватило памяти видеокарты" in failed["error"]
+    short = "не хватило памяти графике чипа" if MAC else "не хватило памяти видеокарты"
+    assert failed["status"] == "failed" and short in failed["error"]
     monkeypatch.setenv("FAKE_ENGINE_FAIL", "ModuleNotFoundError: No module named 'sam2'")
     broken = hub.post("/v1/visual/improve", json={"from_job": source_id, "select": clicked}).json()["job"]["id"]
     failed = wait_job(hub, broken, "failed", "done", "cancelled")

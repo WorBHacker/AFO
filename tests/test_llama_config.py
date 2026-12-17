@@ -422,6 +422,9 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/running":
+            self._send(200, {"running": []})
+            return
         if self.path.startswith("/logs/stream/"):
             self._stream_log(unquote(self.path.rsplit("/", 1)[1]))
             return

@@ -74,6 +74,10 @@ SHOW = ("show", N_("Показать в Finder") if sys.platform == "darwin" els
 # a trial waiting for a game, a program or the quiet goes at once («Стабилизация», portion 11; the hub's `forcible`)
 NOW = ("now", N_("Запустить сейчас"), "primary")
 SOUND = ("sound", N_("Добавить звук"), "plain")  # 52.4: a video model installed before its family had sound
+# (64.8) a Mac's video model installed before its family had the small decoder: what it is for stands in its row
+DECODER = ("decoder", N_("Снимать быстрее"), "primary")
+DECODER_ADVICE = N_("Сейчас ролик в 2 секунды снимается около получаса. «Снимать быстрее» докачает быстрый декодер, "
+                    "23 МБ: ролик — за минуты, и «Режиссёр» сможет снимать фильм.")  # fmt: skip
 SHOWN = ("done", "added", "failed", "paused", "trialwait")
 LIVE = ("queued", "downloading", "trialwait", "configuring", "trial")
 WHERE = {"gpu": N_("целиком в видеопамяти"), "split": N_("частью в ОЗУ"),
@@ -657,6 +661,8 @@ def job_actions(job: dict[str, Any], file: str) -> list[dict[str, str]]:
         actions.insert(0, NOW)
     if job.get("sound") == "add" and not job.get("lost"):
         actions.insert(0, SOUND)
+    if job.get("decoder") == "add" and not job.get("lost"):
+        actions.insert(0, DECODER)
     if file and job["status"] in SHOWN:
         at = next((i for i, a in enumerate(actions) if a[2] == "danger"), len(actions))
         actions.insert(at, SHOW)
@@ -666,7 +672,10 @@ def job_actions(job: dict[str, Any], file: str) -> list[dict[str, str]]:
 def advice_of(job: dict[str, Any]) -> str:
     """What an install's row says of a model that did not lie on the graphics card whole (0.1.16 step 11б) - however
     it came: «Добавить файл…», the drives, «всё равно»; the plan its launch settings were written by says where. A
-    Mixture-of-Experts model with its experts in RAM is as fast as it gets (the user's choice at 0.1.15): nothing."""
+    Mixture-of-Experts model with its experts in RAM is as fast as it gets (the user's choice at 0.1.15): nothing.
+    (64.8) Of a Mac's video model without the small decoder - what it would give."""
+    if job.get("decoder") == "add" and not job.get("lost"):
+        return tr(DECODER_ADVICE)
     plan = job.get("plan") or {}
     if plan.get("where") != "split" or (plan.get("info") or {}).get("experts"):
         return ""

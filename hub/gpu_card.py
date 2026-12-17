@@ -82,6 +82,7 @@ ASKER: ContextVar[str] = ContextVar("asker", default=AGENT)  # nobody named: a p
 HELD: ContextVar[tuple[GpuCard, str, Turn] | None] = ContextVar("held", default=None)
 # a Mac (M3.1): no graphics card - the queue's words name the chip's graphics
 MAC = sys.platform == "darwin"
+STOP_UNKNOWN = N_("остановка видео не подтверждена. Локальные задачи ждут выгрузки модели")
 
 
 class Stood:
@@ -157,6 +158,7 @@ def ask_as(who: str) -> None:
 class GpuCard:
     def __init__(self) -> None:
         self.holder = ""  # who holds the card now - STUDIO, TRIAL, TUNE - or nobody
+        self._unconfirmed: tuple[str, float] | None = None
         self.free = asyncio.Event()  # local chats go on: the card is not held from them
         self.free.set()
         self._given = asyncio.Event()  # the card was let go: those waiting for it look again
@@ -176,6 +178,7 @@ class GpuCard:
         # program's model (after 45.5) - {"kind": "game" | "drawing" | "program", "name", "gib"?}, None - nothing;
         # «drawing» - no known game, drawing hard now (portion 11)
         self.load: Callable[[], float | None] = lambda: None
+        self.fresh_load: Callable[[], bool] = lambda: True
         self.other: Callable[[], dict | None] = lambda: None
         # when what `other` says was looked at (time.monotonic, 43.6's look every CHECK_S); by default now
         self.looked: Callable[[], float] = time.monotonic
@@ -333,7 +336,7 @@ class GpuCard:
         local chat models wait for it too; `stop` - how a senior stops it (48.9б1; said again, it changes nothing);
         `model` - the one it works with (48.9г). A junior holding the card is stopped here - the caller looks again
         once it is given. Given to the person, nobody takes it (48.9г): their own action takes it back first."""
-        if self.given:
+        if self.given or self._unconfirmed:
             return False
         if self.holder:
             self._stop_for(holder)
@@ -369,8 +372,28 @@ class GpuCard:
         if self.holder != holder:
             return
         self.holder, self._stop, self.model, self.note = "", None, "", ""
+        if self._unconfirmed:
+            return
         self.free.set()
         self._given.set()
+
+    def unconfirmed(self, model: str) -> None:
+        """A video may still be running. Even a manual request waits for evidence of unload."""
+        self._unconfirmed = model, time.monotonic()
+        self.free.clear()
+        self._given.clear()
+
+    def observed(self, began: float, local: dict) -> None:
+        """Ignore a status request already in flight at the failed stop, and an unreachable engine."""
+        if not self._unconfirmed or not local.get("reachable"):
+            return
+        model, since = self._unconfirmed
+        if began <= since or any(not row.get("model") or row["model"] == model for row in local["running"]):
+            return
+        self._unconfirmed = None
+        if not self.holder:
+            self.free.set()
+            self._given.set()
 
     def give_away(self) -> None:
         """«Выгрузить» (48.9г): whoever holds the card is stopped - whatever its rank - and the card is the person's."""
@@ -418,6 +441,8 @@ class GpuCard:
     def words(self) -> str:
         """What a local chat waiting at the gate is told: who holds the card from it - or that it is the person's
         (48.9г: their work without them waits)."""
+        if self._unconfirmed:
+            return tr(STOP_UNKNOWN)
         if self.given and rank(ASKER.get()) > 1:
             return tr(GIVEN_WORDS)
         if self.holder not in WORDS or self.free.is_set():
@@ -529,7 +554,7 @@ class Quiet:
     def look(self) -> bool:
         """Whether it goes now - once still after «Продолжить» said since it began (48.9д)."""
         now = time.monotonic()
-        if not self._card.still():
+        if not self._card.fresh_load() or not self._card.still():
             self._since = now
             return False
         return self._card.pushed_at >= self._began or now - self._since >= QUIET_S

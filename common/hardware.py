@@ -382,7 +382,7 @@ def pictures_for(cards: list[dict[str, Any]], nvidia: dict[str, Any] | None, *, 
 def _chip_pictures(chip: dict[str, Any], ram_gib: float) -> dict[str, Any]:
     """A Mac's chip (M3.1): sd.cpp's Metal build, in the memory it shares - its budget the less of Metal's limit and
     the RAM macOS and the programs leave (M2.2: the installer judges each model by the person's own reserve); a video
-    only to try from VIDEO_RAM_GIB of memory on (the installer allows Wan2.2-TI2V-5B alone); the VAE in tiles always -
+    from VIDEO_RAM_GIB of memory on (the installer allows Wan2.2-TI2V-5B alone); the VAE in tiles always -
     on one memory what it saves is the models' too."""
     ram = chip.get("ram_gib") or ram_gib
     memory = round(max(min(chip["vram_gib"], ram - MAC_RAM_RESERVE_GIB), 0.0), 1)
@@ -393,7 +393,7 @@ def _chip_pictures(chip: dict[str, Any], ram_gib: float) -> dict[str, Any]:
     where = tr("{card}: картинки на графике чипа, в общей памяти — моделям до {gib} ГБ", card=chip["name"],
                gib=decimal(f"{memory:g}"))  # fmt: skip
     if plan["video"] == "slow":
-        video = tr("видео — только попробовать, одной моделью Wan2.2-TI2V-5B: десятки минут на короткий ролик")
+        video = tr("видео — одной моделью, Wan2.2-TI2V-5B: минуты на ролик в 2 секунды")  # (64.8) its small decoder
     else:
         video = tr("видео на этом Mac — нет: нужно от {ram} ГБ памяти", ram=decimal(f"{VIDEO_RAM_GIB:g}"))
     return plan | {"why": f"{where}; {video}"}

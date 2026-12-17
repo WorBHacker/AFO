@@ -2626,6 +2626,7 @@ def test_a_waiting_chat_is_told_who_holds_the_card_and_not_a_film_that_waits_for
     снимает фильм». It said it at once, whoever held the card: a piece of «Аудио» was being made, and the chat was
     told a film was being shot. Now the film's words are the card's while the Studio holds it, and its end takes
     away its own words alone."""
+    from hub import director
     from hub.gpu_card import SOUND, WORDS
     from tests.test_director import _film_of, _until
     from tests.test_visual import _install
@@ -2637,7 +2638,8 @@ def test_a_waiting_chat_is_told_who_holds_the_card_and_not_a_film_that_waits_for
                                     "size": 1, "at": str(model)}])  # fmt: skip
     install(hub, "effects")
     state = hub.app.state
-    card, filming = state.card, "видеокарта снимает фильм — ответ начнётся после него; «Стоп» в Студии её освободит"
+    card, filming = state.card, director.FILM_WORDS  # a Mac's name its chip's graphics
+    assert filming.endswith("снимает фильм — ответ начнётся после него; «Стоп» в Студии её освободит")
     film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73}])
     monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")
     piece = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "rain", "seconds": 2}).json()["piece"]

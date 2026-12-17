@@ -54,6 +54,12 @@ class Screen:
     def act(self, item, action, text, direction, amount):
         return ""
 
+    def keeps(self, item):
+        return item["keeps"]
+
+    def focus_into(self, item):
+        return True
+
     def close(self):
         pass
 
@@ -267,6 +273,34 @@ def test_keys_that_leave_the_program_are_refused_however_they_are_written():
 def test_no_window_is_under_a_point_off_every_screen():
     """The real question to Windows behind `window_under` (a point far outside every screen: no window is read)."""
     assert pc.window_under(-30000, -30000) is None
+
+
+def test_the_keyboard_adds_to_a_text_of_many_lines_and_a_line_break_is_never_enter(desk):
+    """The macOS plan, M5.4и (the user, 2026-12-08: «Вставка в многострочном»): text an element did not take by its own
+    way goes in with the keyboard - all of the field was selected first, and a document was wiped by one `type`. A text
+    of many lines is added to at its caret now; a field of one line is replaced, as before. And a line break in the
+    text was typed as a character, which a chat takes for Enter (Qt's field, 2026-12-13: what stood before it was sent,
+    the person never asked): it goes as Shift+Enter, a new line - wherever the text is typed."""
+    select_all, new_line = ("press", pc.parse_keys(pc.SELECT_ALL)), ("press", pc.parse_keys("shift+enter"))
+    place = (10, 10, 300, 100)
+    desk.computer._looks[(desk.run, 7)] = [
+        {"role": "edit", "name": "Заметка", "password": False, "element": None, "place": place, "keeps": True},
+        {"role": "edit", "name": "Имя", "password": False, "element": None, "place": place, "keeps": False},
+    ]
+    desk.answer = lambda tool, shown: None
+    said, failed = desk.act(action="type", element=1, text="раз\nдва\r\n\nтри")
+    assert desk.done == [("type", "раз"), new_line, ("type", "два"), new_line, new_line, ("type", "три")]
+    assert not failed and said.startswith("typed at the caret of [1] «Заметка» with the keyboard"), said
+    assert "the rest of its text stays" in said and pc.SELECT_ALL in said, said
+    desk.done.clear()
+    said, failed = desk.act(action="type", element=2, text="Анна")
+    assert desk.done == [select_all, ("type", "Анна")] and not failed and "caret" not in said, said
+    desk.done.clear()
+    said, failed = desk.act(action="type", text="раз\nдва")  # where the focus is: a chat's field, it may be
+    assert desk.done == [("type", "раз"), new_line, ("type", "два")] and not failed, said
+    desk.done.clear()
+    said, failed = desk.act(action="type", element=1, text="")  # it used to empty the field
+    assert failed and desk.done == [] and pc.SELECT_ALL in said, said
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's keys")

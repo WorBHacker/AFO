@@ -33,6 +33,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -484,7 +485,7 @@ def _names(text: str, model_id: str) -> bool:
 
 def auto(conn) -> bool:
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (AUTO_KEY,)).fetchone()
-    return bool(json.loads(row[0])) if row else True
+    return bool(json.loads(row[0])) if row else sys.platform != "darwin"
 
 
 def set_auto(conn, on: bool) -> None:
@@ -695,8 +696,12 @@ class Tuner:
     def _kill(self) -> None:
         """The measuring program let go - with what it started (a launcher's child would keep the port and the
         graphics card)."""
-        process = self._process
-        if process is None or process.poll() is not None:
+        if self._process is not None:
+            self._kill_process(self._process)
+
+    @staticmethod
+    def _kill_process(process: subprocess.Popen) -> None:
+        if process.poll() is not None:
             return
         with contextlib.suppress(psutil.Error):
             for child in psutil.Process(process.pid).children(recursive=True):
@@ -763,11 +768,9 @@ class Tuner:
             model_id, automatic, background = self._queue[0]
             # «Остановить» while the switch is read (portion 2, step 1): the queue is emptied - or another's by now
             stops = self._stops
-            if automatic and not await self._db.acall(auto):
-                if self._stops == stops:
+            if not await self._wait(background, model_id, stops, automatic):
+                if self._stops == stops:  # disabled while waiting, not a cancel that replaced the queue
                     self._queue.pop(0)
-                continue
-            if not await self._wait(background, model_id, stops):  # «Остановить» while it waited (0.1.15 3а)
                 self.job = {"status": "idle"}
                 await self._publish()
                 continue
@@ -778,7 +781,7 @@ class Tuner:
             finally:
                 self._card.give(TUNE)  # taken in `_wait`
 
-    async def _wait(self, background: bool, model_id: str, stops: int) -> bool:
+    async def _wait(self, background: bool, model_id: str, stops: int, automatic: bool) -> bool:
         """Until the card is still (48.9б2: no local request - a cloud chat is not on the card -, nobody holding it,
         its load low, no game on it; a download is not on it) - by the person's «Подобрать» at once, background work
         (automatic, stopped by a senior) once it has been still for QUIET_S, counted from now; then the card is
@@ -787,6 +790,9 @@ class Tuner:
         read): the card is not taken."""
         quiet = Quiet(self._card)
         while True:
+            # Read again after every wait, before taking the card. Cancel can replace the queue during this read.
+            if automatic and not await self._db.acall(auto):
+                return False
             if self._stops != stops:
                 return False
             ready = quiet.look() if background else self._card.still()
@@ -1147,6 +1153,8 @@ class Tuner:
         or «Остановить» - _Halted, not a failure."""
         bench = bench_path(text)
         threads = psutil.cpu_count(logical=False) or os.cpu_count() or 4
+        if self._automatic and sys.platform == "darwin":
+            threads = max(1, min(4, threads // 2))
         depth = DEPTH if (info.get("context_trained") or 0) >= 2 * DEPTH else 0
         kinds = caches(view, info, info.get("size_bytes") or file.stat().st_size, self._space())
         self.job.update(total=sum(len(flash(k)) for k in kinds) * len(UBATCHES) * 2)  # each: a prompt and an answer
@@ -1192,23 +1200,46 @@ class Tuner:
     def _bench(self, args: list[str], progress: Callable[[], None]) -> list[str]:
         """llama-bench, its jsonl lines as they come (blocking: in a thread)."""
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self._process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                         encoding="utf-8", errors="replace", creationflags=flags)  # fmt: skip
-        if self._halt.is_set():  # stopped while it started (48.9б1): `_stop` looked before it was here
-            self._kill()
         lines: list[str] = []
-        timer = threading.Timer(BENCH_TIMEOUT_S, self._kill)
-        timer.start()
-        try:
-            assert self._process.stdout is not None
-            for text in self._process.stdout:
-                if text.lstrip().startswith("{"):
-                    lines.append(text)
-                    progress()
-            error = self._process.stderr.read() if self._process.stderr else ""
-            code = self._process.wait()
-        finally:
-            timer.cancel()
+        # A full stderr pipe deadlocks the JSON reader. Keep diagnostics off the pipe and read only their tail.
+        with tempfile.TemporaryFile() as diagnostics:
+            process = self._process = subprocess.Popen(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=diagnostics,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=flags,
+            )
+            expired = threading.Event()
+
+            def expire() -> None:
+                if process.poll() is None:
+                    expired.set()
+                    self._kill_process(process)
+
+            timer = threading.Timer(BENCH_TIMEOUT_S, expire)
+            timer.start()
+            try:
+                if self._halt.is_set():
+                    self._kill_process(process)
+                assert process.stdout is not None
+                with process.stdout:
+                    for text in process.stdout:
+                        if text.lstrip().startswith("{"):
+                            lines.append(text)
+                            progress()
+                code = process.wait()
+            finally:
+                timer.cancel()
+                timer.join()
+                self._kill_process(process)
+                process.wait()
+            if expired.is_set():
+                raise TuneError(tr("замер превысил лимит времени"))
+            diagnostics.seek(max(0, diagnostics.tell() - 8192))
+            error = diagnostics.read().decode("utf-8", "replace")
         if code:
             tail = " ".join(error.strip().splitlines()[-3:])
             if not lines:

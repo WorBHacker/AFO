@@ -27,7 +27,8 @@ DESCRIPTION_CHARS = 160
 PARAM_CHARS = 60
 SHORT = {
     "screen_act": "One action in a window: click / toggle / select / expand / collapse / scroll `element` [n] of your "
-    "last look; type `text` into `element` (or where the focus is); keys like 'ctrl+s', 'enter'; click at `x`, `y`; "
+    "last look; type `text` into `element` (one line: replaced; many lines: added at the caret) or where the focus is; "
+    "keys like 'ctrl+s', 'enter'; click at `x`, `y`; "
     "focus; wait `seconds`. Look again after it. Passwords and payments are the user's.",
     "screen_look": "A window's elements in sight, numbered [n] for screen_act; (focus) is where keys go. `part`: only "
     "inside element [n]; `find`: only elements with every word of a name (any case, Cyrillic or Latin); `question`: "

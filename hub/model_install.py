@@ -38,7 +38,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -186,9 +186,9 @@ MAC_PICTURE_VERDICTS = {
     "cpu": N_("без графики чипа — на процессоре, медленно"),
     "no": N_("не поместится: не хватает памяти"),
 }
-# the video a Mac's chip may try (M3.1): Wan2.2-TI2V-5B alone - the catalog's `mac`; every other family, in words
+# the video a Mac's chip films (M3.1): Wan2.2-TI2V-5B alone - the catalog's `mac`; every other family, in words
 MAC_VIDEO_NO = N_("на Mac — нет: из видео на графике чипа идёт только Wan2.2-TI2V-5B")
-MAC_VIDEO_SLOW = N_("только попробовать: десятки минут на короткий ролик")
+MAC_VIDEO_SLOW = N_("медленно — минуты на ролик в 2 секунды")  # (64.8) with the small decoder; M3.1: tens of them
 # («Стабилизация» portion 7) a variant in a format AFO's engines do not read (hf.foreign): its verdict "foreign", these
 # words, «Установить» refused
 FOREIGN_WORDS = {
@@ -233,6 +233,14 @@ def picture_sets() -> list[dict[str, Any]]:
     flags, about - what it is, not how fast it is here (the verdict beside it says that), checked - run on a real
     card (29, 47.9, 48.8): its verdict is not «по расчёту» (the fix after 0.1.15)}."""
     return json.loads(CATALOG.read_text(encoding="utf-8")).get("pictures") or []
+
+
+def set_here(entry: dict[str, Any], computer: dict[str, Any]) -> dict[str, Any]:
+    """A picture set with the files it takes on this computer (64.8): on a Mac's chip (`unified` - the machine's plan's,
+    or the space's) a file of the catalog's `mac_files` comes in place of the one whose role it stands at -
+    Wan2.2-TI2V-5B's small decoder (TAEHV) in place of its VAE; a card's - as the catalog has them."""
+    mac = entry.get("mac_files") if computer.get("unified") else None
+    return {**entry, "files": [mac.get(f["role"], f) for f in entry["files"]]} if mac else entry
 
 
 def picture_verdict(entry: dict[str, Any], machine: dict[str, Any]) -> str:
@@ -682,30 +690,62 @@ def sound_of(row: dict[str, Any], sets: list[dict[str, Any]]) -> str:
     return "add" if can and row.get("status") == "done" else ""
 
 
+def decoder_of(row: dict[str, Any], sets: list[dict[str, Any]]) -> str:
+    """What an install's row says of the small decoder (64.8): "on" - a video model of a Mac's chip that has it among
+    its files; "add" - one installed before its family in the catalog got it (its frames are turned by a VAE on the
+    processor, half an hour a clip): «Снимать быстрее»; "" - nothing to say: a card's model, one that has none."""
+    plan = row.get("plan") or {}
+    if plan.get("engine") != "sd" or plan.get("kind") != "video" or plan.get("build") != "metal":
+        return ""
+    if any(f.get("role") == visual.DECODER_ROLE for f in row.get("files") or []):
+        return "on"
+    family = next((e for e in sets if e["id"] == plan.get("set")), None)
+    return "add" if row.get("status") == "done" and _decoder(family) is not None else ""
+
+
+def _decoder(family: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The small decoder a family of the catalog has for a Mac's chip (64.8): {role, repo, path}; None - none."""
+    files = ((family or {}).get("mac_files") or {}).values()
+    return next((f for f in files if f["role"] == visual.DECODER_ROLE), None)
+
+
+def block_files(files: list[dict[str, Any]], folder: Path) -> dict[str, str]:
+    """A picture model's files as its block names them, sd-server's flag -> the file: all but the engine's - and the
+    VAE of a model that has the small decoder beside it (64.8: added to one installed before): the engine turns the
+    frames by one of them, and the other would take its memory for nothing."""
+    small = any(f["role"] == visual.DECODER_ROLE for f in files)
+    return {f["role"]: str(_dest(folder, f)) for f in files
+            if f["role"] != "engine" and not (small and f["role"] == "vae")}  # fmt: skip
+
+
 # («Стабилизация», 2026-11-20: «первый ролик падает, если другие программы заняли часть видеокарты») sd.cpp
 # master-1053 keeps a video model's whole DiT on the card and, with ~1.2 GB held by others, has no room left for the
 # step itself: every video fails until the engine runs it by blocks. 2 GiB kept free - it runs by blocks from the
 # start (live: 3 of 3 on a fresh engine, the same frames)
 VIDEO_RESERVE = ["--max-vram", "-2"]
 # (M3.4 live, Apple M1 Pro) a video's VAE on a Mac's chip: sd.cpp's Metal has no direct conv3d - Wan2.2-TI2V-5B's
-# trial clip turned into frames in 905 s there, in 177 s on the processor; its steps stay on the graphics (13 s)
+# trial clip turned into frames in 905 s there, in 177 s on the processor; its steps stay on the graphics (13 s).
+# (64.8 live, the same Mac) with the small decoder (`--tae`, its convolutions are the frames' own) none of it: a clip
+# of 2 s, 832×480, is turned on the graphics in 14 s - by the VAE on the processor in 1918 s -, 194 s whole
 MAC_VIDEO_VAE = ["--backend", "vae=cpu"]
 
 
-def flags_now(plan: dict[str, Any], sets: list[dict[str, Any]]) -> list[str]:
+def flags_now(plan: dict[str, Any], sets: list[dict[str, Any]], files: Iterable[dict[str, Any]] = ()) -> list[str]:
     """The flags a picture model's block is written with: its family's in the catalog of today and what the install
     added for this computer (`--vae-tiling`); a family the catalog has no more - as it was installed. (52.7 live: a
     block written again - «Добавить звук», «Повторить» - kept the flags of the day of the install, and LTX without
     its later `--flash-attn auto,te=off` filmed one still picture.) A video model's - with room kept on the card for
     the engine's own work (`VIDEO_RESERVE`), unless its flags say how much already; on a Mac's chip (the build
-    `metal`) - its VAE on the processor (`MAC_VIDEO_VAE`), unless its flags place the engine's parts already."""
+    `metal`) - its VAE on the processor (`MAC_VIDEO_VAE`), unless its flags place the engine's parts already or the
+    small decoder is among its `files` (64.8)."""
     was = list(plan.get("flags") or [])
     family = next((e for e in sets if e["id"] == plan.get("set")), None)
     tiles = family is not None and "--vae-tiling" in was and "--vae-tiling" not in family["flags"]
     flags = was if family is None else [*family["flags"], *(["--vae-tiling"] if tiles else [])]
     if plan.get("kind") == "video" and VIDEO_RESERVE[0] not in flags:
         flags = [*flags, *VIDEO_RESERVE]
-    if plan.get("kind") == "video" and plan.get("build") == "metal" and MAC_VIDEO_VAE[0] not in flags:
+    small = any(f.get("role") == visual.DECODER_ROLE for f in files)
+    if plan.get("kind") == "video" and plan.get("build") == "metal" and not small and MAC_VIDEO_VAE[0] not in flags:
         flags = [*flags, *MAC_VIDEO_VAE]
     return flags
 
@@ -1414,7 +1454,7 @@ class Installer:
         (picture_fit takes PICTURE_STAGING_GIB)."""
         found = []
         for f in parts:
-            if f["role"] in (*PICTURE_MAIN, "vae"):
+            if f["role"] in (*PICTURE_MAIN, "vae", visual.DECODER_ROLE):
                 continue
             key = f"{f['repo']}/{f['path']}@{f.get('revision') or 'main'}"
             if key not in self._largest:
@@ -1579,7 +1619,8 @@ class Installer:
         async def parts(entry: dict[str, Any]) -> tuple[int, int, int | None] | None:
             try:
                 files = await self.picture_files(
-                    {**entry, "files": [f for f in entry["files"] if f["role"] not in PICTURE_MAIN]})  # fmt: skip
+                    {**entry, "files": [f for f in set_here(entry, space)["files"]
+                                        if f["role"] not in PICTURE_MAIN]})  # fmt: skip
             except hf.HubError, InstallError:
                 return None
             await asyncio.to_thread(_share, files, named, models_home() / "pictures" / SHARED)
@@ -1697,7 +1738,7 @@ class Installer:
                      "recommended": entry["tier"] == ("main" if machine.get("pictures") == "main" else "light"),
                      "installed": [mine[entry["id"]]["model_id"]] if entry["id"] in mine else []}  # fmt: skip
             try:
-                size = sum(f["size"] for f in await self.picture_files(entry))
+                size = sum(f["size"] for f in await self.picture_files(set_here(entry, machine)))
                 shown.update(size=size, gb=round(size / 1e9, 1))
             except (hf.HubError, InstallError) as exc:
                 shown["error"] = str(exc)
@@ -1724,7 +1765,7 @@ class Installer:
             refused = bool(space.get("unified") and entry.get("kind") == "video" and not entry.get("mac"))  # M3.1
             if not variants:
                 continue
-            listed = await self.picture_files(entry)
+            listed = await self.picture_files(set_here(entry, space))
             parts = parts_of[entry["id"]] = [f for f in listed if f["role"] not in PICTURE_MAIN]
             await asyncio.to_thread(_share, parts, named, models_home() / "pictures" / SHARED)
             with_parts, coming = sum(p["size"] for p in parts), sum(p["size"] for p in parts if not p["done"])
@@ -1971,6 +2012,7 @@ class Installer:
             raise InstallError(machine.get("why", ""))
         if video and not found_repo and picture_verdict(entry, machine) == "no":  # the set's: its measured thresholds
             raise InstallError(tr("видео на этом компьютере — только в облаке: {why}", why=machine.get("why", "")))
+        entry = set_here(entry, machine)  # (64.8) a Mac's chip: the small decoder in place of the VAE
         parts = {**entry, "files": [f for f in entry["files"] if f["role"] not in PICTURE_MAIN]}
         own, licence = (await self._found_main(entry, repo, quant)) if found_repo else ([], entry["license"])
         if odd := hf.foreign_files(own):  # (portion 7, 23.11) before «closed»: no terms to accept for it
@@ -2250,10 +2292,11 @@ class Installer:
         return await self._get(job_id)
 
     def mark_sound(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Each install says what of sound (52.4, `sound_of`): the window offers «Добавить звук» by it."""
+        """Each install says what of sound (52.4, `sound_of`) and of the small decoder of a Mac's video model (64.8,
+        `decoder_of`): the window offers «Добавить звук» and «Снимать быстрее» by it."""
         sets = picture_sets()
         for row in rows:
-            row["sound"] = sound_of(row, sets)
+            row["sound"], row["decoder"] = sound_of(row, sets), decoder_of(row, sets)
         return rows
 
     async def add_sound(self, job_id: str, client: Any) -> dict[str, Any]:
@@ -2269,9 +2312,30 @@ class Installer:
         if state != "add":
             raise InstallError(tr("эта модель снимает без звука: добавить нечего"))
         family = next(e for e in sets if e["id"] == found["plan"]["set"])
+        return await self._add_files(found, [f for f in family["files"] if f["role"] == visual.SOUND_ROLE], client)
+
+    async def add_decoder(self, job_id: str, client: Any) -> dict[str, Any]:
+        """«Снимать быстрее» (64.8): a video model put on a Mac before its family had the small decoder in the catalog
+        gets that one file the way a sound is added (`add_sound`) - its block names it in place of the VAE
+        (`block_files`), and the trial goes once more. What its clips took before is no measure of it any more
+        (`since`: film_models.history, the Studio's times). The VAE stays among its files, and goes with the model."""
+        found = await self._get(job_id)
+        sets = picture_sets()
+        state = decoder_of(found, sets)
+        if state == "on":
+            raise InstallError(tr("быстрый декодер у этой модели уже есть"))
+        if state != "add":
+            raise InstallError(tr("для этой модели быстрого декодера нет"))
+        family = next(e for e in sets if e["id"] == found["plan"]["set"])
+        return await self._add_files(found, [_decoder(family)], client, since=utc_now())
+
+    async def _add_files(self, found: dict[str, Any], wanted: list[dict[str, Any]], client: Any,
+                         **noted: Any) -> dict[str, Any]:  # fmt: skip
+        """An installed model's files grown by the catalog's `wanted` - fetched, written into its block, the model tried
+        again; `noted` - what its plan says of it."""
+        job_id = found["id"]
         # its sum with the token (the fix after 0.1.17): the file is shared with the other installs by it (_share)
-        sound = {**family, "files": [f for f in family["files"] if f["role"] == visual.SOUND_ROLE]}
-        extra = await self.picture_files(sound, sums=True)
+        extra = await self.picture_files({"files": wanted}, sums=True)
         if closed := await self._closed(extra, fresh=True):
             raise InstallError(tr("{name}: {words}", name=found["name"],
                                   words=closed_words(closed, bool(self.token()))), 403)  # fmt: skip
@@ -2287,7 +2351,8 @@ class Installer:
                                    422) from exc  # fmt: skip
             self._clients[job_id] = client
             await self._set(job_id, status="queued", error="", files=[*found["files"], *extra],
-                            total_bytes=found["total_bytes"] + sum(f["size"] for f in extra))  # fmt: skip
+                            total_bytes=found["total_bytes"] + sum(f["size"] for f in extra),
+                            plan={**found["plan"], **noted})  # fmt: skip
         self._kick()
         return await self._get(job_id)
 
@@ -2955,7 +3020,7 @@ class Installer:
                 blocks.append((f"{found['model_id']}-cpu", SD_CPU_MACRO, tr(
                     "{name}, установлена AFO: рисует картинки процессором, когда видеокарта не может.",
                     name=found["name"]), tr("{name} — на процессоре", name=found["name"])))  # fmt: skip
-            ids, flags = [], flags_now(found["plan"], await asyncio.to_thread(picture_sets))
+            ids, flags = [], flags_now(found["plan"], await asyncio.to_thread(picture_sets), found["files"])
             for wanted, macro, description, name in blocks:
                 block_id = wanted
                 if block_id in llama_config.model_blocks(text):
@@ -2968,7 +3033,7 @@ class Installer:
                     name=name,
                     description=description,
                     server=f"${{{macro}}}",
-                    files={f["role"]: str(_dest(folder, f)) for f in found["files"] if f["role"] != "engine"},
+                    files=block_files(found["files"], folder),
                     flags=flags,
                     metadata={
                         "source": f"huggingface.co/{found['repo']}",
@@ -3001,9 +3066,13 @@ class Installer:
             return
         await self._set(job_id, status="trial")
         if found["plan"].get("kind") == "video":  # a short video (29.8а)
+            plan = found["plan"]
+            if plan.get("build") == "metal" and visual.cpu_decoder(plan.get("flags") or []):
+                await self._set(job_id, status="done", trial={"skipped": tr(visual.MAC_DECODER)})
+                return
             only_picture = "text" not in (found["plan"].get("modes") or ["text"])  # (48.5) its trial: AFO's own frame
             result = await self._attempt(visual.trial_video(self._url, model_id, clip=found["plan"].get("clip"),
-                                                            picture=only_picture))  # fmt: skip
+                                                            picture=only_picture, card=self.card))  # fmt: skip
             self._going(job_id)  # ВО69: a cancel said meanwhile
             if result["ok"]:
                 await self._set(job_id, status="done", trial={"seconds": result["seconds"], "frames": result["frames"]})

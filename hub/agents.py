@@ -375,9 +375,11 @@ def create_run(
     conn.execute("UPDATE conversations SET tools = ? WHERE id = ?", (json.dumps(tools), conversation_id))
     conn.execute(
         "INSERT INTO agent_runs (conversation_id, profile_id, profile_version, profile_name, instructions, model_id,"
-        " max_steps, max_minutes, budget_usd, task, parent_run) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " max_steps, max_minutes, budget_usd, task, parent_run, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (conversation_id, profile["id"], profile["version"], profile["name"], profile["instructions"],
-         profile["model_id"], profile["max_steps"], profile["max_minutes"], profile["budget_usd"], task, parent_run),
+         profile["model_id"], profile["max_steps"], profile["max_minutes"], profile["budget_usd"], task, parent_run,
+         utc_now()),  # the messages' clock, not the column's default: `_open_task_calls` compares the two
     )  # fmt: skip
     if goal:
         conn.execute(
@@ -794,8 +796,9 @@ def _answer_batch_call(conn: sqlite3.Connection, coordinator: str, said: str, er
 def _open_task_calls(conn: sqlite3.Connection, coordinator: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """The calls the coordinator's last turn left unanswered, and - for its delegate_task calls - the sub-run each had
     begun: call id -> run id (the agents' audit, #5). A sub-run of that turn is one made for the coordinator after
-    the turn's message, not a batch's task, for the agent and with the task the call names. ([], {}): no sub-run to
-    wait for or to answer with - the run goes on as any other."""
+    the turn's message, not a batch's task, for the agent and with the task the call names. Both times are the hub's
+    (`utc_now`): SQLite's own clock is behind it on Windows by up to 15.6 ms - a sub-run begun at once was not found.
+    ([], {}): no sub-run to wait for or to answer with - the run goes on as any other."""
     messages = store.get_messages(conn, coordinator)
     answered = {b.get("id") for m in messages if m.role == "tool" for b in m.content}
     last = next((m for m in reversed(messages) if m.role == "assistant"), None)
