@@ -224,8 +224,9 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         }
     }
 
-    // one main button on the page: «Установить движок» while there is none, «Готово» once it is in
-    Row {
+    // one main button on the page: «Установить движок» while there is none, «Готово» once it is in; under the page,
+    // always in sight (Д16.2)
+    footer: Row {
         x: parent.width - width
         spacing: Theme.gap.md
         PlainButton {

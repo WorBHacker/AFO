@@ -46,12 +46,16 @@ WindowSheet {  // a window in the middle (Д3.4)
         color: Theme.p.muted
     }
 
-    FoldNote {
+    Text {  // whole, in two lines if need be: folded to one, its point - the month's end - was cut away (Д16.2)
         objectName: "forecast"
+        width: parent.width
         visible: text !== ""
         text: App.forecastText
+        wrapMode: Text.Wrap
+        lineHeight: 1.25
         color: Theme.p.text_soft
-        pixelSize: Theme.font.md
+        font.family: Theme.uiFont
+        font.pixelSize: Theme.font.md
     }
 
     Repeater {

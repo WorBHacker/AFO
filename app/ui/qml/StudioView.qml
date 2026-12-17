@@ -295,7 +295,9 @@ Item {
                             objectName: "visualPrompt"
                             text: Visual.prompt
                             wrapMode: TextEdit.Wrap
-                            placeholderText: qsTr("Что нарисовать? Например: рыжая лиса в снегу на рассвете, фотография")
+                            // the video tab asks what to film: it asked «Что нарисовать?» there too (Д16.3)
+                            placeholderText: Visual.mode === "video" ? qsTr("Что снять? Например: волны набегают на берег на закате, камера медленно отъезжает")
+                                                                     : qsTr("Что нарисовать? Например: рыжая лиса в снегу на рассвете, фотография")
                             placeholderTextColor: Theme.p.faint
                             color: Theme.p.text
                             font.family: Theme.uiFont
@@ -404,10 +406,10 @@ Item {
                     Note {
                         objectName: "audioPartNote"
                         visible: Audio.part.state !== undefined && Audio.part.state !== "ready"
-                        text: Audio.part.state === "loading"
+                        text: Theme.unbroken(Audio.part.state === "loading"  // «2,6 ГБ» on one line (Д16.2)
                               ? qsTr("Скачивается «%1»: %2 %").arg(Audio.part.name).arg(Audio.part.percent)
                               : qsTr("Для этого нужна модель «%1» — %2 ГБ, один раз.").arg(Audio.part.name)
-                                    .arg(Audio.part.size)
+                                    .arg(Audio.part.size))
                     }
                     Note {
                         objectName: "audioPartError"
@@ -731,7 +733,7 @@ Item {
                 visible: !studio.audio && Visual.hasModels
                 width: parent.width
                 kind: Visual.busy ? "danger" : "primary"
-                iconName: Visual.busy ? "stop" : "image"
+                iconName: Visual.busy ? "stop" : Visual.mode === "video" ? "video" : "image"  // a film's own (Д16.5)
                 waitsFor: Visual.busy ? null : promptArea
                 text: Visual.busy ? qsTr("Стоп") : (Visual.mode === "video" ? qsTr("Снять видео") : qsTr("Нарисовать"))
                 onClicked: Visual.busy ? Visual.stop() : Visual.draw()

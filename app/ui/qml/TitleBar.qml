@@ -49,7 +49,8 @@ Item {
             text: bar.split && App.mode !== "projects" ? ""
                   : App.mode === "agent" ? (Autonomy.task.statusLabel ? Autonomy.task.statusLabel + (Autonomy.task.progress ? qsTr(" · шаги %1").arg(Autonomy.task.progress) : "") : qsTr("новая задача"))
                   : App.showProjectChat ? (bar.split ? "" : [Projects.currentName, Chat.currentMeta].filter(s => !!s).join(" · "))
-                  : App.mode === "studio" ? qsTr("картинки и видео — локальными моделями")
+                  // the audio tab makes sound, not pictures (Д16.3)
+                  : App.mode === "studio" ? (Visual.mode === "audio" ? qsTr("голос, музыка и звуки — локальными моделями") : qsTr("картинки и видео — локальными моделями"))
                   : App.mode !== "projects" ? (bar.split ? "" : Chat.currentMeta)
                   // the overview says git and the processes itself (Д4.3: the line repeated them); a file - its path
                   : !Projects.currentId ? "" : Projects.file.path ? [Projects.file.path, Projects.git.summary].filter(s => !!s).join(" · ")

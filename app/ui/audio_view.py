@@ -32,7 +32,7 @@ PARTS = {"voice": "voice", "music": "music", "effect": "effects"}  # the hub's s
 # a length: the same three choices for music and a sound - one switch -, each its own seconds
 LENGTHS = {"music": [("short", N_("15 с"), 15.0), ("middle", N_("30 с"), 30.0), ("long", N_("1 мин"), 60.0)],
            "effect": [("short", N_("3 с"), 3.0), ("middle", N_("5 с"), 5.0), ("long", N_("10 с"), 10.0)]}  # fmt: skip
-HINTS = {"voice": N_("Текст, который прочитать голосом"),
+HINTS = {"voice": N_("Текст, который прочитает голос"),
          "music": N_("Какая музыка? Например: спокойное пианино, лёгкий джаз. Лучше по-английски"),
          "effect": N_("Какой звук? Лучше по-английски: rain on a tin roof, birds in a forest")}  # fmt: skip
 MAKE = {"voice": N_("Прочитать"), "music": N_("Сделать музыку"), "effect": N_("Сделать звук")}

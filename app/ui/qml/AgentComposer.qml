@@ -470,6 +470,8 @@ Item {
         x: card.x + 4
         y: card.y + card.height + 6
         width: card.width - 8
-        text: qsTr("«%1» — %2").arg(Autonomy.modeName).arg(Autonomy.modeHint)
+        // after the dash the sentence goes on: «Авто» — работает сам, not «— Работает сам» (Д16.3)
+        text: qsTr("«%1» — %2").arg(Autonomy.modeName)
+                               .arg(Autonomy.modeHint.charAt(0).toLowerCase() + Autonomy.modeHint.slice(1))
     }
 }

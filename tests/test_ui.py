@@ -14548,7 +14548,7 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         assert not named("visualPrompt").property("visible") and not named("visualDraw").property("visible")
         assert not item_named(studio, "visualPicture").property("visible")  # the picture's stage is not there
         note, make = named("audioPartNote"), named("audioMake")
-        assert note.property("visible") and "«Qwen3-TTS 1.7B» — 2,6 ГБ" in note.property("text")
+        assert note.property("visible") and "«Qwen3-TTS 1.7B» — 2,6\xa0ГБ" in note.property("text")  # one line (Д16.2)
         assert not make.property("enabled")
         click(window, named("audioGetPart"))
         wait_until(lambda: not app.bg.busy and client.part_calls[-1] == ("sound", VOICE, False))
@@ -14573,7 +14573,7 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
 
         click(window, item_saying(named("audioKind"), "Музыка"))  # music: its own words, a length, its own part
         assert named("audioWords").property("text") == "" and named("audioLength").property("visible")
-        assert "«ACE-Step 1.5 turbo» — 5,8 ГБ" in note.property("text") and not named("audioVoice").property("visible")
+        assert "«ACE-Step 1.5 turbo» — 5,8\xa0ГБ" in note.property("text") and not named("audioVoice").property("visible")
         click(window, item_saying(named("audioKind"), "Голос"))
         assert named("audioWords").property("text") == "Привет, это проверка звука."
 
@@ -15929,7 +15929,7 @@ def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
         app.flash("")
         assert capsule.property("text") == "Ждут подтверждения: 1"  # then who waits for the person
         assert not item_named(capsule, "activityWaiting").isVisible()  # one waits: its words say it (Д3.2б)
-        assert item_saying(capsule, "ещё 1") is not None  # the answer being written
+        assert item_saying(capsule, "идёт 1") is not None  # the answer being written - «идёт», beside who waits (Д16.5)
         assert [(r["section"], r["key"]) for r in app.activity.rows] == [
             ("Ждут вас", "approvals"), ("Идёт", "chat-c1"), ("Расходы", "session")]  # fmt: skip
 
@@ -21293,7 +21293,7 @@ def test_the_studios_audio_is_made_by_the_model_chosen_on_its_chip(qapp):
         click(window, named("menuItem_voxcpm2"))
         wait_until(lambda: audio.modelName == "VoxCPM2" and not named("audioModelMenu").property("visible"))
         window.grabWindow()
-        assert "«VoxCPM2» — 2,8 ГБ" in named("audioPartNote").property("text")
+        assert "«VoxCPM2» — 2,8\xa0ГБ" in named("audioPartNote").property("text")
         click(window, named("audioGetPart"))
         wait_until(lambda: not app.bg.busy and client.sound_calls == [("install", "voxcpm2")])
         client.sound_models["voxcpm2"]["state"] = "ready"
@@ -22098,7 +22098,8 @@ def test_the_films_music_and_scene_sounds_have_their_levels_in_the_sound_sheet(q
             assert sheet.property("height") > 560 - 40  # as tall as its rows while the window has the room
             window.setHeight(560)
             wait_until(lambda: window.grabWindow() and sheet.property("height") <= 560 - 40)
-            assert sheet.property("contentItem").property("interactive")
+            assert item_named(sheet.property("contentItem"), "soundFlick").property("interactive")
+            assert s.named("soundDone").isVisible()  # under what scrolls, in sight without scrolling (Д16.2)
             click(window, s.named("soundDone"))
             wait_until(lambda: not sheet.property("opened"))
         finally:
@@ -26241,7 +26242,7 @@ def test_a_jobs_step_changes_its_one_row_of_the_capsules_list_in_place(qapp):
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         assert [r["key"] for r in app.activity.rows] == ["approvals", key, "session"]
         assert line(key)[0] is job_line and line("session")[0] is session
-        assert capsule.property("text") == "Ждут подтверждения: 1" and item_saying(capsule, "ещё 1") is not None
+        assert capsule.property("text") == "Ждут подтверждения: 1" and item_saying(capsule, "идёт 1") is not None
         click(window, capsule)
         wait_until(lambda: listed_.property("opened"))
         window.grabWindow()
@@ -26261,7 +26262,7 @@ def test_a_jobs_step_changes_its_one_row_of_the_capsules_list_in_place(qapp):
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         assert [r["key"] for r in app.activity.rows] == ["approvals", "session"]
         assert item_named(body, f"activity-{key}") is None and line("session")[0] is session
-        assert item_saying(capsule, "ещё 1") is None
+        assert item_saying(capsule, "ещё 1") is None and item_saying(capsule, "идёт 1") is None
         assert quick.warnings == []
     finally:
         quick.close()

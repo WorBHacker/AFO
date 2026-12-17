@@ -65,15 +65,20 @@ Item {
             }
         }
         Item {
+            id: hintBox
             width: parent.width
-            height: hintLine.height
+            // (Д16.2) a hint longer than its line goes on to the next ones, «Подробнее» under it: cut to one line it
+            // lost its end - «…модель роли «Быстрый ответ» не в…» - with nothing to show the rest
+            readonly property bool oneLine: hintLine.implicitWidth + (moreLink.visible ? moreLink.width + 8 : 0) <= width
+            height: hintLine.height + (!oneLine && moreLink.visible ? moreLink.height + 2 : 0)
             visible: row.hint !== "" || row.more !== ""
             Text {
                 id: hintLine
                 objectName: row.hintName
-                width: Math.min(implicitWidth, parent.width - (moreLink.visible ? moreLink.width + 8 : 0))
+                width: hintBox.oneLine ? implicitWidth : parent.width
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
                 elide: Text.ElideRight
-                maximumLineCount: 1
                 text: row.hint
                 color: row.warn ? Theme.p.warn : Theme.p.muted
                 font.family: Theme.uiFont
@@ -82,7 +87,8 @@ Item {
             MoreLink {  // the keys' too (Д4.6б)
                 id: moreLink
                 objectName: "rowMore"
-                x: row.hint !== "" ? hintLine.width + 8 : 0
+                x: row.hint !== "" && hintBox.oneLine ? hintLine.width + 8 : 0
+                y: hintBox.oneLine || row.hint === "" ? 0 : hintLine.height + 2
                 visible: row.more !== ""
                 open: row.moreShown
                 onToggled: row.moreShown = !row.moreShown

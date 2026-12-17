@@ -938,10 +938,13 @@ class FilmView(QObject):
         told, now = self._sounds.get("tongues") or [], self.narratorLanguage
         here = [m for m in self._sound_models("voice") if m["state"] == "ready"]
         knows = {code for m in here for code in m.get("languages") or ()}
-        return [{"id": "", "name": tr("Как в идее"), "note": "", "selected": not now},
-                *({"id": t["id"], "name": t["name"], "selected": t["id"] == now,
-                   "note": tr("нужен другой голос") if knows and t["id"] not in knows else ""}
-                  for t in told)] if told else []  # fmt: skip
+        items: list[dict[str, Any]] = [{"id": "", "name": tr("Как в идее"), "note": "", "selected": not now}]
+        for i, t in enumerate(told):
+            if i and t["id"] not in tongues.USUAL and told[i - 1]["id"] in tongues.USUAL:  # the rest, by the alphabet:
+                items.append({"section": " ", "id": "", "name": ""})  # a line before them (Д16.2)
+            items.append({"id": t["id"], "name": t["name"], "selected": t["id"] == now,
+                          "note": tr("нужен другой голос") if knows and t["id"] not in knows else ""})  # fmt: skip
+        return items if told else []
 
     @Property(str, notify=changed)
     def languageName(self) -> str:

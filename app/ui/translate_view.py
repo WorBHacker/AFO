@@ -31,9 +31,11 @@ class TranslateView(QObject):
 
     @Property(list, constant=True)
     def languages(self) -> list:
-        """The thirty languages, the usual ones first."""
+        """The thirty languages, the usual ones first - a line between them and the rest, in the order of the alphabet:
+        without it the order looked random (Д16.2)."""
         rest = sorted((c for c in tongues.NAMES if c not in FIRST_LANGUAGES), key=tongues.name)
-        return [{"id": c, "name": tongues.name(c)} for c in (*FIRST_LANGUAGES, *rest) if c in tongues.NAMES]
+        usual = [{"id": c, "name": tongues.name(c)} for c in FIRST_LANGUAGES if c in tongues.NAMES]
+        return [*usual, {"section": " ", "id": "", "name": ""}, *({"id": c, "name": tongues.name(c)} for c in rest)]
 
     @Property("QVariantMap", notify=changed)
     def now(self) -> dict:

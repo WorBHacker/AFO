@@ -150,6 +150,11 @@ Popup {
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 200
         ScrollBar.vertical: ThinScrollBar {}
+        // more below (or above): the list goes out softly at that edge - thirty languages stopped at «Португальский»
+        // with no sign of the six under it (Д16.2)
+        layer.enabled: Theme.effects && interactive
+        layer.effect: EdgeFade { scrolled: rows }
+        EdgeShade { parent: rows; scrolled: rows; tone: Theme.p.popup }
         delegate: Loader {
             required property var modelData
             required property int index
@@ -178,7 +183,17 @@ Popup {
         id: sectionRow
         Text {
             property var info: ({})
-            height: 28
+            // { section: " " } - a line between two groups: it stood as an empty band 28 high (Д16.5)
+            readonly property bool line: (info.section || "").trim() === ""
+            height: line ? 13 : 28
+            Rectangle {
+                visible: parent.line
+                x: 10
+                width: parent.width - 20
+                height: 1
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.p.hairline
+            }
             leftPadding: 10
             bottomPadding: 5
             verticalAlignment: Text.AlignBottom
@@ -198,7 +213,8 @@ Popup {
             property var info: ({})
             property int place: -1
             readonly property bool pointed: place >= 0 && place === menu.at_row
-            height: info.note ? (menu.wrapNotes ? body.implicitHeight + 16 : 46) : 36
+            // a note wraps (Д16.2): cut to one line, the reason it gave was lost - «только для локальных мод…»
+            height: info.note ? Math.max(46, body.implicitHeight + 16) : 36
             hoverEnabled: true
             enabled: info.enabled !== false
             opacity: enabled ? 1 : 0.5
@@ -220,7 +236,8 @@ Popup {
                 Column {
                     id: body
                     x: 36
-                    width: parent.width - 80
+                    // the room of the check on the right only where it is: «Открыть в новом окне» was cut by an empty one
+                    width: parent.width - x - (entry.info.selected ? 34 : 8)
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.gap.hair
                     Text {
@@ -235,10 +252,11 @@ Popup {
                     Text {
                         width: parent.width
                         visible: !!entry.info.note
-                        text: entry.info.note || ""
+                        text: Theme.unbroken(entry.info.note || "")  // «48 кГц» stays on one line (Д16.2)
                         textFormat: Text.PlainText
-                        elide: menu.wrapNotes ? Text.ElideNone : Text.ElideRight
-                        wrapMode: menu.wrapNotes ? Text.Wrap : Text.NoWrap
+                        wrapMode: Text.Wrap
+                        maximumLineCount: menu.wrapNotes ? 100 : 3
+                        elide: Text.ElideRight
                         lineHeight: 1.15
                         color: entry.info.loaded ? Theme.p.ok : Theme.p.faint
                         font.family: Theme.uiFont

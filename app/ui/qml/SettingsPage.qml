@@ -21,11 +21,14 @@ Item {
     property bool warn: false
     property var window: null  // set by the window it is put in
     default property alias content: body.data
+    // (Д16.2) the page's own closing buttons: under what scrolls, always in sight - at the scroll's end «Позже» and
+    // «Готово» of the first run stood cut in half by the window's edge
+    property alias footer: foot.data
     readonly property Item contentItem: page
     readonly property bool current: !!window && window.page === page && window.visible
     readonly property bool opened: current && window.opened
     // how tall it would be whole: the window takes it, within its limits (Design.md, Д2.7)
-    readonly property real wants: head.height + body.height + 32
+    readonly property real wants: head.height + body.height + 32 + foot.height
 
     signal aboutToShow()
     signal shown()
@@ -97,7 +100,7 @@ Item {
         objectName: "sheetFlick"
         y: head.height
         width: parent.width
-        height: parent.height - head.height
+        height: parent.height - head.height - foot.height
         contentHeight: body.height + 32
         boundsBehavior: Flickable.StopAtBounds
         clip: true
@@ -112,5 +115,14 @@ Item {
             width: parent.width - 48
             spacing: Theme.gap.xl
         }
+    }
+    Column {
+        id: foot
+        objectName: "sheetFoot"
+        x: 24
+        y: parent.height - height
+        width: parent.width - 48
+        topPadding: children.length ? Theme.gap.md : 0
+        bottomPadding: children.length ? 16 : 0
     }
 }

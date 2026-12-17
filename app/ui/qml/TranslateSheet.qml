@@ -36,7 +36,7 @@ WindowSheet {
                             anchor: language
                             below: true
                             menuWidth: 220
-                            items: DocTranslations.languages.map(l => ({ id: l.id, name: l.name, selected: l.id === language.currentValue }))
+                            items: DocTranslations.languages.map(l => l.section ? l : ({ id: l.id, name: l.name, selected: l.id === language.currentValue }))
                             onChosen: (id) => language.currentValue = id
                         }
                     }

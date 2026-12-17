@@ -28,6 +28,15 @@ MOTIONS = ["system", "on", "off"]
 GLASS_MIN, GLASS_MAX, GLASS_STEP, GLASS_DEFAULT = 10, 60, 5, 35
 SPI_GETCLIENTAREAANIMATION = 0x1042
 SYSTEM_GLASS_BUILD = 22621  # Windows 11 22H2: the first that gives a window its system backdrop (DWM attribute 38)
+# (Д16.2) a number keeps its unit and «не» its word where a line wraps: «звук 48 / кГц», «не / скачана», «2,6 / ГБ»
+_UNITS = "ГБ|МБ|КБ|ТБ|GB|MB|KB|TB|кГц|Гц|kHz|Hz|мин|ч|с|дн|ток\\.|т/с|млрд|тыс|%"  # i18n: keep
+_UNIT = re.compile(rf"(\d) (?=(?:{_UNITS})(?!\w))")
+_NOT = re.compile(r"(?<!\w)(не|ни|not) ", re.IGNORECASE)  # i18n: keep
+
+
+def unbroken(text: str) -> str:
+    """The spaces that must not break a line made no-break ones: after a number before its unit, after «не»."""
+    return _NOT.sub("\\1\u00a0", _UNIT.sub("\\1\u00a0", text))
 
 
 def system_animates() -> bool:
@@ -234,6 +243,10 @@ class Theme(QObject):
     def keys(self, text: str) -> str:
         """Words about keys as this system says them (Design.md, Д8.2, З29): «Ctrl+K» is «⌘K» on a Mac."""
         return keys(text)
+
+    @Slot(str, result=str)
+    def unbroken(self, text: str) -> str:
+        return unbroken(text)
 
     @Property(bool, constant=True)
     def effects(self) -> bool:

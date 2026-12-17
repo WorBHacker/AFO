@@ -69,7 +69,8 @@ AbstractButton {
                 id: more
                 objectName: "activityMore"
                 visible: capsule.now.more > 0
-                text: qsTr("ещё %1").arg(capsule.now.more)
+                // what goes on besides: beside who waits «ещё 1» read as one more waiting, by the badge «2» (Д16.5)
+                text: Activity.waiting > 0 ? qsTr("идёт %1").arg(capsule.now.more) : qsTr("ещё %1").arg(capsule.now.more)
                 textFormat: Text.PlainText
                 color: Theme.p.faint
                 font.family: Theme.uiFont

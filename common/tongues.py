@@ -23,6 +23,7 @@ NAMES: dict[str, tuple[str, str]] = {
     "tr": ("Turkish", N_("Турецкий")), "fi": ("Finnish", N_("Финский")), "hi": ("Hindi", N_("Хинди")),
     "sv": ("Swedish", N_("Шведский")),
 }  # fmt: skip
+USUAL = tuple(NAMES)[:10]  # the ones most of the voices read, before the rest in the order of the alphabet
 # the letters a text is written in -> the languages it may be in; Latin letters tell nothing
 SCRIPTS: tuple[tuple[str, frozenset[str]], ...] = (
     ("Ѐ-ӿ", frozenset({"ru"})),
