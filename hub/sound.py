@@ -282,6 +282,10 @@ class Sound:
 
     # --- the pieces ---
 
+    def busy(self) -> bool:
+        """(74.2) A film's sound or the Studio's piece holds the engine now: reading aloud waits."""
+        return self._one.locked()
+
     def persons(self) -> None:
         """A sound the person asked for themselves (the Studio's «Аудио», a film's «Собрать»): the card given away
         by «Выгрузить» is theirs again (48.9г), as with a picture or a video of the Studio's (`Visual._persons`). It

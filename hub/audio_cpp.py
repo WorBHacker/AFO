@@ -56,6 +56,8 @@ REPO = "0xShug0/audio.cpp"
 TAG = "v0.9.5"
 PROGRAM = "audiocpp_cli.exe"
 MAC_PROGRAM = "audiocpp_cli"  # a Mac's (M3.2)
+SERVER = "audiocpp_server.exe"  # (68.7) the engine's own server: one model kept loaded, asked over HTTP - for talk
+MAC_SERVER = "audiocpp_server"
 # the machine's build (common.hardware.build_for) -> the archives of the release: the program, and CUDA's runtime;
 # Windows' are zip, a Mac's tar.gz
 ARCHIVES = {
@@ -305,6 +307,21 @@ def command(program: Path) -> list[str]:
     return [str(program)]
 
 
+def server_command(program: Path) -> list[str] | None:
+    """(68.7) How the engine's server beside `program` (the build's folder) is started; None - the build has none.
+    A stand-in of the tests is started its own way."""
+    server = program.with_name(SERVER if program.name == PROGRAM else MAC_SERVER)
+    return [str(server)] if server.is_file() else None
+
+
+def engine_env(program: Path) -> dict[str, str] | None:
+    """(stage 95.6) The environment the engine runs in: with two NVIDIA cards of different generations the build -
+    its folder's name says it - sees those it can. None - the hub's own."""
+    build = next((b for b in ("cuda-13", "cuda-12") if program.parent.name.endswith(b)), "")
+    seen = hardware.cuda_devices_env("audio.cpp", build, hardware.nvidia_driver()) if build else {}
+    return {**os.environ, **seen} if seen else None
+
+
 def pick(release: dict[str, Any], build: str) -> dict[str, Any] | None:
     """The pinned release's archives for this build: {tag, build, assets}; None - another release, or one lacks."""
     if release.get("tag_name") != TAG or build not in ARCHIVES:
@@ -379,15 +396,11 @@ def _started(program: Path, args: list[str], cancel: threading.Event, timeout: f
     (hub/winjob.py, M1.3г): what it started goes with it at a stop."""
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     began = time.monotonic()
-    # (stage 95.6) two NVIDIA cards of different generations: the build (its folder's name says it) sees those it can
-    build = next((b for b in ("cuda-13", "cuda-12") if program.parent.name.endswith(b)), "")
-    seen = hardware.cuda_devices_env("audio.cpp", build, hardware.nvidia_driver()) if build else {}
     with tempfile.TemporaryFile() as said, winjob.Job(None) as job:
         try:
             process = subprocess.Popen([*command(program), *args], stdout=said, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, cwd=str(program.parent), creationflags=flags,
-                                       start_new_session=os.name != "nt",
-                                       env={**os.environ, **seen} if seen else None)  # fmt: skip
+                                       start_new_session=os.name != "nt", env=engine_env(program))  # fmt: skip
         except OSError as exc:
             raise EngineError(tr("движок звука не запустился: {error}", error=exc)) from exc
         try:
@@ -581,6 +594,40 @@ def speak_args(models: Path, backend: str, *, text: str, voice: str, take: int =
     return [*read, "--request-option", "x_vector_only_mode=true",
             *(["--language", named] if named else []), "--seed", str(SEED + take), "--max-tokens",
             str(math.ceil(CODEC_HZ * say_seconds(text)))]  # fmt: skip
+
+
+def speech_request(model: str, *, text: str, voice: str, take: int = 0, tongue: str = "") -> dict[str, Any]:
+    """(68.7) The line `speak_args` reads, as the engine's server is asked for it (POST /v1/audio/speech): the voice's
+    clip, the seed, the figures in words; for Qwen3-TTS the clip's voice alone, the language and the longest it may be;
+    for CosyVoice3 its template that asks no transcript."""
+    named = language_of(text, tongue)
+    text = spoken.in_words(text, named)
+    body: dict[str, Any] = {
+        "model": model,
+        "input": text,
+        "voice_ref": str(voice_clip(voice)),
+        "seed": str(SEED + take),
+    }
+    family = MODELS[model]["family"]
+    if family != "qwen3_tts":
+        if family == "cosyvoice3":
+            body["options"] = {"template_name": "cross_lingual"}
+        return body
+    called = tongues.called(named) if named in MODELS[model]["languages"] else ""
+    body["options"] = {"x_vector_only_mode": "true", **({"language": called} if called else {})}
+    body["max_tokens"] = math.ceil(CODEC_HZ * say_seconds(text))
+    return body
+
+
+def server_model(models: Path, model: str) -> dict[str, Any]:
+    """(68.7) A voice model as the engine's server's settings name it."""
+    return {
+        "id": model,
+        "family": MODELS[model]["family"],
+        "path": str(model_file(models, model)),
+        "task": "tts",
+        "mode": "offline",
+    }
 
 
 def pitch_of(path: Path, most_s: float = 8.0) -> float | None:

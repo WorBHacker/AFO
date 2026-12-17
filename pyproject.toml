@@ -25,6 +25,7 @@ hub = [
     "comtypes>=1.4; sys_platform == 'win32'",  # stage 9.6: Windows UI Automation for the agent at the desktop (D41)
     "pypdf>=6.21",  # 2026-10-29: the text of a PDF sent with a message (hub/attachments.py)
     "openpyxl>=3.1.5",  # 71.2: a workbook of Excel, sheet by sheet (hub/documents.py); MIT
+    "markdown-it-py>=4.0",  # 73.1: a text's marks for Word and PDF (hub/exporters.py) - the window had it already; MIT
     # 71.5: a scanned page of a PDF drawn for a model that sees; BSD-3-Clause or Apache-2.0, with PDFium (BSD-3-Clause)
     # in its wheel - the licences of what PDFium is built of lie beside it there
     "pypdfium2>=5.15",

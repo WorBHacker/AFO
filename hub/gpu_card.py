@@ -169,6 +169,7 @@ class GpuCard:
         self._back.set()
         self.pushed_at = 0.0  # when «Продолжить» was said (48.9д): background work begun before it goes once still
         self.on_change: Callable[[], None] | None = None  # set by the server: the window hears of «отдана» (48.9д)
+        self.on_take: list[Callable[[str], None]] = []  # (68.7) told who takes the card: the talk's server makes room
         self.asked: dict[str, int] = {}  # who asks the local models now -> how many (48.9а)
         # set by the server (48.9б2): the card's load now, % - the status monitor's look; what else is on it - 43.6's:
         # a game (48.9б3: one Windows or 43.6 knows, or drawing now - not a launcher by its folder's name) or another
@@ -341,6 +342,8 @@ class GpuCard:
         self._given.clear()
         if chats:
             self.free.clear()
+        for heard in list(self.on_take):  # (68.7) the talk's server on the card makes room for whoever takes it
+            heard(holder)
         return True
 
     async def take(self, holder: str, *, chats: bool = False, stop: Callable[[], None] | None = None,

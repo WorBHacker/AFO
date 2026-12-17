@@ -2118,6 +2118,9 @@ class FakeClient:
     def dictation(self):  # (68.6) «Голос»: no language chosen, no words of the person's
         return {"language": "", "words": [], "languages": []}
 
+    def speech_settings(self):  # (74.8) the reader's voice: «Авто»
+        return {"voice": "", "voices": [{"id": "", "name": "Авто"}, {"id": "serena", "name": "Серена — женский"}]}
+
     def scenarios(self):  # (70.1) the empty chat's cards, as the hub says them
         states = [("ready", "Готово"), ("ready", "Готово"), ("cloud", "Через облако"), ("download", "Скачать 4,7 ГБ"),
                   ("download", "Скачать 850 МБ"), ("ready", "Готово"), ("ready", "Готово"),

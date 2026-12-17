@@ -66,6 +66,7 @@ from .api import (
     schedules,
     setup,
     sound,
+    speech,
     stats,
     support,
     system,
@@ -87,6 +88,7 @@ from .api import (
 )
 from .api.model_settings import run_check
 from .approvals import ApprovalQueue
+from .audio_server import TalkServer
 from .auth import ensure_app_token, load_token_files
 from .autonomous import Autonomy
 from .backup import DailyBackup, migrate_keeping_a_copy
@@ -134,6 +136,7 @@ from .settings import HubSettings
 from .setup import Setup
 from .sound import Sound
 from .sound_pieces import Pieces
+from .speech import Speech
 from .system_status import StatusMonitor, StillCard
 from .telegram import TelegramBot
 from .telegram_commands import Commands
@@ -408,6 +411,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
                                 build=app.state.setup.audio_build)  # fmt: skip
         app.state.telegram.sound = app.state.sound  # (69.7) a voice message from the phone heard here
         app.state.telegram.files = paths.made_files  # (73.7) a task's made files sent with its report
+        # (68.7, 74.2) reading aloud: the engine's own server keeps the voice loaded; the chat's model stays
+        app.state.talk = TalkServer(app.state.sound, app.state.card, paths.root / "speech" / "server")
+        app.state.speech = Speech(bus, db, app.state.sound, app.state.talk, paths.root / "speech" / "pieces")
         app.state.pieces = Pieces(db, bus, app.state.sound, paths.media)  # the Studio's «Аудио» (portion 5)
         # «Улучшить ролик» (54): its programs beside ffmpeg, RelayVSR's weights beside the models
         app.state.enhance = Enhance(bus, tools=app.state.visual.tools, models=models_home(),
@@ -528,6 +534,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("fetched", app.state.fetched.close())  # a file coming by its link: no half of it left
             await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
             await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
+            await _stopped("speech", app.state.speech.close())  # (74.2) a reading, and the talk's server, end
             await _stopped("sound", app.state.sound.close())  # a part's download: what came stays
             await _stopped("enhance", app.state.enhance.close())
             await _stopped("visual", app.state.visual.stop())
@@ -580,6 +587,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(schedules.router)
     app.include_router(scenarios.router)  # (70.1) the empty chat's cards
     app.include_router(made_files.router)  # (73.3-73.6) the files a model made, an answer or a canvas as a file
+    app.include_router(speech.router)  # (74.2) reading aloud
     app.include_router(mcp_servers.router)
     app.include_router(mail.router)
     app.include_router(sandbox.router)

@@ -169,6 +169,13 @@ FocusScope {
         onContextRequested: area.contextRequested()
         onFillRequested: area.fillRequested()
     }
+    SpeechBar {  // (74.4) a reading aloud of this chat's answer: pause, the next sentence, «Стоп»
+        visible: Speech.active && (Speech.conversation === Chat.currentId || Speech.conversation === "")
+                 && !area.canvasOnly
+        z: 3
+        x: (area.chatWidth - width) / 2
+        y: area.bodyTop + Theme.gap.md
+    }
     // (72.3) the chat's canvas: beside the conversation, or the area's other tab
     CanvasPanel {
         id: canvasPanel

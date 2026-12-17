@@ -1172,6 +1172,23 @@ class HubClient:
         """(73.4) A file a model made in a chat, its bytes - for a window not on the hub's computer."""
         return self._raw("GET", f"/v1/files/{quote(conversation_id, safe='')}/{quote(name, safe='')}")
 
+    # --- (74.2) reading aloud ---
+
+    def start_speech(self, text: str, conversation_id: str = "") -> dict:
+        return self._call("POST", "/v1/speech", {"text": text, "conversation_id": conversation_id})
+
+    def stop_speech(self, reading: str) -> dict:
+        return self._call("POST", f"/v1/speech/{quote(reading, safe='')}/cancel")
+
+    def speech_piece(self, reading: str, n: int) -> bytes:
+        return self._raw("GET", f"/v1/speech/{quote(reading, safe='')}/pieces/{int(n)}")
+
+    def speech_settings(self) -> dict:
+        return self._call("GET", "/v1/speech/settings")
+
+    def set_speech_settings(self, voice: str) -> dict:
+        return self._call("PUT", "/v1/speech/settings", {"voice": voice})
+
     def scenarios(self) -> dict:
         """(70.1) What can be done here right now: the empty chat's cards."""
         return self._call("GET", "/v1/scenarios")

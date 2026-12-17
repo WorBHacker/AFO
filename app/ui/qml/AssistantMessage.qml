@@ -180,6 +180,17 @@ Column {
             anchors.verticalCenter: parent.verticalCenter
             onClicked: ChatCanvas.fromAnswer(answer.row?.markdown || "")
         }
+        IconButton {  // (74.4) the answer read aloud, sentence after sentence; the bar over the chat stops it
+            objectName: "readAnswer"
+            visible: answer.copyable
+            iconName: "sound"
+            tint: Theme.p.faint
+            implicitWidth: 22
+            implicitHeight: 22
+            tip: qsTr("Прочитать")
+            anchors.verticalCenter: parent.verticalCenter
+            onClicked: Speech.read(answer.row?.markdown || "", Chat.currentId)
+        }
         IconButton {  // (73.5) the answer as a file: Word, PDF, Markdown - Excel too when it holds a table
             id: exportButton
             objectName: "exportAnswer"

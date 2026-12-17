@@ -336,3 +336,65 @@ def alike(text: str, heard: str, language: str = "ru") -> float:
     one, other = ("".join(words).replace("ё", "е") for words in (want, got))  # i18n: keep
     near = difflib.SequenceMatcher(None, one, other, autojunk=False).ratio() if one else 1.0
     return min(near, WRONG_FIGURE) if worth[0] != worth[1] else near
+
+
+# ---------- (74.3) a text for reading aloud ----------
+
+SENTENCE_MOST = 220  # characters of a piece read at once: longer - cut at a comma or a space
+SENTENCE_LEAST = 24  # a shorter sentence goes with the next: a piece of two words sounds clipped
+_FENCE = re.compile(r"^\s*(```|~~~).*?^\s*\1\s*$", re.M | re.S)
+_TABLE = re.compile(r"(?:^\s*\|.*\|\s*$\n?)+", re.M)
+_IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_URL = re.compile(r"\bhttps?://\S+|\bwww\.\S+")
+_MARKS = re.compile(r"(\*\*|__|~~|(?<![\w*])\*(?!\s)|(?<!\w)_(?!\s)|`)")
+_TAG = re.compile(r"</?[a-zA-Z][^>]*>")
+_ITEM = re.compile(r"^\s*(?:[-*+•]|\d{1,3}[.)])\s+", re.M)
+_HEADING = re.compile(r"^\s{0,3}#{1,6}\s*", re.M)
+_QUOTE = re.compile(r"^\s*>\s?", re.M)
+_RULE = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$", re.M)
+_ENDS = ".!?…:;。！？"
+
+
+def speech_text(markdown: str, *, code: str = "", table: str = "", link: str = "") -> str:
+    """(74.3) An answer as it is read aloud: code and tables are not read - a word says they are there (`code`,
+    `table`: the reader's words, «здесь код», «здесь таблица»); a link - its words, a bare address - `link`; the marks
+    of the text (headings, lists, bold, quotes) go, each heading and list item a sentence of its own. Numbers stay
+    figures: the voice's request writes them out in the line's own language (`in_words`)."""
+    text = _FENCE.sub(lambda _m: f"\n{code}.\n" if code else "\n", markdown or "")
+    text = _TABLE.sub(lambda _m: f"\n{table}.\n" if table else "\n", text)
+    text = _IMAGE.sub(lambda m: m.group(1), text)
+    text = _LINK.sub(lambda m: m.group(1), text)
+    text = _URL.sub(link, text)
+    text = _RULE.sub("", text)
+    text = _TAG.sub("", text)
+    lines = []
+    for line in text.splitlines():
+        bare = _MARKS.sub("", _QUOTE.sub("", _HEADING.sub("", _ITEM.sub("", line)))).strip()
+        if not bare:
+            continue
+        lines.append(bare if bare[-1] in _ENDS or bare[-1] in "\"'»”)" else f"{bare}.")
+    return "\n".join(lines)
+
+
+def sentences(text: str, most: int = SENTENCE_MOST, least: int = SENTENCE_LEAST) -> list[str]:
+    """(74.3) The pieces a text is read by, in order: its sentences - a short one joined to the next, a long one cut
+    at a comma, a dash or a space, so that each piece is about one breath."""
+    found: list[str] = []
+    for line in (text or "").splitlines():
+        found += [s.strip() for s in re.split(r"(?<=[.!?…。！？])\s+", line) if s.strip()]
+    pieces: list[str] = []
+    for sentence in found:
+        chunks = []
+        while len(sentence) > most:
+            cut = max(sentence.rfind(mark, least, most) for mark in (", ", "; ", " — ", " - ", "、"))
+            cut = cut + 1 if cut > 0 else sentence.rfind(" ", least, most)
+            cut = cut if cut > 0 else most
+            chunks.append(sentence[:cut].strip())
+            sentence = sentence[cut:].strip()
+        for chunk in [*chunks, sentence] if sentence else chunks:
+            if pieces and len(pieces[-1]) < least and len(pieces[-1]) + 1 + len(chunk) <= most:
+                pieces[-1] = f"{pieces[-1]} {chunk}"
+            else:
+                pieces.append(chunk)
+    return pieces

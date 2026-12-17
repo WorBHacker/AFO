@@ -114,6 +114,29 @@ SettingsPage {
         onChosen: (id) => Voice.setLanguage(id)
     }
 
+    SettingCard {  // (74.8) reading answers aloud
+        title: qsTr("Чтение вслух")
+        SettingRow {
+            title: qsTr("Голос чтения")
+            hint: qsTr("Кнопка «Прочитать» под ответом читает его этим голосом")
+            more: qsTr("Читает диктор на этом компьютере — та же модель, что озвучивает фильмы. «Авто» — первый голос; язык чтения — язык самого текста. Модель чата при чтении остаётся в памяти: голос встаёт рядом на видеокарте, а если места нет — работает на процессоре.")
+            Chip {
+                id: readerChip
+                objectName: "speechVoice"
+                text: Speech.voiceName
+                onClicked: { readerMenu.anchor = readerChip; readerMenu.open() }
+            }
+        }
+    }
+    MenuPopup {
+        id: readerMenu
+        objectName: "speechVoiceMenu"
+        menuWidth: 300
+        below: true
+        items: Speech.voiceChoices
+        onChosen: (id) => Speech.chooseVoice(id)
+    }
+
     SettingCard {
         title: qsTr("Свои слова")
         SettingRow {

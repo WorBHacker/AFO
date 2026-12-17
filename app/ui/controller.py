@@ -70,6 +70,7 @@ from .scenarios_view import ScenariosView
 from .scenes import Scenes
 from .schedule_view import ScheduleForm, SchedulesView
 from .setup_view import SetupView
+from .speech_view import SpeechView
 from .subscriptions import Subscriptions
 from .tasks_view import TasksView
 from .terminals import Terminals
@@ -311,6 +312,7 @@ class Controller(QObject):
         self.install_view = InstallView(self)  # local models from Hugging Face (10.1, D37)
         self.setup_view = SetupView(self)  # the first-run wizard (10.2)
         self.scenarios_view = ScenariosView(self)  # (70.2) the empty chat's cards: what can be done right now
+        self.speech = SpeechView(self)  # (74.4) reading an answer aloud
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -1391,6 +1393,7 @@ class Controller(QObject):
         # behind the other calls (4 threads), over whatever the user has started doing by then (2026-10-28)
         self.setup_view.load()
         self.scenarios_view.load()  # (70.2)
+        self.speech.load()  # (74.8) the reader's voice
         self.load_models()
         self.release_view.load()
         self.load_conversations()
@@ -2211,6 +2214,8 @@ class Controller(QObject):
         for each in self.panes:
             each.chat_folder.on_event(kind, payload)
         self.scenarios_view.on_event(kind, payload)  # (70.2) what the empty chat's cards stand on: read again
+        if kind.startswith("speech."):  # (74.4) a reading aloud: its pieces, its end, its stop
+            self.speech.on_event(kind, payload)
         pane = self.pane_of(cid)  # (66.1) the place the chat is open in: what it shows of the chat changes
         if kind in CHAT_TURNS and pane is not None:
             pane._chat_seen += 1
