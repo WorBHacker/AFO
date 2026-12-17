@@ -92,6 +92,10 @@ class Speech:
         if not pieces:
             raise SpeechError(tr("В тексте нечего читать"), 422)
         await self.stop()
+        if not voice and conversation_id:  # (90.7) a persona's chat: its own voice, when it has one
+            from . import personas
+
+            voice = await self._db.acall(lambda conn: (personas.of_chat(conn, conversation_id) or {}).get("voice", ""))
         voice = voice if audio_cpp.known(voice) else (await self._db.acall(saved))["voice"]
         voice = voice or next(iter(audio_cpp.VOICES))
         reading, cancel = uuid.uuid4().hex, asyncio.Event()

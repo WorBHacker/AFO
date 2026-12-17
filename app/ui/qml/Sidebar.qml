@@ -448,6 +448,13 @@ Glass {
             text: qsTr("Память агента")
             onClicked: App.openUi("memory")
         }
+        PlainRow {  // (90.5) characters with a nature, a voice and a memory of their own
+            objectName: "personas"
+            width: parent.width
+            iconName: "agent"
+            text: qsTr("Персонажи")
+            onClicked: App.openUi("personas")
+        }
         PlainRow {  // (84.5) the person's folders of documents, read and watched
             objectName: "knowledgeBase"
             width: parent.width

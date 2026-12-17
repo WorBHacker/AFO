@@ -95,6 +95,7 @@ from . import (
     notes,
     pagecheck,
     personal,
+    personas,
     privacy,
     sandbox,
     skills,
@@ -2310,9 +2311,11 @@ class ChatService:
         if conversation_id in self.proving:
             return PROVING_NO_MEMORY, True
         args = call["input"] if isinstance(call["input"], dict) else {}
-        if call["name"] == "recall":
+        persona = await self._db.acall(lambda conn: (personas.of_chat(conn, conversation_id) or {}).get("id"))
+        if call["name"] == "recall":  # (90.3) a persona's chat finds its own facts; a plain one - the person's own
             query = str(args.get("query") or "")
-            return await self._db.acall(lambda conn: memory.recall(conn, conversation_id, query, cloud=cloud)), False
+            return await self._db.acall(lambda conn: memory.recall(conn, conversation_id, query, cloud=cloud,
+                                                                   persona=persona)), False  # fmt: skip
         fact = " ".join(str(args.get("fact") or "").split())
         if not fact:
             return "say the fact (`fact`)", True
@@ -2326,7 +2329,8 @@ class ChatService:
         try:
             kept = await self._db.acall(lambda conn: memory.add_fact(conn, fact, about=about,
                                                                      source=f"chat:{conversation_id}",
-                                                                     personal=personal, cloud_ok=cloud))  # fmt: skip
+                                                                     personal=personal, cloud_ok=cloud,
+                                                                     persona=persona))  # fmt: skip
         except memory.MemoryError_ as exc:
             return str(exc), True
         await self._bus.publish("memory.changed", {"fact_id": kept["id"]}, persist=False)
@@ -2809,7 +2813,11 @@ def _answer_setup(conn, conversation_id: str, model_id: str, accepts: frozenset[
     number, own = model_settings.current(conn, model_id)
     general = model_settings.current(conn, model_settings.ALL)[1]
     chat = store.context_settings(conn, conversation_id)
-    system = "\n\n".join(t for t in (general.get("system_prompt"), own.get("system_prompt"), chat["instructions"]) if t)
+    model = store.get_model(conn, model_id) or {}
+    # (90.2, 90.3) a persona's chat: who it is, how it greeted, what it remembers - personal facts not to the cloud
+    persona = personas.prompt(conn, conversation_id, cloud=model.get("locality") == "cloud", first=True)
+    system = "\n\n".join(t for t in (general.get("system_prompt"), own.get("system_prompt"), chat["instructions"],
+                                      persona) if t)  # fmt: skip
     params = dict(own.get("params") or {})
     if chat["preset"]:
         params.update(model_settings.preset_params(chat["preset"], accepts))

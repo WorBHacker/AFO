@@ -124,24 +124,40 @@ def _fact(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def add_fact(conn: sqlite3.Connection, fact: str, *, about: str = "", source: str, personal: bool,
-             cloud_ok: bool) -> dict[str, Any]:  # fmt: skip
+             cloud_ok: bool, persona: str | None = None) -> dict[str, Any]:  # fmt: skip
+    """(90.3) `persona` - the fact is that persona's own: found in its chats alone."""
     text = " ".join(fact.split())[:FACT_CHARS]
     if not text:
         raise MemoryError_("a fact needs text")
-    same = conn.execute("SELECT * FROM memory_facts WHERE text = ? AND deleted = 0", (text,)).fetchone()
+    same = conn.execute("SELECT * FROM memory_facts WHERE text = ? AND deleted = 0 AND persona_id IS ?",
+                        (text, persona)).fetchone()  # fmt: skip
     if same is not None:  # known already: not twice
         return _fact(same)
     cursor = conn.execute(
-        "INSERT INTO memory_facts (text, about, source, personal, cloud_ok) VALUES (?, ?, ?, ?, ?)",
-        (text, " ".join(about.split())[:80], source, int(personal), int(cloud_ok and not personal)),
+        "INSERT INTO memory_facts (text, about, source, personal, cloud_ok, persona_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (text, " ".join(about.split())[:80], source, int(personal), int(cloud_ok and not personal), persona),
     )
     return _fact(conn.execute("SELECT * FROM memory_facts WHERE id = ?", (cursor.lastrowid,)).fetchone())
 
 
-def facts(conn: sqlite3.Connection, query: str = "", *, cloud: bool = False, limit: int = 500) -> list[dict]:
+ALL = object()  # (90.3) every fact, whoever's: what «Память» lists
+
+
+def facts(conn: sqlite3.Connection, query: str = "", *, cloud: bool = False, limit: int = 500,
+          persona: Any = ALL, before: str = "") -> list[dict]:  # fmt: skip
     """The kept facts - all of them, newest first, or those a query finds, best first. `cloud`: only those a cloud
-    model may read (never personal ones)."""
+    model may read (never personal ones). (90.3) `persona`: ALL - whoever's; None - the person's own (no persona's);
+    an id - that persona's alone. `before` - kept before this time (a chat's start)."""
     allowed = " AND f.cloud_ok = 1 AND f.personal = 0" if cloud else ""
+    args: list[Any] = []
+    if persona is None:
+        allowed += " AND f.persona_id IS NULL"
+    elif persona is not ALL:
+        allowed += " AND f.persona_id = ?"
+        args.append(persona)
+    if before:
+        allowed += " AND f.created_at < ?"
+        args.append(before)
     if query.strip():
         match = match_query(query)
         if not match:
@@ -149,11 +165,11 @@ def facts(conn: sqlite3.Connection, query: str = "", *, cloud: bool = False, lim
         rows = conn.execute(
             "SELECT f.* FROM memory_facts_fts JOIN memory_facts f ON f.id = memory_facts_fts.rowid"
             f" WHERE memory_facts_fts MATCH ? AND f.deleted = 0{allowed} ORDER BY bm25(memory_facts_fts) LIMIT ?",
-            (match, limit),
+            (match, *args, limit),
         ).fetchall()
     else:
         rows = conn.execute(f"SELECT f.* FROM memory_facts f WHERE f.deleted = 0{allowed} ORDER BY f.id DESC LIMIT ?",
-                            (limit,)).fetchall()  # fmt: skip
+                            (*args, limit)).fetchall()  # fmt: skip
     return [_fact(r) for r in rows]
 
 
@@ -178,13 +194,13 @@ def delete_fact(conn: sqlite3.Connection, fact_id: int) -> bool:
                              (utc_now(), fact_id)).rowcount)  # fmt: skip
 
 
-def recall(conn: sqlite3.Connection, run_id: str, query: str, *, cloud: bool) -> str:
+def recall(conn: sqlite3.Connection, run_id: str, query: str, *, cloud: bool, persona: Any = ALL) -> str:
     """What a model gets back from recall: its notes of this run that share a word with the query, and the kept
-    facts the search finds."""
+    facts the search finds. (90.3) `persona` - as `facts`: a persona's chat finds its own."""
     words = {w for w in re.findall(r"\w+", query.lower()) if len(w) >= 3}
     stems = {w[: max(5, len(w) - 2)] if len(w) > 5 else w for w in words}
     mine = [n for n in notes(conn, run_id) if any(s in n["text"].lower() for s in stems)] or notes(conn, run_id)[-3:]
-    found = facts(conn, query, cloud=cloud, limit=FOUND)
+    found = facts(conn, query, cloud=cloud, limit=FOUND, persona=persona)
     parts = []
     if mine:
         parts.append("Your notes in this task:\n" + "\n".join(f"- {n['text']}" for n in mine[-FOUND:]))

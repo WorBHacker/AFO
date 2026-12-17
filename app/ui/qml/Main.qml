@@ -400,6 +400,7 @@ Window {
     TranscriptSheet { id: transcriptSheet }  // (86.4) «Расшифровка»
     DubSheet { id: dubSheet }  // (87.6) «Перевести ролик»
     VoiceSheet { id: ownVoiceSheet }  // (88.3) «Свой голос»
+    PersonaSheet { id: personaSheet }  // (90.5) «Персонажи»
     PagePreview { id: pagePreview }  // (84.6) a page of the knowledge base, opened from «(file, p. N)»
     Connections {
         target: Knowledge
@@ -469,6 +470,7 @@ Window {
             else if (what === "transcripts") transcriptSheet.open()
             else if (what === "dubs") dubSheet.open()
             else if (what === "own-voice") ownVoiceSheet.open()
+            else if (what === "personas") personaSheet.open()
             else if (what === "agent-access") accessSheet.open()
             else if (what === "connections") connectionsSheet.open()
             else if (what === "rename") renameDialog.openFor(Chat.currentId)

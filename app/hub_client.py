@@ -766,6 +766,30 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (90) «Персонажи»
+    def personas(self) -> dict:
+        return self._call("GET", "/v1/personas")
+
+    def save_persona(self, persona_id: str, fields: dict) -> dict:
+        if persona_id:
+            return self._call("PUT", f"/v1/personas/{persona_id}", fields)
+        return self._call("POST", "/v1/personas", fields)
+
+    def persona_portrait(self, persona_id: str, data: str) -> dict:
+        return self._call("PUT", f"/v1/personas/{persona_id}/portrait", {"data": data}, timeout=60)
+
+    def persona_chat(self, persona_id: str) -> dict:
+        return self._call("POST", f"/v1/personas/{persona_id}/chat")
+
+    def remove_persona(self, persona_id: str, memory: bool) -> dict:
+        return self._call("DELETE", f"/v1/personas/{persona_id}", params={"memory": str(memory).lower()})
+
+    def persona_card_preview(self, name: str, data: str) -> dict:
+        return self._call("POST", "/v1/personas/import/preview", {"name": name, "data": data}, timeout=60)
+
+    def persona_card_import(self, name: str, data: str) -> dict:
+        return self._call("POST", "/v1/personas/import", {"name": name, "data": data}, timeout=60)
+
     # (88) «Свой голос»
     def own_voices(self) -> dict:
         return self._call("GET", "/v1/voices")

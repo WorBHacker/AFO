@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 
-from .. import checkpoints, links, retention, sandbox, store
+from .. import checkpoints, links, personas, retention, sandbox, store
 from ..auth import APP_CLIENT, Client
 from ..chat import DEFAULT_EFFORT, BudgetReached, _attached
 from ..gateway import GatewayError
@@ -114,12 +114,13 @@ async def get_conversation(
             store.context_fill(conn, conversation_id),
             store.last_error(conn, conversation_id),
             conn.execute("SELECT model_choice FROM conversations WHERE id = ?", (conversation_id,)).fetchone()[0],
+            personas.of_chat(conn, conversation_id),
         )
 
     found = await request.app.state.db.acall(read)
     if found is None:
         raise HTTPException(status_code=404, detail="no such conversation")
-    title, messages, attached, settings, fill, error, choice = found
+    title, messages, attached, settings, fill, error, choice, persona = found
     busy = conversation_id in request.app.state.chat.busy
     return {
         "id": conversation_id,
@@ -134,6 +135,8 @@ async def get_conversation(
         # opened after it showed a question with nothing under it; none while an answer is being written
         "error": None if busy else error,
         "model_choice": choice,  # (82.2) «auto» - the chat is «Авто»; None - it goes on with its last answer's model
+        # (90.2) a persona's chat: who, its greeting as the chat's opening, its portrait
+        "persona": {k: persona[k] for k in ("id", "name", "greeting", "portrait")} if persona else None,
     }
 
 
