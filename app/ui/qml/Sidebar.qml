@@ -448,6 +448,13 @@ Glass {
             text: qsTr("Память агента")
             onClicked: App.openUi("memory")
         }
+        PlainRow {  // (93.4) cards, a test and a summary of a document or a lecture
+            objectName: "studyRow"
+            width: parent.width
+            iconName: "layers"
+            text: qsTr("Учёба")
+            onClicked: App.openUi("study")
+        }
         PlainRow {  // (92.5) a document put into another language, its form kept
             objectName: "translateDocs"
             width: parent.width

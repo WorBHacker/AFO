@@ -766,6 +766,22 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (93) «Учёба»
+    def study_sets(self) -> dict:
+        return self._call("GET", "/v1/study/sets")
+
+    def new_study_set(self, source: str, model_id: str = "") -> dict:
+        return self._call("POST", "/v1/study/sets", {"source": source, "model_id": model_id}, timeout=120)
+
+    def study_set(self, set_id: str) -> dict:
+        return self._call("GET", f"/v1/study/sets/{set_id}")
+
+    def study_answer(self, set_id: str, card_id: int, **given) -> dict:
+        return self._call("POST", f"/v1/study/sets/{set_id}/answer", {"card_id": card_id, **given}, timeout=180)
+
+    def study_export(self, set_id: str) -> str:
+        return self._raw("GET", f"/v1/study/sets/{set_id}/export").decode("utf-8")
+
     # (92) «Перевести…»
     def new_translation(self, path: str, language: str, model_id: str = "") -> dict:
         return self._call(

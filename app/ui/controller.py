@@ -79,6 +79,7 @@ from .scenes import Scenes
 from .schedule_view import ScheduleForm, SchedulesView
 from .setup_view import SetupView
 from .speech_view import SpeechView
+from .study_view import StudyView
 from .subscriptions import Subscriptions
 from .tasks_view import TasksView
 from .terminals import Terminals
@@ -333,6 +334,7 @@ class Controller(QObject):
         self.own_voices_view = OwnVoicesView(self)  # (88.3) «Свой голос»
         self.personas_view = PersonasView(self)  # (90.5) «Персонажи»
         self.translate_view = TranslateView(self)  # (92.5) «Перевод документов»
+        self.study_view = StudyView(self)  # (93.4) «Учёба»
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -2284,6 +2286,8 @@ class Controller(QObject):
             self.dub_view.on_event(kind, payload)
         if kind == "film.notice" and payload.get("text"):  # (88.4) a film's voice deleted: which one it reads by now
             self.flash(payload["text"], ms=10000)
+        if kind.startswith("study."):  # (93.4) a set made part by part; (93.3) the daily reminder
+            self.study_view.on_event(kind, payload)
         if kind == "translation.changed":  # (92.5) a document's translation: its terms, how far, done
             self.translate_view.on_event(kind, payload)
         if kind == "persona.changed":  # (90.5) a persona made, changed or deleted

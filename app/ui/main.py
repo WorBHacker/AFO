@@ -265,6 +265,7 @@ class QuickApp:
         context.setContextProperty("OwnVoices", self.controller.own_voices_view)  # (88.3) «Свой голос»
         context.setContextProperty("Personas", self.controller.personas_view)  # (90.5) «Персонажи»
         context.setContextProperty("DocTranslations", self.controller.translate_view)  # (92.5) «Перевод документов»
+        context.setContextProperty("Study", self.controller.study_view)  # (93.4) «Учёба»
         context.setContextProperty("Release", self.controller.release_view)
         context.setContextProperty("Check", self.controller.check_view)
         context.setContextProperty("Transfer", self.controller.transfer_view)
@@ -337,6 +338,7 @@ class QuickApp:
         self.controller.programs.requested.connect(self.notifier.notify)  # the question waits in the window
         self.controller.agent_runs.asked.connect(self.notifier.notify)  # an agent's question waits too
         self.controller.goalNoticed.connect(self.notifier.notify)  # a goal met, or waiting (D44) - in any place
+        self.controller.study_view.reminded.connect(self.notifier.notify)  # (93.3) the cards to repeat today
         self.controller.proving_view.noticed.connect(self.notifier.notify)  # an exam ended (D45)
         self.controller.gpu_view.noticed.connect(self.notifier.notify)  # programs moved: restart them (43.7)
         self.controller.noticed.connect(self.notifier.notify)  # the hub on another port: its new address (43.9)

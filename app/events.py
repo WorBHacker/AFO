@@ -85,6 +85,7 @@ TOPICS = [
     "voices.*",  # (88.3) «Свой голос»: a voice added or deleted
     "persona.*",  # (90.5) «Персонажи»: one made, changed or deleted
     "translation.*",  # (92.5) «Перевод документов»: its terms, how far, done
+    "study.*",  # (93.4) «Учёба»: a set made part by part, the daily reminder
     "batch.*",  # (79.6) a batch: how far it went, its end
     "research.*",  # (77.6) a chat's research: its plan, how far it went, its report
     "speech.*",  # (74.2) a reading aloud: its pieces as they are ready, its end, its error, its stop

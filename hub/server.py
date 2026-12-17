@@ -112,6 +112,9 @@ from .api import (
     research as research_api,
 )
 from .api import (
+    study as study_api,
+)
+from .api import (
     transcripts as transcripts_api,
 )
 from .api import (
@@ -179,6 +182,7 @@ from .setup import Setup
 from .sound import Sound
 from .sound_pieces import Pieces
 from .speech import Speech
+from .study import Study
 from .system_status import StatusMonitor, StillCard
 from .telegram import TelegramBot
 from .telegram_commands import Commands
@@ -484,6 +488,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.personas = Personas(db, bus, paths.root / "personas", app.state.judge)
         app.state.reviews = Reviews(db, bus, app.state.judge)  # (91) «Проверить изменения»
         app.state.translations = Translations(db, bus, app.state.judge)  # (92) «Перевести…» документы
+        app.state.study = Study(db, bus, app.state.judge)  # (93) «Учёба»: cards, tests, repetition
         app.state.telegram.files = paths.made_files  # (73.7) a task's made files sent with its report
         # (68.7, 74.2) reading aloud: the engine's own server keeps the voice loaded; the chat's model stays
         app.state.talk = TalkServer(app.state.sound, app.state.card, paths.root / "speech" / "server")
@@ -573,6 +578,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         await app.state.voices.load()  # (88.1) the person's own voices beside the built-in ones
         await app.state.personas.start()  # (90.4) quiet chats of the personas put into their memory
         await app.state.translations.start_up()  # (92.1) one cut off by a stop goes on when asked
+        await app.state.study.start()  # (93.3) the daily reminder of the cards to repeat
         if hearing := await app.state.transcripts.start():  # (86.2) from the first piece not heard
             log.info("transcripts going on after a restart: %s", hearing)
         if await app.state.proving.start():  # before the goals go on: the proving ground's do not
@@ -625,6 +631,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("personas", app.state.personas.close())  # (90.4)
             await _stopped("reviews", app.state.reviews.close())  # (91) a check going stops
             await _stopped("translations", app.state.translations.close())  # (92) its pieces done stay
+            await _stopped("study", app.state.study.close())  # (93)
             await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
             await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
             await _stopped("speech", app.state.speech.close())  # (74.2) a reading, and the talk's server, end
@@ -719,6 +726,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(voices_api.router)  # (88) «Свой голос»
     app.include_router(personas_api.router)  # (90) «Персонажи»
     app.include_router(translations_api.router)  # (92) «Перевести…»
+    app.include_router(study_api.router)  # (93) «Учёба»
     app.include_router(openai.router)
     # MCP for Cline, Claude Code and the like (D32): /mcp, with a client token
     mcp, mcp_app = mcp_server.build(app)
