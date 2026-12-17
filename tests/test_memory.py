@@ -167,12 +167,16 @@ def test_a_skill_kept_and_given_to_a_similar_goal(hub):  # noqa: F811
     assert kept["steps"] == [{"title": "Прочитать README", "check": "файл прочитан"}]  # the skipped step left out
     assert "update_step" in kept["tools"] and "set_plan" in kept["tools"]
     assert hub.get("/v1/skills", params={"q": "строки посчитать"}).json()["skills"][0]["id"] == kept["id"]
-    later = use(hub, Scripted("later", [[("finish", {"summary": "—", "goal_met": False})]]))
+    later = use(hub, Scripted("later", [[("skill_read", {"name": "Подсчёт строк"})],
+                                        [("finish", {"summary": "—", "goal_met": False})]]))  # fmt: skip
     second = start(hub, goal="Посчитать строки в CHANGELOG", model_id="later/m")
     ended(hub, second)
-    role = later.prompts[0][1]["content"]
-    assert "A similar goal was reached before («Подсчёт строк»)" in role and "1. Прочитать README" in role
-    assert hub.get("/v1/skills").json()["skills"][0]["uses"] == 1
+    role = later.prompts[0][1]["content"]  # (75.3) named by what it is for; its steps only when read
+    assert "«Подсчёт строк»: план, которым достигнута цель «Посчитать строки в README проекта»" in role
+    assert "1. Прочитать README" not in role
+    read = next(t["content"] for t in later.prompts[1] if t["role"] == "tool")
+    assert read.startswith("Skill «Подсчёт строк»") and "1. Прочитать README (check: файл прочитан)" in read
+    assert hub.get("/v1/skills").json()["skills"][0]["uses"] == 1  # counted when read, not when named
     assert hub.post("/v1/skills", json={"run_id": "nope"}).status_code == 422
     assert hub.delete(f"/v1/skills/{kept['id']}").status_code == 204
     assert hub.get("/v1/skills").json()["skills"] == []

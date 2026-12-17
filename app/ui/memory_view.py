@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import tr
 
@@ -37,11 +37,19 @@ def fact_rows(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def skill_rows(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{"id": s["id"], "name": s["name"], "goal": s["goal"],
-             "steps": "\n".join(f"{n}. {st['title']}" for n, st in enumerate(s["steps"], 1)),
-             "meta": tr("шагов {steps} · подсказан {uses} раз · {when}", steps=len(s["steps"]), uses=s.get("uses", 0),
-                        when=local_time(s.get("created_at", "")))}
-            for s in skills]  # fmt: skip
+    """(75.1) A kept plan - its steps; a folder's skill - what it is for, «Чужой навык» when it came from outside."""
+    rows = []
+    for s in skills:
+        folder = s.get("kind") == "folder"
+        about = s.get("description", "") if folder else "\n".join(
+            f"{n}. {st['title']}" for n, st in enumerate(s["steps"], 1))  # fmt: skip
+        meta = (tr("чужой навык · прочитан {uses} раз · {when}", uses=s.get("uses", 0), when=local_time(
+                    s.get("created_at", ""))) if s.get("origin") == "outside" else
+                tr("шагов {steps} · прочитан {uses} раз · {when}", steps=len(s["steps"]), uses=s.get("uses", 0),
+                   when=local_time(s.get("created_at", ""))))  # fmt: skip
+        rows.append({"id": s["id"], "name": s["name"], "goal": s["goal"], "steps": about, "meta": meta,
+                     "enabled": bool(s.get("enabled", True)), "outside": s.get("origin") == "outside"})  # fmt: skip
+    return rows
 
 
 class MemoryView(QObject):
@@ -56,6 +64,8 @@ class MemoryView(QObject):
         self._facts: list[dict[str, Any]] = []
         self._skills: list[dict[str, Any]] = []
         self._query = ""
+        self._preview: dict[str, Any] = {}  # (75.2) a folder shown before it is installed
+        self._preview_path = ""
 
     @Property(list, notify=changed)
     def facts(self) -> list:
@@ -122,6 +132,49 @@ class MemoryView(QObject):
     def deleteSkill(self, skill_id: int) -> None:
         self.app.call_or_fail(lambda: self.app.client.delete_skill(skill_id), lambda _r: self.load(),
                               lambda e: self.app.show_error(tr("Не удалено: {error}", error=e)))  # fmt: skip
+
+    # ---------- (75.2) a skill from a folder ----------
+
+    @Property("QVariantMap", notify=changed)
+    def preview(self) -> dict:
+        return self._preview
+
+    @Slot(str)
+    def previewSkill(self, url: str) -> None:
+        """«Добавить навык из папки…»: the folder shown first - nothing copied yet."""
+        path = QUrl(url).toLocalFile() if url.startswith("file:") else url
+
+        def shown(found: dict[str, Any]) -> None:
+            self._preview, self._preview_path = found, path
+            self.changed.emit()
+
+        self.app.call_or_fail(lambda: self.app.client.preview_skill(path), shown,
+                              lambda e: self.app.show_error(tr("Не навык: {error}", error=e)))  # fmt: skip
+
+    @Slot()
+    def installSkill(self) -> None:
+        path = self._preview_path
+
+        def done(found: dict[str, Any]) -> None:
+            self.closePreview()
+            self.app.flash(tr("Навык «{name}» установлен: задача получит его, когда вы выберете его для дела",
+                              name=found["name"]))  # fmt: skip
+            self.load()
+
+        if path:
+            self.app.call_or_fail(lambda: self.app.client.install_skill(path), done,
+                                  lambda e: self.app.show_error(tr("Не установлен: {error}", error=e)))  # fmt: skip
+
+    @Slot()
+    def closePreview(self) -> None:
+        if self._preview:
+            self._preview, self._preview_path = {}, ""
+            self.changed.emit()
+
+    @Slot(int, bool)
+    def setSkillEnabled(self, skill_id: int, enabled: bool) -> None:
+        self.app.call_or_fail(lambda: self.app.client.set_skill_enabled(skill_id, enabled), lambda _r: self.load(),
+                              lambda e: self.app.show_error(tr("Не вышло: {error}", error=e)))  # fmt: skip
 
     @Slot(str, str)
     def keepSkill(self, run_id: str, name: str) -> None:

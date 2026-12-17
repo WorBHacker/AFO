@@ -873,6 +873,19 @@ class AutonomyView(QObject):
             self._draft = {**self._draft, "project_ids": [p for p in self._draft["project_ids"] if p != project_id]}
             self.changed.emit()
 
+    # ---------- (75.5) a finished task as an errand ----------
+
+    @Slot(str)
+    def saveAsErrand(self, run_id: str) -> None:
+        def saved(found: dict[str, Any]) -> None:
+            self.app.flash(tr("Дело «{title}» сохранено — в «Делах» слева: запуск кнопкой, расписание можно добавить",
+                              title=found.get("title", "")))  # fmt: skip
+            self.app.schedules_view.load()
+
+        if run_id:
+            self.app.call_or_fail(lambda: self.app.client.errand_from_run(run_id), saved,
+                                  lambda e: self.app.show_error(tr("Дело не сохранено: {error}", error=e)))  # fmt: skip
+
     # ---------- (73.7) a file the task made: its card in the report ----------
 
     @Slot(str)

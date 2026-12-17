@@ -1172,6 +1172,26 @@ class HubClient:
         """(73.4) A file a model made in a chat, its bytes - for a window not on the hub's computer."""
         return self._raw("GET", f"/v1/files/{quote(conversation_id, safe='')}/{quote(name, safe='')}")
 
+    # --- (75) skills and errands ---
+
+    def builtin_errands(self) -> dict:
+        return self._call("GET", "/v1/errands/builtin")
+
+    def add_builtin_errand(self, errand_id: str) -> dict:
+        return self._call("POST", f"/v1/errands/builtin/{quote(errand_id, safe='')}", {})
+
+    def errand_from_run(self, run_id: str) -> dict:
+        return self._call("POST", "/v1/schedules/from-run", {"run_id": run_id})
+
+    def preview_skill(self, path: str) -> dict:
+        return self._call("POST", "/v1/skills/preview", {"path": path})
+
+    def install_skill(self, path: str) -> dict:
+        return self._call("POST", "/v1/skills/install", {"path": path})
+
+    def set_skill_enabled(self, skill_id: int, enabled: bool) -> dict:
+        return self._call("PUT", f"/v1/skills/{int(skill_id)}", {"enabled": enabled})
+
     # --- (74.2) reading aloud ---
 
     def start_speech(self, text: str, conversation_id: str = "") -> dict:

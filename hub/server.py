@@ -65,6 +65,7 @@ from .api import (
     scenarios,
     schedules,
     setup,
+    skills,
     sound,
     speech,
     stats,
@@ -297,6 +298,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.chat.sandboxes = paths.root / "worktrees"  # «Песочница» chats' worktrees (D17, 9.4b)
         app.state.chat.blobs = paths.blobs  # files and pictures sent with messages (2026-10-29)
         app.state.chat.files = paths.made_files  # (73.3) the files a model made: data/files/<chat>
+        app.state.skills_root = paths.root / "skills"  # (75.2) installed skills' folders
         app.state.autonomy = app.state.chat.autonomy = Autonomy(db, bus, app.state.approvals)  # D40
         app.state.toolbox = app.state.chat.toolbox = AgentToolbox(db, bus, app.state.approvals, paths.root / "sandbox",
                                                                   secrets=secrets_store)  # fmt: skip
@@ -588,6 +590,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(scenarios.router)  # (70.1) the empty chat's cards
     app.include_router(made_files.router)  # (73.3-73.6) the files a model made, an answer or a canvas as a file
     app.include_router(speech.router)  # (74.2) reading aloud
+    app.include_router(skills.router)  # (75.2) the agent's skills: plans and folders with SKILL.md
     app.include_router(mcp_servers.router)
     app.include_router(mail.router)
     app.include_router(sandbox.router)

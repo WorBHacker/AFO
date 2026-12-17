@@ -91,6 +91,7 @@ from . import (
     pagecheck,
     privacy,
     sandbox,
+    skills,
     snapshot,
     store,
     tool_probe,
@@ -1532,7 +1533,8 @@ class ChatService:
                 {"conversation_id": conversation_id, "name": call["name"], "input": call["input"]},
                 persist=False,
             )
-            own = call["name"] in autonomous.TOOL_NAMES or call["name"] in memory.TOOL_NAMES
+            own = call["name"] in autonomous.TOOL_NAMES or call["name"] in memory.TOOL_NAMES or \
+                call["name"] in skills.TOOL_NAMES  # fmt: skip
             outside = self.mcp is not None and mcp_client.split_name(call["name"]) is not None
             reading = call["name"] in READING or (outside and self.mcp.tool_class(call["name"]) == "read")
             acting = not reading and not own
@@ -2604,7 +2606,8 @@ def _instructions(conn, conversation_id: str) -> str:
     """An agent run's role, as its profile had it when the run began; '' for a chat."""
     row = conn.execute(
         "SELECT r.profile_name, r.instructions, r.profile_id, r.kind, r.goal, r.done_when, r.autonomy, r.read_files,"
-        " c.tools FROM agent_runs r JOIN conversations c ON c.id = r.conversation_id WHERE r.conversation_id = ?",
+        " r.model_id, c.tools FROM agent_runs r JOIN conversations c ON c.id = r.conversation_id"
+        " WHERE r.conversation_id = ?",
         (conversation_id,),
     ).fetchone()
     if row is None:
@@ -2622,7 +2625,10 @@ def _instructions(conn, conversation_id: str) -> str:
             "are refused - say so in your report",
         }.get(row["autonomy"] or "plan", "")
         text += f"\n\n{autonomous.GUIDE}\n\nThe goal: {row['goal']}"
-        hint = memory.skill_hint(conn, row["goal"])  # a skill kept from a task like this one (9.3)
+        # (75.3) the skills that fit its goal, by their descriptions - their instructions only by skill_read
+        model = store.get_model(conn, row["model_id"]) if row["model_id"] else None
+        hint = skills.role_note(conn, row["goal"], cloud=bool(model and model["locality"] == "cloud"),
+                                chosen=skills.chosen_for(conn, conversation_id))  # fmt: skip
         # its folders, hosts and keys (9.4); the file its schedule's run was started by (Л4)
         text += f"\n\n{agent_tools.context_note(conn, json.loads(row['read_files'] or '[]'))}"
         text += f"\nDone means: {row['done_when']}" if row["done_when"] else ""

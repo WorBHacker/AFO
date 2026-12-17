@@ -231,6 +231,8 @@ class QuickApp:
         context.setContextProperty("Mcp", self.controller.mcp_view)
         context.setContextProperty("AgentScreen", self.controller.computer_view)
         context.setContextProperty("Schedules", self.controller.schedules_view)
+        # (75.7) the same, by a name an area does not cover: in an area «Schedules» is its task form's (areas.py)
+        context.setContextProperty("Errands", self.controller.schedules_view)
         context.setContextProperty("Mail", self.controller.mail_view)
         context.setContextProperty("AgentKeys", self.controller.agent_keys)
         context.setContextProperty("Sandbox", self.controller.sandbox_view)

@@ -54,13 +54,21 @@ def trigger_text(trigger: dict[str, Any]) -> str:
         case "mail":
             words = trigger.get("words") or ""
             return tr("новое письмо со словами «{words}»", words=words) if words else tr("любое новое письмо")
+        case "button":  # (75.4) an errand started only when pressed
+            return tr("по кнопке")
     return str(trigger.get("kind") or "")
 
 
 def when_text(item: dict[str, Any], now: datetime) -> str:
     """The next start in words: «сегодня в 09:00», «завтра в 07:30», «ждёт конца тихих часов (08:00)»."""
+    blank = [name for name, value in (item.get("params") or {}).items() if not value]
+    if blank:  # (75.4) an errand with a blank to fill: by its names in the window's language
+        named = item.get("labels") or {}
+        return tr("заполните: {names}", names=", ".join(named.get(b, b) for b in blank))
     if not item.get("enabled"):
         return tr("выключено")
+    if (item.get("trigger") or {}).get("kind") == "button":
+        return tr("запуск кнопкой")
     if item.get("waiting_until"):
         return tr("ждёт конца тихих часов ({time})", time=item["waiting_until"][11:16])
     if item.get("pending"):
@@ -78,7 +86,10 @@ def when_text(item: dict[str, Any], now: datetime) -> str:
 def schedule_rows(items: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
     return [{"id": s["id"], "title": s["title"], "trigger": trigger_text(s["trigger"]), "when": when_text(s, now),
              "enabled": bool(s["enabled"]), "computer": bool(s.get("computer")), "error": s.get("last_error") or "",
-             "lastRun": s.get("last_run_id") or ""} for s in items]  # fmt: skip
+             "lastRun": s.get("last_run_id") or "",
+             "params": [{"name": k, "label": (s.get("labels") or {}).get(k, k), "value": v}
+                        for k, v in (s.get("params") or {}).items()]}  # (75.4) its blanks
+            for s in items]  # fmt: skip
 
 
 def trigger_body(draft: dict[str, Any]) -> dict[str, Any]:
@@ -113,6 +124,7 @@ class SchedulesView(QObject):
 
     def __init__(self, app: Controller):
         super().__init__(app)
+        self._builtin: list[dict[str, Any]] = []  # (75.7) the ready errands
         self.app = app
         self._items: list[dict[str, Any]] = []
         self._quiet: dict[str, Any] = dict(QUIET_DEFAULT)
@@ -141,6 +153,8 @@ class SchedulesView(QObject):
 
     @Slot()
     def load(self) -> None:
+        if self.app.client is not None:
+            self.load_builtin()  # (75.7) the ready errands, what each needs
         self._load()
 
     def _load(self, *, again: bool = False) -> None:
@@ -170,6 +184,38 @@ class SchedulesView(QObject):
     def setEnabled(self, sid: str, enabled: bool) -> None:
         self._change(lambda: self.app.client.set_schedule(sid, enabled=enabled),
                      tr("Расписание включено") if enabled else tr("Расписание выключено"))  # fmt: skip
+
+    # ---------- (75.4, 75.7) errands: their blanks, the built-in ones ----------
+
+    @Property(list, notify=changed)
+    def builtin(self) -> list:
+        return self._builtin
+
+    def load_builtin(self) -> None:
+        def show(found: dict[str, Any]) -> None:
+            self._builtin = found.get("errands") or []
+            self.changed.emit()
+
+        self.app._call(self.app.client.builtin_errands, show, lambda _e: None)
+
+    @Slot(str)
+    def addBuiltin(self, errand_id: str) -> None:
+        """«Добавить»: the ready errand as the person's own, turned off till its blanks are filled."""
+
+        def added(found: dict[str, Any]) -> None:
+            self.app.flash(tr("Дело «{title}» добавлено — заполните его и включите", title=found.get("title", "")))
+            self._load()
+            self.load_builtin()
+
+        self.app.call_or_fail(lambda: self.app.client.add_builtin_errand(errand_id), added,
+                              lambda e: self.app.show_error(tr("Не добавлено: {error}", error=e)))  # fmt: skip
+
+    @Slot(str, "QVariantMap")
+    def setParams(self, sid: str, params: dict) -> None:
+        """The errand's blanks filled; one with all of them filled is turned on."""
+        filled = {str(k): " ".join(str(v or "").split()) for k, v in dict(params).items()}
+        body = {"params": filled, **({"enabled": True} if filled and all(filled.values()) else {})}
+        self._change(lambda: self.app.client.set_schedule(sid, **body), tr("Дело сохранено"))
 
     @Slot(str)
     def runNow(self, sid: str) -> None:

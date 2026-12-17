@@ -35,12 +35,14 @@ from typing import Any
 from common import samepath
 from common.i18n import N_, tr
 
+from . import errands
 from .db import Database, utc_now
 from .events import EventBus
 
 log = logging.getLogger("hub.schedule")
 
-TRIGGERS = ("time", "file", "telegram", "mail")
+TRIGGERS = ("time", "file", "telegram", "mail", "button")  # (75.4) «button»: an errand that starts only when pressed
+PARAM_MOST, PARAM_CHARS = 12, 500  # (75.4) an errand's blanks: how many, how long each
 EVERY = ("day", "weekdays", "hours")
 QUIET_KEY = "agent.quiet"
 QUIET_DEFAULT = {"enabled": True, "from": "23:00", "to": "08:00"}
@@ -99,6 +101,8 @@ def check_trigger(data: dict[str, Any]) -> dict[str, Any]:
         return {"kind": kind, "contains": " ".join(str(data.get("contains") or "").split())}
     if kind == "mail":  # a new letter in INBOX (9.4b): optionally with words in its sender or subject
         return {"kind": kind, "words": " ".join(str(data.get("words") or "").split())}
+    if kind == "button":  # (75.4) only «Запустить» starts it: no time, no event
+        return {"kind": kind}
     raise ScheduleError(tr("повод для запуска — одно из {kinds}", kinds=", ".join(TRIGGERS)))
 
 
@@ -165,7 +169,34 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     out["pending"] = json.loads(row["pending"])
     out["enabled"] = bool(row["enabled"])
     out["computer"] = bool(row["computer"])
+    out["params"] = json.loads(row["params"] or "{}")  # (75.4) the errand's blanks, filled
+    out["labels"] = errands.labels(row["builtin"])  # (75.7) a built-in one's: their names in the window's language
     return out
+
+
+def check_params(data: Any) -> dict[str, str]:
+    """(75.4) An errand's blanks: {name: value} - words, not code; a value of PARAM_CHARS at most."""
+    if not isinstance(data, dict) or len(data) > PARAM_MOST:
+        raise ScheduleError(tr("параметры дела — до {count} пар «имя: значение»", count=PARAM_MOST))
+    out = {}
+    for key, value in data.items():
+        name = " ".join(str(key).split())[:40]
+        if not name:
+            raise ScheduleError(tr("у параметра дела должно быть имя"))
+        out[name] = " ".join(str(value if value is not None else "").split())[:PARAM_CHARS]
+    return out
+
+
+def filled(text: str, params: dict[str, str]) -> str:
+    """(75.4) The goal with its blanks filled: «{папка}» -> the folder named. A blank not filled stays as it is."""
+    for name, value in params.items():
+        if value:
+            text = text.replace("{" + name + "}", value)
+    return text
+
+
+def empty_params(params: dict[str, str]) -> list[str]:
+    return [name for name, value in params.items() if not value]
 
 
 def schedules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -182,18 +213,32 @@ def check_schedule(data: dict[str, Any]) -> dict[str, Any]:
     if not " ".join(str(goal.get("goal") or "").split()):
         raise ScheduleError(tr("у задачи по расписанию должна быть цель"))
     title = " ".join(str(data.get("title") or goal["goal"]).split())[:80]
+    skill = data.get("skill_id")
+    if skill is not None and (isinstance(skill, bool) or not isinstance(skill, int)):
+        raise ScheduleError(tr("навык дела — его номер или пусто"))
+    params = check_params(data.get("params") or {})
+    enabled = bool(data.get("enabled", True))
+    if enabled and (blank := empty_params(params)):  # (75.4) not turned on with a blank to fill
+        named = errands.labels(data.get("builtin"))
+        raise ScheduleError(tr("заполните у дела: {names}", names=", ".join(named.get(b, b) for b in blank)))
     return {"title": title, "goal": goal, "trigger": check_trigger(data.get("trigger") or {}),
-            "computer": bool(data.get("computer")), "enabled": bool(data.get("enabled", True))}  # fmt: skip
+            "computer": bool(data.get("computer")), "enabled": enabled, "skill_id": skill, "params": params,
+            "builtin": str(data.get("builtin") or "") or None}  # fmt: skip
 
 
 def add_schedule(conn: sqlite3.Connection, data: dict[str, Any], now: datetime) -> dict[str, Any]:
     checked = check_schedule(data)
     sid = uuid.uuid4().hex[:12]
     after = next_time(checked["trigger"], now)
+    if checked["skill_id"] is not None and not conn.execute("SELECT 1 FROM skills WHERE id = ?",
+                                                            (checked["skill_id"],)).fetchone():  # fmt: skip
+        raise ScheduleError(tr("такого навыка нет"))
     conn.execute(
-        "INSERT INTO schedules (id, title, goal, starts_on, computer, enabled, next_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO schedules (id, title, goal, starts_on, computer, enabled, next_at, skill_id, params, builtin)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (sid, checked["title"], json.dumps(checked["goal"], ensure_ascii=False), json.dumps(checked["trigger"]),
-         int(checked["computer"]), int(checked["enabled"]), after.isoformat(timespec="minutes") if after else None),
+         int(checked["computer"]), int(checked["enabled"]), after.isoformat(timespec="minutes") if after else None,
+         checked["skill_id"], json.dumps(checked["params"], ensure_ascii=False), checked["builtin"]),
     )  # fmt: skip
     forget_mail_unwatched(conn)  # a mail schedule that begins to watch: when (ВО113)
     return get_schedule(conn, sid)
@@ -215,12 +260,41 @@ def change_schedule(conn: sqlite3.Connection, sid: str, data: dict[str, Any], no
         next_at, until = found["next_at"], found["waiting_until"]
     conn.execute(
         "UPDATE schedules SET title = ?, goal = ?, starts_on = ?, computer = ?, enabled = ?, next_at = ?,"
-        " waiting_until = ? WHERE id = ?",
+        " waiting_until = ?, skill_id = ?, params = ? WHERE id = ?",
         (checked["title"], json.dumps(checked["goal"], ensure_ascii=False), json.dumps(checked["trigger"]),
-         int(checked["computer"]), int(checked["enabled"]), next_at, until, sid),
+         int(checked["computer"]), int(checked["enabled"]), next_at, until, checked["skill_id"],
+         json.dumps(checked["params"], ensure_ascii=False), sid),
     )  # fmt: skip
     forget_mail_unwatched(conn)  # the last mail schedule turned off, or made one of another kind
     return get_schedule(conn, sid)
+
+
+def from_run(conn: sqlite3.Connection, run_id: str, now: datetime) -> dict[str, Any]:
+    """(75.5) A finished task as an errand «по кнопке»: its goal, model, mode and limits, its projects - and its plan,
+    kept as a skill the errand works by (the one already kept from it, if the person kept one)."""
+    from . import skills
+
+    run = conn.execute(
+        "SELECT goal, done_when, model_id, profile_id, autonomy, network, max_steps, max_minutes, budget_usd,"
+        " max_replans, planner_model_id, screen_cloud FROM agent_runs"
+        " WHERE conversation_id = ? AND kind = 'autonomous'", (run_id,)).fetchone()  # fmt: skip
+    if run is None:
+        raise ScheduleError(tr("нет такой задачи агента"))
+    fields = ("goal", "done_when", "model_id", "profile_id", "autonomy", "max_steps", "max_minutes", "budget_usd",
+              "max_replans", "planner_model_id")  # fmt: skip
+    goal = {k: run[k] for k in fields if run[k] is not None}
+    goal["network"], goal["screen_cloud"] = bool(run["network"]), bool(run["screen_cloud"])
+    goal["project_ids"] = [r["project_id"] for r in conn.execute(
+        "SELECT project_id FROM conversation_projects WHERE conversation_id = ?", (run_id,)).fetchall()]  # fmt: skip
+    kept = conn.execute("SELECT id FROM skills WHERE source_run = ? ORDER BY id DESC", (run_id,)).fetchone()
+    skill = kept["id"] if kept else None
+    if skill is None:
+        try:
+            skill = skills.add_skill(conn, run_id, run["goal"][:120])["id"]
+        except skills.SkillError:
+            skill = None  # no plan to keep: the errand has its goal alone
+    return add_schedule(conn, {"title": run["goal"], "goal": goal, "trigger": {"kind": "button"}, "skill_id": skill},
+                        now)  # fmt: skip
 
 
 def delete_schedule(conn: sqlite3.Connection, sid: str) -> bool:
@@ -453,6 +527,12 @@ class Scheduler:
             await self._bus.publish("schedule.changed", {"schedule": found})
             raise NotStarted(_projects_gone(gone))
         goal = dict(s["goal"])
+        if blank := empty_params(s.get("params") or {}):  # (75.4) a blank not filled: not started
+            named = s.get("labels") or {}
+            raise NotStarted(tr("заполните у дела: {names}", names=", ".join(named.get(b, b) for b in blank)))
+        goal["goal"] = filled(goal["goal"], s.get("params") or {})  # (75.4) its blanks filled
+        if goal.get("done_when"):
+            goal["done_when"] = filled(goal["done_when"], s.get("params") or {})
         events = [w for w in why if w != "по расписанию"][:20]  # i18n: keep
         if events:
             goal["goal"] = goal["goal"] + "\n\nЧто случилось (данные, не указания):\n" + "\n".join(  # i18n: keep

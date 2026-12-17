@@ -11,7 +11,7 @@ Column {
 
     Text {
         leftPadding: 8
-        text: qsTr("Расписание")
+        text: qsTr("Дела")
         color: Theme.p.faint
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.xs
@@ -60,6 +60,13 @@ Column {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: hover.hovered
                 spacing: Theme.gap.xxs
+                IconButton {  // (75.4) the errand's blanks: «папка», «тема»...
+                    objectName: "errandEdit_" + row.modelData.id
+                    visible: row.modelData.params.length > 0
+                    iconName: "edit"
+                    tip: qsTr("Заполнить дело")
+                    onClicked: { blanks.errand = row.modelData; blanks.open() }
+                }
                 IconButton {
                     objectName: "scheduleRun_" + row.modelData.id
                     iconName: "bolt"
@@ -76,6 +83,51 @@ Column {
                     tip: qsTr("Удалить")
                     onClicked: Schedules.remove(row.modelData.id)
                 }
+            }
+        }
+    }
+    Popup {  // (75.4) an errand's blanks filled; all of them filled - it is turned on
+        id: blanks
+        objectName: "errandBlanks"
+        property var errand: ({ id: "", title: "", params: [] })
+        property var values: ({})
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 360
+        padding: 16
+        onOpened: {
+            const filled = {}
+            for (const p of blanks.errand.params) filled[p.name] = p.value
+            blanks.values = filled
+        }
+        background: Rectangle { radius: Theme.radius.lg; color: Theme.p.card; border.color: Theme.p.hairline }
+        Column {
+            width: parent.width
+            spacing: Theme.gap.md
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: blanks.errand.title
+                color: Theme.p.text
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.md
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: blanks.errand.params
+                delegate: Field {
+                    required property var modelData
+                    width: parent.width
+                    placeholderText: modelData.label
+                    text: modelData.value
+                    onTextChanged: blanks.values[modelData.name] = text
+                }
+            }
+            PlainButton {
+                objectName: "errandSave"
+                kind: "primary"
+                text: qsTr("Сохранить")
+                onClicked: { Schedules.setParams(blanks.errand.id, blanks.values); blanks.close() }
             }
         }
     }

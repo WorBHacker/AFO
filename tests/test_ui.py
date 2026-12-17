@@ -2118,6 +2118,13 @@ class FakeClient:
     def dictation(self):  # (68.6) «Голос»: no language chosen, no words of the person's
         return {"language": "", "words": [], "languages": []}
 
+    def builtin_errands(self):  # (75.7) the ready errands: one that needs mail, one ready
+        return {"errands": [
+            {"id": "mail", "title": "Разобрать почту", "goal": "Прочитай новые письма", "params": [], "added": False,
+             "missing": ["нужна почта"], "ready": False, "trigger": {"kind": "button"}},
+            {"id": "remind", "title": "Напомнить", "goal": "Напомни мне: {что}", "params": ["что"], "added": False,
+             "missing": [], "ready": True, "trigger": {"kind": "button"}}]}  # fmt: skip
+
     def speech_settings(self):  # (74.8) the reader's voice: «Авто»
         return {"voice": "", "voices": [{"id": "", "name": "Авто"}, {"id": "serena", "name": "Серена — женский"}]}
 

@@ -83,28 +83,4 @@ async def run_notes(run_id: str, request: Request, client: Annotated[Client, Dep
     return {"notes": await _db(request, lambda conn: memory.notes(conn, run_id))}
 
 
-@router.get("/skills")
-async def skills(request: Request, client: Annotated[Client, Depends(require_client)], q: str = "") -> dict:
-    return {"skills": await _db(request, lambda conn: memory.skills(conn, q))}
-
-
-class NewSkill(BaseModel):
-    run_id: str
-    name: str = ""
-
-
-@router.post("/skills", status_code=201)
-async def add_skill(body: NewSkill, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
-    """A finished task's plan kept as a skill - the user chose to."""
-    _app(client)
-    found = await _db(request, lambda conn: memory.add_skill(conn, body.run_id, body.name))
-    await request.app.state.bus.publish("memory.changed", {"skill_id": found["id"]}, persist=False)
-    return found
-
-
-@router.delete("/skills/{skill_id}", status_code=204)
-async def delete_skill(skill_id: int, request: Request, client: Annotated[Client, Depends(require_client)]) -> None:
-    _app(client)
-    if not await _db(request, lambda conn: memory.delete_skill(conn, skill_id)):
-        raise HTTPException(status_code=404, detail="no such skill")
-    await request.app.state.bus.publish("memory.changed", {"skill_id": skill_id, "deleted": True}, persist=False)
+# (75.2) /v1/skills - hub/api/skills.py

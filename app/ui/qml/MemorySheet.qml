@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 
 // The agent's memory (D40, Q24): the facts the hub keeps for good - where each came from and when, personal or not,
 // allowed for a cloud model or not - corrected or deleted here; and the skills, plans of finished tasks kept for
@@ -182,10 +183,17 @@ WindowSheet {  // a window in the middle (Д3.4)
     // ---------- the skills ----------
     SettingCard {
         objectName: "memorySkills"
-        title: qsTr("Навыки — планы удачных задач")
+        title: qsTr("Навыки")
         Said {
             visible: Memory.skills.length === 0
             text: qsTr("Пока нет. Когда задача агента достигнет цели, в её отчёте будет «Сохранить как навык»: похожая цель получит этот план подсказкой.")
+        }
+        PlainButton {  // (75.2) a folder with SKILL.md: shown first, then installed
+            objectName: "skillFromFolder"
+            x: 16
+            iconName: "folder-plus"
+            text: qsTr("Добавить навык из папки…")
+            onClicked: skillFolder.open()
         }
         Repeater {
             model: Memory.skills
@@ -235,7 +243,23 @@ WindowSheet {  // a window in the middle (Д3.4)
                     tip: qsTr("Удалить навык")
                     onClicked: Memory.deleteSkill(skillRow.modelData.id)
                 }
+                IconButton {  // (75.1) an outside skill turned off: no errand's task reads it
+                    visible: skillRow.modelData.outside
+                    anchors.right: parent.right
+                    anchors.rightMargin: 40
+                    y: 8
+                    iconName: "power"
+                    tint: skillRow.modelData.enabled ? Theme.p.ok : Theme.p.faint
+                    tip: skillRow.modelData.enabled ? qsTr("Выключить навык") : qsTr("Включить навык")
+                    onClicked: Memory.setSkillEnabled(skillRow.modelData.id, !skillRow.modelData.enabled)
+                }
             }
         }
     }
+    FolderDialog {
+        id: skillFolder
+        title: qsTr("Папка навыка — в ней файл SKILL.md")
+        onAccepted: Memory.previewSkill(selectedFolder.toString())
+    }
+    SkillPreview {}
 }

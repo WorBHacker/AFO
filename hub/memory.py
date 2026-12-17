@@ -14,7 +14,6 @@ beginnings, so «Ташкенте» finds «Ташкент».
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from typing import Any
@@ -195,64 +194,4 @@ def recall(conn: sqlite3.Connection, run_id: str, query: str, *, cloud: bool) ->
     return "\n\n".join(parts) or "nothing found in your notes or the kept facts"
 
 
-# ---------------------------------------------------------------- skills
-
-
-def add_skill(conn: sqlite3.Connection, run_id: str, name: str) -> dict[str, Any]:
-    """A finished task's plan as a skill (the user agreed): its goal, its steps, the tools it used."""
-    run = conn.execute("SELECT goal, report FROM agent_runs WHERE conversation_id = ? AND kind = 'autonomous'",
-                       (run_id,)).fetchone()  # fmt: skip
-    if run is None:
-        raise MemoryError_("no such autonomous task")
-    plan = conn.execute("SELECT MAX(version) FROM run_plans WHERE conversation_id = ?", (run_id,)).fetchone()[0]
-    if not plan:
-        raise MemoryError_("the task has no plan to keep")
-    steps = [{"title": r["title"], "check": r["check_how"]} for r in conn.execute(
-        "SELECT title, check_how FROM run_steps WHERE conversation_id = ? AND version = ? AND status != 'skipped'"
-        " ORDER BY n", (run_id, plan)).fetchall()]  # fmt: skip
-    used = sorted({b["name"] for m in conn.execute(
-        "SELECT content FROM messages WHERE conversation_id = ? AND role = 'assistant'", (run_id,)).fetchall()
-        for b in json.loads(m["content"]) if b.get("type") == "tool_call"})  # fmt: skip
-    name = " ".join(name.split())[:120] or run["goal"][:120]
-    cursor = conn.execute(
-        "INSERT INTO skills (name, goal, steps, tools, source_run) VALUES (?, ?, ?, ?, ?)",
-        (name, run["goal"], json.dumps(steps, ensure_ascii=False), json.dumps(used), run_id),
-    )
-    return skill(conn, int(cursor.lastrowid))
-
-
-def skill(conn: sqlite3.Connection, skill_id: int) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM skills WHERE id = ?", (skill_id,)).fetchone()
-    if row is None:
-        raise MemoryError_("no such skill")
-    return {**dict(row), "steps": json.loads(row["steps"]), "tools": json.loads(row["tools"])}
-
-
-def skills(conn: sqlite3.Connection, query: str = "", *, limit: int = 200) -> list[dict[str, Any]]:
-    if query.strip():
-        match = match_query(query)
-        rows = conn.execute(
-            "SELECT s.id FROM skills_fts JOIN skills s ON s.id = skills_fts.rowid WHERE skills_fts MATCH ?"
-            " ORDER BY bm25(skills_fts) LIMIT ?", (match, limit)).fetchall() if match else []  # fmt: skip
-    else:
-        rows = conn.execute("SELECT id FROM skills ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [skill(conn, r["id"]) for r in rows]
-
-
-def delete_skill(conn: sqlite3.Connection, skill_id: int) -> bool:
-    return bool(conn.execute("DELETE FROM skills WHERE id = ?", (skill_id,)).rowcount)
-
-
-def skill_hint(conn: sqlite3.Connection, goal: str) -> str:
-    """A skill for a goal like this one, as the agent's role reads it - or ''."""
-    found = skills(conn, goal, limit=1)
-    if not found:
-        return ""
-    best = found[0]
-    conn.execute("UPDATE skills SET uses = uses + 1 WHERE id = ?", (best["id"],))
-    steps = "\n".join(f"{n}. {s['title']}" + (f" (check: {s['check']})" if s["check"] else "")
-                      for n, s in enumerate(best["steps"], 1))  # fmt: skip
-    return (
-        f"A similar goal was reached before («{best['name']}»), with this plan:\n{steps}\n"
-        "Use it if it fits; change what does not."
-    )
+# (75.1) the skills - plans kept from tasks and folders with SKILL.md - live in hub/skills.py

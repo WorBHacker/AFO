@@ -47,7 +47,7 @@ from typing import Any
 
 from common.i18n import N_, tr
 
-from . import cancelling, gpu_card, guard, judge, made_files, memory, store
+from . import cancelling, gpu_card, guard, judge, made_files, memory, skills, store
 from .db import Database, utc_now
 from .events import EventBus
 from .gateway.base import STOP_LEFT_S
@@ -445,9 +445,22 @@ class Autonomy:
                     return await self._finish(run, args)
                 case "note" | "remember" | "recall":
                     return await self._memory(run, call["name"], args, cancel, cloud)
+                case "skill_read" | "skill_file":  # (75.3) a skill its role names, read only when it asks
+                    return await self._skill(run, call["name"], args, cloud)
         except (AutonomyError, memory.MemoryError_) as exc:
             return str(exc), True
         return f"unknown tool {call['name']}", True
+
+    async def _skill(self, run: dict, name: str, args: dict, cloud: bool) -> tuple[str, bool]:
+        run_id, skill, path = run["conversation_id"], str(args.get("name") or ""), str(args.get("path") or "")
+
+        def read(conn: sqlite3.Connection) -> tuple[str, bool]:
+            chosen = skills.chosen_for(conn, run_id)
+            if name == "skill_read":
+                return skills.read_skill(conn, run_id, skill, cloud=cloud, chosen=chosen)
+            return skills.read_skill_file(conn, run_id, skill, path, cloud=cloud, chosen=chosen)
+
+        return await self._db.acall(read)
 
     async def _set_plan(self, run: dict, args: dict, cancel: asyncio.Event) -> tuple[str, bool]:
         run_id = run["conversation_id"]

@@ -214,6 +214,7 @@ Item {
                     font.pixelSize: Theme.font.md
                     lineHeight: 1.3
                 }
+                ErrandCards { width: parent.width }  // (75.7) the ready errands
                 Flow {
                     width: parent.width
                     spacing: Theme.gap.sm
@@ -487,12 +488,21 @@ Item {
                             font.pixelSize: Theme.font.sm
                         }
                     }
-                    PlainButton {
-                        objectName: "agentKeepSkill"
-                        visible: !!(view.task.report || {}).goalMet
-                        iconName: "check"
-                        text: qsTr("Сохранить как навык")
-                        onClicked: Memory.keepSkill(view.task.id, view.task.goal)
+                    Row {
+                        spacing: Theme.gap.md
+                        PlainButton {
+                            objectName: "agentKeepSkill"
+                            visible: !!(view.task.report || {}).goalMet
+                            iconName: "check"
+                            text: qsTr("Сохранить как навык")
+                            onClicked: Memory.keepSkill(view.task.id, view.task.goal)
+                        }
+                        PlainButton {  // (75.5) the task as an errand: started by the button, a schedule can follow
+                            objectName: "agentKeepErrand"
+                            iconName: "bolt"
+                            text: qsTr("Сохранить как дело")
+                            onClicked: Autonomy.saveAsErrand(view.task.id)
+                        }
                     }
                 }
                 Text {
