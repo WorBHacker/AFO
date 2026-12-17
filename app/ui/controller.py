@@ -46,6 +46,7 @@ from .computer_view import ComputerView
 from .connections import Connections
 from .connectors_view import ConnectorsView
 from .council_view import CouncilView
+from .dub_view import DubView
 from .editor import EditorView
 from .enhance_view import EnhanceView
 from .feed import Feed
@@ -325,6 +326,7 @@ class Controller(QObject):
         self.council_view = CouncilView(self)  # (81.4) «Совет моделей»
         self.knowledge_view = KnowledgeView(self)  # (84.5) «База знаний»
         self.transcripts_view = TranscriptsView(self)  # (86.4) «Расшифровка»
+        self.dub_view = DubView(self)  # (87.6) «Перевести ролик»
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -2272,6 +2274,8 @@ class Controller(QObject):
             self.knowledge_view.on_event(kind, payload)
         if kind.startswith("transcript."):  # (86.4) a recording heard as it goes
             self.transcripts_view.on_event(kind, payload)
+        if kind.startswith("dub."):  # (87.6) a video being translated
+            self.dub_view.on_event(kind, payload)
         if kind == "personal.warning" and payload.get("text"):  # (83.3) names not looked for: said
             self.flash(payload["text"], ms=8000)
         if kind == "chat.done":  # (81.6) «Совет» at the input: the chat's answer asked of its models too

@@ -976,3 +976,29 @@ def with_subtitles(program: Path, video: Path, subtitles: Path, target: Path, *,
     _written(program, ["-i", str(video), "-i", str(subtitles), "-map", "0", "-map", "1", "-c", "copy", "-c:s", codec,
                        "-f", "mov" if target.suffix.lower() == ".mov" else "matroska" if codec == "srt" else "mp4"],
              target, N_("ffmpeg не вложил субтитры: {said}"), cancel=cancel)  # fmt: skip
+
+
+def with_tracks(program: Path, video: Path, subtitles: list[tuple[Path, str]], target: Path, *,
+                cancel: threading.Event | None = None) -> None:  # fmt: skip
+    """(87.4, blocking) The video with several tracks of subtitles - each (its .srt, its language's code, '' - not
+    told), the first the default; picture and sound copied, as `with_subtitles`."""
+    codec = "mov_text" if target.suffix.lower() in (".mp4", ".m4v", ".mov") else "srt"
+    args = ["-i", str(video)]
+    for path, _language in subtitles:
+        args += ["-i", str(path)]
+    args += ["-map", "0:v?", "-map", "0:a?"]
+    for n in range(len(subtitles)):
+        args += ["-map", str(n + 1)]
+    args += ["-c", "copy", "-c:s", codec]
+    for n, (_path, language) in enumerate(subtitles):
+        if language:
+            args += [f"-metadata:s:s:{n}", f"language={LANGUAGE_3.get(language, language)}"]
+    args += ["-disposition:s:0", "default", "-f",
+             "mov" if target.suffix.lower() == ".mov" else "matroska" if codec == "srt" else "mp4"]  # fmt: skip
+    _written(program, args, target, N_("ffmpeg не вложил субтитры: {said}"), cancel=cancel)
+
+
+# ISO 639-2 codes a player names a track by
+LANGUAGE_3 = {"ru": "rus", "en": "eng", "de": "deu", "fr": "fra", "es": "spa", "it": "ita", "pt": "por", "uk": "ukr",
+              "zh": "zho", "ja": "jpn", "ko": "kor", "tr": "tur", "pl": "pol", "ar": "ara", "hi": "hin", "kk": "kaz",
+              "uz": "uzb", "nl": "nld", "sv": "swe", "cs": "ces"}  # fmt: skip

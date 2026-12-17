@@ -88,6 +88,9 @@ from .api import (
     council as council_api,
 )
 from .api import (
+    dubs as dubs_api,
+)
+from .api import (
     knowledge as knowledge_api,
 )
 from .api import (
@@ -125,6 +128,7 @@ from .connections import kept as kept_secrets
 from .council import Council
 from .db import Database, SchemaMismatch
 from .director import Director
+from .dubbing import Dubs
 from .editor import Editor
 from .enhance import Enhance
 from .events import EventBus
@@ -453,6 +457,13 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         # (86) «Расшифровка»: a long recording heard piece by piece by the dictation's recogniser
         app.state.transcripts = Transcripts(db, bus, app.state.visual.tools, app.state.judge)
         app.state.transcripts.recognize = app.state.sound.hear_piece
+        # (87) «Перевести ролик»: its words by the transcripts, its lines by the judge's way, its voice by the hub's
+        app.state.dubs = Dubs(db, bus, app.state.visual.tools, app.state.transcripts, app.state.judge)
+
+        async def dub_voice(target, cancel, text, voice, language):
+            return await app.state.sound.speak(target, cancel, text=text, voice=voice, tongue=language)
+
+        app.state.dubs.speak = dub_voice
         app.state.telegram.files = paths.made_files  # (73.7) a task's made files sent with its report
         # (68.7, 74.2) reading aloud: the engine's own server keeps the voice loaded; the chat's model stays
         app.state.talk = TalkServer(app.state.sound, app.state.card, paths.root / "speech" / "server")
@@ -587,6 +598,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("council", app.state.council.close())  # (81) a council's answers end with the hub
             await _stopped("knowledge", app.state.knowledge.close())  # (84) its readers and its watcher
             await _stopped("transcripts", app.state.transcripts.close())  # (86) it goes on at the next start
+            await _stopped("dubs", app.state.dubs.close())  # (87) a video being made stops
             await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
             await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
             await _stopped("speech", app.state.speech.close())  # (74.2) a reading, and the talk's server, end
@@ -677,6 +689,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(personal_api.router)  # (83) «Фильтр личного»
     app.include_router(knowledge_api.router)  # (84) «База знаний»
     app.include_router(transcripts_api.router)  # (86) «Расшифровка»
+    app.include_router(dubs_api.router)  # (87) «Перевести ролик»
     app.include_router(openai.router)
     # MCP for Cline, Claude Code and the like (D32): /mcp, with a client token
     mcp, mcp_app = mcp_server.build(app)

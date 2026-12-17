@@ -333,6 +333,12 @@ Item {
                         text: qsTr("Расшифровать запись…")
                         onClicked: App.openUi("transcripts")
                     }
+                    PlainButton {  // (87.6) a video of one's own given subtitles and a voice in another language
+                        objectName: "audioDub"
+                        iconName: "play"
+                        text: qsTr("Перевести ролик…")
+                        onClicked: App.openUi("dubs")
+                    }
                     Segmented {
                         objectName: "audioKind"
                         options: Audio.kinds

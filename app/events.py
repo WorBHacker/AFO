@@ -81,6 +81,7 @@ TOPICS = [
     "personal.*",  # (83.3) «Фильтр личного»: names not looked for - said
     "knowledge.*",  # (84.5) «База знаний»: a folder's reading as it goes
     "transcript.*",  # (86.4) «Расшифровка»: a recording heard as it goes
+    "dub.*",  # (87.6) «Перевести ролик»: a video being translated
     "batch.*",  # (79.6) a batch: how far it went, its end
     "research.*",  # (77.6) a chat's research: its plan, how far it went, its report
     "speech.*",  # (74.2) a reading aloud: its pieces as they are ready, its end, its error, its stop

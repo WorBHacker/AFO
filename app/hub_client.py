@@ -766,6 +766,29 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (87) «Перевести ролик»
+    def dubs(self) -> dict:
+        return self._call("GET", "/v1/dubs")
+
+    def make_dub(self, path: str, language: str, mode: str, voice: str, model_id: str) -> dict:
+        return self._call("POST", "/v1/dubs", {"path": path, "language": language, "mode": mode, "voice": voice,
+                                               "model_id": model_id}, timeout=60)  # fmt: skip
+
+    def dub(self, dub_id: str) -> dict:
+        return self._call("GET", f"/v1/dubs/{dub_id}")
+
+    def set_dub_lines(self, dub_id: str, lines: list[dict]) -> dict:
+        return self._call("PUT", f"/v1/dubs/{dub_id}/lines", {"lines": lines})
+
+    def start_dub(self, dub_id: str) -> dict:
+        return self._call("POST", f"/v1/dubs/{dub_id}/start")
+
+    def stop_dub(self, dub_id: str) -> dict:
+        return self._call("POST", f"/v1/dubs/{dub_id}/stop", timeout=30)
+
+    def remove_dub(self, dub_id: str) -> dict:
+        return self._call("DELETE", f"/v1/dubs/{dub_id}", timeout=30)
+
     # (86) «Расшифровка»
     def transcripts(self) -> dict:
         return self._call("GET", "/v1/transcripts")

@@ -261,6 +261,7 @@ class QuickApp:
         context.setContextProperty("Council", self.controller.council_view)  # (81.4) «Совет моделей»
         context.setContextProperty("Knowledge", self.controller.knowledge_view)  # (84.5) «База знаний»
         context.setContextProperty("Transcripts", self.controller.transcripts_view)  # (86.4) «Расшифровка»
+        context.setContextProperty("Dubs", self.controller.dub_view)  # (87.6) «Перевести ролик»
         context.setContextProperty("Release", self.controller.release_view)
         context.setContextProperty("Check", self.controller.check_view)
         context.setContextProperty("Transfer", self.controller.transfer_view)
