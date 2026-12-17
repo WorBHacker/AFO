@@ -783,6 +783,7 @@ Glass {
                 anchors.rightMargin: 8  // inside the card as the hub's card keeps its own: at 4 it touched the line (Д16.5)
                 y: 5
                 implicitHeight: 30
+                implicitWidth: 104  // tighter than its own width: at that the model's name was cut («coder · гото…»)
                 iconName: "power"
                 text: qsTr("Выгрузить")
                 onClicked: App.askUnloadLocal()

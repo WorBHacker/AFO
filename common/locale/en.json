@@ -3284,7 +3284,7 @@
  "Спрашиваю Hugging Face о моделях и прикидываю, что поместится…": "Asking Hugging Face about the models and estimating what fits…",
  "Спрашиваю модель…": "Asking the model…",
  "Спрашиваю модель… Локальная может загружаться минуту-другую.": "Asking the model… A local one may take a minute or two to load.",
- "Спросите что-нибудь…  @ — проект или файл, / — запрос или цель, Enter — отправить, Shift+Enter — новая строка": "Ask anything…  @ — a project or a file, / — a request or a goal, Enter — send, Shift+Enter — new line",
+ "Спросите что-нибудь…  @ — проект или файл, / — запрос или цель, Shift+Enter — новая строка": "Ask anything…  @ — a project or a file, / — a request or a goal, Shift+Enter — new line",
  "Спросите что-нибудь…  @ — файл, / — запрос": "Ask anything…  @ — a file, / — a request",
  "Спросить AFO": "Ask AFO",
  "Спросить в чате": "Ask in the chat",

@@ -912,7 +912,7 @@ Item {
                                  : Chat.busyNow ? qsTr("Пока модель отвечает, можно набирать следующий вопрос…")
                                  : Chat.sendingNow ? qsTr("Сообщение отправляется…")
                                  // (Д16.1) «/» opens the requests and «/цель» (stage 94); a narrow input says it in one line
-                                 : area.width >= 760 ? qsTr("Спросите что-нибудь…  @ — проект или файл, / — запрос или цель, Enter — отправить, Shift+Enter — новая строка")
+                                 : area.width >= 700 ? qsTr("Спросите что-нибудь…  @ — проект или файл, / — запрос или цель, Shift+Enter — новая строка")
                                  : qsTr("Спросите что-нибудь…  @ — файл, / — запрос")
                 placeholderTextColor: Theme.p.faint
                 color: Theme.p.text
