@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from .. import changes, projects, schedule, search, symbols
 from ..auth import APP_CLIENT, Client
 from ..projects import ProjectError
+from ..review import ReviewError
 from ..secret_filter import clean
 from .deps import require_client
 
@@ -265,6 +266,34 @@ async def project_symbols(
     if not q.strip():
         raise HTTPException(status_code=422, detail="give q (a name) or path (a file)")
     return await _off_loop(index.find, project, q, kind=kind, limit=max(1, min(limit, 500)))
+
+
+class ReviewAsk(BaseModel):
+    staged: bool = False  # (91, В2) only the changes staged for the commit
+
+
+@router.post("/projects/{project_id}/review", status_code=202)
+async def review_start(project_id: str, body: ReviewAsk, request: Request,
+                       client: Annotated[Client, Depends(require_client)]) -> dict:  # fmt: skip
+    """(91.1) «Проверить изменения»: a model reads the changes file by file - notes at their lines, a commit message;
+    how far it is - `project.review`, the result - `project.reviewed` and GET here."""
+    project = await _project(request, project_id, client)
+    try:
+        return await request.app.state.reviews.start(project, staged=body.staged)
+    except ReviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/review")
+async def review_state(project_id: str, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
+    await _project(request, project_id, client)
+    return request.app.state.reviews.state(project_id)
+
+
+@router.delete("/projects/{project_id}/review")
+async def review_stop(project_id: str, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
+    await _project(request, project_id, client)
+    return {"stopped": await request.app.state.reviews.stop(project_id)}
 
 
 @router.get("/projects/{project_id}/diff")

@@ -766,6 +766,16 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (91) «Проверить изменения»
+    def review(self, project_id: str, staged: bool = False) -> dict:
+        return self._call("POST", f"/v1/projects/{project_id}/review", {"staged": staged})
+
+    def review_state(self, project_id: str) -> dict:
+        return self._call("GET", f"/v1/projects/{project_id}/review")
+
+    def stop_review(self, project_id: str) -> dict:
+        return self._call("DELETE", f"/v1/projects/{project_id}/review")
+
     # (90) «Персонажи»
     def personas(self) -> dict:
         return self._call("GET", "/v1/personas")

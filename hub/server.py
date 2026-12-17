@@ -165,6 +165,7 @@ from .release import Releases
 from .research import Researcher
 from .resources import FETCHING, Resources
 from .retention import Keeper
+from .review import Reviews
 from .ripgrep import Fetcher
 from .sandbox import orphans as sandbox_orphans
 from .schedule import Scheduler
@@ -477,6 +478,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.voices.on_change = app.state.sound._changed
         # (90) «Персонажи»: their portraits in AFO's data, their chats put into their own memory
         app.state.personas = Personas(db, bus, paths.root / "personas", app.state.judge)
+        app.state.reviews = Reviews(db, bus, app.state.judge)  # (91) «Проверить изменения»
         app.state.telegram.files = paths.made_files  # (73.7) a task's made files sent with its report
         # (68.7, 74.2) reading aloud: the engine's own server keeps the voice loaded; the chat's model stays
         app.state.talk = TalkServer(app.state.sound, app.state.card, paths.root / "speech" / "server")
@@ -615,6 +617,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("transcripts", app.state.transcripts.close())  # (86) it goes on at the next start
             await _stopped("dubs", app.state.dubs.close())  # (87) a video being made stops
             await _stopped("personas", app.state.personas.close())  # (90.4)
+            await _stopped("reviews", app.state.reviews.close())  # (91) a check going stops
             await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
             await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
             await _stopped("speech", app.state.speech.close())  # (74.2) a reading, and the talk's server, end

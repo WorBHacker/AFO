@@ -61,12 +61,19 @@ WindowSheet {
                     width: Math.min(parent.width, 280)
                     placeholderText: qsTr("Имя голоса")
                 }
+                Text {  // the consent's words whole: a tick's name is cut with «…» past its room
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: OwnVoices.consent
+                    color: Theme.p.text
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.md
+                }
                 Tick {
                     id: consentTick
                     objectName: "voiceConsent"
-                    width: parent.width
-                    text: OwnVoices.consent
-                    onSwitched: checked = !checked
+                    text: qsTr("Подтверждаю")
+                    onSwitched: (on) => checked = on
                 }
                 Text {
                     visible: OwnVoices.error !== ""

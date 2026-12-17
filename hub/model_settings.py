@@ -66,7 +66,8 @@ ROLES = (
     "quick",
     "research",
     "personal",
-)  # fmt: skip - (83.3) «Фильтр личного»
+    "review",
+)  # fmt: skip - (83.3) «Фильтр личного», (91.1) «Проверка изменений»
 PRICES = ("input", "output", "cache_read", "cache_write")  # USD per 1M tokens
 DATED = ("prices_ahead", "promo_until", "promo_ended")  # what a catalog row says of its dated prices (20.1)
 SYSTEM_PROMPT_MAX = 20_000

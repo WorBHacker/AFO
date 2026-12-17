@@ -194,6 +194,7 @@ class Projects(QObject):
     linksChanged = Signal()
     searchChanged = Signal()
     outlineChanged = Signal()
+    reviewChanged = Signal()  # (91.3) «Проверить изменения»
 
     def __init__(self, app: Controller, pane: ChatPane):
         super().__init__(pane)
@@ -208,6 +209,8 @@ class Projects(QObject):
             moved.connect(self.railChanged)
         self.fileChanged.connect(self.railChanged)
         self._git: dict[str, Any] = {}
+        self._review: dict[str, Any] = {}  # (91.3) {running, done, total, review, error}: the hub's last check
+        self.fileChanged.connect(self.reviewChanged)  # the open file's noted lines
         self._marks: dict[str, str] = {}
         self._file: dict[str, Any] = {}
         self._rail = ""  # the tree's row clicked last - a file's or a folder's path: where the rail's dot stands
@@ -496,6 +499,9 @@ class Projects(QObject):
     def _reset_view(self) -> None:
         self._card, self._card_error = {}, ""
         self.cardChanged.emit()
+        self._review = {}  # (91.3) the project's own last check: asked of the hub
+        self.reviewChanged.emit()
+        self._load_review()
         self._notes = []
         self.notesChanged.emit()
         # «Удалённые файлы» and a file's outline are the project's too (31.5: they stayed the last project's)
@@ -810,6 +816,111 @@ class Projects(QObject):
             self._files_changed(payload)
         elif kind == "project.git":
             self._apply_git(payload)
+        elif kind in ("project.review", "project.reviewed"):  # (91.3) the changes' check: how far, done
+            self._review_event(kind, payload)
+
+    # ================= (91.3) «Проверить изменения» =================
+
+    @Property("QVariantMap", notify=reviewChanged)
+    def review(self) -> dict:
+        """The changes' check: how far, the notes (each with where it is), the files not checked and why, the
+        commit message."""
+        found = self._review.get("review") or {}
+        notes = [{**n, "where": f"{n['path']}:{n['line']}" if n.get("line") else n["path"]}
+                 for n in found.get("notes", [])]  # fmt: skip
+        return {"running": bool(self._review.get("running")), "done": self._review.get("done", 0),
+                "total": self._review.get("total", 0), "has": bool(found), "notes": notes,
+                "left": found.get("left", []), "checked": found.get("checked", 0), "all": found.get("total", 0),
+                "subject": found.get("subject", ""), "body": found.get("body", ""), "model": found.get("model", ""),
+                "error": self._review.get("error", "")}  # fmt: skip
+
+    @Property(list, notify=reviewChanged)
+    def noteLines(self) -> list:
+        """The open file's lines a note of the check stands at: marked in the viewer for good."""
+        path = self._file.get("path")
+        found = self._review.get("review") or {}
+        return sorted({n["line"] for n in found.get("notes", []) if n.get("path") == path and n.get("line")})
+
+    def _load_review(self) -> None:
+        if not self.current or not hasattr(self.app.client, "review_state"):
+            return
+        pid = self.current["id"]
+
+        def show(state: dict[str, Any]) -> None:
+            if (self.currentId == pid and state.get("review")) or state.get("running"):
+                self._review = {"running": bool(state.get("running")), "review": state.get("review")}
+                self.reviewChanged.emit()
+
+        self.app._call(lambda: self.app.client.review_state(pid), show, lambda _e: None)
+
+    @Slot(bool)
+    def startReview(self, staged: bool) -> None:
+        if not self.current:
+            return
+        pid = self.current["id"]
+
+        def started(found: dict[str, Any]) -> None:
+            self._review = {"running": True, "done": 0, "total": found.get("files", 0)}
+            self.reviewChanged.emit()
+
+        def failed(error: Exception) -> None:
+            self._review = {"error": str(error)}
+            self.reviewChanged.emit()
+
+        self.app.call_or_fail(lambda: self.app.client.review(pid, staged), started, failed)
+
+    @Slot()
+    def stopReview(self) -> None:
+        if not self.current:
+            return
+        pid = self.current["id"]
+
+        def stopped(_found: dict[str, Any]) -> None:
+            self._review = {**self._review, "running": False}
+            self.reviewChanged.emit()
+
+        self.app.call_or_fail(lambda: self.app.client.stop_review(pid), stopped, lambda e: self.app.show_error(str(e)))
+
+    def _review_event(self, kind: str, payload: dict[str, Any]) -> None:
+        if kind == "project.review":
+            self._review = {**self._review, "running": True, "error": "", "done": payload.get("done", 0),
+                            "total": payload.get("total", 0)}  # fmt: skip
+        else:
+            self._review = {"running": False, "review": payload.get("review") or {}}
+        self.reviewChanged.emit()
+
+    @Slot(str, int)
+    def openNote(self, path: str, line: int) -> None:
+        """A note clicked: its file at its line - the lines noted marked; a note of the whole file: its changes."""
+        if line > 0:
+            self.openFileAt(path, line)
+        else:
+            self.openFile(path, True)
+
+    def _commit_text(self) -> str:
+        found = self._review.get("review") or {}
+        subject, body = found.get("subject", ""), found.get("body", "")
+        return subject + (f"\n\n{body}" if body else "")
+
+    @Slot()
+    def copyCommit(self) -> None:
+        """(В1а) The commit message copied: the person commits in the terminal - the window writes nothing to git."""
+        text = self._commit_text()
+        if text.strip():
+            self.app.copy(text)
+            self.app.flash(tr("Текст коммита скопирован"))
+
+    @Slot()
+    def discussReview(self) -> None:
+        """«Обсудить в чате»: a new session of the project, the notes in its input - to be fixed there."""
+        found = self._review.get("review") or {}
+        lines = [tr("Замечания проверки изменений:")]
+        lines += [f"- {n['path']}{':' + str(n['line']) if n.get('line') else ''} — {n['text']}"
+                  for n in found.get("notes", [])]  # fmt: skip
+        if len(lines) == 1:
+            lines.append(tr("Замечаний нет — по мнению модели"))
+        self.app.newProjectChat()
+        self.app.pane.draftRestored.emit("\n".join(lines))
 
     def _files_changed(self, payload: dict[str, Any]) -> None:
         more = bool(payload.get("more"))

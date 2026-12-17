@@ -959,6 +959,140 @@ Item {
                                     }
                                 }
                             }
+                            // (91.3) «Проверить изменения»: a model reads the changes - notes at their lines, a commit
+                            // message to copy; nothing is written to git from here
+                            Flow {
+                                objectName: "reviewBar"
+                                width: parent.width
+                                topPadding: 8
+                                spacing: Theme.gap.sm
+                                PlainButton {
+                                    objectName: "reviewStart"
+                                    iconName: Projects.review.running ? "stop" : "check"
+                                    text: Projects.review.running ? qsTr("Стоп") : qsTr("Проверить изменения")
+                                    onClicked: Projects.review.running ? Projects.stopReview()
+                                                                       : Projects.startReview(reviewStaged.checked)
+                                }
+                                Tick {
+                                    id: reviewStaged
+                                    objectName: "reviewStaged"
+                                    text: qsTr("Только подготовленные к коммиту")
+                                    onSwitched: (on) => checked = on
+                                }
+                                Text {
+                                    visible: Projects.review.running
+                                    height: 32
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: qsTr("Проверено файлов: %1 из %2").arg(Projects.review.done).arg(Projects.review.total)
+                                    color: Theme.p.faint
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: Theme.font.sm
+                                }
+                            }
+                            Text {
+                                visible: Projects.review.error !== ""
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                text: Projects.review.error
+                                color: Theme.p.error
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                            }
+                            Column {
+                                objectName: "reviewResult"
+                                visible: Projects.review.has && !Projects.review.running
+                                width: parent.width
+                                spacing: Theme.gap.xs
+                                Text {
+                                    width: parent.width
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("Проверено файлов: %1 из %2").arg(Projects.review.checked).arg(Projects.review.all)
+                                          + (Projects.review.model ? " · " + Projects.review.model : "")
+                                          + (Projects.review.notes.length === 0 ? "\n" + qsTr("Замечаний нет — по мнению модели") : "")
+                                    color: Theme.p.faint
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: Theme.font.sm
+                                }
+                                Repeater {
+                                    model: Projects.review.notes
+                                    delegate: AbstractButton {
+                                        id: noteRow
+                                        required property var modelData
+                                        objectName: "reviewNote"
+                                        width: parent ? parent.width : 0
+                                        height: noteText.implicitHeight + 10
+                                        hoverEnabled: true
+                                        onClicked: Projects.openNote(modelData.path, modelData.line)
+                                        background: Rectangle { radius: Theme.radius.md; color: noteRow.hovered ? Theme.p.item_hover : "transparent" }
+                                        contentItem: Text {
+                                            id: noteText
+                                            leftPadding: 10
+                                            rightPadding: 10
+                                            wrapMode: Text.Wrap
+                                            textFormat: Text.PlainText
+                                            text: (noteRow.modelData.kind === "error" ? "● " : "○ ") + noteRow.modelData.where
+                                                  + " — " + noteRow.modelData.text
+                                            color: noteRow.modelData.kind === "error" ? Theme.p.error : Theme.p.text
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.sm
+                                        }
+                                    }
+                                }
+                                Repeater {
+                                    model: Projects.review.left
+                                    delegate: Text {
+                                        required property var modelData
+                                        width: parent ? parent.width : 0
+                                        leftPadding: 10
+                                        wrapMode: Text.Wrap
+                                        textFormat: Text.PlainText
+                                        text: qsTr("Не проверено: %1 — %2").arg(modelData.path).arg(modelData.why)
+                                        color: Theme.p.faint
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.sm
+                                    }
+                                }
+                                Text {
+                                    visible: Projects.review.subject !== ""
+                                    topPadding: 6
+                                    text: qsTr("Текст коммита")
+                                    color: Theme.p.faint
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: Theme.font.sm
+                                    font.weight: Font.DemiBold
+                                }
+                                TextEdit {
+                                    objectName: "reviewCommit"
+                                    visible: Projects.review.subject !== ""
+                                    width: parent.width
+                                    readOnly: true
+                                    selectByMouse: true
+                                    wrapMode: TextEdit.Wrap
+                                    textFormat: TextEdit.PlainText
+                                    text: Projects.review.subject + (Projects.review.body ? "\n\n" + Projects.review.body : "")
+                                    color: Theme.p.text
+                                    selectionColor: Theme.p.selection
+                                    font.family: Theme.monoFont
+                                    font.pixelSize: Theme.font.sm
+                                }
+                                Flow {
+                                    width: parent.width
+                                    spacing: Theme.gap.sm
+                                    PlainButton {
+                                        objectName: "reviewCopy"
+                                        visible: Projects.review.subject !== ""
+                                        iconName: "file"
+                                        text: qsTr("Копировать")
+                                        onClicked: Projects.copyCommit()
+                                    }
+                                    PlainButton {
+                                        objectName: "reviewDiscuss"
+                                        iconName: "agent"
+                                        text: qsTr("Обсудить в чате")
+                                        onClicked: Projects.discussReview()
+                                    }
+                                }
+                            }
                         }
                     }
                     Card {
@@ -1673,6 +1807,7 @@ Item {
             reader: "file-" + Chat.number
             source: Projects.fileShown
             showNumbers: !view.file.diffMode
+            noteLines: view.file.diffMode ? [] : Projects.noteLines  // (91.3) the check's notes at their lines
             gotoLine: view.file.gotoLine || 0
             gotoOffset: view.file.gotoOffset === undefined ? -1 : view.file.gotoOffset
             gotoSeq: view.file.gotoSeq || 0

@@ -20,6 +20,7 @@ Item {
     property bool showNumbers: true
     // a line to show (from 1); a new `gotoSeq` asks again for the same place (the pieces go by its offset)
     property int gotoLine: 0
+    property var noteLines: []  // (91.3) the lines a check's note stands at: marked for good
     property int gotoOffset: -1
     property int gotoSeq: 0
     property string shownKey
@@ -166,6 +167,22 @@ Item {
         flickDeceleration: 4000
         ScrollBar.vertical: ThinScrollBar {}
         ScrollBar.horizontal: ThinScrollBar {}
+
+        Repeater {  // (91.3) the check's notes: a band at each noted line, under the text, as long as they stand
+            model: view.whole ? view.noteLines : []
+            delegate: Rectangle {
+                required property var modelData
+                readonly property int at: Readers.lineStart(view.reader, modelData)
+                readonly property rect place: at >= 0 ? body.positionToRectangle(at) : Qt.rect(0, -100, 0, 0)
+                objectName: "noteMark"
+                visible: at >= 0
+                y: place.y
+                height: place.height
+                width: flick.contentWidth
+                color: Theme.p.warn
+                opacity: 0.18
+            }
+        }
 
         Rectangle {
             id: mark
