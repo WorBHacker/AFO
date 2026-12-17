@@ -85,6 +85,7 @@ from .terminals import Terminals
 from .theme import MOTIONS, Theme, glass_share
 from .transcripts_view import TranscriptsView
 from .transfer_view import TransferView
+from .translate_view import TranslateView
 from .translator import LANGUAGE_KEY
 from .visual_view import VisualJobs, VisualView
 from .voice_view import VoiceView
@@ -331,6 +332,7 @@ class Controller(QObject):
         self.dub_view = DubView(self)  # (87.6) «Перевести ролик»
         self.own_voices_view = OwnVoicesView(self)  # (88.3) «Свой голос»
         self.personas_view = PersonasView(self)  # (90.5) «Персонажи»
+        self.translate_view = TranslateView(self)  # (92.5) «Перевод документов»
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -2282,6 +2284,8 @@ class Controller(QObject):
             self.dub_view.on_event(kind, payload)
         if kind == "film.notice" and payload.get("text"):  # (88.4) a film's voice deleted: which one it reads by now
             self.flash(payload["text"], ms=10000)
+        if kind == "translation.changed":  # (92.5) a document's translation: its terms, how far, done
+            self.translate_view.on_event(kind, payload)
         if kind == "persona.changed":  # (90.5) a persona made, changed or deleted
             self.personas_view.load()
         if kind == "voices.changed":  # (88.3) a voice added or deleted (the lists of voices come by sound.changed)

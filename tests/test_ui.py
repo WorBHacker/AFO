@@ -17520,7 +17520,7 @@ def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
             "BudgetsSheet": normal, "FeedSheet": normal, "AgentsSheet": wide, "MemorySheet": wide,
             "ProvingSheet": wide, "SandboxSheet": wide, "TasksSheet": wide, "BatchSheet": wide,
             "KnowledgeSheet": normal, "PagePreview": normal, "TranscriptSheet": wide, "DubSheet": wide,
-            "VoiceSheet": normal, "PersonaSheet": wide}  # fmt: skip
+            "VoiceSheet": normal, "PersonaSheet": wide, "TranslateSheet": wide}  # fmt: skip
         # the inspector floats a margin in from the window's edge (Д15.10): the panel itself is the usual width
         assert {o.property("width") for o in drawers} == {normal + palette.GAPS["md"]}
         assert {o.property("background").width() for o in drawers} == {normal}

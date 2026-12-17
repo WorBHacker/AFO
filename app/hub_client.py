@@ -766,6 +766,24 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (92) «Перевести…»
+    def new_translation(self, path: str, language: str, model_id: str = "") -> dict:
+        return self._call(
+            "POST", "/v1/translations", {"path": path, "language": language, "model_id": model_id}, timeout=120
+        )
+
+    def translation(self, translation_id: str) -> dict:
+        return self._call("GET", f"/v1/translations/{translation_id}")
+
+    def translation_glossary(self, translation_id: str, terms: list) -> dict:
+        return self._call("PUT", f"/v1/translations/{translation_id}/glossary", {"terms": terms})
+
+    def start_translation(self, translation_id: str) -> dict:
+        return self._call("POST", f"/v1/translations/{translation_id}/start")
+
+    def stop_translation(self, translation_id: str) -> dict:
+        return self._call("POST", f"/v1/translations/{translation_id}/stop", timeout=30)
+
     # (91) «Проверить изменения»
     def review(self, project_id: str, staged: bool = False) -> dict:
         return self._call("POST", f"/v1/projects/{project_id}/review", {"staged": staged})
