@@ -16,7 +16,10 @@ connections are open.
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import sqlite3
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -41,6 +44,7 @@ from . import (
     release,
     retention,
     schedule,
+    skills,
     store,
     tuning,
 )
@@ -51,6 +55,7 @@ from .projects import ProjectError, add_project, get_project, list_projects, nor
 from .secret_filter import MASK, redact
 
 KIND = "localchat-settings"
+PACK_ID = re.compile(r"[^a-z0-9_-]")  # (80.2) a pack's id: its records are found again by it
 VERSION = 1
 RULE_CHARS = 2000
 NAMES = {"name": N_("имя"), "hidden": N_("скрыта"), "weak_russian": N_("пишет по-русски с ошибками"),
@@ -81,6 +86,11 @@ class _Loading:
     added_projects: list[str] = field(default_factory=list)
     catalog: bool = False  # the models offered changed: the catalog follows
     forget: list[str] = field(default_factory=list)  # secrets to forget once loaded: the mailbox moved (Р1)
+    apply: bool = False  # (80.1) written, not only seen: a skill's files go to the disk only then
+    skills_root: Path | None = None  # (80.1) where a skill's folder is put (data/skills)
+    pack: str = ""  # (80.2) the pack's id: its skills and errands are found again by it
+    builtin: bool = False  # (80.4) one of AFO's own packs: its skills are its own, not «чужие»
+    written: list[Path] = field(default_factory=list)  # folders written: taken away if the loading is taken back
 
 
 def _item(what: str, action: str, detail: str = "", warn: str = "") -> dict[str, str]:
@@ -403,16 +413,28 @@ def _agents_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _
 # ---------------------------------------------------------------- schedules
 
 
-def _schedules_out(conn: sqlite3.Connection, paths: dict[str, str]) -> list[dict[str, Any]]:
+def _schedules_out(conn: sqlite3.Connection, paths: dict[str, str], only: set[str] | None = None,
+                   blank: bool = False) -> list[dict[str, Any]]:  # fmt: skip
+    """(80.1) an errand's skill by its name, its blanks (a pack's: empty), the ready errand it was made from."""
     names = {p["id"]: p["name"] for p in agents.list_profiles(conn)}
+    skill_names = {s["id"]: s["name"] for s in skills.skills(conn)}
     out = []
     for found in schedule.schedules(conn):
+        if only is not None and found["id"] not in only:
+            continue
         goal = dict(found["goal"])
         if "project_ids" in goal:
-            goal["projects"] = [paths[i] for i in goal.pop("project_ids") or [] if i in paths]
+            goal["projects"] = [paths[i] for i in goal.pop("project_ids") or [] if i in paths] if not blank else []
         if "profile_id" in goal:
             goal["profile"] = names.get(goal.pop("profile_id"), "")
-        out.append({"title": found["title"], "goal": goal, "trigger": found["trigger"], "computer": found["computer"]})
+        entry = {"title": found["title"], "goal": goal, "trigger": found["trigger"], "computer": found["computer"]}
+        if found.get("skill_id") in skill_names:
+            entry["skill"] = skill_names[found["skill_id"]]
+        if found.get("params"):
+            entry["params"] = {k: "" if blank else v for k, v in found["params"].items()}
+        if found.get("builtin"):
+            entry["builtin"] = found["builtin"]
+        out.append(entry)
     return out
 
 
@@ -441,6 +463,33 @@ def _schedules_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading
             continue
         data = {"title": entry.get("title"), "goal": goal, "trigger": trigger, "computer": bool(entry.get("computer")),
                 "enabled": False}  # fmt: skip
+        if entry.get("skill"):  # (80.1) its skill - by name, loaded before it
+            row = conn.execute("SELECT id FROM skills WHERE name = ? ORDER BY id DESC LIMIT 1",
+                               (str(entry["skill"]),)).fetchone()  # fmt: skip
+            if row is not None:
+                data["skill_id"] = row["id"]
+            else:
+                notes.append(tr("нет навыка «{name}»", name=entry["skill"]))
+        if isinstance(entry.get("params"), dict):
+            data["params"] = {str(k): str(v) for k, v in entry["params"].items()}
+        if entry.get("builtin"):
+            data["builtin"] = str(entry["builtin"])
+        key = f"{loading.pack}:{what}" if loading.pack else ""
+        own = conn.execute("SELECT id FROM schedules WHERE pack = ?", (key,)).fetchone() if key else None
+        if own is not None:  # (80.2) a newer version of the pack: its own errand changed, not a second one
+            try:
+                checked = schedule.check_schedule(data)
+            except schedule.ScheduleError as exc:
+                items.append(_item(what, "skip", str(exc)))
+                continue
+            before = schedule.get_schedule(conn, own["id"])
+            if before and (before["title"], before["goal"], before["trigger"]) == (checked["title"], checked["goal"],
+                                                                                 checked["trigger"]):  # fmt: skip
+                items.append(_item(what, "same", "; ".join(notes)))
+                continue
+            schedule.change_schedule(conn, own["id"], {k: v for k, v in data.items() if k != "enabled"}, loading.now)
+            items.append(_item(what, "change", "; ".join(notes)))
+            continue
         try:
             checked = schedule.check_schedule(data)
         except schedule.ScheduleError as exc:
@@ -457,12 +506,159 @@ def _schedules_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading
                for s in have):  # fmt: skip
             items.append(_item(what, "same", "; ".join(notes)))
             continue
-        schedule.add_schedule(conn, data, loading.now)
+        added = schedule.add_schedule(conn, data, loading.now)
+        if key:
+            conn.execute("UPDATE schedules SET pack = ? WHERE id = ?", (key, added["id"]))
+        if loading.builtin:  # (80.4) AFO's own pack: «comes turned off» is said, not warned of
+            items.append(_item(what, "add", "; ".join([*notes, tr("придёт выключенным: включите его в «Делах»")])))
+            continue
         warns = [tr("придёт выключенным: включите его в «Расписании», когда посмотрите"),
                  tr("его задачи смогут управлять компьютером") if checked["computer"] else "",
                  _hidden(checked["goal"].get("goal"), checked["goal"].get("done_when"))]  # fmt: skip
         warn = "; ".join(w for w in warns if w)
         items.append(_item(what, "add", "; ".join(notes), warn))
+    return items
+
+
+# ---------------------------------------------------------------- (80.1) skills and instruction presets
+
+
+PRESETS_KEY = "instructions.presets"  # settings: [{name, text}] - the person's named instructions for chats
+SKILL_FILES_BYTES = 2 * 2**20  # a skill's files in a file of settings at most
+
+
+def _skills_out(conn: sqlite3.Connection, paths: dict[str, str], only: set[int] | None = None) -> list[dict[str, Any]]:
+    """The skills: a plan's steps; a folder's SKILL.md and its text files (a binary one is left out, said)."""
+    out = []
+    for found in skills.skills(conn, limit=500):
+        if only is not None and found["id"] not in only:
+            continue
+        entry = {"name": found["name"], "goal": found["goal"], "description": found.get("description") or "",
+                 "instructions": found.get("instructions") or "", "steps": found["steps"]}  # fmt: skip
+        if found["kind"] == "folder" and found.get("folder"):
+            files, left, size = {}, [], 0
+            folder = Path(found["folder"])
+            for path in sorted(p for p in folder.rglob("*") if p.is_file() and not p.is_symlink()):
+                rel = path.relative_to(folder).as_posix()
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except OSError, UnicodeDecodeError:
+                    left.append(rel)
+                    continue
+                size += len(text.encode("utf-8"))
+                if size > SKILL_FILES_BYTES:
+                    raise PortableError(tr("файлы навыка «{name}» больше {mb} МБ — его в файл не положить",
+                                           name=found["name"], mb=SKILL_FILES_BYTES // 2**20))  # fmt: skip
+                files[rel] = text
+            entry["files"], entry["left"] = files, left
+        out.append(entry)
+    return out
+
+
+def _scripts_of(files: dict[str, str]) -> list[str]:
+    return [p for p, text in files.items() if Path(p).suffix.lower() in skills.SCRIPTS or text.startswith("#!")]
+
+
+def _skills_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loading) -> list[dict[str, str]]:
+    """(80.1) A skill by its name: a plan written into the base, a folder's files into data/skills (only when
+    loaded, not when seen). (80.2) A pack's: found again by the pack - changed, not added twice - and «чужой», turned
+    off (an AFO's own pack's: its own, on); its scripts and hidden characters said before anything is written."""
+    items = []
+    for entry in value:
+        name = " ".join(str(entry.get("name") or "").split())[:120]
+        if not name:
+            items.append(_item("?", "skip", tr("у навыка нет имени")))
+            continue
+        files = {str(k): str(v) for k, v in (entry.get("files") or {}).items()} if isinstance(entry.get("files"),
+                                                                                             dict) else {}  # fmt: skip
+        if any(".." in Path(p).parts or Path(p).is_absolute() for p in files):
+            items.append(_item(name, "skip", tr("путь файла навыка выходит из его папки")))
+            continue
+        if files and "SKILL.md" not in files:
+            items.append(_item(name, "skip", tr("в навыке нет файла SKILL.md")))
+            continue
+        steps = entry.get("steps") if isinstance(entry.get("steps"), list) else []
+        description = str(entry.get("description") or "")[:1024]
+        instructions = str(entry.get("instructions") or "")
+        scripts = _scripts_of(files)
+        hidden = [p for p, text in files.items() if invisible.lines_with(text)]
+        warns = []
+        if scripts:
+            warns.append(tr("в навыке скрипты: {names} — они не запускаются сами", names=", ".join(scripts)))
+        if hidden or _hidden(instructions, description, *[s.get("title", "") for s in steps if isinstance(s, dict)]):
+            warns.append(tr("в навыке невидимые знаки — посмотрите его текст"))
+        foreign = bool(loading.pack) and not loading.builtin
+        key = f"{loading.pack}:{name}" if loading.pack else ""
+        own = conn.execute("SELECT * FROM skills WHERE pack = ?", (key,)).fetchone() if key else None
+        if own is None and not loading.pack:
+            own = conn.execute("SELECT * FROM skills WHERE name = ?", (name,)).fetchone()
+        if own is not None:
+            same = (own["instructions"] or "", own["description"] or "", json.loads(own["steps"] or "[]")) == (
+                instructions, description, steps) and not files  # fmt: skip
+            if same:
+                items.append(_item(name, "same"))
+                continue
+            conn.execute("UPDATE skills SET instructions = ?, description = ?, steps = ? WHERE id = ?",
+                         (instructions, description, json.dumps(steps, ensure_ascii=False), own["id"]))  # fmt: skip
+            if files and own["folder"] and loading.apply:
+                _write_files(Path(own["folder"]), files)
+            items.append(_item(name, "change", "", "; ".join(warns)))
+            continue
+        folder = None
+        if files and loading.skills_root is not None:
+            folder = loading.skills_root / skills.folder_name(name)
+            n = 1
+            while folder.exists():
+                n += 1
+                folder = loading.skills_root / f"{skills.folder_name(name)}-{n}"
+            if loading.apply:
+                _write_files(folder, files)
+                loading.written.append(folder)
+        named = skills._free_name(conn, name)
+        conn.execute("INSERT INTO skills (name, goal, steps, tools, description, instructions, folder, origin, enabled,"
+                     " pack) VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)",
+                     (named, str(entry.get("goal") or description)[:500], json.dumps(steps, ensure_ascii=False),
+                      description, instructions, str(folder) if folder else None,
+                      "outside" if foreign else "own", 0 if foreign else 1, key or None))  # fmt: skip
+        if foreign:
+            warns.append(tr("придёт выключенным и чужим: включите его в «Памяти», когда посмотрите"))
+        detail = tr("файлов: {count}", count=len(files)) if files else tr("шагов: {count}", count=len(steps))
+        items.append(_item(named, "add", detail, "; ".join(warns)))
+    return items
+
+
+def _write_files(folder: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        target = folder / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(text.encode("utf-8"))
+
+
+def _presets_out(conn: sqlite3.Connection, paths: dict[str, str], only: set[str] | None = None) -> list[dict[str, Any]]:
+    found = _setting(conn, PRESETS_KEY, []) or []
+    return [p for p in found if isinstance(p, dict) and (only is None or p.get("name") in only)]
+
+
+def _presets_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loading) -> list[dict[str, str]]:
+    """(80.1) Named instructions for chats: a new name added, a changed text changed."""
+    have = {p["name"]: p for p in _presets_out(conn, {})}
+    items = []
+    for entry in value:
+        name = " ".join(str(entry.get("name") or "").split())[:80]
+        text = str(entry.get("text") or "")[:20_000]
+        if not name or not text.strip():
+            items.append(_item(name or "?", "skip", tr("у заготовки нет имени или текста")))
+            continue
+        if name in have and have[name].get("text") == text:
+            items.append(_item(name, "same"))
+            continue
+        items.append(_item(name, "change" if name in have else "add", "", _hidden(text)))
+        have[name] = {"name": name, "text": text}
+    if not any(i["action"] in ("add", "change") for i in items):  # nothing new: the settings stay untouched
+        return items
+    conn.execute("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET"
+                 " value = excluded.value, updated_at = excluded.updated_at",
+                 (PRESETS_KEY, json.dumps(list(have.values()), ensure_ascii=False), utc_now()))  # fmt: skip
     return items
 
 
@@ -570,7 +766,8 @@ def _programs_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
             if _far(exe):
                 items.append(_item(name, "skip", tr(FAR, path=exe)))
                 continue
-            if not exe.lower().endswith(".exe") or not Path(exe).is_file():
+            # (80.5) a Mac's program has no «.exe»: it is a file inside its .app - only Windows asks for the ending
+            if (sys.platform == "win32" and not exe.lower().endswith(".exe")) or not Path(exe).is_file():
                 items.append(_item(name, "skip", tr("файла {path} на этом компьютере нет", path=exe)))
                 continue
             found, _new = programs.add_manual(conn, exe, name, now)
@@ -859,7 +1056,9 @@ PARTS = (  # in the order of loading: what a later part names comes first
     Part("budgets", N_("Бюджеты"), _budgets_out, _budgets_in),
     Part("projects", N_("Проекты и их правила"), _projects_out, _projects_in),
     Part("agents", N_("Агенты"), _agents_out, _agents_in),
+    Part("skills", N_("Навыки"), _skills_out, _skills_in),  # (80.1) before the errands that name them
     Part("schedules", N_("Расписания"), _schedules_out, _schedules_in),
+    Part("presets", N_("Заготовки инструкций"), _presets_out, _presets_in),
     Part("access", N_("Папки и сайты для агента"), _access_out, _access_in),
     Part("programs", N_("Программы для агента: что разрешено, что нет"), _programs_out, _programs_in),
     Part("voice", N_("Голос: язык диктовки и свои слова"), _voice_out, _voice_in),
@@ -891,14 +1090,16 @@ def export(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def load(conn: sqlite3.Connection, data: Any, *, apply: bool, unlocked: bool, chosen: set[str] | None = None,
-         by: str = "app") -> dict[str, Any]:  # fmt: skip
+         by: str = "app", skills_root: Path | None = None, builtin: bool = False) -> dict[str, Any]:  # fmt: skip
     """What loading the file does, part by part - done when `apply`, else taken back. A part behind the password
     without it is shown but not loaded; a part the file holds wrongly is said and skipped, the rest still load."""
     if not isinstance(data, dict) or data.get("kind") != KIND:
         raise PortableError(tr("это не файл настроек AFO"))
     if not isinstance(data.get("version"), int) or data["version"] > VERSION:
         raise PortableError(tr("файл сохранён более новой версией AFO: обновите эту"))
-    loading = _Loading(by=by, now=datetime.now())
+    pack = data.get("pack") if isinstance(data.get("pack"), dict) else {}
+    loading = _Loading(by=by, now=datetime.now(), apply=apply, skills_root=skills_root, builtin=builtin,
+                       pack=PACK_ID.sub("", str(pack.get("id") or ""))[:40])  # fmt: skip
     parts = []
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -919,6 +1120,8 @@ def load(conn: sqlite3.Connection, data: Any, *, apply: bool, unlocked: bool, ch
             conn.execute("RELEASE part")
     except BaseException:
         conn.execute("ROLLBACK")
+        for folder in loading.written:  # (80.1) a skill's files go with the loading taken back
+            shutil.rmtree(folder, ignore_errors=True)
         raise
     conn.execute("COMMIT" if apply else "ROLLBACK")
     return {"exported_at": str(data.get("exported_at") or ""), "parts": parts,

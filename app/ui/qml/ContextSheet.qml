@@ -161,6 +161,26 @@ Sheet {
             }
         }
     }
+    Flow {  // (80.1) the named instruction presets: one put in the chat's instructions; the text kept as one
+        objectName: "instructionPresets"
+        width: parent.width
+        spacing: Theme.gap.xs
+        Repeater {
+            model: Chat.instructionPresets
+            delegate: Chip {
+                required property var modelData
+                menu: false
+                text: modelData.name
+                onClicked: { chatInstructions.text = modelData.text; Chat.setChatInstructions(modelData.text) }
+            }
+        }
+        PlainButton {
+            objectName: "savePreset"
+            visible: chatInstructions.text.trim() !== ""
+            text: qsTr("Сохранить как заготовку")
+            onClicked: Chat.savePreset(chatInstructions.text)
+        }
+    }
     Text {
         width: parent.width
         wrapMode: Text.Wrap

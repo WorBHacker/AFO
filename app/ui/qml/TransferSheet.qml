@@ -59,6 +59,48 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         color: Theme.p.text_soft
         pixelSize: Theme.font.md
     }
+    Column {  // (80.2) a pack: its name and version, what this computer lacks, from whose hands
+        objectName: "transferPack"
+        visible: !!Transfer.pack.name
+        width: parent.width
+        spacing: Theme.gap.xxs
+        Text {
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("Пакет «%1», версия %2").arg(Transfer.pack.name || "").arg(Transfer.pack.version || "")
+            color: Theme.p.text
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.md
+            font.weight: Font.DemiBold
+        }
+        Text {
+            visible: !!Transfer.pack.connectorsText
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("Нужны подключения: %1").arg(Transfer.pack.connectorsText || "")
+            color: Theme.p.warn
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
+        }
+        Text {
+            visible: !!Transfer.pack.modelsText
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("Нужны модели: %1").arg(Transfer.pack.modelsText || "")
+            color: Theme.p.warn
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
+        }
+        Text {
+            visible: !!Transfer.pack.foreign
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("Пакет из чужих рук ставьте как программу: посмотрите, что в нём. Всё придёт выключенным, навыки — чужими.")
+            color: Theme.p.warn
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
+        }
+    }
     Text {
         objectName: "transferError"
         visible: Transfer.error !== ""

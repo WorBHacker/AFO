@@ -253,6 +253,7 @@ class ChatPane(QObject):
         self._fill: dict[str, Any] | None = None  # how full the model's window is after the chat's last answer (40)
         self._context_settings: dict[str, Any] = {"map": True, "live": True, "pinned": []}
         self._chat_connectors: list[dict[str, Any]] = []  # (76.7) the connections this chat may use
+        self._presets: list[dict[str, str]] = []  # (80.1) the named instruction presets
         self._context_sent = 0  # changes of a chat's settings sent so far, and the last one to send each setting
         self._context_latest: dict[str, int] = {}
         self._context_rows: list[dict[str, Any]] = []
@@ -756,6 +757,36 @@ class ChatPane(QObject):
                 lambda data: self._set_context(data["messages"], data.get("context")) if cid == self.current else None,
             )
             self.loadChatConnectors()
+        self._load_presets()
+
+    @Property(list, notify=contextChanged)
+    def instructionPresets(self) -> list:
+        return self._presets
+
+    def _load_presets(self) -> None:
+        def show(data: dict[str, Any]) -> None:
+            self._presets = data.get("presets", [])
+            self.contextChanged.emit()
+
+        if self.app.client is not None and hasattr(self.app.client, "instruction_presets"):
+            self.app._call(lambda: self.app.client.instruction_presets(), show, lambda _e: None)
+
+    @Slot(str)
+    def savePreset(self, text: str) -> None:
+        """The chat's instructions kept as a named preset - its first words its name."""
+        text = text.strip()
+        if not text:
+            return
+        name = " ".join(text.split()[:5])[:60]
+        kept = [p for p in self._presets if p.get("name") != name] + [{"name": name, "text": text}]
+
+        def done(data: dict[str, Any]) -> None:
+            self._presets = data.get("presets", [])
+            self.contextChanged.emit()
+            self.app.flash(tr("Заготовка «{name}» сохранена", name=name))
+
+        self.app.call_or_fail(lambda: self.app.client.set_instruction_presets(kept), done,
+                              lambda e: self.app.show_error(tr("Не сохранено: {error}", error=e)))  # fmt: skip
 
     @Property(list, notify=contextChanged)
     def chatConnectors(self) -> list:

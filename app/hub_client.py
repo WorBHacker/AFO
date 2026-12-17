@@ -632,13 +632,26 @@ class HubClient:
     def export_settings(self) -> dict:
         return self._call("GET", "/v1/settings/export")
 
-    def preview_settings(self, data: dict, parts: list[str] | None, ticket: str = "") -> dict:
-        return self._call("POST", "/v1/settings/import/preview", {"data": data, "parts": parts},
+    def preview_settings(self, data: dict, parts: list[str] | None, ticket: str = "", builtin: str = "") -> dict:
+        return self._call("POST", "/v1/settings/import/preview", {"data": data, "parts": parts, "builtin": builtin},
                           headers=_unlock(ticket))  # fmt: skip
 
-    def import_settings(self, data: dict, parts: list[str] | None, ticket: str = "") -> dict:
-        return self._call("POST", "/v1/settings/import", {"data": data, "parts": parts}, headers=_unlock(ticket),
-                          timeout=60)  # fmt: skip
+    def import_settings(self, data: dict, parts: list[str] | None, ticket: str = "", builtin: str = "") -> dict:
+        return self._call("POST", "/v1/settings/import", {"data": data, "parts": parts, "builtin": builtin},
+                          headers=_unlock(ticket), timeout=60)  # fmt: skip
+
+    # (80) packs of settings; named instruction presets
+    def builtin_packs(self) -> dict:
+        return self._call("GET", "/v1/settings/packs")
+
+    def build_pack(self, body: dict) -> dict:
+        return self._call("POST", "/v1/settings/pack", body)
+
+    def instruction_presets(self) -> dict:
+        return self._call("GET", "/v1/settings/presets")
+
+    def set_instruction_presets(self, presets: list[dict]) -> dict:
+        return self._call("PUT", "/v1/settings/presets", {"presets": presets})
 
     # --- the autonomous agent (stage 9) ---
 

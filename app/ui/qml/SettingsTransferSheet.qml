@@ -9,6 +9,7 @@ SettingsPage {
     title: qsTr("Перенос")
     iconName: "external"
     navName: "settings_transfer"
+    onAboutToShow: Transfer.loadPacks()
 
     SettingCard {
         // (step О9) the window's own part named whole - the cross, the tray's menu and code completion (Н58), the
@@ -36,6 +37,63 @@ SettingsPage {
                 onClicked: settingsIn.open()
             }
         }
+    }
+    // (80) packs: AFO's own - «Разработчик», «Ролики», «Документы» - and one of one's own, with no secret in it
+    SettingCard {
+        objectName: "packsCard"
+        title: qsTr("Пакеты")
+        Repeater {
+            model: Transfer.packs
+            delegate: SettingRow {
+                required property var modelData
+                title: modelData.name
+                hint: modelData.about
+                PlainButton {
+                    objectName: "pack_" + modelData.id
+                    text: qsTr("Посмотреть…")
+                    onClicked: if (Transfer.openPack(modelData.id)) App.openUi("transfer")
+                }
+            }
+        }
+        SettingRow {
+            below: true
+            title: qsTr("Собрать пакет")
+            hint: qsTr("Отметьте дела и навыки — получится файл без ключей и паролей")
+            Column {
+                width: parent.width
+                spacing: Theme.gap.xxs
+                Repeater {
+                    model: Transfer.packChoices
+                    delegate: Tick {
+                        required property var modelData
+                        required property int index
+                        width: parent ? parent.width : implicitWidth
+                        checked: modelData.on
+                        text: modelData.name
+                        note: modelData.kind === "skill" ? qsTr("навык") : qsTr("дело")
+                        onSwitched: Transfer.toggleChoice(index)
+                    }
+                }
+                Row {
+                    spacing: Theme.gap.sm
+                    Field { id: packName; objectName: "packName"; width: 260; placeholderText: qsTr("Имя пакета") }
+                    PlainButton {
+                        objectName: "packBuild"
+                        text: qsTr("Собрать пакет…")
+                        enabled: Transfer.packChoices.some(c => c.on)
+                        onClicked: packOut.open()
+                    }
+                }
+            }
+        }
+    }
+    FileDialog {
+        id: packOut
+        title: qsTr("Сохранить пакет")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "json"
+        nameFilters: [qsTr("Настройки AFO (*.json)")]
+        onAccepted: Transfer.buildPack(selectedFile.toString(), packName.text)
     }
     FileDialog {
         id: settingsOut

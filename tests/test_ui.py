@@ -2131,6 +2131,9 @@ class FakeClient:
             {"id": "remind", "title": "Напомнить", "goal": "Напомни мне: {что}", "params": ["что"], "added": False,
              "missing": [], "ready": True, "trigger": {"kind": "button"}}]}  # fmt: skip
 
+    def instruction_presets(self):  # (80.1) no preset in the stand-in's hub
+        return {"presets": []}
+
     def batches(self):  # (79.6) no batch in the stand-in's hub
         return {"batches": []}
 

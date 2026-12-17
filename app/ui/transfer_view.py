@@ -193,6 +193,10 @@ class TransferView(QObject):
         # window (the controller alone) app.ini's word stands for it
         self._maximized: Callable[[], bool] | None = None
         self._maximize: Callable[[bool], None] | None = None
+        self._builtin = ""  # (80.4) one of AFO's own packs being seen: the hub reads its own copy
+        self._pack: dict[str, Any] = {}  # (80.2) the pack's head as the preview said it: what it lacks here
+        self._packs: list[dict[str, Any]] = []  # AFO's own packs
+        self._choices: list[dict[str, Any]] = []  # (80.2) what a pack of one's own may hold: skills, errands
 
     def use_window(self, maximized: Callable[[], bool], maximize: Callable[[bool], None]) -> None:
         self._maximized, self._maximize = maximized, maximize
@@ -264,6 +268,90 @@ class TransferView(QObject):
 
     # ---------------------------------------------------------------- back
 
+    # ---------------------------------------------------------------- (80) packs
+
+    @Property(list, notify=changed)
+    def packs(self) -> list:
+        return self._packs
+
+    @Property("QVariantMap", notify=changed)
+    def pack(self) -> dict:
+        """The pack being seen: its name, version, what this computer lacks, from someone else's hands or AFO's."""
+        if not self._pack:
+            return {}
+        lacking = self._pack.get("missing") or {}
+        return {**self._pack, "connectorsText": ", ".join(lacking.get("connectors") or []),
+                "modelsText": ", ".join(lacking.get("models") or [])}  # fmt: skip
+
+    @Property(list, notify=changed)
+    def packChoices(self) -> list:
+        return self._choices
+
+    @Slot()
+    def loadPacks(self) -> None:
+        """AFO's own packs, and what a pack of one's own may hold."""
+        if self.app.client is None:
+            return
+
+        def show(found: tuple[list, list, list]) -> None:
+            self._packs = found[0]
+            skills = [{"kind": "skill", "id": str(s["id"]), "name": s["name"], "on": False} for s in found[1]]
+            errands = [{"kind": "errand", "id": str(e["id"]), "name": e["title"], "on": False} for e in found[2]]
+            self._choices = skills + errands
+            self.changed.emit()
+
+        def read() -> tuple[list, list, list]:
+            return (self.app.client.builtin_packs().get("packs", []), self.app.client.skills(),
+                    self.app.client.schedules().get("schedules", []))  # fmt: skip
+
+        self.app._call(read, show, lambda _e: None)
+
+    @Slot(int)
+    def toggleChoice(self, index: int) -> None:
+        if 0 <= index < len(self._choices):
+            row = self._choices[index]
+            self._choices = [*self._choices[:index], {**row, "on": not row["on"]}, *self._choices[index + 1 :]]
+            self.changed.emit()
+
+    @Slot(str, result=bool)
+    def openPack(self, pack_id: str) -> bool:
+        """One of AFO's own packs seen before it is installed - the same sheet as a file's."""
+        found = next((p for p in self._packs if p["id"] == pack_id), None)
+        if found is None:
+            return False
+        self.close()
+        self._builtin, self._file, self._parts = pack_id, found["name"], {}
+        self._data = {
+            "kind": KIND,
+            "skills": [],
+            "schedules": [],
+            "presets": [],
+        }  # the parts it holds; the hub reads it
+        self._chosen = {"skills", "schedules", "presets"}
+        self._preview()
+        return True
+
+    @Slot(str, str)
+    def buildPack(self, url: str, name: str) -> None:
+        """(80.2) «Собрать пакет»: the ticked skills and errands into a file with no secret in it."""
+        path = Path(QUrl(url).toLocalFile() or url)
+        body = {"name": name.strip() or path.stem, "version": "1.0",
+                "skills": [int(c["id"]) for c in self._choices if c["on"] and c["kind"] == "skill"],
+                "schedules": [c["id"] for c in self._choices if c["on"] and c["kind"] == "errand"]}  # fmt: skip
+
+        def work() -> int:
+            data = self.app.client.build_pack(body)
+            path.write_bytes(json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
+            return int(data.get("redacted") or 0)
+
+        def done(redacted: int) -> None:
+            said = tr("Пакет сохранён: {path}", path=str(path))
+            if redacted:
+                said += " " + tr("(похожих на ключи мест вырезано: {count})", count=redacted)
+            self.app.flash(said, ms=8000)
+
+        self.app.call_or_fail(work, done, lambda e: self.app.show_error(tr("Пакет не собран: {error}", error=e)))
+
     @Slot(str, result=bool)
     def openFile(self, url: str) -> bool:
         """A file read and its preview asked for; False (and said why) when it is not one of ours."""
@@ -280,6 +368,7 @@ class TransferView(QObject):
             self.app.show_error(tr("Это не файл настроек AFO (настройки моделей загружаются в «Настройке моделей»)"))
             return False
         self.close()
+        self._builtin = ""
         self._data, self._file, self._parts = data, path.name, {}
         self._chosen = {k for k, v in data.items() if isinstance(v, dict | list)}
         self._preview()
@@ -300,6 +389,7 @@ class TransferView(QObject):
             self._busy = False
             for part in result.get("parts") or []:
                 self._parts[part["id"]] = part
+            self._pack = result.get("pack") or {}
             if isinstance(data.get(WINDOW), dict):
                 self._parts[WINDOW] = window_part(data[WINDOW], self._window_now(), self.app.models)
             self._chosen &= set(self._parts)
@@ -311,7 +401,9 @@ class TransferView(QObject):
             self._busy, self._error = False, tr("Хаб не показал, что загрузится: {error}", error=error)
             self.changed.emit()
 
-        self.app.call_or_fail(lambda: self.app.client.preview_settings(data, chosen, ticket), done, failed)
+        builtin = self._builtin
+        more = {"builtin": builtin} if builtin else {}  # (80.4) AFO's own pack: the hub reads its own copy
+        self.app.call_or_fail(lambda: self.app.client.preview_settings(data, chosen, ticket, **more), done, failed)
 
     @Property(list, notify=changed)
     def parts(self) -> list:
@@ -396,8 +488,10 @@ class TransferView(QObject):
             self._busy, self._error = False, tr("Не загружено: {error}", error=error)
             self.changed.emit()
 
+        more = {"builtin": self._builtin} if self._builtin else {}  # (80.4) AFO's own pack: the hub's own copy
         if hub_parts:
-            self.app.call_or_fail(lambda: self.app.client.import_settings(data, hub_parts, ticket), done, failed)
+            self.app.call_or_fail(lambda: self.app.client.import_settings(data, hub_parts, ticket, **more), done,
+                                  failed)  # fmt: skip
         else:
             done({})
 
@@ -453,6 +547,7 @@ class TransferView(QObject):
         self._turn += 1
         self._data, self._file, self._parts, self._chosen = {}, "", {}, set()
         self._ticket, self._busy, self._error = "", False, ""
+        self._builtin, self._pack = "", {}
         self.changed.emit()
 
     def _lock(self, ticket: str) -> None:
