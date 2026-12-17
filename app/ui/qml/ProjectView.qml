@@ -1072,6 +1072,7 @@ Item {
                                     text: Projects.review.subject + (Projects.review.body ? "\n\n" + Projects.review.body : "")
                                     color: Theme.p.text
                                     selectionColor: Theme.p.selection
+                                    selectedTextColor: Theme.p.text
                                     font.family: Theme.monoFont
                                     font.pixelSize: Theme.font.sm
                                 }

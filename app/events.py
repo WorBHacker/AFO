@@ -87,6 +87,7 @@ TOPICS = [
     "translation.*",  # (92.5) «Перевод документов»: its terms, how far, done
     "study.*",  # (93.4) «Учёба»: a set made part by part, the daily reminder
     "prompts.*",  # (94) «Запросы»: one saved, changed or deleted
+    "presets.*",  # (80.4) the chats' named instructions changed: each place's list read anew
     "batch.*",  # (79.6) a batch: how far it went, its end
     "research.*",  # (77.6) a chat's research: its plan, how far it went, its report
     "speech.*",  # (74.2) a reading aloud: its pieces as they are ready, its end, its error, its stop

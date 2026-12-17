@@ -99,6 +99,7 @@ Column {
                         visible: !entry.modelData.connected && (entry.modelData.kind === "mcp" || entry.modelData.needsLink)
                         enabled: entry.modelData.ready || entry.modelData.needsLink
                         kind: "primary"
+                        busy: Connectors.busy === entry.modelData.id  // the wait's dots by its word (Д10.3)
                         text: Connectors.busy === entry.modelData.id ? qsTr("Подключаю…") : qsTr("Подключить")
                         onClicked: Connectors.connect(entry.modelData.id, entry.modelData.needsLink ? value.text : "",
                                                       entry.modelData.needsFolder ? value.text : "")

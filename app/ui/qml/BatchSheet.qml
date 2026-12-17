@@ -22,7 +22,7 @@ WindowSheet {
         SettingRow {
             below: true
             hint: qsTr("Один запрос для каждого файла папки или строки таблицы — результат в таблицу")
-            more: qsTr("Пачку ведёт хаб: модель отвечает на один вопрос за раз, каждый ответ сохраняется сразу — сбой ничего не теряет, «Продолжить» идёт с того же места. Локальная модель ждёт, пока видеокарта свободна, и уступает вашему чату; поля таблицы подставляются в запрос по их названиям в {фигурных скобках}.")
+            more: qsTr("Пачку ведёт хаб: модель отвечает на один вопрос за раз, каждый ответ сохраняется сразу — сбой ничего не теряет, «Продолжить» идёт с того же места. Локальная модель ждёт, пока видеокарта свободна, и уступает вашему чату; поля таблицы подставляются в запрос по их названиям в фигурных скобках.")
             Column {
                 width: parent.width
                 spacing: Theme.gap.sm
@@ -67,8 +67,19 @@ WindowSheet {
                 }
                 Row {
                     spacing: Theme.gap.md
-                    OnOff { id: night; objectName: "batchNight"; text: qsTr("Только ночью (в тихие часы)") }
-                    OnOff { id: still; objectName: "batchStill"; text: qsTr("Ждать свободную видеокарту"); checked: true }
+                    OnOff {
+                        id: night
+                        objectName: "batchNight"
+                        text: qsTr("Только ночью (в тихие часы)")
+                        onSwitched: (on) => checked = on  // the form keeps the choice itself
+                    }
+                    OnOff {
+                        id: still
+                        objectName: "batchStill"
+                        text: qsTr("Ждать свободную видеокарту")
+                        checked: true
+                        onSwitched: (on) => checked = on
+                    }
                 }
                 PlainButton {
                     objectName: "batchStart"

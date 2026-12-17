@@ -17,7 +17,7 @@ from .person_only import FORBIDDEN, REFUSED, SENDS
 SUBMIT_TOOL = "browser_submit"  # what the approval card asks: a form sent on a site, every time (class «send»)
 SUBMITS = re.compile(
     r"войти|sign\s*in|log\s*in|подтверд|confirm|сохранить|\bsave\b|зарегистр|register|sign\s*up"
-    r"|продолжить|continue",
+    r"|продолжить|continue",  # i18n: keep
     re.IGNORECASE,
 )  # i18n: keep
 REF = re.compile(r"\[ref=([\w-]+)\]")

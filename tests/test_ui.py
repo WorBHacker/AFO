@@ -31,6 +31,7 @@ from app.hub_client import HubError
 from app.ui import commands, editor, install_view, project_rows, rows
 from app.ui.controller import Controller
 from app.ui.models import TREE_ROLES, RowModel
+from app.ui.scenarios_view import HIDDEN as SCENARIOS_HIDDEN  # (70) the showcase's cards hidden
 from app.ui.theme import Theme, qml_colour
 from common import tongues
 from common.paths import data_paths
@@ -2153,8 +2154,13 @@ class FakeClient:
     def builtin_packs(self):  # (80.4) «Перенос» lists AFO's own packs as it opens
         return {"packs": []}
 
-    def chat_personal(self, conversation_id):  # (83.5) the filter off in the stand-in's chats
-        return {"own": None, "all": False, "on": False}
+    def chat_personal(self, conversation_id):  # (83.5) the filter off in the stand-in's chats, unless one was chosen
+        own = self.__dict__.setdefault("personal_own", {}).get(conversation_id)
+        return {"own": own, "all": False, "on": bool(own)}
+
+    def set_chat_personal(self, conversation_id, own):
+        self.__dict__.setdefault("personal_own", {})[conversation_id] = own
+        return self.chat_personal(conversation_id)
 
     def personal(self):
         return {"all": False, "words": [], "keep": [], "finder": None}
@@ -3147,6 +3153,7 @@ def test_large_headings_are_in_inters_light_face(qapp):
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
         app, window = quick.controller, quick.window
+        app.settings.setValue(SCENARIOS_HIDDEN, True)  # (70) the cards hidden: the empty chat's own heading shows
         client = FakeClient()
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
@@ -20602,7 +20609,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
         app, window = quick.controller, quick.window
-        client = FakeClient()
+        client = AllSwitches()  # (69-93) every screen with its switches to show
         client.visual_videos = [
             {"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832, "steps": 4, "cfg": 1.0,
              "modes": ["text", "picture"], "sound": True},  # «Со звуком» in the Studio and the film
@@ -20677,12 +20684,23 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
         window.findChild(QObject, "chatApprovalCard").setProperty("details", True)  # its hunks are on «Подробнее»
         go(window.contentItem())
+        window.resize(820, 900)  # (72.3) a narrow area with its canvas open: «Беседа | Холст»
+        app.pane.canvas_view.open()
+        wait_until(lambda: (tabs := item_named(window.contentItem(), "canvasTabs")) is not None and tabs.isVisible())
+        go(window.contentItem())
+        app.pane.canvas_view.close()
+        window.resize(1280, 900)
         app.setMode("projects")
         app.projects.openProject("p1")
         wait_until(lambda: not app.bg.busy)
         app.projects.openFile("src/app.py", False)
         wait_until(lambda: app.projects.file.get("path") == "src/app.py")
         go(window.contentItem())
+        app.projects.closeView()  # (91.3) the overview: «Только подготовленные к коммиту» under its changes
+        wait_until(lambda: not app.projects.file and not app.bg.busy)
+        go(window.contentItem())
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py")
         app.history_view.show("p1", "src/app.py")  # «История файла»: the project screen's own sheet
         history = next(o for o in window.findChildren(QObject) if o.metaObject().className().startswith("HistorySheet"))
         QMetaObject.invokeMethod(history, "open")
@@ -20749,6 +20767,10 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         wait_until(lambda: not improve.property("visible"))
         app.setMode("chats")
 
+        app.connections.createPassword("секрет-1", "секрет-1")  # (69.9) the connections open: the bot's switch shows
+        wait_until(lambda: app.connections.state == "open" and not app.bg.busy)
+        app.connectors_view.load()
+        app.knowledge_view.load()
         drawers = [
             o for o in window.findChildren(QObject) if o.inherits("QQuickDrawer") or o.property("windowSheet")
         ]  # and the windows in the middle (Д3.4)
@@ -20775,6 +20797,9 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                 if not app.pane.chatProjects:
                     app.pane.toggleChatProject("p1")
                     wait_until(lambda: not app.bg.busy and app.pane.chatProjects)
+            elif kind == "StudySheet":  # (93.4) a set open: «Карточки | Тест | Конспект»
+                app.study_view.openSet("s1")
+                wait_until(lambda: app.study_view.current.get("id") == "s1")
             elif kind == "ProvingSheet":  # the exam's tasks: a tick each (Д0.3в)
                 exam_task = {"id": "fizzbuzz", "title": "FizzBuzz с тестами", "level": "лёгкое", "about": "Тесты.",
                              "objective": "…", "limits": {"max_turns": 12, "max_minutes": 20},
@@ -25099,7 +25124,7 @@ def test_the_windows_in_the_middle_are_rows_and_cards_with_one_main_button(qapp)
             if name == "budgetsSheet":
                 wait_until(lambda: app.forecastText != "" and app.statsRows)
                 QMetaObject.invokeMethod(sheet, "startNew")
-                fields = [f for f in texts_and_fields(body) if f.isVisible()]
+                fields = [f for f in texts_and_fields(body) if f.isVisible() and f.objectName() != "autoDayField"]
                 assert [f.property("placeholderText") for f in fields] == ["нет", "нет"]
                 fields[-1].setProperty("text", "5")  # a limit: «После лимита» shows
             if name == "feedSheet":
@@ -27189,6 +27214,7 @@ def test_the_small_things_of_the_chats_view(qapp):
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
         app, client, window = quick.controller, FakeClient(), quick.window
+        app.settings.setValue(SCENARIOS_HIDDEN, True)  # (70) the cards hidden: the empty chat's own words show
         client.histories |= {"c1": history}
         client.chat_list = [{"id": "c1", "title": "Первый", "updated_at": now},
                             {"id": "s1", "title": "Сеанс", "updated_at": now, "home_project": "p1"}]  # fmt: skip
@@ -27327,6 +27353,87 @@ class BotLinked(FakeClient):
             if key in fields:
                 self.telegram[key] = fields[key]
         return dict(self.telegram)
+
+
+class AllSwitches(FakeClient):
+    """(the switch test) A hub whose screens all have their switches to show: a linked bot (69.9), connections that
+    are connected - one personal, one outside (76.9), a chat's connections (76.7), a knowledge folder (84.5), a study
+    set (93.4). Each switch's choice kept as the real hub keeps it, so it follows a click."""
+
+    def __init__(self):
+        super().__init__()
+        self.telegram = {"notices_only": False, "model": "", "agent": "", "uses": {"model": "", "agent": ""},
+                         "conversation_id": "", "any_message": []}  # fmt: skip
+        self.telegram_calls = []
+        self.connector_list = [
+            {"id": "files", "name": "Файлы", "about": "Папка с файлами", "kind": "builtin", "connected": True,
+             "personal": True, "cloud": True, "writing": False, "ready": True, "command": "", "state": "ready"},
+            {"id": "github", "name": "GitHub", "about": "Репозитории", "kind": "mcp", "package": "github-mcp",
+             "version": "1.0", "licence": "MIT", "connected": True, "personal": False, "cloud": True,
+             "writing": False, "ready": True, "command": "npx -y github-mcp", "state": "ready"}]  # fmt: skip
+        self.chat_connector_list = [{"id": "files", "name": "Файлы", "on": True, "cloud": True}]
+        self.knowledge_list = [{"id": "k1", "path": "C:/docs", "name": "docs", "files": 3, "pages": 10, "broken": 0,
+                                "scans": 0, "remote": 0, "reading": False, "paused": False, "cloud_ok": False,
+                                "error": ""}]  # fmt: skip
+        self.study_list = {"s1": {"id": "s1", "title": "Биология", "state": "ready", "done": 1, "parts": 1,
+                                  "summary": "## Клетка", "model_id": "", "error": "", "created_at": "",
+                                  "score": {"right": 0, "of": 0, "answered": 0},
+                                  "cards": [{"id": 1, "kind": "card", "front": "Что такое клетка?",
+                                             "back": "Единица жизни", "options": [], "answer": -1,
+                                             "quote": "Клетка — единица жизни", "page": 1, "step": 0,
+                                             "due": "2026-01-01"}]}}  # fmt: skip
+
+    def connections(self, ticket=""):
+        return super().connections(ticket) | {"telegram": {"linked": True}}
+
+    def telegram_settings(self):
+        return dict(self.telegram)
+
+    def set_telegram_settings(self, fields, ticket):
+        self._open(ticket)
+        self.telegram_calls.append(fields)
+        self.telegram |= {k: v for k, v in fields.items() if k in ("model", "agent", "notices_only")}
+        return dict(self.telegram)
+
+    def connectors(self):
+        return {"connectors": [dict(c) for c in self.connector_list]}
+
+    def _connector(self, connector, **fields):
+        for entry in self.connector_list:
+            if entry["id"] == connector:
+                entry.update(fields)
+        return self.connectors()
+
+    def set_connector_cloud(self, connector, allowed, ticket):
+        return self._connector(connector, cloud=allowed)
+
+    def set_connector_writing(self, connector, allowed, ticket):
+        return self._connector(connector, writing=allowed)
+
+    def chat_connectors(self, conversation_id):
+        return {"connectors": [dict(c) for c in self.chat_connector_list]}
+
+    def set_chat_connector(self, conversation_id, connector, on):
+        for entry in self.chat_connector_list:
+            if entry["id"] == connector:
+                entry["on"] = on
+        return self.chat_connectors(conversation_id)
+
+    def knowledge(self):
+        return {"folders": [dict(f) for f in self.knowledge_list]}
+
+    def change_knowledge(self, folder_id, **fields):
+        for entry in self.knowledge_list:
+            if entry["id"] == folder_id:
+                entry.update({k: v for k, v in fields.items() if v is not None})
+        return next((dict(f) for f in self.knowledge_list if f["id"] == folder_id), {})
+
+    def study_sets(self):
+        return {"sets": [{k: v for k, v in found.items() if k != "cards"} | {"cards": 1, "due": 1}
+                         for found in self.study_list.values()]}  # fmt: skip
+
+    def study_set(self, set_id):
+        return copy.deepcopy(self.study_list[set_id])
 
 
 def test_the_bots_settings_and_its_chat_in_the_window(qapp):

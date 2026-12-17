@@ -31,9 +31,12 @@ class PackError(ValueError):
     pass
 
 
+RUSSIAN = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"  # i18n: keep - the letters a pack's name is written in Latin by
+LATIN = "abvgdeejziiklmnoprstufhccss_y_eua"
+
+
 def _slug(name: str) -> str:
-    made = re.sub(r"[^a-z0-9]+", "-", name.lower().translate(str.maketrans(
-        "абвгдеёжзийклмнопрстуфхцчшщъыьэюя", "abvgdeejziiklmnoprstufhccss_y_eua"))).strip("-")  # fmt: skip
+    made = re.sub(r"[^a-z0-9]+", "-", name.lower().translate(str.maketrans(RUSSIAN, LATIN))).strip("-")
     return portable.PACK_ID.sub("", made)[:40] or "pack"
 
 

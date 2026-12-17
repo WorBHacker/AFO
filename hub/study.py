@@ -330,7 +330,7 @@ class Study:
             await self._db.acall(lambda conn: conn.execute("UPDATE study_cards SET step = ?, due = ? WHERE id = ?",
                                                            (step, due, card_id)))  # fmt: skip
             result.update(right=known, due=due)
-            given = "знаю" if known else "не знаю"
+            given = "known" if known else "unknown"
         elif card["kind"] == "choice":
             if choice is None:
                 raise StudyError(tr("выберите вариант"))

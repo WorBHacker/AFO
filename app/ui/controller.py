@@ -2294,6 +2294,9 @@ class Controller(QObject):
             self.dub_view.on_event(kind, payload)
         if kind == "film.notice" and payload.get("text"):  # (88.4) a film's voice deleted: which one it reads by now
             self.flash(payload["text"], ms=10000)
+        if kind == "presets.changed":  # (80.4) the named instructions: every place's context sheet reads them anew
+            for pane in self.panes:
+                pane._load_presets()
         if kind == "prompts.changed":  # (94) a request saved, changed or deleted
             self.prompts_view.load()
         if kind.startswith("study."):  # (93.4) a set made part by part; (93.3) the daily reminder

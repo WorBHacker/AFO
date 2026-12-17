@@ -355,6 +355,7 @@ Column {
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
+                textFormat: Text.PlainText
                 text: qsTr("Согласны: %1").arg(((council.entry.summary || {}).agree || []).join("; "))
                 color: Theme.p.ok
                 font.family: Theme.uiFont
@@ -363,6 +364,7 @@ Column {
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
+                textFormat: Text.PlainText
                 text: ((council.entry.summary || {}).differ || []).length === 0 ? qsTr("Расхождений нет")
                       : qsTr("Расходятся: %1").arg(((council.entry.summary || {}).differ || []).map(d => d.point + " (" + Object.keys(d.positions || {}).map(k => k + ": " + d.positions[k]).join(", ") + ")").join("; "))
                 color: Theme.p.warn

@@ -16,7 +16,8 @@ if TYPE_CHECKING:
     from .controller import Controller
 
 FIELD = re.compile(r"\{([^{}\n]{1,40})\}")
-GOAL_WORDS = ("цель", "goal")  # «/цель» stays the goal's word (chat_pane): offered first when typed
+GOAL_WORDS = ("цель", "goal")  # i18n: keep - «/цель» stays the goal's word (chat_pane): offered first when typed
+GOAL = "/цель "  # i18n: keep
 
 
 def slash_word(text: str, cursor: int) -> tuple[int, str] | None:
@@ -69,8 +70,8 @@ class PromptsView(QObject):
         wanted = query.casefold()
         rows = []
         if any(w.startswith(wanted) for w in GOAL_WORDS):
-            rows.append({"kind": "command", "name": "/цель", "note": tr("цель для агента в этом чате"),
-                         "insert": "/цель ", "fields": []})  # fmt: skip
+            rows.append({"kind": "command", "name": GOAL.strip(), "note": tr("цель для агента в этом чате"),
+                         "insert": GOAL, "fields": []})  # fmt: skip
         first = [p for p in self._items if p["name"].startswith(wanted)]
         then = [p for p in self._items if p not in first and wanted and wanted in p["title"].casefold()]
         for p in first + then:

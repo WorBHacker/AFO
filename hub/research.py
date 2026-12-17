@@ -238,7 +238,7 @@ def on_page(quote: str, page: str) -> bool:
 
 
 NUMBER = re.compile(r"\d")
-NAME = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-ZА-ЯЁ][a-zа-яё]{2,}")
+NAME = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-ZА-ЯЁ][a-zа-яё]{2,}")  # i18n: keep
 FOOTNOTE = re.compile(r"\[(\d{1,3})\]")
 
 

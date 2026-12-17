@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
-from common.i18n import tr
+from common.i18n import N_, tr
 from hub.connections import MIN_PASSWORD
 
 from .. import presenter
@@ -178,12 +178,14 @@ class Connections(QObject):
     @Property(str, notify=changed)
     def telegramModelName(self) -> str:
         uses = self._telegram.get("uses") or {}
-        return self._named(str(self._telegram.get("model") or ""), str(uses.get("model") or ""), "Модель нового чата")
+        return self._named(
+            str(self._telegram.get("model") or ""), str(uses.get("model") or ""), N_("Модель нового чата")
+        )
 
     @Property(str, notify=changed)
     def telegramAgentName(self) -> str:
         uses = self._telegram.get("uses") or {}
-        return self._named(str(self._telegram.get("agent") or ""), str(uses.get("agent") or ""), "Новые агенты")
+        return self._named(str(self._telegram.get("agent") or ""), str(uses.get("agent") or ""), N_("Новые агенты"))
 
     @Property(list, notify=changed)
     def telegramChoices(self) -> list:

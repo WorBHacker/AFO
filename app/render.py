@@ -174,7 +174,7 @@ def _bare_links(state) -> None:
 
 
 # (84.6) a model's «(file, p. N)» of the knowledge base (hub/knowledge.py CITE): a link that opens the page
-_CITE = re.compile(r"\(([^()\n]{1,200}?\.(?:pdf|docx|pptx|xlsx|xlsm|txt|md|csv)),\s*"
+_CITE = re.compile(r"\(([^()\n]{1,200}?\.(?:pdf|docx|pptx|xlsx|xlsm|txt|md|csv)),\s*"  # i18n: keep - «стр.» as written
                    r"(?:стр\.|с\.|p\.|page|pp\.)\s*(\d{1,5})\)", re.IGNORECASE)  # fmt: skip
 PAGE_LINK = "afo-page:"
 

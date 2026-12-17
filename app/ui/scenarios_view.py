@@ -23,13 +23,20 @@ HIDDEN = "scenarios/hidden"
 SAMPLES = Path(__file__).with_name("samples")
 SAMPLE_FILES = {"pdf": "sample.docx", "image": "sample.png"}  # the «file» card's example is a Word document (70.3)
 # what a ready card puts in the field; «На примере» sends it as it is
+# the person's own words to a model, edited before they are sent: kept as written (i18n: keep on each)
 PROMPTS = {
-    "ask": "Напиши короткое вежливое письмо коллеге: встреча переносится с четверга на пятницу, на то же время.",
-    "file": "О чём этот документ? Ответь в трёх пунктах и назови, сколько стоят билеты.",
-    "picture": "Что показывает эта картинка? Назови месяц с наибольшим числом и на сколько он больше соседних.",
-    "draw": "Маяк на скале в шторм, акварель, мягкий свет",
-    "goal": "/цель ",
-}  # i18n: keep - the person's own words to a model, edited before they are sent
+    "ask": (
+        "Напиши короткое вежливое письмо коллеге: встреча переносится с четверга на пятницу, "  # i18n: keep
+        "на то же время."
+    ),
+    "file": "О чём этот документ? Ответь в трёх пунктах и назови, сколько стоят билеты.",  # i18n: keep
+    "picture": (
+        "Что показывает эта картинка? Назови месяц с наибольшим числом и на сколько он больше "  # i18n: keep
+        "соседних."
+    ),
+    "draw": "Маяк на скале в шторм, акварель, мягкий свет",  # i18n: keep
+    "goal": "/цель ",  # i18n: keep
+}
 QUICK = ("ask", "file", "picture")  # «На примере»: an answer in seconds
 
 

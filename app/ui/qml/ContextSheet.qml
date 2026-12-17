@@ -163,6 +163,7 @@ Sheet {
                 required property var modelData
                 spacing: Theme.gap.sm
                 Text {
+                    textFormat: Text.PlainText
                     text: modelData.label + " — " + modelData.value
                     color: Theme.p.muted
                     font.family: Theme.uiFont

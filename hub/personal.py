@@ -43,8 +43,8 @@ IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b")
 LONG = re.compile(r"(?<![\d,])(?<!\d\.)\d{9,}(?![\d,]|\.\d)")  # a sentence's dot after it is no decimal
 GROUPED = re.compile(r"(?<!\d)(?:\d{3}-\d{3}-\d{3}[ -]\d{2}|\d{2} ?\d{2} \d{6})(?!\d)")  # SNILS, a passport's
 DATE = re.compile(r"\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}")  # a date is no phone
-CYRILLIC = re.compile(r"^[А-ЯЁа-яё-]+$")
-ENDINGS = "(?:а|у|ом|ой|ем|ей|е|ы|и|ю|я|ою|ею|ым|ым|ого|ему|ая|ую)?"  # a Russian name's cases (risk 2)
+CYRILLIC = re.compile(r"^[А-ЯЁа-яё-]+$")  # i18n: keep
+ENDINGS = "(?:а|у|ом|ой|ем|ей|е|ы|и|ю|я|ою|ею|ым|ым|ого|ему|ая|ую)?"  # i18n: keep - a Russian name's cases (risk 2)
 
 FIND_SYSTEM = (
     "Find personal data in the text: people's names (first names, surnames, patronymics, nicknames of real people) "
@@ -129,7 +129,7 @@ def _pattern(value: str, kind: str) -> str:
     parts = []
     for word in value.split():
         if CYRILLIC.match(word) and len(word) >= 4:
-            stem = word[:-1] if word[-1].lower() in "аяоеыийьу" else word
+            stem = word[:-1] if word[-1].lower() in "аяоеыийьу" else word  # i18n: keep
             parts.append(re.escape(stem) + ENDINGS)
         else:
             parts.append(re.escape(word))

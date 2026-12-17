@@ -92,7 +92,8 @@ Column {
         property var errand: ({ id: "", title: "", params: [] })
         property var values: ({})
         modal: true
-        anchors.centerIn: Overlay.overlay
+        parent: Overlay.overlay
+        anchors.centerIn: parent
         width: 360
         padding: 16
         onOpened: {

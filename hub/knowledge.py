@@ -192,7 +192,7 @@ def passage(text: str, query: str) -> str:
     flat = " ".join(text.split())
     keys = [w for w in stems(query) if len(w) >= 2]
     at = -1
-    lowered = flat.lower().replace("ё", "е")
+    lowered = flat.lower().replace("ё", "е")  # i18n: keep
     for key in keys:
         at = lowered.find(key)
         if at >= 0:
@@ -448,9 +448,10 @@ class Knowledge:
                 found = await self.search(str(args.get("query") or ""), folder=str(args.get("folder") or ""),
                                           cloud=cloud)  # fmt: skip
                 if not found["found"]:
-                    if found["closed"]:
+                    if found["closed"]:  # the place's name as the person's window says it
+                        place = tr("База знаний")
                         return (f"not found: the folders {', '.join(found['closed'])} are closed to cloud models - "
-                                "the user opens them in «База знаний»"), True  # fmt: skip
+                                f"the user opens them in «{place}»"), True  # fmt: skip
                     return "nothing found - try other words, a synonym, another form of the word", False
                 lines = [f"{i}. {f['file']} (folder «{f['folder']}», {f['path']}), page {f['page']}: {f['passage']}"
                          for i, f in enumerate(found["found"], 1)]  # fmt: skip
@@ -541,5 +542,5 @@ class Knowledge:
 
 
 # (84.6) a model's «(file, p. N)»: the window makes it a link that opens the page
-CITE = re.compile(r"\(([^()\n]{1,200}?\.(?:pdf|docx|pptx|xlsx|xlsm|txt|md|csv)),\s*"
+CITE = re.compile(r"\(([^()\n]{1,200}?\.(?:pdf|docx|pptx|xlsx|xlsm|txt|md|csv)),\s*"  # i18n: keep - «стр.» as written
                   r"(?:стр\.|с\.|p\.|page|pp\.)\s*(\d{1,5})\)", re.IGNORECASE)  # fmt: skip

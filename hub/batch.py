@@ -116,7 +116,7 @@ def table_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     values = [r for r in values if any(c.strip() for c in r)]
     if not values:
         raise BatchError(tr("в таблице нет строк"))
-    head = [c.strip() or f"столбец {i + 1}" for i, c in enumerate(values[0])]
+    head = [c.strip() or tr("столбец {n}", n=i + 1) for i, c in enumerate(values[0])]
     return head, [{h: (row[i].strip() if i < len(row) else "") for i, h in enumerate(head)} for row in values[1:]]
 
 

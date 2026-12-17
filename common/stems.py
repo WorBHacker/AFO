@@ -7,24 +7,34 @@ from __future__ import annotations
 
 import re
 
-WORD = re.compile(r"[0-9A-Za-zÀ-ÿĀ-žА-Яа-яЁё]+(?:['’][A-Za-z]+)?")
-VOWELS = "аеиоуыэюя"
+# The Russian endings below are Snowball's data for Russian words - kept as written, never translated (i18n: keep).
+WORD = re.compile(r"[0-9A-Za-zÀ-ÿĀ-žА-Яа-яЁё]+(?:['’][A-Za-z]+)?")  # i18n: keep
+VOWELS = "аеиоуыэюя"  # i18n: keep
 
-PERFECTIVE_1 = ("вшись", "вши", "в")  # after а or я
-PERFECTIVE_2 = ("ившись", "ывшись", "ивши", "ывши", "ив", "ыв")
-REFLEXIVE = ("ся", "сь")
-ADJECTIVE = ("ими", "ыми", "его", "ого", "ему", "ому", "ее", "ие", "ые", "ое", "ей", "ий", "ый", "ой", "ем", "им",
-             "ым", "ом", "их", "ых", "ую", "юю", "ая", "яя", "ою", "ею")  # fmt: skip
-PARTICIPLE_1 = ("ем", "нн", "вш", "ющ", "щ")  # after а or я
-PARTICIPLE_2 = ("ивш", "ывш", "ующ")
-VERB_1 = ("ете", "йте", "ешь", "нно", "ла", "на", "ли", "ем", "ло", "но", "ет", "ют", "ны", "ть", "й", "л", "н")
-VERB_2 = ("ейте", "уйте", "ила", "ыла", "ена", "ите", "или", "ыли", "ило", "ыло", "ено", "ует", "уют", "ены", "ить",
-          "ыть", "ишь", "ей", "уй", "ил", "ыл", "им", "ым", "ен", "ят", "ит", "ыт", "ую", "ю")  # fmt: skip
-NOUN = ("иями", "ями", "ами", "ией", "иям", "ием", "иях", "ев", "ов", "ие", "ье", "еи", "ии", "ей", "ой", "ий", "ям",
-        "ем", "ам", "ом", "ах", "ях", "ию", "ью", "ия", "ья", "а", "е", "и", "й", "о", "у", "ы", "ь", "ю",
-        "я")  # fmt: skip
-SUPERLATIVE = ("ейше", "ейш")
-DERIVATIONAL = ("ость", "ост")
+
+def _endings(words: str) -> tuple[str, ...]:
+    return tuple(words.split())
+
+
+PERFECTIVE_1 = _endings("вшись вши в")  # i18n: keep - after а or я
+PERFECTIVE_2 = _endings("ившись ывшись ивши ывши ив ыв")  # i18n: keep
+REFLEXIVE = _endings("ся сь")  # i18n: keep
+ADJECTIVE = _endings(
+    "ими ыми его ого ему ому ее ие ые ое ей ий ый ой ем им ым ом их ых ую юю ая яя ою ею"  # i18n: keep
+)
+PARTICIPLE_1 = _endings("ем нн вш ющ щ")  # i18n: keep - after а or я
+PARTICIPLE_2 = _endings("ивш ывш ующ")  # i18n: keep
+VERB_1 = _endings("ете йте ешь нно ла на ли ем ло но ет ют ны ть й л н")  # i18n: keep
+VERB_2 = _endings(
+    "ейте уйте ила ыла ена ите или ыли ило ыло ено ует уют ены ить ыть ишь ей уй ил ыл"  # i18n: keep
+    " им ым ен ят ит ыт ую ю"  # i18n: keep
+)
+NOUN = _endings(
+    "иями ями ами ией иям ием иях ев ов ие ье еи ии ей ой ий ям ем ам ом ах ях ию ью ия ья"  # i18n: keep
+    " а е и й о у ы ь ю я"  # i18n: keep
+)
+SUPERLATIVE = _endings("ейше ейш")  # i18n: keep
+DERIVATIONAL = _endings("ость ост")  # i18n: keep
 
 
 def _regions(word: str) -> tuple[int, int]:
@@ -45,14 +55,14 @@ def _cut(word: str, rv: int, endings: tuple[str, ...], after_a: bool = False) ->
         if word.endswith(ending) and len(word) - len(ending) >= rv:
             if after_a:
                 before = len(word) - len(ending) - 1
-                if before < rv or word[before] not in "ая":
+                if before < rv or word[before] not in "ая":  # i18n: keep
                     continue
             return word[: len(word) - len(ending)]
     return None
 
 
 def russian(word: str) -> str:
-    word = word.lower().replace("ё", "е")
+    word = word.lower().replace("ё", "е")  # i18n: keep
     if len(word) < 4:  # an abbreviation, a short word: as it is
         return word
     rv, r2 = _regions(word)
@@ -69,7 +79,7 @@ def russian(word: str) -> str:
             verb = _cut(word, rv, VERB_1, after_a=True) or _cut(word, rv, VERB_2)
             word = verb if verb is not None else (_cut(word, rv, NOUN) or word)
     # step 2
-    if word.endswith("и") and len(word) - 1 >= rv:
+    if word.endswith("и") and len(word) - 1 >= rv:  # i18n: keep
         word = word[:-1]
     # step 3
     for ending in DERIVATIONAL:
@@ -77,12 +87,12 @@ def russian(word: str) -> str:
             word = word[: len(word) - len(ending)]
             break
     # step 4
-    if word.endswith("нн"):
+    if word.endswith("нн"):  # i18n: keep
         return word[:-1]
     superlative = _cut(word, rv, SUPERLATIVE)
     if superlative is not None:
-        word = superlative[:-1] if superlative.endswith("нн") else superlative
-    elif word.endswith("ь") and len(word) - 1 >= rv:
+        word = superlative[:-1] if superlative.endswith("нн") else superlative  # i18n: keep
+    elif word.endswith("ь") and len(word) - 1 >= rv:  # i18n: keep
         word = word[:-1]
     return word
 
@@ -106,7 +116,7 @@ def english(word: str) -> str:
 
 
 def stem(word: str) -> str:
-    if re.search(r"[а-яё]", word, re.IGNORECASE):
+    if re.search(r"[а-яё]", word, re.IGNORECASE):  # i18n: keep
         return russian(word)
     if re.fullmatch(r"[A-Za-z'’]+", word):
         return english(word)
