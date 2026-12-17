@@ -252,6 +252,7 @@ class ChatPane(QObject):
         self._context_messages: list[dict[str, Any]] = []  # the open chat's stored context (system messages)
         self._fill: dict[str, Any] | None = None  # how full the model's window is after the chat's last answer (40)
         self._context_settings: dict[str, Any] = {"map": True, "live": True, "pinned": []}
+        self._chat_connectors: list[dict[str, Any]] = []  # (76.7) the connections this chat may use
         self._context_sent = 0  # changes of a chat's settings sent so far, and the last one to send each setting
         self._context_latest: dict[str, int] = {}
         self._context_rows: list[dict[str, Any]] = []
@@ -747,13 +748,51 @@ class ChatPane(QObject):
 
     @Slot()
     def loadContext(self) -> None:
-        """The open chat's context, read again (the inspector opens)."""
+        """The open chat's context, read again (the inspector opens) - its own connections too (76.7)."""
         cid = self.current
         if cid:
             self.app._call(
                 lambda: self.app.client.conversation(cid),
                 lambda data: self._set_context(data["messages"], data.get("context")) if cid == self.current else None,
             )
+            self.loadChatConnectors()
+
+    @Property(list, notify=contextChanged)
+    def chatConnectors(self) -> list:
+        """(76.7) The connections this chat may use: [{id, name, on, personal, cloud}]."""
+        return self._chat_connectors
+
+    @Slot()
+    def loadChatConnectors(self) -> None:
+        cid = self.current
+        if not cid or self.app.client is None:
+            return
+
+        def show(data: dict[str, Any]) -> None:
+            if cid == self.current:
+                self._chat_connectors = data.get("connectors", [])
+                self.contextChanged.emit()
+
+        self.app._call(lambda: self.app.client.chat_connectors(cid), show, lambda _e: None)
+
+    @Slot(str, bool)
+    def setChatConnector(self, connector: str, on: bool) -> None:
+        """A connection on or off for this chat: off - its tools are refused here from the next message."""
+        cid = self.current
+        if not cid:
+            return
+
+        def show(data: dict[str, Any]) -> None:
+            if cid == self.current:
+                self._chat_connectors = data.get("connectors", [])
+                self.contextChanged.emit()
+
+        self.app.call_or_fail(lambda: self.app.client.set_chat_connector(cid, connector, on), show,
+                              lambda e: self.app.show_error(tr("Не вышло: {error}", error=e)))  # fmt: skip
+
+    def on_chat_connectors(self, payload: dict[str, Any]) -> None:
+        if payload.get("conversation_id") == self.current:
+            self.loadChatConnectors()
 
     @Slot(int)
     def toggleContextBlock(self, index: int) -> None:

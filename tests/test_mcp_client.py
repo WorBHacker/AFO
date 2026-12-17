@@ -45,7 +45,7 @@ def test_servers_names_and_classes(db):
     assert mc.check_env("TOKEN=abc=1\n# note\n\n OWNER = Анна ") == {"TOKEN": "abc=1", "OWNER": "Анна"}
     with pytest.raises(mc.McpError, match="ИМЯ=значение"):
         mc.check_env("just text")
-    assert mc.default_class(ToolAnnotations(readOnlyHint=True)) == "read"
+    assert mc.default_class(ToolAnnotations(readOnlyHint=True)) == "write"  # (76.6, В3) its own word: asked now
     assert mc.default_class(ToolAnnotations(destructiveHint=True)) == "destructive"
     assert mc.default_class(ToolAnnotations(openWorldHint=True)) == "network"
     assert mc.default_class(None) == "write"
@@ -87,8 +87,10 @@ def test_an_outside_server_in_chats_and_runs(hub):  # noqa: F811
     assert added.status_code == 201, added.text
     server = added.json()
     assert server["state"] == "ready" and server["env"] == ["NOTES_OWNER"]
-    assert {t["tool"]: t["class"] for t in server["tools"]} == {"list_notes": "read", "add_note": "write",
+    # (76.6, В3) its own word «read only» is asked as a write till the person says the tool only reads
+    assert {t["tool"]: t["class"] for t in server["tools"]} == {"list_notes": "write", "add_note": "write",
                                                                 "wipe_notes": "destructive"}  # fmt: skip
+    hub.put("/v1/mcp/servers/notes/tools/list_notes", json={"class": "read"}, headers=headers)
     shown = hub.get("/v1/mcp/servers").json()["servers"][0]["target"]  # quoted where a path has a space
     assert shown == subprocess.list2cmdline([sys.executable, str(SERVER)])
 

@@ -753,6 +753,28 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (76.9) the catalog of connections; a chat's own (76.7)
+    def connectors(self) -> dict:
+        return self._call("GET", "/v1/connectors")
+
+    def connect_connector(self, connector: str, body: dict, ticket: str) -> dict:
+        return self._call("POST", f"/v1/connectors/{connector}", body, headers=_unlock(ticket), timeout=120)
+
+    def disconnect_connector(self, connector: str, ticket: str) -> dict:
+        return self._call("DELETE", f"/v1/connectors/{connector}", headers=_unlock(ticket))
+
+    def set_connector_cloud(self, connector: str, allowed: bool, ticket: str) -> dict:
+        return self._call("PUT", f"/v1/connectors/{connector}/cloud", {"allowed": allowed}, headers=_unlock(ticket))
+
+    def set_connector_writing(self, connector: str, allowed: bool, ticket: str) -> dict:
+        return self._call("PUT", f"/v1/connectors/{connector}/writing", {"allowed": allowed}, headers=_unlock(ticket))
+
+    def chat_connectors(self, conversation_id: str) -> dict:
+        return self._call("GET", f"/v1/conversations/{conversation_id}/connectors")
+
+    def set_chat_connector(self, conversation_id: str, connector: str, enabled: bool) -> dict:
+        return self._call("PUT", f"/v1/conversations/{conversation_id}/connectors/{connector}", {"enabled": enabled})
+
     def set_mail(self, body: dict, ticket: str) -> dict:
         return self._call("PUT", "/v1/mail", body, headers=_unlock(ticket))
 

@@ -79,6 +79,9 @@ from .api import (
     autostart as autostart_api,
 )
 from .api import (
+    connectors as connectors_api,
+)
+from .api import (
     language as language_api,
 )
 from .api import (
@@ -93,6 +96,7 @@ from .audio_server import TalkServer
 from .auth import ensure_app_token, load_token_files
 from .autonomous import Autonomy
 from .backup import DailyBackup, migrate_keeping_a_copy
+from .calendar import Calendar
 from .chat import ChatService
 from .claude_code import ClaudeCodeRunner
 from .completion import Completions
@@ -321,6 +325,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.chat.judge = app.state.judge  # a scan's page is read by a model that sees (71.5)
         # approvals from the phone (D21): talks to Telegram only once the user has set the bot's token
         app.state.mail = app.state.chat.mail = MailTools(db, secrets_store)  # the user's mailbox (9.4b, Q21)
+        app.state.calendar = app.state.chat.calendar = Calendar(secrets_store)  # (76.2) by its private link
         app.state.scheduler = Scheduler(db, bus, app.state.agents,  # goals on a schedule and on events (9.7)
                                         tick_s=settings.schedule_tick_s or 20.0, mail=app.state.mail)  # fmt: skip
         state = app.state  # (69.3, 69.5) the bot's commands: agents, chats, schedules, the agents' questions
@@ -617,6 +622,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(agents.router)
     app.include_router(stats.router)
     app.include_router(advice.router)
+    app.include_router(connectors_api.router)  # (76.1) the catalog of connections
     app.include_router(openai.router)
     # MCP for Cline, Claude Code and the like (D32): /mcp, with a client token
     mcp, mcp_app = mcp_server.build(app)

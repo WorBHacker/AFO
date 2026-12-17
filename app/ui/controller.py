@@ -43,6 +43,7 @@ from .check_view import CheckView
 from .composer import Mentions
 from .computer_view import ComputerView
 from .connections import Connections
+from .connectors_view import ConnectorsView
 from .editor import EditorView
 from .enhance_view import EnhanceView
 from .feed import Feed
@@ -307,6 +308,7 @@ class Controller(QObject):
             self._agent_parts(pane)
         self.gpu_view = GpuView(self)  # programs on the graphics card to the integrated graphics (43.7)
         self.mail_view = MailView(self)  # the agent's mailbox, a section of Connections (9.4b, Q21)
+        self.connectors_view = ConnectorsView(self)  # (76.9) the catalog of connections
         self.agent_keys = AgentKeys(self)  # the user's API keys for the agent's requests (9.4b)
         self.subscriptions = Subscriptions(self)  # ChatGPT's and Claude Code's, a section of Connections
         self.install_view = InstallView(self)  # local models from Hugging Face (10.1, D37)
@@ -2392,6 +2394,12 @@ class Controller(QObject):
             self.agent_runs.loadAccess()
         elif kind.startswith("mail."):
             self.mail_view.on_event(kind, payload)
+            self.connectors_view.on_event(kind, payload)  # (76.9) the mailbox is a connection of the catalog
+        elif kind == "connectors.chat":  # (76.7) a chat's own connections: its inspector reads them again
+            for each in self.panes:
+                each.on_chat_connectors(payload)
+        elif kind.startswith("connectors."):
+            self.connectors_view.on_event(kind, payload)
         elif kind.startswith("schedule."):
             self.schedules_view.on_event(kind, payload)
         elif kind.startswith("computer."):

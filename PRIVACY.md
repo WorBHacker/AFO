@@ -41,8 +41,13 @@ Each of these services works under its own privacy policy.
   heard on your computer. Everything the bot says is on Telegram's servers: for a chat or a task with a project not
   allowed to the cloud — and for everything, with «Only notices to Telegram» on (Connections) — the message says
   only that something waits or is ready, without its words.
-- **Mail** — if you connect a mailbox, AFO talks to your mail server (IMAP and SMTP).
-- **MCP servers you add** — whatever the models send to them.
+- **Mail** — if you connect a mailbox, AFO talks to your mail server (IMAP and SMTP). Letters are read only by a
+  local model unless you open the mailbox to cloud models in «Каталог подключений».
+- **Calendar** — if you paste your calendar's private iCal link (Google, Outlook, iCloud), AFO fetches that file from
+  its address, at most once in five minutes. The link is kept in Windows Credential Manager; the events are read only
+  by a local model unless you open the calendar to cloud models.
+- **MCP servers you add** — whatever the models send to them. A server of «Каталог подключений» is fetched when you
+  connect it, its version pinned: «Git» from PyPI by uv, «Браузер» from npm by Node.js's npx.
 - **Hugging Face** ([privacy](https://huggingface.co/privacy)) and **GitHub**
   ([privacy](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)) — the models,
   engines and tools you download, and «Check the system», which looks whether they can be reached.
@@ -96,8 +101,13 @@ MCP) нужен токен, который вы для неё создаёте.
   прислали, AFO берёт у Telegram; голосовое распознаётся на вашем компьютере. Всё, что пишет бот, лежит на серверах
   Telegram: у чата или задачи с проектом без облака — и у всего, если включено «В Telegram только уведомления»
   («Подключения»), — только что что-то ждёт или готово, без слов;
-- почта — если подключить ящик, AFO работает с вашим почтовым сервером (IMAP и SMTP);
-- серверы MCP, которые вы добавили, — то, что им передают модели;
+- почта — если подключить ящик, AFO работает с вашим почтовым сервером (IMAP и SMTP); письма читает только
+  локальная модель, пока вы не откроете почту облачным моделям в «Каталоге подключений»;
+- календарь — если вставить закрытую ссылку календаря в формате iCal (Google, Outlook, iCloud), AFO скачивает этот
+  файл по её адресу не чаще раза в пять минут; ссылка хранится в диспетчере учётных данных Windows, события читает
+  только локальная модель, пока вы не откроете календарь облачным моделям;
+- серверы MCP, которые вы добавили, — то, что им передают модели; сервер из «Каталога подключений» скачивается при
+  подключении, с закреплённой версией: «Git» — из PyPI через uv, «Браузер» — из npm через npx от Node.js;
 - Hugging Face и GitHub — модели, движки и инструменты, которые вы скачиваете, и «Проверить систему», которая смотрит,
   доступны ли они.
 

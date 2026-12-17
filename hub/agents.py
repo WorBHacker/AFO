@@ -50,6 +50,7 @@ from . import (
     approvals,
     autonomous,
     budgets,
+    calendar,
     checks,
     compact,
     computer,
@@ -359,7 +360,8 @@ def create_run(
     store.set_context_settings(conn, conversation_id, mode=profile["mode"])
     wanted = profile["tools"] or DEFAULT_TOOLS
     screen = computer.TOOLS if goal and goal.get("computer", True) else []  # a schedule's run: only if allowed (Q23)
-    extra = autonomous.TOOLS + memory.TOOLS + skills.TOOLS + agent_tools.TOOLS + mail.TOOLS + screen + (outside or []) \
+    extra = autonomous.TOOLS + memory.TOOLS + skills.TOOLS + agent_tools.TOOLS + mail.TOOLS + [calendar.TOOL] + screen \
+        + (outside or []) \
         if goal else []  # fmt: skip
     extra += [made_files.MAKE_FILE] if goal else []  # (73.7) a report in Word, a table in Excel: the hub writes them
     chosen = [t for t in AGENT_TOOLS if t["name"] in wanted]

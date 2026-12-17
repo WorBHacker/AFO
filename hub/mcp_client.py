@@ -35,20 +35,21 @@ import re
 import shlex
 import sqlite3
 import subprocess
+import sys
 import time
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from common.i18n import tr
 
-from . import approvals, cancelling
+from . import approvals, cancelling, connectors
 from .db import Database, utc_now
 from .events import EventBus
 from .secret_filter import MASK, clean, redact
 
 log = logging.getLogger("hub.mcp_client")
 
-CLASSES = ("read", "write", "command", "network", "send", "destructive")
+CLASSES = ("read", "write", "command", "network", "send", "destructive", "off")  # (76.6) «off»: not offered at all
 NAME = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*")  # no "__": it parts the server from the tool
 NAME_CHARS = 31
 TOOL_NAME_CHARS = 64  # what the providers take for a function's name
@@ -89,15 +90,28 @@ def split_name(name: str) -> tuple[str, str] | None:
 
 
 def default_class(annotations: Any) -> str:
-    """The server's own hints first (MCP tool annotations)."""
+    """The server's own hints (MCP tool annotations) - (76.6, decision В3) but its word «read only» no longer lets a
+    tool run unasked: a server not from the catalog of connections is asked as a write till the person says the tool
+    only reads. A catalog server's tools take the catalog's classes (`catalog_class`)."""
     hints = annotations.model_dump() if hasattr(annotations, "model_dump") else dict(annotations or {})
-    if hints.get("readOnlyHint") or hints.get("read_only_hint"):
-        return "read"
     if hints.get("destructiveHint") or hints.get("destructive_hint"):
         return "destructive"
     if hints.get("openWorldHint") or hints.get("open_world_hint"):
         return "network"
     return "write"
+
+
+def catalog_class(catalog: str | None, tool: str) -> str:
+    """(76.6) A tool of a server added from the catalog of connections: a reading one as the catalog classes it, a
+    writing one off till the person turns writing on, one the catalog does not name - off."""
+    return connectors.tool_class(catalog or "", tool)
+
+
+def said_read(annotations: Any) -> bool:
+    """The server says the tool only reads (readOnlyHint): no longer a reason to run it unasked (76.6), still what
+    tells that its answer brings text in (`outside_names`)."""
+    hints = annotations.model_dump() if hasattr(annotations, "model_dump") else dict(annotations or {})
+    return bool(hints.get("readOnlyHint") or hints.get("read_only_hint"))
 
 
 def closed_world(annotations: Any) -> bool:
@@ -184,8 +198,10 @@ def check_server(data: dict[str, Any]) -> dict[str, Any]:
         raise McpError(tr("имя: латинские буквы и цифры, через «-» или «_», не длиннее {count} знаков",
                           count=NAME_CHARS))  # fmt: skip
     argv = data.get("argv")
+    # (76.4) an entry of the catalog of connections: its tools' classes are the catalog's
+    catalog = {"catalog": data["catalog"]} if data.get("catalog") else {}
     if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv) and argv[0].strip():
-        return {"name": name, "transport": "stdio", "command": argv[0], "args": argv[1:]}
+        return {"name": name, "transport": "stdio", "command": argv[0], "args": argv[1:], **catalog}
     target = str(data.get("target") or "").strip()
     if not target:
         raise McpError(tr("нужна команда, которая запускает сервер, или его адрес"))
@@ -194,11 +210,18 @@ def check_server(data: dict[str, Any]) -> dict[str, Any]:
             raise McpError(tr("в адресе не бывает пробелов"))
         return {"name": name, "transport": "http", "command": target, "args": []}
     try:
-        parts = shlex.split(target, posix=False)
+        parts = split_command(target)
     except ValueError as exc:
         raise McpError(tr("команду не разобрать: {error}", error=exc)) from exc
-    parts = [p[1:-1] if len(p) > 1 and p[0] == p[-1] == '"' else p for p in parts]
-    return {"name": name, "transport": "stdio", "command": parts[0], "args": parts[1:]}
+    return {"name": name, "transport": "stdio", "command": parts[0], "args": parts[1:], **catalog}
+
+
+def split_command(target: str, *, posix: bool | None = None) -> list[str]:
+    """A command typed as one line, as its system splits it: Windows' rules keep a path's backslashes and take the
+    quotes off a quoted part; a Mac's are the shell's (76.4: the Mac's command was split by Windows' rules)."""
+    posix = sys.platform != "win32" if posix is None else posix
+    parts = shlex.split(target, posix=posix)
+    return parts if posix else [p[1:-1] if len(p) > 1 and p[0] == p[-1] == '"' else p for p in parts]
 
 
 def check_env(text: str) -> dict[str, str]:
@@ -219,8 +242,9 @@ def check_env(text: str) -> dict[str, str]:
 def add_server(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
     server = check_server(data)
     try:
-        conn.execute("INSERT INTO mcp_servers (name, transport, command, args) VALUES (?, ?, ?, ?)",
-                     (server["name"], server["transport"], server["command"], json.dumps(server["args"])))  # fmt: skip
+        conn.execute("INSERT INTO mcp_servers (name, transport, command, args, catalog) VALUES (?, ?, ?, ?, ?)",
+                     (server["name"], server["transport"], server["command"], json.dumps(server["args"]),
+                      server.get("catalog")))  # fmt: skip
     except sqlite3.IntegrityError as exc:
         raise McpError(tr("сервер «{name}» уже есть", name=server["name"])) from exc
     return get_server(conn, server["name"])
@@ -361,8 +385,9 @@ class McpServers:
             if server["transport"] == "http":
                 target: Any = server["command"]
             else:  # the SDK's safe environment (PATH, the user's folders), with the server's own keys - not the hub's
-                target = StdioServerParameters(command=server["command"], args=server["args"],
-                                               env=self.env(name) or None)  # fmt: skip
+                # (76.4) a catalog server: AFO's own uv's folders too
+                env = {**connectors.env_of(server), **self.env(name)}
+                target = StdioServerParameters(command=server["command"], args=server["args"], env=env or None)
             with anyio.CancelScope() as scope:
                 cut = asyncio.ensure_future(_cut_when(closing, scope))
                 try:
@@ -371,7 +396,9 @@ class McpServers:
                         self._tools[name] = [
                             {"tool": t.name, "name": tool_name(name, t.name), "description": t.description or "",
                              "schema": t.input_schema or {"type": "object", "properties": {}},
-                             "default": default_class(t.annotations), "closed": closed_world(t.annotations)}
+                             "default": catalog_class(server.get("catalog"), t.name) if server.get("catalog")
+                             else default_class(t.annotations), "closed": closed_world(t.annotations),
+                             "said_read": said_read(t.annotations)}
                             for t in getattr(listed, "tools", listed)
                         ]  # fmt: skip
                         self._classes[name] = await self._db.acall(lambda conn: tool_classes(conn, name))
@@ -530,9 +557,10 @@ class McpServers:
                 for t in self._tools.get(server, [])]  # fmt: skip
 
     def definitions(self) -> list[dict[str, Any]]:
-        """Every ready server's tools as a model gets them."""
+        """Every ready server's tools as a model gets them - not one turned off (76.6)."""
         return [{"name": t["name"], "description": f"[{server}] {t['description']}"[:1000], "parameters": t["schema"]}
-                for server in self.ready() for t in self._tools[server]]  # fmt: skip
+                for server in self.ready() for t in self._tools[server]
+                if self._class_of(server, t) != "off"]  # fmt: skip
 
     def _find(self, name: str) -> tuple[str, dict[str, Any]] | None:
         found = split_name(name)
@@ -551,7 +579,7 @@ class McpServers:
         server says it stays within its own data: a chat that used one asks its writes every time (D19)."""
         return [t["name"] for s in self._tools for t in self._tools[s]
                 if self._class_of(s, t) in ("network", "send")
-                or (self._class_of(s, t) == "read" and not t.get("closed"))]  # fmt: skip
+                or ((self._class_of(s, t) == "read" or t.get("said_read")) and not t.get("closed"))]  # fmt: skip
 
     async def set_class(self, server: str, tool: str, cls: str) -> None:
         await self._db.acall(lambda conn: set_tool_class(conn, server, tool, cls))
@@ -564,6 +592,8 @@ class McpServers:
         if found is None or client is None:
             return f"not run: the MCP server of {name} is not connected now", True
         server, listed = found
+        if self._class_of(server, listed) == "off":  # (76.6) turned off: never run, however a model came to it
+            return f"not run: {listed['tool']} is turned off - the user turns it on in Connections", True
         # the watcher (ВО51) does not ask a server at work on a call; one that failed or got no answer tells it to
         # look at once - the session's program may be gone («Connection closed»)
         self._calls[server] = self._calls.get(server, 0) + 1

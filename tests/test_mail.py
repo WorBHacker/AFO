@@ -211,7 +211,7 @@ def test_a_cloud_model_reads_no_mail(hub, servers):  # noqa: F811
     use(hub, cloud)
     run_id = start(hub, model_id="sky/m")
     ended(hub, run_id)
-    assert "only a local model reads them" in results(cloud)[0]
+    assert "closed to cloud models" in results(cloud)[0]  # (76.3, В4) unless the person opens mail to the cloud
 
 
 def test_a_new_letter_starts_a_schedule(hub, servers):  # noqa: F811

@@ -12,7 +12,7 @@ SettingsPage {
     title: qsTr("Подключения")
     iconName: "key"
     navName: "settings_connections"
-    onAboutToShow: { Services.load(); Mcp.load(); Mail.load(); AgentKeys.load() }
+    onAboutToShow: { Services.load(); Mcp.load(); Mail.load(); AgentKeys.load(); Connectors.load() }
     onClosed: { Services.lock(); clearTyped() }
 
     // what was typed and not saved goes with the closed sheet (the settings' audit, Н33): the sheet lives on, hidden,
@@ -497,6 +497,18 @@ SettingsPage {
         fileMode: FileDialog.OpenFile
         nameFilters: [qsTr("Файл ключа (*.json)")]
         onAccepted: Services.saveFile(connection, selectedFile.toString())
+    }
+
+    // ---------- (76.9) the catalog of connections ----------
+    SettingCard {
+        objectName: "connectorsCard"
+        title: qsTr("Каталог подключений")
+        SettingRow {
+            below: true
+            hint: qsTr("Проверенные подключения: версия закреплена, по умолчанию — только чтение")
+            more: qsTr("Почта и календарь видны в обычном чате только локальной модели, пока вы не разрешите иначе. Внешний сервер запускает сам AFO — его команда показана целиком; инструменты записи выключены, пока вы не включите «Разрешить запись», и тогда каждое действие — с вашего подтверждения.")
+            ConnectorCards { width: parent.width }
+        }
     }
 
     // ---------- the agent's mailbox (9.4b) ----------

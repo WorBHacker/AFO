@@ -761,8 +761,10 @@ def test_the_code_signing_policy_and_the_privacy_policy_are_where_signpath_asks(
         install = re.search(r"\n## (Install|Установка)\n(.*?)\n## ", text, re.S).group(2)
         assert "Code signing policy" in install and "/releases" in install  # the download says it too
     privacy = (ROOT / "PRIVACY.md").read_text(encoding="utf-8")
+    # (76) the calendar's private link, the catalog's servers fetched from PyPI and npm
     said = ("telemetry", "Credential Manager", "127.0.0.1", "Check for updates by itself", "Anthropic", "OpenAI",
-            "Gemini", "DeepSeek", "OpenRouter", "Telegram", "Hugging Face", "Brave", "Tavily", "SearXNG")  # fmt: skip
+            "Gemini", "DeepSeek", "OpenRouter", "Telegram", "Hugging Face", "Brave", "Tavily", "SearXNG",
+            "iCal", "PyPI", "npm")  # fmt: skip
     assert [word for word in said if word not in privacy] == []
     iss = build.ISS.read_text(encoding="utf-8")
     assert "VersionInfoProductName=AFO" in iss and "VersionInfoProductVersion={#AppVersion}" in iss

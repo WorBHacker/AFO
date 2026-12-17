@@ -1367,6 +1367,12 @@ class FakeClient:
     def mail(self):
         return {"account": self.mailbox, "password": self.mailbox is not None}
 
+    def connectors(self):  # (76.9) the catalog: nothing connected
+        return {"connectors": []}
+
+    def chat_connectors(self, conversation_id):  # (76.7)
+        return {"connectors": []}
+
     def set_mail(self, body, ticket):
         self._open(ticket)
         self.mail_calls.append(("set", body))

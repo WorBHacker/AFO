@@ -29,6 +29,7 @@ import sqlite3
 import ssl
 import sys
 from collections.abc import Iterator
+from datetime import date
 from email.message import EmailMessage
 from html.parser import HTMLParser
 from typing import Any
@@ -65,13 +66,15 @@ TOOLS = [
     {
         "name": "mail_list",
         "description": "The latest letters in the user's mailbox (newest first): uid, sender, subject, date, read or "
-        "not. `unread` - only unread ones; `words` - only those whose sender or subject has them.",
+        "not. `unread` - only unread ones; `words` - only those whose sender or subject has them; `since` - only those "
+        "that came on this day (YYYY-MM-DD) or later.",
         "parameters": {
             "type": "object",
             "properties": {
                 "folder": {"type": "string", "description": "INBOX by default"},
                 "unread": {"type": "boolean"},
                 "words": {"type": "string"},
+                "since": {"type": "string", "description": "YYYY-MM-DD"},
                 "limit": {"type": "integer", "description": "1-50, 20 by default"},
             },
         },
@@ -103,6 +106,7 @@ TOOLS = [
     },
 ]
 TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")  # IMAP's, never local
 READING = frozenset({"mail_list", "mail_read"})
 ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+")
 
@@ -274,13 +278,16 @@ class Mailbox:
         except ValueError:
             return 0
 
-    def letters(self, folder: str = "INBOX", *, unread: bool = False, words: str = "",
-                limit: int = 20) -> list[dict[str, Any]]:  # fmt: skip
-        """Newest first: uid, from, subject, date, seen."""
+    def letters(self, folder: str = "INBOX", *, unread: bool = False, words: str = "", limit: int = 20,
+                since: date | None = None) -> list[dict[str, Any]]:  # fmt: skip
+        """Newest first: uid, from, subject, date, seen. `since` (76.3): those that came that day or later - the
+        server's own SINCE, by the day it took them."""
         box = self._imap()
         try:
             self._select(box, folder)
-            status, data = box.uid("SEARCH", "UNSEEN" if unread else "ALL")
+            asked = (["UNSEEN"] if unread else []) + (["SINCE", f"{since.day}-{MONTHS[since.month - 1]}-{since.year}"]
+                                                      if since else [])  # fmt: skip
+            status, data = box.uid("SEARCH", *(asked or ["ALL"]))
             uids = [int(u) for u in (data[0] or b"").split()] if status == "OK" else []
             wanted = [w.casefold() for w in words.split()]
             uids = uids[-(SCAN_MAX if wanted else limit) :]
@@ -495,6 +502,11 @@ class MailTools:
         self._db = db
         self._secrets = secrets
 
+    async def ready(self) -> bool:
+        """(76.3) A mailbox is set up: its settings and its app password."""
+        settings = await self._db.acall(account)
+        return settings is not None and bool(self._secrets is not None and self._secrets.get(PASSWORD))
+
     async def mailbox(self) -> Mailbox:
         settings = await self._db.acall(account)
         password = self._secrets.get(PASSWORD) if self._secrets is not None else None
@@ -512,8 +524,13 @@ class MailTools:
             folder = str(args.get("folder") or "INBOX")
             if call["name"] == "mail_list":
                 limit = number(args, "limit", 20, 1, LIST_MAX, MailError)  # (A2) a wrong one in words
+                try:
+                    since = date.fromisoformat(str(args["since"])) if args.get("since") else None
+                except ValueError as exc:
+                    raise MailError("`since` must be a day: YYYY-MM-DD") from exc
                 found = await asyncio.to_thread(box.letters, folder, unread=bool(args.get("unread")),
-                                                words=str(args.get("words") or ""), limit=limit)  # fmt: skip
+                                                words=str(args.get("words") or ""), limit=limit,
+                                                since=since)  # fmt: skip
                 return clean(_shown(found)), False
             if call["name"] == "mail_read":
                 uid = number(args, "uid", 0, 1, UID_MAX, MailError, clamp=False)

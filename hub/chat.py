@@ -69,6 +69,7 @@ from . import (
     attachments,
     autonomous,
     budgets,
+    calendar,
     cancelling,
     canvas,
     cards,
@@ -76,6 +77,7 @@ from . import (
     commands,
     compact,
     computer,
+    connectors,
     context,
     documents,
     fit,
@@ -192,6 +194,7 @@ READING = frozenset(
         pagecheck.NAME,
         *computer.READING,
         *mail.READING,
+        calendar.TOOL["name"],
         *documents.TOOL_NAMES,
         canvas.CANVAS_READ["name"],
     }
@@ -228,7 +231,7 @@ PROVING_NO_MEMORY = "not done: there is no memory on the proving ground - work f
 # what brings in text someone else wrote - pages, searches, letters, an API's answers, other programs' screens -
 # the hub's tools and Claude Code's: a chat that used one asks its writes and commands every time (D19)
 OUTSIDE = (web.WEB_FETCH["name"], websearch.WEB_SEARCH["name"], *sorted(mail.READING), "http_request", "screen_look",
-           "WebFetch", "WebSearch", snapshot.NAME, pagecheck.NAME)  # fmt: skip
+           "WebFetch", "WebSearch", snapshot.NAME, pagecheck.NAME, calendar.TOOL["name"])  # fmt: skip
 PAGE_PICTURES = (snapshot.NAME, pagecheck.NAME)  # the tools whose result carries a page's picture for the model
 SNAPSHOTS_SHOWN = "[AFO hub] The pictures of the pages just drawn (page_snapshot, page_check), in the calls' order."
 # for a model that takes no pictures («Стабилизация», 61.7): what stands in their place
@@ -331,6 +334,7 @@ class ChatService:
         self.mcp: mcp_client.McpServers | None = None  # outside MCP servers' tools (9.5, D42)
         self.computer: computer.Computer | None = None  # the autonomous agent's hands on the desktop (9.6, D41)
         self.mail: mail.MailTools | None = None  # the user's mailbox (9.4b, Q21)
+        self.calendar: calendar.Calendar | None = None  # (76.2) the calendar by its private link
         self.sandboxes: Path | None = None  # data/worktrees: «Песочница» chats write there (D17, 9.4b)
         self.goals = None  # set by the server: a chat's goal hears how each of its turns ended (D44, 11.1)
         self.blobs: Path | None = None  # data/blobs: the files and pictures sent with messages (2026-10-29)
@@ -1116,8 +1120,7 @@ class ChatService:
                 pictures = [visual.GENERATE_IMAGE] if self.visual is not None and await self.visual.can_draw() else []
                 if self.visual is not None and await self.visual.can_film():  # a video model too (29.8б)
                     pictures.append(visual.GENERATE_VIDEO)
-                current = compact.for_model([*NEW_CHAT_TOOLS, *pictures,
-                                             *(self.mcp.definitions() if self.mcp is not None else [])],
+                current = compact.for_model([*NEW_CHAT_TOOLS, *pictures, *await self._connected(conversation_id)],
                                             (model.get("capabilities") or {}).get("context"))  # fmt: skip
                 tools = await self._db.acall(
                     lambda conn, current=current: store.conversation_tools(conn, conversation_id, current, FIRST_TOOLS)
@@ -1587,7 +1590,16 @@ class ChatService:
                         allowed, said = await self._ask_user(conversation_id, tool, shown, None, cancel, cover=cover)
                         return None if allowed else said
 
-                    output, error = await self.mail.handle(conversation_id, call, cancel, ask, cloud=cloud)
+                    # (76.3, В4) off for this chat, or closed to a cloud model unless the person opened it; a chat
+                    # only reads letters - they are sent from an agent's task
+                    said = await self._personal(conversation_id, "mail", cloud)
+                    if not said and call["name"] not in mail.READING and not await self._is_task(conversation_id):
+                        said = "not done: a chat only reads letters - a letter is sent from an agent's task"
+                    output, error = (said, True) if said else await self.mail.handle(conversation_id, call, cancel,
+                                                                                     ask, cloud=False)  # fmt: skip
+                elif call["name"] == calendar.TOOL["name"] and self.calendar is not None:  # (76.2) read only
+                    said = await self._personal(conversation_id, "calendar", cloud)
+                    output, error = (said, True) if said else await self.calendar.handle(call)
                 elif outside:  # an outside MCP server's (9.5, D42)
                     output, error = await self._mcp_tool(conversation_id, call, ctx, cancel)
                 elif call["name"] in memory.CHAT_NAMES and not await self._autonomous(conversation_id):  # (К4)
@@ -1975,11 +1987,34 @@ class ChatService:
             return str(exc), True
         return websearch.as_text(query, answered, found), False
 
+    async def _connected(self, conversation_id: str) -> list[dict[str, Any]]:
+        """(76.3, 76.7) What a new chat gets of the connections: the outside servers ready now, the mailbox's reading
+        tools and the calendar's when they are set up - not a connection the chat turned off."""
+        off = await self._db.acall(lambda conn: connectors.chat_off(conn, conversation_id))
+        found = [d for d in (self.mcp.definitions() if self.mcp is not None else [])
+                 if (mcp_client.split_name(d["name"]) or ("", ""))[0] not in off]  # fmt: skip
+        if self.mail is not None and "mail" not in off and await self.mail.ready():
+            found += [t for t in mail.TOOLS if t["name"] in mail.READING]
+        if self.calendar is not None and "calendar" not in off and self.calendar.connected():
+            found.append(calendar.TOOL)
+        return found
+
+    async def _personal(self, conversation_id: str, connector: str, cloud: bool) -> str:
+        """Why the model may not use this connection now: '' - it may."""
+        return await self._db.acall(lambda conn: connectors.refusal(conn, conversation_id, connector, cloud))
+
+    async def _is_task(self, conversation_id: str) -> bool:
+        task = "SELECT 1 FROM agent_runs WHERE conversation_id = ?"
+        return await self._db.acall(lambda conn: conn.execute(task, (conversation_id,)).fetchone()) is not None
+
     async def _mcp_tool(self, conversation_id: str, call: dict, ctx: ToolContext, cancel) -> tuple[str, bool]:
         """An outside MCP server's tool (9.5, D42), as its class says: a read runs; a write is asked (an answer for
         the chat covers it); a command is asked, the same input covered; network, send and destructive are asked
         every time. A trusted chat asks only a destructive one, after reading the web too (2026-11-18); a read-only
-        chat reads only."""
+        chat reads only. (76.7) A server the chat turned off - not run."""
+        server = (mcp_client.split_name(call["name"]) or ("", ""))[0]
+        if said := await self._personal(conversation_id, server, False):
+            return said, True
         args = call["input"] if isinstance(call["input"], dict) else {}
         cls = self.mcp.tool_class(call["name"])
         if cls != "read":

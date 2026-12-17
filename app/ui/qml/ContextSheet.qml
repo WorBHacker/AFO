@@ -88,6 +88,27 @@ Sheet {
         }
     }
 
+    // (76.7) the connections this chat may use: one turned off - its tools are refused here
+    SectionTitle { visible: Chat.chatConnectors.length > 0; text: qsTr("Подключения этого чата") }
+    Column {
+        objectName: "chatConnectors"
+        visible: Chat.chatConnectors.length > 0
+        width: parent.width
+        spacing: Theme.gap.xxs
+        Repeater {
+            model: Chat.chatConnectors
+            delegate: Tick {
+                required property var modelData
+                objectName: "chatConnector_" + modelData.id
+                width: parent ? parent.width : implicitWidth
+                checked: modelData.on
+                text: modelData.name
+                note: modelData.cloud ? "" : qsTr("закрыто для облачных моделей")
+                onSwitched: Chat.setChatConnector(modelData.id, !modelData.on)
+            }
+        }
+    }
+
     SectionTitle { visible: sheet.projects; text: qsTr("Права модели в этом чате") }
     Segmented {
         visible: sheet.projects

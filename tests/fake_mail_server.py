@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 USER, PASSWORD = "anna@example.com", "app-password-1"
+MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 
 
 class Box:
@@ -101,9 +102,19 @@ class _Imap(socketserver.StreamRequestHandler):
         top = max((m["uid"] for m in letters), default=0)
         if sub.upper() == "SEARCH":
             what = rest.upper()
-            if what == "UNSEEN":
-                found = [m["uid"] for m in letters if not m["seen"]]
-            elif what.startswith("UID "):
+            words = what.split()
+            if what.startswith("UID "):
+                pass
+            elif "UNSEEN" in words or "SINCE" in words:  # (76.3) SINCE: the day the server took it, its own zone
+                since = None
+                if "SINCE" in words:  # «17-DEC-2026»: IMAP's month names, never the locale's
+                    day, month, year = words[words.index("SINCE") + 1].split("-")
+                    since = (int(year), MONTHS.index(month) + 1, int(day))
+                found = [m["uid"] for m in letters if ("UNSEEN" not in words or not m["seen"])
+                         and (since is None or time.localtime(m["at"])[:3] >= since)]  # fmt: skip
+                self.say(f"* SEARCH {' '.join(map(str, found))}\r\n{tag} OK done\r\n")
+                return
+            if what.startswith("UID "):
                 wanted = set(_uids(what[4:], top))
                 found = [m["uid"] for m in letters if m["uid"] in wanted]
             else:

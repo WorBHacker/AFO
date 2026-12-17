@@ -27,6 +27,7 @@ TOPICS = [
     "computer.*",
     "schedule.*",
     "mail.*",
+    "connectors.*",  # (76.9) the catalog of connections; a chat's own (76.7)
     "sandbox.*",
     "goal.*",  # a chat's goal (D44)
     "proving.*",  # the proving ground and the models' exam (D45)
