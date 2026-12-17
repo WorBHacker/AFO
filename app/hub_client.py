@@ -753,6 +753,26 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (77.6) «Исследование»
+    def research_of(self, conversation_id: str) -> dict:
+        return self._call("GET", "/v1/research", params={"conversation_id": conversation_id})
+
+    def begin_research(self, conversation_id: str, topic: str, model_id: str = "") -> dict:
+        return self._call("POST", "/v1/research", {"conversation_id": conversation_id, "topic": topic,
+                                                   "model_id": model_id}, timeout=300)  # fmt: skip
+
+    def set_research_plan(self, research_id: str, questions: list[str]) -> dict:
+        return self._call("PUT", f"/v1/research/{research_id}/plan", {"questions": questions})
+
+    def start_research(self, research_id: str) -> dict:
+        return self._call("POST", f"/v1/research/{research_id}/start")
+
+    def stop_research(self, research_id: str) -> dict:
+        return self._call("POST", f"/v1/research/{research_id}/stop", timeout=60)
+
+    def research_report(self, research_id: str) -> dict:
+        return self._call("POST", f"/v1/research/{research_id}/report", timeout=600)
+
     # (76.9) the catalog of connections; a chat's own (76.7)
     def connectors(self) -> dict:
         return self._call("GET", "/v1/connectors")

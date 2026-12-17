@@ -416,6 +416,28 @@ Item {
                                          : qsTr("Режим «Цель»: модель работает ход за ходом, пока хаб не убедится, что цель достигнута. То же — «/цель …» в поле")
             }
         }
+        PanelRow {  // (77.6) «Исследование»: the input's words are the topic; the chat's model drafts the plan
+            label: qsTr("Исследование")
+            Chip {
+                focusPolicy: composer.keys
+                objectName: "researchChip"
+                readonly property var r: Research.all[Chat.currentId] || ({})
+                iconName: "search"
+                menu: false
+                active: !!r.id
+                text: r.id ? qsTr("Исследование: %1").arg(r.statusText) : qsTr("Исследование")
+                onClicked: {
+                    params.close()
+                    if (r.id && r.status !== "done") return
+                    const topic = area.text
+                    if (topic.trim() !== "") area.text = ""
+                    Research.begin(Chat.currentId, topic, Chat.modelId)
+                }
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Режим «Исследование»: AFO составит план вопросов, найдёт и прочитает страницы и напишет отчёт, где у каждого утверждения есть источник. Напишите тему в поле и нажмите")
+            }
+        }
         PanelRow {
             label: qsTr("Проект")
             visible: Chat.chatProjectChoices.length > 0

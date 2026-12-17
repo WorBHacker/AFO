@@ -170,11 +170,20 @@ FocusScope {
         onFillRequested: area.fillRequested()
     }
     SpeechBar {  // (74.4) a reading aloud of this chat's answer: pause, the next sentence, «Стоп»
+        id: speechBar
         visible: Speech.active && (Speech.conversation === Chat.currentId || Speech.conversation === "")
                  && !area.canvasOnly
         z: 3
         x: (area.chatWidth - width) / 2
         y: area.bodyTop + Theme.gap.md
+    }
+    ResearchCard {  // (77.6) the chat's research: its plan, how far it went, its report
+        visible: !!r.id && !area.canvasOnly
+        z: 3
+        width: Math.min(600, area.chatWidth - 2 * Theme.gap.lg)
+        height: implicitHeight
+        x: (area.chatWidth - width) / 2
+        y: area.bodyTop + Theme.gap.md + (speechBar.visible ? speechBar.height + Theme.gap.sm : 0)
     }
     // (72.3) the chat's canvas: beside the conversation, or the area's other tab
     CanvasPanel {

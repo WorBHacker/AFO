@@ -66,6 +66,7 @@ from .projects import ProjectList, Projects
 from .proving_view import ProvingView
 from .reader import Readers
 from .release_view import ReleaseView
+from .research_view import ResearchView
 from .sandbox_view import SandboxView
 from .scenarios_view import ScenariosView
 from .scenes import Scenes
@@ -315,6 +316,7 @@ class Controller(QObject):
         self.setup_view = SetupView(self)  # the first-run wizard (10.2)
         self.scenarios_view = ScenariosView(self)  # (70.2) the empty chat's cards: what can be done right now
         self.speech = SpeechView(self)  # (74.4) reading an answer aloud
+        self.research_view = ResearchView(self)  # (77.6) «Исследование»: each chat's research
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -2218,6 +2220,8 @@ class Controller(QObject):
         self.scenarios_view.on_event(kind, payload)  # (70.2) what the empty chat's cards stand on: read again
         if kind.startswith("speech."):  # (74.4) a reading aloud: its pieces, its end, its stop
             self.speech.on_event(kind, payload)
+        if kind.startswith("research."):  # (77.6) a chat's research: its plan, its pages, its report
+            self.research_view.on_event(kind, payload)
         pane = self.pane_of(cid)  # (66.1) the place the chat is open in: what it shows of the chat changes
         if kind in CHAT_TURNS and pane is not None:
             pane._chat_seen += 1

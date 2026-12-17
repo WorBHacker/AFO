@@ -2131,6 +2131,9 @@ class FakeClient:
             {"id": "remind", "title": "Напомнить", "goal": "Напомни мне: {что}", "params": ["что"], "added": False,
              "missing": [], "ready": True, "trigger": {"kind": "button"}}]}  # fmt: skip
 
+    def research_of(self, conversation_id):  # (77.6) no research in the stand-in's chats
+        return {"research": None}
+
     def speech_settings(self):  # (74.8) the reader's voice: «Авто»
         return {"voice": "", "voices": [{"id": "", "name": "Авто"}, {"id": "serena", "name": "Серена — женский"}]}
 

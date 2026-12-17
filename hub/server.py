@@ -90,6 +90,9 @@ from .api import (
 from .api import (
     quick as quick_api,
 )
+from .api import (
+    research as research_api,
+)
 from .api.model_settings import run_check
 from .approvals import ApprovalQueue
 from .audio_server import TalkServer
@@ -130,6 +133,7 @@ from .projects import keep_private, list_projects, set_path
 from .proving import ProvingGround
 from .quick import Quick
 from .release import Releases
+from .research import Researcher
 from .resources import FETCHING, Resources
 from .retention import Keeper
 from .ripgrep import Fetcher
@@ -318,6 +322,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.agents = AgentRunner(db, bus, app.state.chat)  # the hub's own agents (stage 5, D16)
         app.state.chat.agents = app.state.agents  # a coordinator gives tasks to other agents (D20)
         app.state.judge = Judge(db, bus, gateway, paths.snapshots)  # checks goals and agents' reports (D44, 11.2)
+        app.state.research = Researcher(db, bus, app.state.judge, secrets_store)  # (77) «Исследование»
         app.state.goals = app.state.chat.goals = Goals(db, bus, app.state.chat, app.state.judge)  # D44, 11.1
         app.state.agents.goals = app.state.goals  # a coordinator's tasks are checked as goals are (16.3, D50)
         app.state.proving = ProvingGround(db, bus, app.state.chat, app.state.goals, paths.root / "proving")  # D45
@@ -498,6 +503,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         resumed = await app.state.agents.start()
         if resumed:
             log.info("agent runs going on after a restart: %s", resumed)
+        if researching := await app.state.research.resume():  # (77.7) from the same question, pages not fetched again
+            log.info("researches going on after a restart: %s", researching)
         if await app.state.proving.start():  # before the goals go on: the proving ground's do not
             log.info("runs of the proving ground left going by the last hub are stopped")
         # the goals the last hub left at work, read before anybody is served (ВО68); they go on once the catalog is
@@ -539,6 +546,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             await _stopped("installer", app.state.installer.stop())
             await _stopped("gpu", app.state.gpu.stop())
             await _stopped("fetched", app.state.fetched.close())  # a file coming by its link: no half of it left
+            await _stopped("research", app.state.research.close())  # (77.7) it goes on at the next start
             await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
             await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
             await _stopped("speech", app.state.speech.close())  # (74.2) a reading, and the talk's server, end
@@ -623,6 +631,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.include_router(stats.router)
     app.include_router(advice.router)
     app.include_router(connectors_api.router)  # (76.1) the catalog of connections
+    app.include_router(research_api.router)  # (77) «Исследование»
     app.include_router(openai.router)
     # MCP for Cline, Claude Code and the like (D32): /mcp, with a client token
     mcp, mcp_app = mcp_server.build(app)
