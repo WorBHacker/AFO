@@ -188,12 +188,18 @@ WindowSheet {  // a window in the middle (Д3.4)
             visible: Memory.skills.length === 0
             text: qsTr("Пока нет. Когда задача агента достигнет цели, в её отчёте будет «Сохранить как навык»: похожая цель получит этот план подсказкой.")
         }
-        PlainButton {  // (75.2) a folder with SKILL.md: shown first, then installed
-            objectName: "skillFromFolder"
-            x: 16
-            iconName: "folder-plus"
-            text: qsTr("Добавить навык из папки…")
-            onClicked: skillFolder.open()
+        Item {  // inside the card's edge, as its rows are: alone first in it, it stood on the card's top line (Д16.5)
+            width: parent.width
+            height: skillFromFolder.height + 20
+            PlainButton {  // (75.2) a folder with SKILL.md: shown first, then installed
+                id: skillFromFolder
+                objectName: "skillFromFolder"
+                x: 16
+                y: 10
+                iconName: "folder-plus"
+                text: qsTr("Добавить навык из папки…")
+                onClicked: skillFolder.open()
+            }
         }
         Repeater {
             model: Memory.skills

@@ -49,14 +49,26 @@ Item {
                 id: flow
                 width: parent.width
                 spacing: Theme.gap.sm
+                // (Д16.5) the cards fill the row evenly and are of one height: side by side, two of different heights
+                // put their «Добавить» at different heights, and the row stood off its middle
+                readonly property int columns: Math.max(1, Math.floor((width + spacing) / (250 + spacing)))
+                readonly property real cardWidth: Math.floor((width - (columns - 1) * spacing) / columns)
+                readonly property real tallest: {
+                    let most = 0
+                    for (let i = 0; i < children.length; ++i)
+                        if (children[i].natural !== undefined)
+                            most = Math.max(most, children[i].natural)
+                    return most
+                }
                 Repeater {
                     model: Errands.builtin
                     delegate: Rectangle {
                         id: card
                         required property var modelData
                         objectName: "errand_" + modelData.id
-                        width: Math.min(270, flow.width)
-                        height: texts.implicitHeight + 20
+                        readonly property real natural: texts.implicitHeight + addButton.height + 30
+                        width: flow.cardWidth
+                        height: Math.max(natural, flow.tallest)
                         radius: Theme.radius.lg
                         color: Theme.p.window
                         border.color: Theme.p.hairline
@@ -94,12 +106,15 @@ Item {
                                 font.family: Theme.uiFont
                                 font.pixelSize: Theme.font.xs
                             }
-                            PlainButton {
-                                objectName: "errandAdd_" + card.modelData.id
-                                enabled: !card.modelData.added
-                                text: card.modelData.added ? qsTr("Добавлено") : qsTr("Добавить")
-                                onClicked: Errands.addBuiltin(card.modelData.id)
-                            }
+                        }
+                        PlainButton {  // at the card's foot: in a row of cards the buttons stand on one line
+                            id: addButton
+                            objectName: "errandAdd_" + card.modelData.id
+                            x: 10
+                            y: card.height - height - 10
+                            enabled: !card.modelData.added
+                            text: card.modelData.added ? qsTr("Добавлено") : qsTr("Добавить")
+                            onClicked: Errands.addBuiltin(card.modelData.id)
                         }
                     }
                 }

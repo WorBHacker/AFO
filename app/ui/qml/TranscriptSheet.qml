@@ -34,7 +34,7 @@ WindowSheet {
                 PlainButton {
                     objectName: "transcriptChoose"
                     kind: "primary"
-                    iconName: "sound"
+                    iconName: "mic"  // speech heard, not played (Д16.5)
                     text: qsTr("Расшифровать…")
                     onClicked: recordingDialog.open()
                 }

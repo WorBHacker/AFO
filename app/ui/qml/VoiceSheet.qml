@@ -40,7 +40,7 @@ WindowSheet {
                     spacing: Theme.gap.sm
                     PlainButton {
                         objectName: "voiceRecord"
-                        iconName: OwnVoices.recordingNow ? "stop" : "sound"
+                        iconName: OwnVoices.recordingNow ? "stop" : "mic"  // it records: the microphone's (Д16.5)
                         text: OwnVoices.recordingNow ? qsTr("Стоп") : qsTr("Записать")
                         onClicked: OwnVoices.recordingNow ? OwnVoices.stopRecording() : OwnVoices.record()
                     }

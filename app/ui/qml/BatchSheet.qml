@@ -53,7 +53,9 @@ WindowSheet {
                             required property var modelData
                             menu: false
                             active: sheet.modelId === modelData.id
-                            text: modelData.name + (modelData.cloud ? " ☁" : "")
+                            // the cloud's icon, as every other cloud model has: the «☁» letter drew as a box (Д16.5)
+                            iconName: modelData.cloud ? "cloud" : ""
+                            text: modelData.name
                             onClicked: sheet.modelId = modelData.id
                         }
                     }

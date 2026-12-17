@@ -915,7 +915,7 @@ def test_the_machines_memory_line_is_whole_in_the_narrowest_navigator(qapp):  # 
             settle(quick)
             assert item_named(quick.window.contentItem(), "sidebar").width() == width
             said = memory.property("text")
-            assert said.startswith("VRAM 15.9/16.0 ГБ") and "127/128 ГБ" in said, said
+            assert said.startswith("VRAM 15,9/16,0 ГБ") and "127/128 ГБ" in said, said  # Д16.3, Д16.4
             assert not memory.property("truncated"), (width, said)
             assert ink(memory).right() <= box(card).right() - 8 and box(memory).bottom() <= box(card).bottom() - 8
             assert ("\n" in said) == (width == app.sidebarMin)  # narrowest: one under the other; the usual: a line

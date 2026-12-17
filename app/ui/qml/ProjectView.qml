@@ -1802,6 +1802,15 @@ Item {
                     font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                 }
+                IconButton {  // a sheet this size has its «×», as the others do: only Esc or a click beside closed it (Д16.5)
+                    objectName: "compareClose"
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    y: 6
+                    iconName: "close"
+                    tip: qsTr("Закрыть (Esc)")
+                    onClicked: compareSheet.close()
+                }
                 CodeView {
                     y: 40
                     width: parent.width

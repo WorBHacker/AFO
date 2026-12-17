@@ -280,6 +280,15 @@ Item {
                 width: parent.width - 10
                 spacing: Theme.gap.xl
                 Label { text: qsTr("Что сделать") }
+                // (Д16.5) the kind first, in one place on each tab: under the picture's text it rose by that text's height
+                // on «Аудио», which has none - the switch just pressed went from under the cursor
+                Segmented {  // 29.8б; always (2026-11-27): a kind without a model offers one
+                    objectName: "visualMode"
+                    width: parent.width
+                    options: Visual.modes
+                    value: Visual.mode
+                    onPicked: (id) => Visual.pickMode(id)
+                }
                 Rectangle {
                     visible: !studio.audio && Visual.hasModels
                     width: parent.width
@@ -311,13 +320,6 @@ Item {
                         }
                     }
                 }
-                Segmented {  // 29.8б; always (2026-11-27): a kind without a model offers one
-                    objectName: "visualMode"
-                    width: parent.width
-                    options: Visual.modes
-                    value: Visual.mode
-                    onPicked: (id) => Visual.pickMode(id)
-                }
                 Note {  // no model for pictures and videos: the buttons that get one are in the middle
                     objectName: "visualNoModel"
                     visible: Visual.loaded && !studio.audio && !Visual.hasModels
@@ -331,13 +333,13 @@ Item {
                     spacing: Theme.gap.xl
                     PlainButton {  // (86.4) a long recording made text with times - and subtitles
                         objectName: "audioTranscribe"
-                        iconName: "sound"
+                        iconName: "mic"  // speech heard, not played: the microphone's, as dictation's (Д16.5)
                         text: qsTr("Расшифровать запись…")
                         onClicked: App.openUi("transcripts")
                     }
                     PlainButton {  // (88.3) a voice of one's own, beside the built-in ones
                         objectName: "audioOwnVoice"
-                        iconName: "sound"
+                        iconName: "mic"
                         text: qsTr("Свой голос…")
                         onClicked: App.openUi("own-voice")
                     }

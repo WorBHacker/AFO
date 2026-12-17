@@ -837,7 +837,6 @@
  "Видеокарта — моделям (освобождено ~{mib} МБ)": "The graphics card for models (~{mib} MB freed)",
  "Видеокарту занимает {name} — {gib} ГБ.": "{name} holds the graphics card — {gib} GB.",
  "Видеокарты на этом компьютере нет": "This computer has no graphics card",
- "Видеопамять %1": "VRAM %1",
  "Видеопамять {used}/{total} ГБ": "VRAM {used}/{total} GB",
  "Видеопамять видеокарты остаётся моделям": "The graphics card's video memory stays with the models",
  "Видеопамять, ГБ": "VRAM, GB",

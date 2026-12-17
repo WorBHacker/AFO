@@ -86,7 +86,7 @@ def test_on_a_mac_the_shots_fake_hub_answers_as_a_macs_hub(qapp, tmp_path):  # n
             taking.one_popup(sheet, "programsSheet")
             memory = item_named(quick.window.contentItem(), "machineMemory").property("text")
             if sys.platform != "darwin":
-                assert memory == "VRAM 8.0/16.0 ГБ · Память 40/79 ГБ"
+                assert memory == "VRAM 8,0/16,0 ГБ · Память 40/79 ГБ"
                 assert ("Coder", "уже в видеопамяти · 102 т/с здесь · бесплатно") in said
                 assert ("Локальные · на этой видеокарте", "") in said and not app.programs.accessNeeded
                 return

@@ -54,6 +54,7 @@ Popup {
                 }
                 Text {
                     width: parent.width
+                    visible: text !== ""  // none: the title alone in the middle of its line, by its icon (Д16.5)
                     text: FileHistory.path
                     elide: Text.ElideMiddle
                     color: Theme.p.faint

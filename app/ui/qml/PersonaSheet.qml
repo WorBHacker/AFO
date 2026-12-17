@@ -39,6 +39,20 @@ WindowSheet {
                     height: 90
                     wrapMode: TextEdit.Wrap
                     placeholderText: qsTr("Характер")
+                    // the app's field (Field.qml), in lines: a bare TextArea had no ground and no line - the sheet's
+                    // biggest field stood as empty space, its word «Характер» nearly unseen (Д16.5)
+                    padding: 10
+                    color: Theme.p.text
+                    placeholderTextColor: Theme.p.faint
+                    selectionColor: Theme.p.selection
+                    selectedTextColor: Theme.p.text
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.md
+                    background: Rectangle {
+                        radius: Theme.radius.md
+                        color: Theme.p.card
+                        border.color: personaNature.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
+                    }
                 }
                 Field { id: personaGreeting; objectName: "personaGreeting"; width: parent.width; placeholderText: qsTr("Приветствие") }
                 Tick {

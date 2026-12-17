@@ -15791,8 +15791,7 @@ def test_the_status_bar_is_gone_and_its_readings_are_said_once_each(qapp):
         assert card.isVisible() and item_named(card, "unloadModel").isVisible()
         assert item_named(card, "machineModel").property("text") == app.status["local"]
         memory = item_named(card, "machineMemory").property("text")
-        assert memory.replace("\n", " · ").startswith(  # two lines where one does not hold both (Д3.1б)
-            f"Видеопамять {app.status['vramText']} · Память {app.status['commitText']}"), memory
+        assert memory.startswith(f"VRAM {app.status['vramText']} · Память {app.status['commitText']}"), memory
         dot = item_named(window.contentItem(), "hubDot")
         assert dot.property("state") == "up" and dot.property("color") == QColor(app.theme.p["ok"])
         assert item_named(window.contentItem(), "hubLine").property("text") == f"Хаб · {app.modelCountText}"
@@ -15836,7 +15835,7 @@ def test_a_macs_machine_card_says_its_one_memory_once_in_whole_numbers(qapp):
         assert memory.property("text") == "Память 31/32 ГБ"
         assert memory.property("color") == QColor(app.theme.p["warn"])  # less than RAM_TIGHT_GIB free
         send(app, "system.status", STATUS)  # a card of its own memory: as it was
-        assert memory.property("text").replace("\n", " · ") == "Видеопамять 8,0/16,0 ГБ · Память 40/79 ГБ"
+        assert memory.property("text") == "VRAM 8,0/16,0 ГБ · Память 40/79 ГБ"
         assert quick.warnings == []
     finally:
         quick.close()

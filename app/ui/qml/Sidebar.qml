@@ -451,7 +451,7 @@ Glass {
         PlainRow {  // (93.4) cards, a test and a summary of a document or a lecture
             objectName: "studyRow"
             width: parent.width
-            iconName: "layers"
+            iconName: "history"  // its cards come back in days; «Память агента» above has «layers» (Д16.5)
             text: qsTr("Учёба")
             onClicked: App.openUi("study")
         }
@@ -472,7 +472,7 @@ Glass {
         PlainRow {  // (84.5) the person's folders of documents, read and watched
             objectName: "knowledgeBase"
             width: parent.width
-            iconName: "folder"
+            iconName: "search"  // the models search in it; «Папки и сайты» below has «folder» (Д16.5)
             text: qsTr("База знаний")
             onClicked: App.openUi("knowledge")
         }
@@ -760,8 +760,9 @@ Glass {
                 id: memoryLine
                 objectName: "machineMemory"
                 readonly property var parts: [
-                    // in the window's words beside «Память»; two lines where both do not fit in one (Д16.3)
-                    App.status.vramText && App.status.vramText !== "—" ? qsTr("Видеопамять %1").arg(App.status.vramText) : "",
+                    // «VRAM» kept short: «Видеопамять» broke the line in two at the navigator's usual width (Д3.1б);
+                    // the card's tooltip says «Видеопамять» (Д16.3)
+                    App.status.vramText && App.status.vramText !== "—" ? "VRAM " + App.status.vramText : "",
                     App.status.commitText && App.status.commitText !== "—" ? qsTr("Память %1").arg(App.status.commitText) : ""
                 ].filter(s => s !== "")
                 x: 10  // from the card's edge, under the mark too: the whole line in the usual width
@@ -779,10 +780,9 @@ Glass {
                 objectName: "unloadModel"
                 visible: modelCard.loaded
                 anchors.right: parent.right
-                anchors.rightMargin: 4
-                y: 4
+                anchors.rightMargin: 8  // inside the card as the hub's card keeps its own: at 4 it touched the line (Д16.5)
+                y: 5
                 implicitHeight: 30
-                implicitWidth: 100  // a little tighter than other buttons: the model's name needs the room
                 iconName: "power"
                 text: qsTr("Выгрузить")
                 onClicked: App.askUnloadLocal()
