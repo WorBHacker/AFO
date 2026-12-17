@@ -2330,10 +2330,10 @@ def test_picker_lists_local_first_and_marks_what_is_in_vram():
         "Облако",
         "Claude Opus 5.5",
     ]
-    assert items[1]["loaded"] and items[1]["note"] == "загружена в видеопамять"
+    assert items[1]["loaded"] and items[1]["note"] == "уже в видеопамяти"
     assert items[3]["selected"] and items[3]["note"] == "$4 / $20 за 1M · контекст 1000K"
     mac = rows.picker_items(MODELS, {"coder"}, "anthropic/claude-opus-5-5", unified=True)  # a Mac's chip (M2.2)
-    assert (mac[0]["section"], mac[1]["note"]) == ("Локальные · на этом Mac", "загружена в память")
+    assert (mac[0]["section"], mac[1]["note"]) == ("Локальные · на этом Mac", "уже в памяти")
 
 
 def test_only_local_models_is_a_switch_of_the_models_settings_and_turns_the_cloud_off_in_the_picker(qapp):
@@ -2390,7 +2390,7 @@ def test_models_chats_status_and_session(app):
         ("Первый", "Сегодня", True),
         ("Старый", "Ранее", False),
     ]
-    assert app.status["vramText"] == "8.0/16.0 ГБ" and app.status["local"] == "coder · готова"
+    assert app.status["vramText"] == "8,0/16,0 ГБ" and app.status["local"] == "coder · готова"
     assert app.hubState == "up" and app.hubPort == ":8765"
     assert app.sessionText == "Сессия: 0 ток. · $0"
 
@@ -2451,12 +2451,12 @@ def test_history_title_meta_and_the_chats_model(app):
     user, answer = opened(app)
     assert user["role"] == "user" and user["text"] == "привет"
     assert answer["author"] == "Claude Opus 5.5" and not answer["local"]
-    assert answer["thinking"] == {"text": "подумать", "seconds": "2.5 с", "running": False, "open": False}
+    assert answer["thinking"] == {"text": "подумать", "seconds": "2,5 с", "running": False, "open": False}
     assert [s["kind"] for s in answer["segments"]] == ["prose", "code", "prose"]
     assert 'border="0"' in answer["segments"][2]["html"]  # the table: no grid, its head on a soft ground (Д4.4)
-    assert answer["footer"] == "30.0 т/с · 12 ток. · $0.0003"
+    assert answer["footer"] == "30,0 т/с · 12 ток. · $0,0003"
     assert app.pane.currentTitle == "Первый"
-    assert app.pane.currentMeta == "2 сообщения · Claude Opus 5.5 · $0.0003"
+    assert app.pane.currentMeta == "2 сообщения · Claude Opus 5.5 · $0,0003"
     assert app.pane.modelId == "anthropic/claude-opus-5-5"  # the chat continues with its model
     app.pane.toggleThinking(1)
     assert app.pane.messages.rows[1]["thinking"]["open"] is True
@@ -2522,9 +2522,9 @@ def test_a_streamed_answer(app):
     usage = {"input_tokens": 40, "output_tokens": 2}
     on(event("chat.done", message_id=3, usage=usage, stats={"tok_s": 99.0}, cost_usd=0.0, cancelled=False))
     assert app.pane.messages.find("live") == -1 and app.pane.messages.find("m3") == 2
-    assert app.pane.messages.rows[2]["footer"] == "99.0 т/с · 2 ток."
+    assert app.pane.messages.rows[2]["footer"] == "99,0 т/с · 2 ток."
     # the subtitle follows the conversation: one question and what answered it, however many steps that took (Ч61)
-    assert app.pane.currentMeta == "2 сообщения · Coder · $0.0003"
+    assert app.pane.currentMeta == "2 сообщения · Coder · $0,0003"
     assert not app.pane.busyNow
     assert app.sessionText == "Сессия: 42 ток. · $0"
 
@@ -2717,7 +2717,7 @@ def test_a_chat_read_before_its_answers_events_shows_the_answer_once(app):
     on(event("chat.done", message_id=3, usage={"output_tokens": 2}, stats={"tok_s": 9.0}, cost_usd=0.0))
     # step 15's code before this: m1, m2, m3 and «cut1» with «Отв»; the code before step 15: m1, m2, m3, live
     assert [row["key"] for row in app.pane.messages.rows] == ["m1", "m2", "m3"] and not app.pane.busyNow
-    assert "9.0 т/с" in app.pane.messages.rows[2]["footer"]
+    assert "9,0 т/с" in app.pane.messages.rows[2]["footer"]
 
 
 def test_the_answer_after_a_tool_step_keeps_its_model(app):
@@ -3274,9 +3274,9 @@ def test_refusal_is_a_row_with_its_cost(app):
     payload = {"detail": "Claude declined.", "refusal": True, "cost_usd": 0.002, "usage": {"output_tokens": 5}}
     app.on_event(event("chat.error", **payload))
     error = app.pane.messages.rows[-1]
-    assert error["role"] == "error" and "$0.0020" in error["text"]
+    assert error["role"] == "error" and "$0,0020" in error["text"]
     assert app.pane.messages.find("live") == -1
-    assert app.sessionText == "Сессия: 5 ток. · $0.0020"
+    assert app.sessionText == "Сессия: 5 ток. · $0,0020"
 
 
 def test_an_error_in_a_chat_that_is_not_open_is_said_and_shown_when_it_is_opened(app):
@@ -3294,7 +3294,7 @@ def test_an_error_in_a_chat_that_is_not_open_is_said_and_shown_when_it_is_opened
     app.openChat("c0")
     wait_until(lambda: not app.bg.busy and len(app.pane.messages.rows) == 2)
     card = app.pane.messages.rows[-1]
-    assert card["role"] == "error" and "Claude declined." in card["text"] and "$0.0020" in card["text"]
+    assert card["role"] == "error" and "Claude declined." in card["text"] and "$0,0020" in card["text"]
     app.openChat("c0")  # read anew in its place: the card is there once
     wait_until(lambda: not app.bg.busy)
     assert [r["role"] for r in app.pane.messages.rows] == ["user", "error"]
@@ -3324,7 +3324,7 @@ def test_budget_question_then_confirmed_send(app):
     app.pane.send("дорогой вопрос")
     wait_until(lambda: bool(app.question))
     assert app.question["title"] == "Бюджет исчерпан"
-    assert "$10.40 из $10.00" in app.question["text"]
+    assert "$10,40 из $10,00" in app.question["text"]
     app.answer(True)
     wait_until(lambda: app.client.sent)
     assert app.client.sent == [("c2", "дорогой вопрос", "anthropic/claude-opus-5-5", "medium", True)]
@@ -3344,7 +3344,7 @@ def test_continue_over_a_budget_asks_as_a_message_does_and_goes_on_when_allowed(
     app.pane.continueAnswer()
     wait_until(lambda: bool(app.question))
     assert app.question["title"] == "Бюджет исчерпан" and app.question["confirm"] == "Продолжить"
-    assert "$10.40 из $10.00" in app.question["text"] and "Продолжить ответ всё равно?" in app.question["text"]
+    assert "$10,40 из $10,00" in app.question["text"] and "Продолжить ответ всё равно?" in app.question["text"]
     assert any(r.get("broken") for r in app.pane.messages.rows)  # its row as it was while asked
     app.answer(False)
     wait_until(lambda: not app.bg.busy)
@@ -4617,9 +4617,9 @@ def test_palette_items_and_highlight():
 
 def test_budget_cards_and_scopes():
     (card,) = commands.budget_items([BUDGET])
-    assert (card["title"], card["spent"], card["limit"]) == ("Все платные модели за месяц", "$1.25", "из $10.00")
+    assert (card["title"], card["spent"], card["limit"]) == ("Все платные модели за месяц", "$1,25", "из $10,00")
     assert card["ratio"] == 0.125 and card["softAt"] == 0.5
-    assert card["note"] == "Предупредить с $5.00 · после лимита — спрашивать"
+    assert card["note"] == "Предупредить с $5,00 · после лимита — спрашивать"
     assert (card["scopeKey"], card["soft"], card["hard"]) == ("total:", "5", "10")
     scopes = commands.budget_scopes(MODELS, [BUDGET])
     assert [s["id"] for s in scopes] == ["total:", "provider:anthropic"]
@@ -6412,7 +6412,7 @@ def test_project_processes(app):
         ("python.exe", 0, "-m http.server 8000"),
         ("node.exe", 1, "vite"),
     ]
-    assert rows_[0]["cpu"] == "1.5%" and rows_[1]["cpu"] == "" and rows_[1]["memory"] == "2.0 ГБ"
+    assert rows_[0]["cpu"] == "1,5%" and rows_[1]["cpu"] == "" and rows_[1]["memory"] == "2,0 ГБ"
     assert rows_[1]["folder"] == "web" and rows_[2]["hub"]
     assert projects.processesSummary == "3 процесса · порты 5173, 8000, 8765"
 
@@ -6558,7 +6558,7 @@ def test_feed_rows():
         "Терминал «npm test» завершился с кодом 2",
     ]  # chat.message is plumbing, not news
     assert rows_[1]["project"] == "LocalChat" and rows_[1]["detail"] == "-m http.server 8000"
-    assert rows_[3]["detail"] == "1.2K ток. ответа · $0.01" and rows_[5]["level"] == "error"
+    assert rows_[3]["detail"] == "1,2 тыс. ток. ответа · $0,01" and rows_[5]["level"] == "error"
     git_only = feed_rows.feed_rows(FEED, projects={}, chats={}, group="git", now=now)
     assert [r.get("section") or r["title"] for r in git_only] == ["Сегодня", "Коммит в main: fix"]
     assert feed_rows.day_label("2025-01-03T10:00:00Z", now) == "3 января 2025"
@@ -8327,7 +8327,7 @@ def test_the_window_notifies_about_requests_and_runs(qapp):
 
 def test_model_stats_and_the_forecast(app):
     (row,) = rows.stats_rows([STATS], {"llama-swap/coder": "Coder"})
-    assert row["name"] == "Coder" and row["speed"] == "56 запросов · 102.1 т/с · первый токен 0.49 с · ответ 1.65 с"
+    assert row["name"] == "Coder" and row["speed"] == "56 запросов · 102,1 т/с · первый токен 0,49 с · ответ 1,65 с"
     assert row["more"] == "ошибки 20% · задачи агентов 2/3" and row["warn"] is True
     calm = rows.stats_rows([{**STATS, "errors": 0, "error_rate": 0.0, "runs": 0, "cost_usd": 0.5}], {})[0]
     assert calm["more"].startswith("без ошибок · $") and not calm["warn"]
@@ -8335,8 +8335,8 @@ def test_model_stats_and_the_forecast(app):
     app.loadStats()
     wait_until(lambda: app.statsRows)
     assert app.statsRows[0]["name"] == "Coder"
-    assert app.forecastText.startswith("К концу месяца ≈ $1.23: уже $1.00, последние 7 дней")  # its end first (Д16.2)
-    assert "Claude Code по подписке — оценка $0.40" in app.forecastText
+    assert app.forecastText.startswith("К концу месяца ≈ $1,23: уже $1,00, последние 7 дней")  # its end first (Д16.2)
+    assert "Claude Code по подписке — оценка $0,40" in app.forecastText
 
 
 # --- stage 6.2: advice ---
@@ -8360,7 +8360,7 @@ def test_the_advice_in_the_model_picker(app):
 def test_a_tasks_estimate_in_the_agents_panel(app):
     app.agents.load()
     wait_until(lambda: app.agents.estimate)
-    assert app.agents.estimate == "≈ $0.0042 — по 2 прошлым задачам этого агента"
+    assert app.agents.estimate == "≈ $0,0042 — по 2 прошлым задачам этого агента"
 
 
 def test_choosing_openrouter_models(app):
@@ -8390,7 +8390,7 @@ def test_choice_rows():
     assert total == 101 and len(rows_) == SHOWN_CHOICES and rows_[0]["id"] == "vendor/model-99"  # picked first
     assert rows_[0]["note"] == "vendor/model-99 · $1 / $2 за 1M · контекст 128K" and rows_[0]["picked"] is True
     found, total = choice_rows(models, set(), "DEEPSEEK pro")
-    assert total == 1 and found[0]["name"] == "DeepSeek V4 Pro" and found[0]["note"].endswith("$0.66 / $1.98 за 1M")
+    assert total == 1 and found[0]["name"] == "DeepSeek V4 Pro" and found[0]["note"].endswith("$0,66 / $1,98 за 1M")
 
 
 def test_dragging_the_window_by_its_bars(qapp):
@@ -10003,7 +10003,7 @@ def test_a_coordinators_board_in_the_window(qapp):
         assert view.summary == "Подзадачи: ждёт вас 1 · нужен человек 1 · ждёт очереди 1 · готово 1"
         a, b, c, d = view.rows
         assert (a["statusText"], a["tone"], a["model"], a["time"], a["cost"], a["check"]) == (
-            "готово", "ok", MODELS[0]["name"], "12.0 с", "$0.01", "круг 2 из 3 · принято")  # fmt: skip
+            "готово", "ok", MODELS[0]["name"], "12,0 с", "$0,01", "круг 2 из 3 · принято")  # fmt: skip
         assert (b["statusText"], b["tone"], b["check"]) == ("ждёт вас", "warn", "")
         # (63.4г) the hub's own phrase in the window's language; the criterion's line - as the check said it
         assert (c["statusText"], c["check"]) == ("нужен человек", "круг 3 из 3 · не дотянула")
@@ -15791,7 +15791,8 @@ def test_the_status_bar_is_gone_and_its_readings_are_said_once_each(qapp):
         assert card.isVisible() and item_named(card, "unloadModel").isVisible()
         assert item_named(card, "machineModel").property("text") == app.status["local"]
         memory = item_named(card, "machineMemory").property("text")
-        assert memory.startswith(f"VRAM {app.status['vramText']} · Память {app.status['commitText']}"), memory
+        assert memory.replace("\n", " · ").startswith(  # two lines where one does not hold both (Д3.1б)
+            f"Видеопамять {app.status['vramText']} · Память {app.status['commitText']}"), memory
         dot = item_named(window.contentItem(), "hubDot")
         assert dot.property("state") == "up" and dot.property("color") == QColor(app.theme.p["ok"])
         assert item_named(window.contentItem(), "hubLine").property("text") == f"Хаб · {app.modelCountText}"
@@ -15830,12 +15831,12 @@ def test_a_macs_machine_card_says_its_one_memory_once_in_whole_numbers(qapp):
         app, memory = quick.controller, item_named(card, "machineMemory")
         assert memory.property("text") == "Память 18/32 ГБ"
         assert memory.property("color") == QColor(app.theme.p["faint"])
-        assert "GPU 6.0/21.3 ГБ · 5%" in app.status["details"] and "ОЗУ 18.0/32.0 ГБ" in app.status["details"]
+        assert "GPU 6,0/21,3 ГБ · 5%" in app.status["details"] and "ОЗУ 18,0/32,0 ГБ" in app.status["details"]
         send(app, "system.status", {**MAC_STATUS, "memory": {**MAC_STATUS["memory"], "ram_used_gib": 30.6}})
         assert memory.property("text") == "Память 31/32 ГБ"
         assert memory.property("color") == QColor(app.theme.p["warn"])  # less than RAM_TIGHT_GIB free
         send(app, "system.status", STATUS)  # a card of its own memory: as it was
-        assert memory.property("text") == "VRAM 8.0/16.0 ГБ · Память 40/79 ГБ"
+        assert memory.property("text").replace("\n", " · ") == "Видеопамять 8,0/16,0 ГБ · Память 40/79 ГБ"
         assert quick.warnings == []
     finally:
         quick.close()

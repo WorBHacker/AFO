@@ -14,7 +14,7 @@ from pygments.lexers import get_lexer_for_filename
 from pygments.util import ClassNotFound
 
 from common import invisible
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 
 from .. import palette, presenter
 
@@ -419,8 +419,8 @@ def program_args(cmdline: str, exe: str) -> str:
     return line.partition(" ")[2].strip()
 
 
-def memory_text(mb: float) -> str:
-    return tr("{size:.1f} ГБ", size=mb / 1024) if mb >= 1024 else tr("{size:.0f} МБ", size=mb)
+def memory_text(mb: float) -> str:  # «2,0 ГБ» in Russian (Д16.4)
+    return tr("{size} ГБ", size=decimal(f"{mb / 1024:.1f}")) if mb >= 1024 else tr("{size:.0f} МБ", size=mb)
 
 
 def age_text(started_at: str, now: datetime) -> str:
@@ -451,7 +451,7 @@ def process_rows(processes: list[dict[str, Any]], now: datetime | None = None) -
             "folder": p.get("cwd") or "",
             "depth": min(p.get("depth", 0), 6),
             "ports": p.get("ports", []),
-            "cpu": f"{p['cpu']:.1f}%" if p.get("cpu", 0) >= 0.1 else "",
+            "cpu": decimal(f"{p['cpu']:.1f}%") if p.get("cpu", 0) >= 0.1 else "",
             "memory": memory_text(p.get("memory_mb", 0)),
             "age": age_text(p.get("started_at", ""), now),
             "hub": bool(p.get("hub")),

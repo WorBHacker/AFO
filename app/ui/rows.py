@@ -320,12 +320,12 @@ def stats_rows(found: list[dict[str, Any]], names: dict[str, str]) -> list[dict[
     out = []
     for m in found:
         speed = [f"{m['requests']} {presenter.plural(m['requests'], 'запрос', 'запроса', 'запросов')}"]
-        if m.get("tok_s"):
-            speed.append(tr("{speed:g} т/с", speed=m["tok_s"]))
+        if m.get("tok_s"):  # «102,1 т/с», «0,49 с» in Russian, as the answers' own lines say it (Д16.4)
+            speed.append(tr("{speed} т/с", speed=decimal(f"{m['tok_s']:g}")))
         if m.get("ttft_s") is not None:
-            speed.append(tr("первый токен {seconds:g} с", seconds=m["ttft_s"]))
+            speed.append(tr("первый токен {seconds} с", seconds=decimal(f"{m['ttft_s']:g}")))
         if m.get("answer_s") is not None:
-            speed.append(tr("ответ {seconds:g} с", seconds=m["answer_s"]))
+            speed.append(tr("ответ {seconds} с", seconds=decimal(f"{m['answer_s']:g}")))
         more = [tr("ошибки {percent:.0f}%", percent=m["error_rate"] * 100) if m.get("errors") else tr("без ошибок")]
         if m.get("cost_usd"):
             more.append(presenter.money(m["cost_usd"]))
@@ -877,9 +877,8 @@ def picker_items(
                     note += " · " + subscription
             else:
                 prices = m.get("prices") or {}
-                note = tr(
-                    "${input:g} / ${output:g} за 1M", input=prices.get("input", 0), output=prices.get("output", 0)
-                )
+                note = tr("${input} / ${output} за 1M", input=presenter.price(prices.get("input", 0)),
+                          output=presenter.price(prices.get("output", 0)))  # fmt: skip
                 if caps.get("context"):
                     note += tr(" · контекст {size}K", size=caps["context"] // 1000)
             blocked = (options.get(m["id"]) or {}).get("blocked")

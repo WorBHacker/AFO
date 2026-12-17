@@ -131,8 +131,8 @@ def price_words(caps: dict[str, Any], today: date) -> list[str]:
                                                        if old else ""))  # fmt: skip
     ahead = (caps.get("prices_ahead") or [None])[0]
     if ahead:
-        then = tr("${input:g}/${output:g} за 1M", input=ahead["prices"].get("input", 0),
-                  output=ahead["prices"].get("output", 0))  # fmt: skip
+        then = tr("${input}/${output} за 1M", input=presenter.price(ahead["prices"].get("input", 0)),
+                  output=presenter.price(ahead["prices"].get("output", 0)))  # fmt: skip
         words.append(tr("акция до {date}, потом {then}", date=ahead["since"], then=then) if ahead.get("promo_end")
                      else tr("с {date} — {then}", date=ahead["since"], then=then))  # fmt: skip
     if caps.get("promo_ended"):

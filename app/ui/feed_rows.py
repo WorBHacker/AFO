@@ -71,6 +71,18 @@ def day_label(ts: str, now: datetime | None = None) -> str:
     return label if when.year == now.year else f"{label} {when.year}"
 
 
+def moment(ts: str, now: datetime | None = None) -> str:
+    """When something was, by its time: '15:47' today, 'вчера, 15:47', '20 октября, 15:00' - an old one's bare time
+    stood beside today's as if out of order (Д16.1, Д16.4); "" if it is not a time."""
+    when = _local(ts)
+    if when is None:
+        return ""
+    time, label = when.strftime("%H:%M"), day_label(ts, now)
+    if label == tr("Сегодня"):
+        return time
+    return tr("вчера, {time}", time=time) if label == tr("Вчера") else tr("{day}, {time}", day=label, time=time)
+
+
 def date_words(ts: str, now: datetime | None = None) -> str:
     """'11 июня 2025' (the year when it is not this one) - a date among words, not the '2025-06-11' it came as (Д16.4);
     the text as is if it is not a date."""
@@ -289,9 +301,7 @@ def feed_rows(
         if sections and label != day:
             rows.append({"section": label, "id": f"d:{label}"})
             day = label
-        time = when.strftime("%H:%M") if when else ""
-        if when and not sections and label != tr("Сегодня"):
-            time = tr("вчера, {time}", time=time) if label == tr("Вчера") else tr("{day}, {time}", day=label, time=time)
+        time = when.strftime("%H:%M") if sections and when else moment(event.get("ts", ""), now)
         rows.append(
             {
                 **shown,

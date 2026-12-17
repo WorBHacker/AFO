@@ -760,7 +760,8 @@ Glass {
                 id: memoryLine
                 objectName: "machineMemory"
                 readonly property var parts: [
-                    App.status.vramText && App.status.vramText !== "—" ? "VRAM " + App.status.vramText : "",
+                    // in the window's words beside «Память»; two lines where both do not fit in one (Д16.3)
+                    App.status.vramText && App.status.vramText !== "—" ? qsTr("Видеопамять %1").arg(App.status.vramText) : "",
                     App.status.commitText && App.status.commitText !== "—" ? qsTr("Память %1").arg(App.status.commitText) : ""
                 ].filter(s => s !== "")
                 x: 10  // from the card's edge, under the mark too: the whole line in the usual width

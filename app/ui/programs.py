@@ -17,8 +17,8 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, tr
 
+from .feed_rows import moment
 from .models import RowModel
-from .project_rows import local_time
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -159,7 +159,8 @@ class Programs(QObject):
         if not self._scanned_at and not self._programs:
             return tr("Хаб ещё не искал программы")
         allowed = sum(1 for p in self._programs if p.get("decision") == "allow" and visible(p))
-        when = tr("Последний поиск — {time}. ", time=local_time(self._scanned_at)[-5:]) if self._scanned_at else ""
+        # its day too when it is not today, not a bare «20:00» (Д16.4)
+        when = tr("Последний поиск — {time}. ", time=moment(self._scanned_at)) if self._scanned_at else ""
         return when + tr(
             "Агенту разрешено программ: {count}. Не решённую агент без вас не трогает — откроет, только спросив; в "
             "режиме «Полный» он управляет любой, кроме запрещённых.",

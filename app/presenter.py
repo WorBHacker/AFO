@@ -46,21 +46,26 @@ def _state(state: str) -> str:
 
 
 def seconds(value: float) -> str:
-    if value < 60:
-        return tr("{value:.1f} с", value=value)
+    if value < 60:  # «2,5 с» in Russian: the decimal point as the language writes it (Д16.4)
+        return tr("{value} с", value=decimal(f"{value:.1f}"))
     return tr("{minutes} мин {seconds} с", minutes=int(value // 60), seconds=int(value % 60))
 
 
 def money(usd: float) -> str:
+    """«$0,0012», «$1,50» in Russian, as «2,6 ГБ» beside it (Д16.4: «$0.0042» stood beside «14,2 ГБ»)."""
     if usd == 0:
         return "$0"
     if usd < 0.01:
-        return f"${usd:.4f}"
-    return f"${usd:.2f}"
+        return decimal(f"${usd:.4f}")
+    return decimal(f"${usd:.2f}")
 
 
-def _price(value: float) -> str:
-    return f"{value:g}"
+def price(value: float) -> str:
+    """A price per million tokens: «0,66» in Russian, as the costs beside it (Д16.4)."""
+    return decimal(f"{value:g}")
+
+
+_price = price
 
 
 def model_label(model: dict[str, Any]) -> str:
@@ -101,7 +106,7 @@ def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost
     stats = stats if stats is not None else usage.get("stats") or {}
     parts = []
     if stats.get("tok_s"):
-        parts.append(tr("{speed:.1f} т/с", speed=stats["tok_s"]))
+        parts.append(tr("{speed} т/с", speed=decimal(f"{stats['tok_s']:.1f}")))
     out = usage.get("output_tokens")
     if out:
         parts.append(tr("{tokens} ток.", tokens=f"{'~' if usage.get('estimated') else ''}{out}"))
@@ -204,6 +209,11 @@ def subscription(limits: list[dict[str, Any]], whose: str = "Claude Code") -> tu
     return limit_line(worst), tip, warn
 
 
+def _tenths(value: float) -> str:
+    """«14,7» in Russian, 14.7 in English (Д16.4): the decimal point as the window's language writes it."""
+    return decimal(f"{value:.1f}")
+
+
 def status_text(status: dict[str, Any] | None) -> str:
     """GPU, memory and the loaded local model in one line for the navigator's model card."""
     if not status:
@@ -211,10 +221,11 @@ def status_text(status: dict[str, Any] | None) -> str:
     parts = []
     gpu = status.get("gpu")
     if gpu:
-        used, total = gpu["vram_used_mib"] / 1024, gpu["vram_total_mib"] / 1024
-        # a Mac's chip (M2.1): its graphics holds what Metal lets it of the RAM - no memory of its own
-        line = tr("GPU {used:.1f}/{total:.1f} ГБ", used=used, total=total) if gpu.get("unified") else tr(
-            "VRAM {used:.1f}/{total:.1f} ГБ", used=used, total=total)  # fmt: skip
+        used, total = _tenths(gpu["vram_used_mib"] / 1024), _tenths(gpu["vram_total_mib"] / 1024)
+        # a Mac's chip (M2.1): its graphics holds what Metal lets it of the RAM - no memory of its own; the card's line
+        # says «Видеопамять», and so does its tooltip (Д16.3)
+        line = tr("GPU {used}/{total} ГБ", used=used, total=total) if gpu.get("unified") else tr(
+            "Видеопамять {used}/{total} ГБ", used=used, total=total)  # fmt: skip
         if gpu.get("util_pct") is not None:
             line += f" · {gpu['util_pct']}%"
         if gpu.get("temp_c") is not None:
@@ -224,15 +235,17 @@ def status_text(status: dict[str, Any] | None) -> str:
     if memory and "commit_limit_gib" in memory:
         parts.append(
             # tenths: whole numbers showed 63/63 - "full" - for 62.5 of 63.4
-            tr("ОЗУ {used:.1f}/{total:.1f} ГБ, выделено {committed:.0f}/{limit:.0f} ГБ", used=memory["ram_used_gib"],
-               total=memory["ram_total_gib"], committed=memory["commit_used_gib"], limit=memory["commit_limit_gib"])
+            tr("ОЗУ {used}/{total} ГБ, выделено {committed:.0f}/{limit:.0f} ГБ", used=_tenths(memory["ram_used_gib"]),
+               total=_tenths(memory["ram_total_gib"]), committed=memory["commit_used_gib"],
+               limit=memory["commit_limit_gib"])
         )  # fmt: skip
     elif memory:  # a Mac (M2.1): no commit limit - its swap grows itself; said when there is one
         used, total, swap = memory["ram_used_gib"], memory["ram_total_gib"], memory.get("swap_used_gib") or 0.0
         if swap >= 0.05:
-            parts.append(tr("ОЗУ {used:.1f}/{total:.1f} ГБ, подкачка {swap:.1f} ГБ", used=used, total=total, swap=swap))
+            parts.append(tr("ОЗУ {used}/{total} ГБ, подкачка {swap} ГБ", used=_tenths(used), total=_tenths(total),
+                            swap=_tenths(swap)))  # fmt: skip
         else:
-            parts.append(tr("ОЗУ {used:.1f}/{total:.1f} ГБ", used=used, total=total))
+            parts.append(tr("ОЗУ {used}/{total} ГБ", used=_tenths(used), total=_tenths(total)))
     local = status.get("local") or {}
     if not local.get("reachable"):
         parts.append(_down(local, with_pid=True))
@@ -269,11 +282,12 @@ def usage_text(totals: dict[str, Any] | None) -> str:
 
 
 def tokens_short(count: int) -> str:
+    """«1,2 тыс.», «3,45 млн» - in the window's words, not the English «1.2K» among Russian ones (Д16.3)."""
     if count < 1000:
         return str(count)
     if count < 1_000_000:
-        return f"{count / 1000:.1f}K"
-    return f"{count / 1_000_000:.2f}M"
+        return tr("{count} тыс.", count=decimal(f"{count / 1000:.1f}"))
+    return tr("{count} млн", count=decimal(f"{count / 1_000_000:.2f}"))
 
 
 def tokens_words(count: int) -> str:
@@ -371,7 +385,8 @@ def vram_meter(status: dict[str, Any] | None) -> tuple[float, str] | None:
     if not gpu or not gpu.get("vram_total_mib") or gpu.get("unified"):
         return None
     ratio = gpu["vram_used_mib"] / gpu["vram_total_mib"]
-    return ratio, tr("{used:.1f}/{total:.1f} ГБ", used=gpu["vram_used_mib"] / 1024, total=gpu["vram_total_mib"] / 1024)
+    used, total = decimal(f"{gpu['vram_used_mib'] / 1024:.1f}"), decimal(f"{gpu['vram_total_mib'] / 1024:.1f}")
+    return ratio, tr("{used}/{total} ГБ", used=used, total=total)
 
 
 def commit_meter(status: dict[str, Any] | None) -> tuple[float, str] | None:

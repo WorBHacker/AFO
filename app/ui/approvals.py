@@ -21,8 +21,8 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from common.i18n import N_, tr
 
+from .feed_rows import moment
 from .models import RowModel
-from .project_rows import local_time
 from .rows import model_name
 
 if TYPE_CHECKING:
@@ -185,7 +185,8 @@ def approval_rows(
                             else tr("всегда в «{project}»", project=project),
             "conversationId": a.get("conversation_id") or "",
             "readOthers": bool(a.get("tainted")),  # the chat has read a page, a search, a letter: the card says so
-            "time": local_time(a.get("created_at", ""))[-5:],
+            # its day too when it is not today: «06:02» stood on a card the list called 51 days old (Д16.4)
+            "time": moment(a.get("created_at", "")),
             "hunks": hunks,
             "ticked": ticked,
             "hunkCount": len(hunks),

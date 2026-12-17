@@ -74,7 +74,8 @@ def choice_rows(models: list[dict[str, Any]], picked: set[str], query: str) -> t
     found.sort(key=lambda m: (m["id"] not in picked, m.get("name", m["id"]).casefold()))
     rows = []
     for m in found[:SHOWN_CHOICES]:
-        note = tr("${input:g} / ${output:g} за 1M", input=m.get("input", 0), output=m.get("output", 0))
+        note = tr("${input} / ${output} за 1M", input=presenter.price(m.get("input", 0)),
+                  output=presenter.price(m.get("output", 0)))  # fmt: skip
         if m.get("context"):
             note += " · " + tr("контекст {size}K", size=int(m["context"]) // 1000)
         rows.append({"id": m["id"], "name": m.get("name") or m["id"], "note": f"{m['id']} · {note}",

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 
 from .project_rows import local_time
 
@@ -151,8 +151,8 @@ class Agents(QObject):
         def show(found: dict[str, Any]) -> None:
             if agent_id == self._draft["id"] and found.get("estimate_usd") is not None:
                 cost = found["estimate_usd"]
-                self._estimate = (tr("бесплатно (локальная модель)") if not cost else f"≈ ${cost:.4f}") + \
-                    f" — {found['basis']}"  # fmt: skip
+                self._estimate = (tr("бесплатно (локальная модель)") if not cost else
+                                  "≈ " + decimal(f"${cost:.4f}")) + f" — {found['basis']}"  # fmt: skip
                 self.draftChanged.emit()
 
         self.app._call(lambda: self.app.client.agent_estimate(agent_id), show, lambda _e: None)
