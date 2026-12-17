@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -111,7 +112,8 @@ class Overlay(QObject):
 
     @Property(list, constant=True)
     def actions(self) -> list:
-        return [{"id": key, "name": tr(name)} for key, name in ACTIONS]
+        own = getattr(self.app, "prompts_view", None)
+        return [{"id": key, "name": tr(name)} for key, name in ACTIONS] + (own.overlay_actions() if own else [])
 
     @Property(list, notify=changed)
     def place(self) -> list:
@@ -383,6 +385,8 @@ class Overlay(QObject):
             self._phase, self._note = "error", tr("AFO не связана с хабом")
             self.changed.emit()
             return
+        if action.startswith("prompt:"):  # (94.5) a saved request over the text selected: run at once (В2)
+            action, words = "", self._prompt_words(action.removeprefix("prompt:"), words)
         self._stop()
         self._answer, self._phase, self._note, self._model, self._id, self._early = "", "asking", "", "", "", []
         self.changed.emit()
@@ -402,6 +406,18 @@ class Overlay(QObject):
             self.changed.emit()
 
         self.app.bg.run(lambda: client.quick(text, action, words), begun, failed)
+
+    def _prompt_words(self, prompt_id: str, typed: str) -> str:
+        """A request's text for the overlay: {выделенное} is the text it sends anyway, the other fields take what the
+        person typed in its field."""
+        text = self.app.prompts_view.text_of(prompt_id)
+        selected = tr("выделенное")
+
+        def put(match) -> str:
+            name = match.group(1).strip()
+            return tr("текст ниже") if name == selected else (typed.strip() or name)
+
+        return re.sub(r"\{([^{}\n]{1,40})\}", put, text).strip()
 
     @Slot()
     def stop(self) -> None:

@@ -13,7 +13,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from common.i18n import tr
 
-from . import mentions
+from . import mentions, prompts_view
 
 if TYPE_CHECKING:
     from .chat_pane import ChatPane
@@ -61,7 +61,16 @@ class Mentions(QObject):
     def typed(self, text: str, cursor: int) -> None:
         """The draft or the cursor changed: the @-menu follows, and so do the suggestions."""
         self._suggest(text)
-        word = mentions.at_word(text, mentions.from_utf16(text, cursor))  # QML's positions are UTF-16 units
+        here = mentions.from_utf16(text, cursor)  # QML's positions are UTF-16 units
+        slash = prompts_view.slash_word(text, here)  # (94.2) «/» - the saved requests, in the same menu as «@»
+        if slash is not None and getattr(self.app, "prompts_view", None) is not None:
+            self._files_timer.stop()
+            self._files_for = None
+            self._start = mentions.to_utf16(text, slash[0])
+            self._items = self.app.prompts_view.choices(slash[1])
+            self.menuChanged.emit()
+            return
+        word = mentions.at_word(text, here)
         if word is None:
             self.close()
             return

@@ -266,6 +266,7 @@ class QuickApp:
         context.setContextProperty("Personas", self.controller.personas_view)  # (90.5) «Персонажи»
         context.setContextProperty("DocTranslations", self.controller.translate_view)  # (92.5) «Перевод документов»
         context.setContextProperty("Study", self.controller.study_view)  # (93.4) «Учёба»
+        context.setContextProperty("Prompts", self.controller.prompts_view)  # (94) «Запросы»
         context.setContextProperty("Release", self.controller.release_view)
         context.setContextProperty("Check", self.controller.check_view)
         context.setContextProperty("Transfer", self.controller.transfer_view)

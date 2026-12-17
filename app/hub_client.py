@@ -766,6 +766,19 @@ class HubClient:
         """{account: {address, servers...} | None, password: set or not} - never the password."""
         return self._call("GET", "/v1/mail")
 
+    # (94) «Запросы»
+    def prompts(self) -> dict:
+        return self._call("GET", "/v1/prompts")
+
+    def save_prompt(self, prompt_id: str, name: str, text: str, title: str = "") -> dict:
+        body = {"name": name, "title": title, "text": text}
+        if prompt_id:
+            return self._call("PUT", f"/v1/prompts/{prompt_id}", body)
+        return self._call("POST", "/v1/prompts", body)
+
+    def remove_prompt(self, prompt_id: str) -> dict:
+        return self._call("DELETE", f"/v1/prompts/{prompt_id}")
+
     # (93) «Учёба»
     def study_sets(self) -> dict:
         return self._call("GET", "/v1/study/sets")

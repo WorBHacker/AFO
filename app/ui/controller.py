@@ -69,6 +69,7 @@ from .pane_group import MAX_PANES, NO_MORE_PANES, PaneGroup
 from .personas_view import PersonasView
 from .programs import Programs
 from .projects import ProjectList, Projects
+from .prompts_view import PromptsView
 from .proving_view import ProvingView
 from .reader import Readers
 from .release_view import ReleaseView
@@ -335,6 +336,7 @@ class Controller(QObject):
         self.personas_view = PersonasView(self)  # (90.5) «Персонажи»
         self.translate_view = TranslateView(self)  # (92.5) «Перевод документов»
         self.study_view = StudyView(self)  # (93.4) «Учёба»
+        self.prompts_view = PromptsView(self)  # (94) «Запросы»: «/» in the input, the palette, the overlay
         self.release_view = ReleaseView(self)  # AFO's own updates (10.4d)
         self.check_view = CheckView(self)  # «Проверить систему» and the logs for support (10.6)
         self.transfer_view = TransferView(self)  # all the settings into a file and back (D46, 13.10)
@@ -1450,6 +1452,7 @@ class Controller(QObject):
         self.setup_view.load()
         self.scenarios_view.load()  # (70.2)
         self.speech.load()  # (74.8) the reader's voice
+        self.prompts_view.load()  # (94.2) the saved requests: «/» in the input offers them at once
         self.load_models()
         self.release_view.load()
         self.load_conversations()
@@ -2062,7 +2065,7 @@ class Controller(QObject):
 
     @Slot(str, result=list)
     def paletteItems(self, query: str) -> list:
-        return commands.palette_items(
+        found = commands.palette_items(
             query,
             chats=self.chats,
             models=self.model_list,
@@ -2070,6 +2073,7 @@ class Controller(QObject):
             has_current=self.pane.current is not None,
             projects=self.project_list.items,
         )
+        return found + self.prompts_view.palette(query)  # (94.4) the saved requests: into the chat's input
 
     @Slot(str)
     def openUi(self, what: str) -> None:
@@ -2080,7 +2084,11 @@ class Controller(QObject):
     @Slot(str)
     def runCommand(self, command_id: str) -> None:
         kind, _, value = command_id.partition(":")
-        if kind == "chat":
+        if kind == "prompt":  # (94.4) a saved request into the input - not sent (В2)
+            if self._mode not in ("chats", "projects"):
+                self.setMode("chats")
+            self.pane.draftRestored.emit(self.prompts_view.text_of(value))
+        elif kind == "chat":
             self.openChat(value)
         elif kind == "model":
             self.pane.chooseModel(value)
@@ -2286,6 +2294,8 @@ class Controller(QObject):
             self.dub_view.on_event(kind, payload)
         if kind == "film.notice" and payload.get("text"):  # (88.4) a film's voice deleted: which one it reads by now
             self.flash(payload["text"], ms=10000)
+        if kind == "prompts.changed":  # (94) a request saved, changed or deleted
+            self.prompts_view.load()
         if kind.startswith("study."):  # (93.4) a set made part by part; (93.3) the daily reminder
             self.study_view.on_event(kind, payload)
         if kind == "translation.changed":  # (92.5) a document's translation: its terms, how far, done

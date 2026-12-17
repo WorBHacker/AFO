@@ -40,8 +40,21 @@ Item {
         const item = Mentions.items[index]
         if (!item) return
         const insert = deeper && item.kind === "project" ? "@" + item.name + "/" : item.insert
-        area.remove(Mentions.start, area.cursorPosition)
-        area.insert(Mentions.start, insert)
+        const at = Mentions.start
+        area.remove(at, area.cursorPosition)
+        if (item.kind === "prompt" && (item.fields || []).length > 0) {  // (94.3) its fields asked first
+            promptFields.at = at
+            promptFields.ask(item)
+            return
+        }
+        area.insert(at, insert)
+    }
+    PromptFields {
+        id: promptFields
+        property int at: 0
+        x: Math.max(0, (composer.width - width) / 2)
+        y: -height - 8
+        onFilled: (text) => { area.insert(Math.min(at, area.length), text); area.forceActiveFocus() }
     }
     function submit() {
         area.forceActiveFocus()  // whatever was pressed for it, the next words are typed here (Ч29)

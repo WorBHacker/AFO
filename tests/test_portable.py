@@ -156,8 +156,8 @@ def test_all_the_settings_go_to_another_computer_without_a_secret(hubs, tmp_path
     preview = second.post("/v1/settings/import/preview", json={"data": data}).json()
     assert tables(second) == before  # seeing what loading would do writes nothing
     parts = {p["id"]: p for p in preview["parts"]}
-    assert list(parts) == ["models", "budgets", "projects", "agents", "skills", "schedules", "presets", "access",
-                           "programs", "voice", "hub", "connections", "mcp"]  # fmt: skip
+    assert list(parts) == ["models", "budgets", "projects", "agents", "skills", "schedules", "presets", "prompts",
+                           "access", "programs", "voice", "hub", "connections", "mcp"]  # fmt: skip
     assert actions(parts["voice"]) == {"язык диктовки": "change", "свои слова для диктовки": "add"}
     assert actions(parts["projects"]) == {str(site.resolve()): "add", str(gone.resolve()): "skip"}
     assert actions(parts["agents"]) == {"Ревьюер": "add"} and actions(parts["schedules"]) == {"Утро": "add"}

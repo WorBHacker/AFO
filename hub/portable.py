@@ -41,6 +41,7 @@ from . import (
     model_settings,
     notes,
     programs,
+    prompts,
     release,
     retention,
     schedule,
@@ -662,6 +663,33 @@ def _presets_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: 
     return items
 
 
+def _prompts_out(conn: sqlite3.Connection, paths: dict[str, str]) -> list[dict[str, Any]]:
+    return [{"name": p["name"], "title": p["title"], "text": p["text"]} for p in prompts.all_of(conn)]
+
+
+def _prompts_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loading) -> list[dict[str, str]]:
+    """(94.4) The requests: a new name added, a changed text changed - one name never twice."""
+    have = {p["name"]: p for p in prompts.all_of(conn)}
+    items = []
+    for entry in value if isinstance(value, list) else []:
+        name = prompts.name_of(str((entry or {}).get("name") or ""))
+        text = str((entry or {}).get("text") or "")
+        title = str((entry or {}).get("title") or name)
+        if not name or not text.strip():
+            items.append(_item(name or "?", "skip", tr("у запроса нет имени или текста")))
+            continue
+        if name in have and have[name]["text"] == text.strip():
+            items.append(_item(f"/{name}", "same"))
+            continue
+        try:
+            prompts.save(conn, have[name]["id"] if name in have else None, name=name, title=title, text=text)
+        except prompts.PromptError as exc:
+            items.append(_item(f"/{name}", "skip", str(exc)))
+            continue
+        items.append(_item(f"/{name}", "change" if name in have else "add", title, _hidden(text)))
+    return items
+
+
 # ---------------------------------------------------------------- what agents may reach
 
 
@@ -1059,6 +1087,7 @@ PARTS = (  # in the order of loading: what a later part names comes first
     Part("skills", N_("Навыки"), _skills_out, _skills_in),  # (80.1) before the errands that name them
     Part("schedules", N_("Расписания"), _schedules_out, _schedules_in),
     Part("presets", N_("Заготовки инструкций"), _presets_out, _presets_in),
+    Part("prompts", N_("Запросы"), _prompts_out, _prompts_in),  # (94.4) «/» in a chat, the overlay
     Part("access", N_("Папки и сайты для агента"), _access_out, _access_in),
     Part("programs", N_("Программы для агента: что разрешено, что нет"), _programs_out, _programs_in),
     Part("voice", N_("Голос: язык диктовки и свои слова"), _voice_out, _voice_in),

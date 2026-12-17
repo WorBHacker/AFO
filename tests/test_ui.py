@@ -2131,6 +2131,10 @@ class FakeClient:
             {"id": "remind", "title": "Напомнить", "goal": "Напомни мне: {что}", "params": ["что"], "added": False,
              "missing": [], "ready": True, "trigger": {"kind": "button"}}]}  # fmt: skip
 
+    def prompts(self):  # (94) the stand-in's hub keeps one request with a field
+        return {"prompts": [{"id": "p1", "name": "перевод", "title": "Переведи на …", "text": "Переведи на {язык}",
+                             "fields": ["язык"]}]}  # fmt: skip
+
     def personas(self):  # (90.5) no persona in the stand-in's hub
         return {"personas": [], "cloud_note": ""}
 
